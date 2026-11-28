@@ -430,15 +430,15 @@ fn run_injected(graph:&Value,partial:&Value,value:&Value,choices:&BTreeMap<Strin
     let (value,held)=match result{Ok(x)=>(x,Value::Null),Err(e)=>(Value::Null,json!(e.to_string()))};
     json!({"value":value,"held":held,"frontier":frontier,"trace":trace,"injected_call":call,"fuel_used":4096-fuel})
 }
+fn boolean_reference(v:&Value)->Option<bool>{
+    let id=v.as_str().or_else(||if v["Z1K1"]=="Z9"&&v.as_object().is_some_and(|o|o.len()==2){v["Z9K1"].as_str()}else{None});
+    match id{Some("Z41")=>Some(true),Some("Z42")=>Some(false),_=>None}
+}
 fn boolean_coordinate(v:&Value)->Option<bool>{
-    match reference(v){
-        Some("Z41")=>Some(true),
-        Some("Z42")=>Some(false),
-        _ if reference(&v["Z1K1"])==Some("Z40")=>match reference(&v["Z40K1"]){
-            Some("Z41")=>Some(true),Some("Z42")=>Some(false),_=>None
-        },
-        _=>None
-    }
+    // Do not conflate a Z6 string containing "Z41" with a true object.
+    if reference(&v["Z1K1"])==Some("Z40")&&v.as_object().is_some_and(|o|o.len()==2){
+        boolean_reference(&v["Z40K1"])
+    }else if v.is_object(){boolean_reference(v)}else{None}
 }
 /// Execute the historical root tester contracts through the existing
 /// candidate evaluator. Z20K3 is a partial call; inject Z20K2 result into
@@ -504,6 +504,87 @@ pub fn inspect_root_validator_runs(graph:&Value,root_shapes:&[Value],budget:usiz
     }
     Ok(json!({"schema":"slr.native-root-validator-runs.v1","runs":runs,"deferred":deferred,
         "candidate_only":true,"type_check_paid":false,"world_truth_paid":false}))
+}
+/// A static substitution on the original call AST. It does not invoke
+/// any function, select a branch, or assert a call was reached at runtime.
+fn substitute_coordinates(v:&Value,env:&BTreeMap<String,Value>,fuel:&mut usize)->R<Value>{
+    req(*fuel>0,"static substitution bound")?;*fuel-=1;
+    if reference(&v["Z1K1"])==Some("Z18"){
+        let key=reference(&v["Z18K1"]).ok_or_else(||err("invalid static argument reference"))?;
+        return env.get(key).cloned().ok_or_else(||err("unbound static argument reference"));
+    }
+    if let Some(a)=v.as_array(){return Ok(Value::Array(a.iter().map(|x|substitute_coordinates(x,env,fuel)).collect::<R<Vec<_>>>()?))}
+    if let Some(o)=v.as_object(){
+        let mut r=serde_json::Map::new();
+        for (k,x) in o{r.insert(k.clone(),substitute_coordinates(x,env,fuel)?);}
+        return Ok(Value::Object(r))
+    }
+    Ok(v.clone())
+}
+fn owned_call_at<'a>(nodes:&'a Value,imp:&str,owner:&str,path:&str,target:&str)->R<&'a Value>{
+    let fun=&nodes[owner]["body"];
+    let implementations=fun["Z8K4"].as_array().ok_or_else(||err("lookup owner implementation list held"))?;
+    req(reference(&fun["Z1K1"])==Some("Z8")&&implementations.first().and_then(reference)==Some("Z14")&&implementations.iter().skip(1).any(|v|reference(v)==Some(imp)),"lookup implementation not listed")?;
+    let body=&nodes[imp]["body"];
+    req(reference(&body["Z1K1"])==Some("Z14")&&reference(&body["Z14K1"])==Some(owner),"lookup implementation ownership held")?;
+    let call=body.pointer(path).ok_or_else(||err("lookup occurrence absent"))?;
+    req(reference(&call["Z1K1"])==Some("Z7")&&reference(&call["Z7K1"])==Some(target),"lookup occurrence target mismatch")?;
+    Ok(call)
+}
+/// Recover the original person-lead -> death predicate -> Wikidata
+/// request coordinate through exact occurrence inverses. Preserve both
+/// Z30120 listed implementations and their distinct Z6820 input list
+/// heads. This is a static candidate request, not a runtime trace.
+pub fn inspect_person_lookup_requests(graph:&Value,root:&Value)->R<Value>{
+    let nodes=&graph["nodes"];
+    let result=(||->R<Value>{
+        req(call_shape(root,"Z38757",&nodes["Z38757"]["body"]),"person root call shape held")?;
+        let subject=&root["Z38757K1"];
+        req(reference(&subject["Z1K1"])==Some("Z6091")&&subject["Z6091K1"].as_str().is_some(),"person subject held")?;
+        let p1="/Z14K2/Z37726K1/Z37464K1/Z32819K4/Z10216K1";
+        let p2="/Z14K2/Z813K1/Z22220K1";
+        let death=owned_call_at(nodes,"Z38758","Z38757",p1,"Z26696")?;
+        let env=BTreeMap::from([("Z38757K1".into(),subject.clone())]);
+        let bound_death=substitute_coordinates(death,&env,&mut 4096)?;
+        req(call_shape(&bound_death,"Z26696",&nodes["Z26696"]["body"]),"death call shape held")?;
+        let lookup=owned_call_at(nodes,"Z26703","Z26696",p2,"Z30120")?;
+        let env=BTreeMap::from([("Z26696K1".into(),bound_death["Z26696K1"].clone())]);
+        let bound=substitute_coordinates(lookup,&env,&mut 4096)?;
+        let fun=&nodes["Z30120"]["body"];
+        req(call_shape(&bound,"Z30120",fun),"lookup call shape held")?;
+        let mut lookup_env=BTreeMap::new();
+        let sig=fun["Z8K1"].as_array().ok_or_else(||err("lookup signature held"))?;
+        for d in sig.iter().skip(1){
+            let k=reference(&d["Z17K2"]).ok_or_else(||err("lookup signature key held"))?;
+            lookup_env.insert(k.into(),bound[k].clone());
+        }
+        let implementations=fun["Z8K4"].as_array().ok_or_else(||err("lookup alternatives held"))?;
+        req(implementations.first().and_then(reference)==Some("Z14"),"lookup alternative head held")?;
+        let mut seen=BTreeSet::new();let mut alternatives=Vec::new();
+        for item in implementations.iter().skip(1){
+            let imp=reference(item).filter(|z|zid(z)).ok_or_else(||err("lookup implementation ref held"))?;
+            req(seen.insert(imp),"duplicate lookup implementation")?;
+            let path=match imp{
+                "Z30197"=>"/Z14K2/Z822K1/Z811K1/Z803K2",
+                "Z30121"=>"/Z14K2/Z24606K1",
+                _=>{alternatives.push(json!({"implementation":imp,"status":"unmapped_alternative_held"}));continue}
+            };
+            let call=match owned_call_at(nodes,imp,"Z30120",path,"Z6820"){
+                Ok(x)=>x,Err(e)=>{alternatives.push(json!({"implementation":imp,"status":"occurrence_held","detail":e.to_string()}));continue}
+            };
+            let request=substitute_coordinates(call,&lookup_env,&mut 4096)?;
+            alternatives.push(json!({"implementation":imp,"implementation_receipt":nodes[imp]["receipt"],
+                "pointer":format!("/Z2K2{path}"),"request":request,"request_sha256":digest(&serde_json::to_vec(&request).map_err(|_|err("request encoding"))?),
+                "status":"static_request_only","result":null,"runtime_reached":false}));
+        }
+        Ok(json!({"subject":subject,"death_call":bound_death,"lookup_call":bound,"lookup_function_receipt":nodes["Z30120"]["receipt"],
+            "source_occurrences":[{"implementation":"Z38758","pointer":format!("/Z2K2{p1}"),"receipt":nodes["Z38758"]["receipt"]},
+                {"implementation":"Z26703","pointer":format!("/Z2K2{p2}"),"receipt":nodes["Z26703"]["receipt"]}],"alternatives":alternatives}))
+    })();
+    let (request,held)=match result{Ok(x)=>(x,Value::Null),Err(e)=>(Value::Null,json!(e.to_string()))};
+    Ok(json!({"schema":"slr.native-person-lookup-requests.v1","request":request,"held":held,
+        "cache_inventory_sha256":graph["cache_inventory_sha256"],"candidate_only":true,
+        "runtime_lookup_paid":false,"source_query_licence_paid":false,"world_truth_paid":false}))
 }
 /// Reverse acquisition from actual evaluator holds. Do not schedule a
 /// missing function/implementation unless the existing graph identifies
@@ -603,6 +684,15 @@ mod tests{
         args.insert("Z36038K2".into(),json!({"Z1K1":"Z6","Z6K1":"example"}));
         assert!(image_code_model("Z36038","Z36040",&nodes,&args).is_none());
     }
+    #[test]fn static_lookup_substitution_is_not_evaluation(){
+        let v=json!({"Z1K1":"Z7","Z7K1":"Z6820","Z6820K1":["Z6091",{"Z1K1":"Z18","Z18K1":"Z30120K1"}]});
+        let env=BTreeMap::from([("Z30120K1".into(),json!({"Z1K1":"Z6091","Z6091K1":"Q207"}))]);
+        let result=substitute_coordinates(&v,&env,&mut 64).unwrap();
+        assert_eq!(result["Z7K1"],"Z6820");
+        assert_eq!(result["Z6820K1"][1]["Z6091K1"],"Q207");
+        assert!(substitute_coordinates(&v,&BTreeMap::new(),&mut 64).is_err());
+        assert!(substitute_coordinates(&v,&env,&mut 1).is_err());
+    }
     #[test]fn comparator_injection_uses_first_declared_key_and_value_not_code(){
         let nodes=json!({"Z100":{"body":{"Z1K1":"Z8","Z8K1":["Z17",{"Z1K1":"Z17","Z17K2":"Z100K7"},{"Z1K1":"Z17","Z17K2":"Z100K2"}],"Z8K4":["Z14","Z101"]}},
             "Z101":{"body":{"Z1K1":"Z14","Z14K1":"Z100","Z14K2":{"Z1K1":"Z18","Z18K1":"Z100K7"}}}});
@@ -615,7 +705,9 @@ mod tests{
         let mut bad=partial.clone();bad["Z100K7"]=json!("already supplied");
         assert!(!run_injected(&graph,&bad,&value,&BTreeMap::new())["held"].is_null());
         assert_eq!(boolean_coordinate(&json!({"Z1K1":"Z40","Z40K1":"Z41"})),Some(true));
-        assert_eq!(boolean_coordinate(&json!("Z42")),Some(false));
+        assert_eq!(boolean_coordinate(&json!({"Z1K1":"Z9","Z9K1":"Z42"})),Some(false));
+        assert_eq!(boolean_coordinate(&json!("Z42")),None);
+        assert_eq!(boolean_coordinate(&json!({"Z1K1":"Z6","Z6K1":"Z41"})),None);
         assert_eq!(boolean_coordinate(&json!(true)),None);
     }
     #[test]fn demands_only_schedule_reachable_pending_execution_targets(){
