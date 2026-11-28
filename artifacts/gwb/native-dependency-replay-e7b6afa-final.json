@@ -1,0 +1,35 @@
+{
+  "schema": "slr.native-dependency-replay-receipt.v1",
+  "producer_head": "0df7d3d",
+  "base_implementation_head": "e7b6afa",
+  "provider_tests": "25 passed",
+  "acquisition_passes": [
+    ["Z14396", "Z27926", "Z813"],
+    ["Z41562", "Z27873", "Z22220"],
+    ["Z27868", "Z41563"],
+    ["Z10771", "Z22839"]
+  ],
+  "final_replay": {
+    "nodes": 142,
+    "edges": 2914,
+    "pending": 152,
+    "cache_inventory_sha256": "ca19dc7bdb914e5457a8ee6c76ab45075a83a16c329728cc548e637df2339b38",
+    "execution_demands": ["Z24766", "Z30342"],
+    "held_implementation_choice": {
+      "function": "Z30120",
+      "alternatives": ["Z30121", "Z30197"],
+      "reason": "nonunique implementation selection held"
+    },
+    "lookup": {
+      "subject": "Q207",
+      "properties": ["P570", "P20"],
+      "runtime_lookup_paid": false,
+      "source_query_licence_paid": false,
+      "world_truth_paid": false
+    },
+    "tester_acceptance_paid": false,
+    "type_check_paid": false,
+    "world_truth_paid": false
+  },
+  "status": "candidate_frontier_advanced; semantic payment not claimed"
+}
