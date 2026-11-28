@@ -213,7 +213,33 @@ pub fn inspect_abstract_call_types(graph:&Value,call:&Value,language:Option<&str
         "arguments":args,"declared_return_type":fun["Z8K2"],"candidate_only":true,"type_check_paid":false,
         "validator_execution_paid":false,"runtime_selection_paid":false,"world_truth_paid":false}))
 }
-/// Symbolic call-by-value subset. No arbitrary code or assumed builtins.
+/// Audited restricted model of two exact historical image renderer bodies.
+//// No source code execution; only this specific pinned body and a narrow
+/// canonical argument domain. Unrecognized or modified code remains held.
+/// The output is inert data, not trusted or sanitized HTML.
+fn image_code_model(id:&str,imp:&str,nodes:&Value,bindings:&BTreeMap<String,Value>)->Option<Value>{
+    if id!="Z36038"{return None}
+    let raw=match imp{
+        "Z36039"=>include_str!("../../../artifacts/gwb/native-dependency-cache/Z36039.280385.5d4727e1344304c30a4eb77a3b75ad0c9baf36e9f651b9b3871296757d350912.json"),
+        "Z36040"=>include_str!("../../../artifacts/gwb/native-dependency-cache/Z36040.280386.3bf0bbaeff2ba150a91b3b744d83cd0ae25ac757255856ddd430be89cf8bf625.json"),
+        _=>return None,
+    };
+    let pinned:Value=serde_json::from_str(raw).ok()?;
+    let actual=&nodes[imp];
+    if actual["body"]!=pinned["Z2K2"]||actual["receipt"]["sha256"]!=digest(raw.as_bytes())||
+        actual["receipt"]["function"]!=imp{return None}
+    let media=bindings.get("Z36038K1")?;
+    if reference(&media["Z1K1"])!=Some("Z310")||media.as_object()?.len()!=2{return None}
+    let mid=media["Z310K1"].as_str()?;
+    let digits=mid.strip_prefix('M')?;
+    if digits.is_empty()||!digits.bytes().all(|b|b.is_ascii_digit()){return None}
+    // Only compact strings here: do not guess runtime object coercion.
+    let alt=bindings.get("Z36038K2")?.as_str()?;
+    let html=format!("<ext-wikilambda-image mid=\"{mid}\" alt=\"{alt}\" size=\"thumb\" />");
+    Some(json!({"Z1K1":"Z89","Z89K1":html}))
+}
+/// Symbolic call-by-value subset with explicit restricted code models.
+/// No arbitrary code or assumed builtins.
 fn eval(v:&Value,env:&BTreeMap<String,Value>,nodes:&Value,fuel:&mut usize,stack:&mut BTreeSet<String>,trace:&mut Vec<Value>,choices:&BTreeMap<String,String>,frontier:&mut Value)->R<Value>{
     req(*fuel>0,"evaluation fuel exhausted")?;*fuel-=1;
     match reference(&v["Z1K1"]){
@@ -260,7 +286,9 @@ fn eval(v:&Value,env:&BTreeMap<String,Value>,nodes:&Value,fuel:&mut usize,stack:
                 *frontier=json!({"kind":if nodes.get(imp).is_none(){"missing_implementation"}else{"foreign_implementation"},"function":id,"implementation":imp});
                 return Err(err("implementation missing or foreign"));
             }
-            if !(body.get("Z14K2").is_some_and(|x|!x.is_null())&&body.get("Z14K3").map_or(true,Value::is_null)&&body.get("Z14K4").map_or(true,Value::is_null)){
+            let composition=body.get("Z14K2").is_some_and(|x|!x.is_null())&&body.get("Z14K3").map_or(true,Value::is_null)&&body.get("Z14K4").map_or(true,Value::is_null);
+            let model=if !composition{image_code_model(id,imp,nodes,&bindings)}else{None};
+            if !composition&&model.is_none(){
                 *frontier=json!({"kind":"unsupported_implementation","function":id,"implementation":imp,"code":!body["Z14K3"].is_null(),"builtin":!body["Z14K4"].is_null(),"implementation_receipt":nodes[imp]["receipt"]});
                 return Err(err("code/builtin or unsupported implementation held"));
             }
@@ -271,9 +299,11 @@ fn eval(v:&Value,env:&BTreeMap<String,Value>,nodes:&Value,fuel:&mut usize,stack:
                 json!({"key":d["Z17K2"],"declared_type":d["Z17K1"],"shape":shape})
             }).collect();
             trace.push(json!({"function":id,"implementation":imp,"function_receipt":nodes[id]["receipt"],"implementation_receipt":nodes[imp]["receipt"],
-                "declared_arguments":declared_args,"declared_return_type":fun["Z8K2"],"bound_arguments":bindings,"type_check_paid":false}));
+                "declared_arguments":declared_args,"declared_return_type":fun["Z8K2"],"bound_arguments":bindings,"type_check_paid":false,
+                "execution_kind":if composition{"symbolic_composition"}else{"restricted_pinned_image_model"},
+                "runtime_correspondence_paid":false}));
             let trace_index=trace.len()-1;
-            let out=eval(&body["Z14K2"],&bindings,nodes,fuel,stack,trace,choices,frontier);
+            let out=if let Some(value)=model{Ok(value)}else{eval(&body["Z14K2"],&bindings,nodes,fuel,stack,trace,choices,frontier)};
             if let Ok(value)=&out{
                 trace[trace_index]["return_shape"]=type_shape(nodes,&fun["Z8K2"],value,16);
             }
@@ -356,6 +386,35 @@ pub fn inspect_historical_tester_contracts(graph:&Value)->R<Value>{
     Ok(json!({"schema":"slr.native-historical-tester-contracts.v1","contracts":contracts,
         "candidate_only":true,"type_check_paid":false,"tester_acceptance_paid":false,"world_truth_paid":false}))
 }
+/// Reverse acquisition from actual evaluator holds. Do not schedule a
+/// missing function/implementation unless the existing graph identifies
+/// the same target as pending. Other holds remain visible, not fetches.
+pub fn inspect_execution_demands(graph:&Value,answers:&[Value])->R<Value>{
+    let pending=graph["pending"].as_array().ok_or_else(||err("missing pending graph"))?;
+    let mut targets=BTreeMap::<String,Vec<Value>>::new();
+    let mut non_acquisition=Vec::new();
+    for (root,answer) in answers.iter().enumerate(){
+        if answer["held"].is_null(){continue}
+        let f=&answer["frontier"];
+        let id=match f["kind"].as_str(){
+            Some("missing_function")=>f["function"].as_str(),
+            Some("missing_implementation")=>f["implementation"].as_str(),
+            _=>None
+        };
+        let occurrence=json!({"root_index":root,"frontier":f,"held":answer["held"],"candidate_choices":answer["candidate_choices"]});
+        if let Some(id)=id.filter(|id|pending.iter().any(|p|p["target"].as_str()==Some(*id)&&p["reason"]=="not_acquired")){
+            targets.entry(id.into()).or_default().push(occurrence);
+        }else{non_acquisition.push(occurrence);}
+    }
+    let mut demands:Vec<_>=targets.into_iter().map(|(id,occurrences)|{
+        let incoming:Vec<_>=graph["edges"].as_array().into_iter().flatten().filter(|e|e["target"].as_str()==Some(id.as_str())).cloned().collect();
+        json!({"target":id,"occurrences":occurrences,"incoming_edges":incoming})
+    }).collect();
+    demands.sort_by(|a,b|b["occurrences"].as_array().map(Vec::len).cmp(&a["occurrences"].as_array().map(Vec::len)).then_with(||a["target"].as_str().cmp(&b["target"].as_str())));
+    Ok(json!({"schema":"slr.native-abstract-execution-demands.v1","demands":demands,
+        "non_acquisition_holds":non_acquisition,"cache_inventory_sha256":graph["cache_inventory_sha256"],
+        "candidate_only":true,"runtime_selection_paid":false,"world_truth_paid":false}))
+}
 /// Enumerate the listed implementation alternatives reached by the symbolic
 /// evaluator. This is a bounded candidate envelope, not runtime selection,
 /// admissibility, type soundness, tester acceptance or a semantic licence.
@@ -402,6 +461,42 @@ mod tests{
         let root:Value=serde_json::from_str(include_str!("../../../artifacts/gwb/native-zobjects/Z38757.326825.64ee066e2c1cf0f4a924b87b7fc87211d344517509141748da70a0e6cf6babe4.json")).unwrap();
         let e=edges(&root["Z2K2"]);
         for (id,kind) in [("Z38758","implementation"),("Z38759","tester"),("Z39656","tester"),("Z881","call_target")]{assert!(e.iter().any(|x|x.target==id&&x.kind==kind));}
+    }
+    #[test]fn pinned_image_model_rejects_modified_code_and_coercion(){
+        let raw=include_str!("../../../artifacts/gwb/native-dependency-cache/Z36039.280385.5d4727e1344304c30a4eb77a3b75ad0c9baf36e9f651b9b3871296757d350912.json");
+        let raw2=include_str!("../../../artifacts/gwb/native-dependency-cache/Z36040.280386.3bf0bbaeff2ba150a91b3b744d83cd0ae25ac757255856ddd430be89cf8bf625.json");
+        let p:Value=serde_json::from_str(raw).unwrap();
+        let p2:Value=serde_json::from_str(raw2).unwrap();
+        let mut nodes=json!({
+            "Z36039":{"body":p["Z2K2"],"receipt":{"function":"Z36039","sha256":digest(raw.as_bytes())}},
+            "Z36040":{"body":p2["Z2K2"],"receipt":{"function":"Z36040","sha256":digest(raw2.as_bytes())}}
+        });
+        let mut args=BTreeMap::from([
+            ("Z36038K1".into(),json!({"Z1K1":"Z310","Z310K1":"M585"})),
+            ("Z36038K2".into(),json!("example"))
+        ]);
+        let a=image_code_model("Z36038","Z36039",&nodes,&args).unwrap();
+        let b=image_code_model("Z36038","Z36040",&nodes,&args).unwrap();
+        assert_eq!(a,b);
+        assert_eq!(a["Z89K1"],"<ext-wikilambda-image mid=\"M585\" alt=\"example\" size=\"thumb\" />");
+        nodes["Z36039"]["body"]["Z14K3"]["Z16K2"]=json!("modified");
+        assert!(image_code_model("Z36038","Z36039",&nodes,&args).is_none());
+        args.insert("Z36038K2".into(),json!({"Z1K1":"Z6","Z6K1":"example"}));
+        assert!(image_code_model("Z36038","Z36040",&nodes,&args).is_none());
+    }
+    #[test]fn demands_only_schedule_reachable_pending_execution_targets(){
+        let graph=json!({"pending":[{"target":"Z813","reason":"not_acquired"}],
+            "edges":[{"source":"Z26703","target":"Z813","pointer":"/Z2K2/Z14K2/Z7K1"}]});
+        let answers=vec![
+            json!({"held":"missing","frontier":{"kind":"missing_function","function":"Z813"}}),
+            json!({"held":"missing","frontier":{"kind":"missing_function","function":"Z999"}}),
+            json!({"held":"unsupported","frontier":{"kind":"unsupported_implementation","implementation":"Z813"}})
+        ];
+        let r=inspect_execution_demands(&graph,&answers).unwrap();
+        assert_eq!(r["demands"].as_array().unwrap().len(),1);
+        assert_eq!(r["demands"][0]["target"],"Z813");
+        assert_eq!(r["demands"][0]["incoming_edges"][0]["source"],"Z26703");
+        assert_eq!(r["non_acquisition_holds"].as_array().unwrap().len(),2);
     }
     #[test]fn explicit_type_shape_preserves_list_elements_and_unresolved_reference(){
         let nodes=json!({

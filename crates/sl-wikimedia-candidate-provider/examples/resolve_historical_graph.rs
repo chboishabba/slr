@@ -1,4 +1,4 @@
-use sensiblaw_wikimedia_candidate_provider::{resolve_historical_graph_targeted,evaluate_composition_with_language,inspect_composition_envelope,inspect_historical_tester_contracts,inspect_abstract_call_types};
+use sensiblaw_wikimedia_candidate_provider::{resolve_historical_graph_targeted,evaluate_composition_with_language,inspect_composition_envelope,inspect_historical_tester_contracts,inspect_abstract_call_types,inspect_execution_demands};
 use std::{env,fs,path::Path};
 fn main()->Result<(),Box<dyn std::error::Error>>{
     let args:Vec<_>=env::args().skip(1).collect();
@@ -15,6 +15,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
     let evaluations:Vec<_>=calls.iter().filter(|v|v["Z1K1"]=="Z7").map(|v|evaluate_composition_with_language(&graph,v,language)).collect();
     let envelopes=calls.iter().filter(|v|v["Z1K1"]=="Z7").map(|v|inspect_composition_envelope(&graph,v,language,32)).collect::<Result<Vec<_>,_>>()?;
     let root_type_shapes=calls.iter().filter(|v|v["Z1K1"]=="Z7").map(|v|inspect_abstract_call_types(&graph,v,language)).collect::<Result<Vec<_>,_>>()?;
-    println!("{}",serde_json::to_string_pretty(&serde_json::json!({"graph":graph,"composition_candidates":evaluations,"composition_envelopes":envelopes,"tester_contracts":inspect_historical_tester_contracts(&graph)?,"root_type_shapes":root_type_shapes}))?);
+    let execution_demands=inspect_execution_demands(&graph,&evaluations)?;
+    println!("{}",serde_json::to_string_pretty(&serde_json::json!({"graph":graph,"composition_candidates":evaluations,"composition_envelopes":envelopes,"tester_contracts":inspect_historical_tester_contracts(&graph)?,"root_type_shapes":root_type_shapes,"execution_demands":execution_demands}))?);
     Ok(())
 }
