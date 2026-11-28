@@ -87,7 +87,9 @@ def export_view(v, manifest, module, out):
     projection = a / "article-candidates.json"
     receipt = a / "indexed-world-fibre.json"
     receipt.unlink(missing_ok=True)
+    (a / "golden-transport.json").unlink(missing_ok=True)
     source.unlink(missing_ok=True)
+    projection.unlink(missing_ok=True)
     title, revid = s["source_ref"].split(":")[3], s["source_ref"].rsplit(":", 1)[1]
     command([sys.executable, ROOT / "tools/export_native_jmd_inputs.py",
              "--revision", v["source_revision_ref"], "--parser-run", v["parser_run_ref"],
@@ -114,12 +116,30 @@ def check_export(v, manifest, out):
             and projected["source_text_sha256"] == v["source_sha256"], "transferred projection mismatch")
     return s, raw_path, text, source, projection
 
+GOLDEN_TRANSPORT_FILES = ("slr-record.json", "article-candidates.json",
+                          "indexed-world-fibre.json", "lean.log", "wrong-edition.log.stderr")
+
+def transport_digests(a):
+    return {name: hashlib.sha256((a/name).read_bytes()).hexdigest()
+            for name in GOLDEN_TRANSPORT_FILES}
+
+def check_transport(a, v):
+    t=load(a/"golden-transport.json")
+    require(t["schema"]=="slr.gwb-golden-transport.v1"
+            and t["edition"]==v["edition"] and t["source_sha256"]==v["source_sha256"]
+            and t["parser_run_ref"]==v["parser_run_ref"]
+            and t["source_revision_ref"]==v["source_revision_ref"]
+            and t["files"]==transport_digests(a)
+            and t["referee_authority_paid"] is False, "golden transport digest or scope mismatch")
+    return t
+
 def golden_view(v, manifest, lean, out):
     edition = v["edition"]
     s, raw_path, text, source, projection = check_export(v, manifest, out)
     a = out / edition
     receipt = a / "indexed-world-fibre.json"
     receipt.unlink(missing_ok=True)
+    (a/"golden-transport.json").unlink(missing_ok=True)
     title = s["source_ref"].split(":")[3]
     p = command(["lake", "env", "lean", "--run", "tools/IndexedWorldFibreRunner.lean", "--edition", edition,
                  "Q207", title.replace("_", " "), raw_path, source, projection,
@@ -134,6 +154,14 @@ def golden_view(v, manifest, lean, out):
                        raw_path, source, projection, ACQ / "Q207-EntityData.json", wrong, ACQ / "properties.txt"],
                       a / "wrong-edition.log", cwd=lean, allowed=(1,))
     require(not wrong.exists() and b"INDEXED_WORLD_FIBRE_REJECTED" in control.stderr, "wrong-edition rejection not established")
+    # Record the exact transferred bytes only after both controls succeed.
+    # This is a transport integrity record, not referee authentication.
+    lean_head=command(["git","rev-parse","HEAD"],a/"lean-head.log",cwd=lean).stdout.decode().strip()
+    require(len(lean_head)==40 and all(ch in "0123456789abcdef" for ch in lean_head),"invalid golden checkout HEAD")
+    put(a/"golden-transport.json",{"schema":"slr.gwb-golden-transport.v1",
+        "edition":edition,"source_sha256":v["source_sha256"],"parser_run_ref":v["parser_run_ref"],
+        "source_revision_ref":v["source_revision_ref"],"lean_head":lean_head,
+        "files":transport_digests(a),"referee_authority_paid":False})
     return reopen_golden_view(v, manifest, out)
 
 def reopen_golden_view(v, manifest, out):
@@ -141,6 +169,7 @@ def reopen_golden_view(v, manifest, out):
     _, _, text, source, projection = check_export(v, manifest, out)
     a = out / edition
     receipt = a / "indexed-world-fibre.json"
+    check_transport(a,v)
     require(load(receipt)["schema"] == "slr.jmd-indexed-world-fibre-receipt.v2", "wrong golden receipt version")
     require(b"INDEXED_WORLD_FIBRE_KERNEL_OK" in (a / "lean.log").read_bytes(), "missing transferred kernel marker")
     require(not (a / "wrong-edition-receipt.json").exists()
@@ -255,6 +284,7 @@ def main():
         return 0 if len(summary["views"])==3 and all(v["status"]=="exact_export_ready" for v in summary["views"]) else 3
     try:
         if args.stage in ("full","golden"):
+            (out/"controlled-office.log").unlink(missing_ok=True)
             command(["lake", "env", "lean", "--run", "tools/GwbMultilingualOfficeRunner.lean",
                  *(ACQ / f"{e}-canonical.txt" for e in ("en", "simple", "es"))],
                 out / "controlled-office.log", cwd=lean)
@@ -285,6 +315,8 @@ def main():
         return 0 if len(summary["views"])==3 and all(v["status"]=="kernel_accepted" for v in summary["views"]) and isinstance(summary["controlled_office_rule"],str) else 3
     attachments=[]
     (out/"positive"/"referee-handoff.json").unlink(missing_ok=True)
+    for v in cohort["views"]:
+        (out/"positive"/v["edition"]/"office-attachment.json").unlink(missing_ok=True)
     # Always emit the per-view failures, even if another edition is held.
     rows={"positive":[], "negative":[]}
     for v in cohort["views"]:
