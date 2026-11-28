@@ -180,17 +180,14 @@ def reopen_golden_view(v, manifest, out):
     # Transport readback is not a new independent verifier run.
     return (text, source, projection, receipt, bound)
 
-def selected(v, view, out, commit, max_steps):
-    text, source, projection, receipt, bound = view
+def numeric_selected(v, text, out, commit, max_steps):
+    """Native-only exact occurrence and chart; no indexed proof or family."""
     a,b = v["predicate_span"]
     literal = v["predicate"]
     require(0 <= a < b <= len(text) and text[a:b] == literal, "wrong original predicate span")
     if "clause_span" in v:
         c,d = v["clause_span"]
         require(0 <= c <= a < b <= d <= len(text) and text[c:d] == v["clause"], "wrong original clause inverse")
-    matches = [e for e in bound["inventory"]["article_lanes"]["event_candidates"]
-               if (e["predicate"]["start_char"], e["predicate"]["end_char"], e["predicate"]["surface"]) == (a,b,literal)]
-    require(len(matches) == 1, f"indexed predicate multiplicity={len(matches)}")
     rev, parser, sha = v["source_revision_ref"], v["parser_run_ref"], v["source_sha256"]
     inverse = native(["relational-family","discover-checked-predicate",rev,sha,str(a),str(b),literal,parser],
                      out / "checked-inverse.json")
@@ -206,26 +203,32 @@ def selected(v, view, out, commit, max_steps):
     require(plan["source_revision_ref"] == rev and plan["original_parser_run_ref"] == parser
             and plan["canonical_source_sha256"] == sha and plan["document_ref"] == f"document:sha256:{sha}",
             "numeric plan binding mismatch")
-    row = {"edition": v["edition"], "receipt_path": str(receipt), "source_record_path": str(source),
-           "projection_path": str(projection), "indexed_member_ref": matches[0]["event_candidate_ref"],
-           "revision": rev, "parser_run_ref": parser, "run": plan["numeric_run_ref"],
+    row = {"edition": v["edition"], "revision": rev, "parser_run_ref": parser, "run": plan["numeric_run_ref"],
            "document": plan["document_ref"], "batches": [cand["batch_ref"]],
            "snapshot": "native-numeric-chart:missing", "packet_digest": "native-numeric-chart:missing"}
     if not commit:
         return row
-    for step in range(max_steps):
-        part = native(["numeric-pnf-native","compile-prefix",rev,parser,str(a),"64","--commit"],
-                      out / f"numeric-step-{step:03d}.json")
-        require(part["numeric_run_ref"] == row["run"] and part["original_source_sha256"] == sha
-                and part["original_source_revision_ref"] == rev and part["original_parser_run_ref"] == parser
-                and part["historical_truth_paid"] is False, "foreign numeric publication")
-        if (part["sentence_jobs_remaining"] == 0 and part["exact_parser_sentence_receipts"]
-                and not any(x.startswith("original_numeric_parser_sentence_bootstrap_pending:") for x in part["residuals"])):
-            break
+    publication = out / "packet-publication.json"
+    # Reuse an existing exact publication only after native current readback.
+    # A failed/truncated command log is a hold; no fabricated packet coordinates.
+    if publication.exists():
+        packet = load(publication)
     else:
-        raise ValueError("bounded prefix compile still held; persisted steps can be reopened")
-    packet = native(["numeric-pnf-native","publish-relation-prefix",rev,parser,str(a),str(b),literal,"--commit"],
-                    out / "packet-publication.json")
+        for step in range(max_steps):
+            part = native(["numeric-pnf-native","compile-prefix",rev,parser,str(a),"64","--commit"],
+                          out / f"numeric-step-{step:03d}.json")
+            require(part["numeric_run_ref"] == row["run"] and part["original_source_sha256"] == sha
+                    and part["original_source_revision_ref"] == rev and part["original_parser_run_ref"] == parser
+                    and part["historical_truth_paid"] is False, "foreign numeric publication")
+            if (part["sentence_jobs_remaining"] == 0 and part["exact_parser_sentence_receipts"]
+                    and not any(x.startswith("original_numeric_parser_sentence_bootstrap_pending:") for x in part["residuals"])):
+                break
+        else:
+            raise ValueError("bounded prefix compile still held; persisted steps can be reopened")
+        # Write only a valid JSON native receipt to the reusable checkpoint.
+        packet = native(["numeric-pnf-native","publish-relation-prefix",rev,parser,str(a),str(b),literal,"--commit"],
+                        out / "packet-publication-attempt.json")
+        put(publication,packet)
     require(packet["source_revision_ref"] == rev and packet["parser_run_ref"] == parser
             and packet["source_sha256"] == sha and packet["numeric_run_ref"] == row["run"]
             and packet["document_ref"] == row["document"] and packet["selected_span"] == [a,b]
@@ -241,11 +244,23 @@ def selected(v, view, out, commit, max_steps):
             and reopened["packet"]["comparison"]["parser_run_ref"] == parser, "packet reopen mismatch")
     return row
 
+def selected(v, view, out, commit, max_steps):
+    text, source, projection, receipt, bound = view
+    a,b = v["predicate_span"]
+    literal = v["predicate"]
+    matches = [e for e in bound["inventory"]["article_lanes"]["event_candidates"]
+               if (e["predicate"]["start_char"], e["predicate"]["end_char"], e["predicate"]["surface"]) == (a,b,literal)]
+    require(len(matches) == 1, f"indexed predicate multiplicity={len(matches)}")
+    row = numeric_selected(v,text,out,commit,max_steps)
+    row.update(receipt_path=str(receipt),source_record_path=str(source),
+               projection_path=str(projection),indexed_member_ref=matches[0]["event_candidate_ref"])
+    return row
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--lean-root", type=Path)
-    ap.add_argument("--stage", choices=("full", "export", "golden", "native"), default="full",
-                    help="export on PG host, golden on Lean host, native on PG host; transfer same --out directory")
+    ap.add_argument("--stage", choices=("full", "export", "golden", "numeric", "native"), default="full",
+                    help="export on PG host, golden on Lean host, numeric independently on PG host, native joins both; transfer same --out directory")
 
     ap.add_argument("--out", type=Path, default=BASE / "office-multiview-local")
     ap.add_argument("--commit", action="store_true")
@@ -254,11 +269,11 @@ def main():
     require(1 <= args.max_steps <= 128, "invalid step limit")
     lean = args.lean_root.resolve() if args.lean_root else None
     out = args.out.resolve()
-    require(args.stage == "native" or lean is not None, "--lean-root required for this stage")
-    require(not args.commit or args.stage in ("full","native"), "--commit only for native/full stage")
-    if args.stage in ("full","native"):
+    require(args.stage in ("numeric","native") or lean is not None, "--lean-root required for this stage")
+    require(not args.commit or args.stage in ("full","numeric","native"), "--commit only for numeric/native/full stage")
+    if args.stage in ("full","numeric","native"):
         require(BIN.is_file(), "build native sensiblaw CLI first")
-    if args.commit:
+    if args.commit and args.stage in ("full","native"):
         for key in ("GWB_VIEW_CONSUMER_REF","GWB_VIEW_QUERY_REF","GWB_VIEW_ACCESS_REF"):
             require(os.environ.get(key), f"explicit {key} required")
     manifest=load(BASE / "native-acquisition-manifest-v1.json")
@@ -282,6 +297,38 @@ def main():
             put(summary_path,summary)
         print(json.dumps(summary,indent=2))
         return 0 if len(summary["views"])==3 and all(v["status"]=="exact_export_ready" for v in summary["views"]) else 3
+    if args.stage=="numeric":
+        # This lane is independent of Colab and does not construct a family.
+        # Numeric and later native stage share exact publication checkpoints.
+        summary.update(candidate_only=True,indexed_meet_paid=False,
+                       referee_authority_paid=False,family_created=False)
+        rows={"positive":[],"negative":[]}
+        for v in cohort["views"]:
+            edition=v["edition"]
+            result={"edition":edition,"stages":{}}
+            summary["views"].append(result)
+            try:
+                _,_,text=source_coordinates(v,manifest)
+                old=next(x for x in negative if x["edition"]==edition)
+                neg=dict(v,predicate=old["selected_literal"],predicate_span=old["selected_span"])
+                neg.pop("clause",None);neg.pop("clause_span",None)
+                for name,selection in (("positive",v),("negative",neg)):
+                    try:
+                        row=numeric_selected(selection,text,out/name/edition,args.commit,args.max_steps)
+                        rows[name].append(row)
+                        result["stages"][name]="packet_reopened" if args.commit else "checked_inverse_and_plan"
+                    except (ValueError,RuntimeError,OSError,KeyError) as exc:
+                        result["stages"][name]={"held":str(exc)}
+                    put(summary_path,summary)
+            except (ValueError,RuntimeError,OSError,KeyError,StopIteration) as exc:
+                result["stages"]["source"]={"held":str(exc)}
+            put(summary_path,summary)
+        for name,members in rows.items():
+            put(out/name/"numeric-view-inputs.json",members)
+            summary["cohorts"][name]=("numeric_packets_reopened" if args.commit else "read_only_preflight_ready") if len(members)==3 else "held_incomplete_views"
+        put(summary_path,summary)
+        print(json.dumps(summary,indent=2))
+        return 0 if all(len(members)==3 for members in rows.values()) else 3
     try:
         if args.stage in ("full","golden"):
             (out/"controlled-office.log").unlink(missing_ok=True)

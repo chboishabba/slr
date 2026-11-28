@@ -1,9 +1,10 @@
 """Local transport-integrity unit tests; no PG, Lean or authority required."""
 import tempfile
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 from run_gwb_multiview_closure import (GOLDEN_TRANSPORT_FILES, check_transport,
-                                      put, transport_digests)
+                                      put, transport_digests, numeric_selected)
 
 class TransportTests(unittest.TestCase):
     def test_exact_transfer_and_mutation(self):
@@ -25,6 +26,29 @@ class TransportTests(unittest.TestCase):
             (a/"wrong-edition.log.stderr").unlink()
             with self.assertRaises(OSError):
                 check_transport(a,v)
+
+class NumericStageTests(unittest.TestCase):
+    def test_preflight_does_not_need_golden_or_write(self):
+        v={"edition":"en","predicate_span":[0,6],"predicate":"served",
+           "source_revision_ref":"rev","parser_run_ref":"parser","source_sha256":"digest"}
+        inverse={"status":"unique_checked_candidate","truncated":False,"source_revision_ref":"rev",
+                 "parser_run_constraint":"parser","source_sha256":"digest","source_start_char":0,
+                 "source_end_char":6,"literal":"served","world_truth_paid":False,"writes_database":False,
+                 "candidates":[{"parser_run_ref":"parser","batch_ref":"batch"}]}
+        plan={"source_revision_ref":"rev","original_parser_run_ref":"parser",
+              "canonical_source_sha256":"digest","document_ref":"document:sha256:digest",
+              "numeric_run_ref":"numeric"}
+        with tempfile.TemporaryDirectory() as d:
+            with patch("run_gwb_multiview_closure.native",side_effect=[inverse,plan]) as owner:
+                row=numeric_selected(v,"served",Path(d),False,1)
+                self.assertEqual(owner.call_count,2)
+                self.assertEqual(row["run"],"numeric")
+                self.assertNotIn("indexed_member_ref",row)
+                self.assertEqual(row["packet_digest"],"native-numeric-chart:missing")
+            with patch("run_gwb_multiview_closure.native") as owner:
+                with self.assertRaises(ValueError):
+                    numeric_selected(v,"wrong!",Path(d),False,1)
+                owner.assert_not_called()
 
 if __name__=="__main__":
     unittest.main()
