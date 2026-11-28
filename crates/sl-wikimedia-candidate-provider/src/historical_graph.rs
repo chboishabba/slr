@@ -76,6 +76,13 @@ pub fn resolve_historical_graph(repo:&Path,manifest:&Path,cache:&Path,new_limit:
 /// failed request. This does not grant permission to fetch an unrelated ZID.
 pub fn resolve_historical_graph_targeted(repo:&Path,manifest:&Path,cache:&Path,new_limit:usize,
     max_depth:usize,max_nodes:usize,target:Option<&str>)->R<Value>{
+    resolve_historical_graph_with_language(repo,manifest,cache,new_limit,max_depth,max_nodes,target,None)
+}
+/// Bind the explicit outer language reference into the acquisition universe.
+/// It is a value dependency, not a fourth function root or assumed type.
+pub fn resolve_historical_graph_with_language(repo:&Path,manifest:&Path,cache:&Path,new_limit:usize,
+    max_depth:usize,max_nodes:usize,target:Option<&str>,language:Option<&str>)->R<Value>{
+    req(language.map_or(true,zid),"invalid language reference")?;
     req(new_limit<=1&&max_depth<=16&&(3..=512).contains(&max_nodes),"invalid work bounds")?;
     req(target.map_or(true,|z|zid(z)&&new_limit==1),"explicit target requires one bounded request")?;
     let repo=repo.canonicalize()?;fs::create_dir_all(cache)?;let cache=cache.canonicalize()?;
@@ -90,6 +97,7 @@ pub fn resolve_historical_graph_targeted(repo:&Path,manifest:&Path,cache:&Path,n
     }
     req(rows.keys().map(String::as_str).collect::<Vec<_>>()==vec!["Z35370","Z38053","Z38757"],"wrong root universe")?;
     let mut queue:BTreeSet<(u8,usize,String)>=rows.keys().map(|z|(0,0,z.clone())).collect();
+    if let Some(z)=language{queue.insert((1,0,z.into()));}
     for entry in fs::read_dir(&cache)?{
         let path=entry?.path();
         if !path.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.ends_with(".receipt.json")){continue;}
@@ -133,7 +141,7 @@ pub fn resolve_historical_graph_targeted(repo:&Path,manifest:&Path,cache:&Path,n
     let inventory_bytes=serde_json::to_vec(&inventory).map_err(|_|err("inventory encoding"))?;
     Ok(json!({"schema":"slr.native-historical-zobject-graph.v1","as_of":as_of,
         "roots":["Z35370","Z38053","Z38757"],"nodes":nodes,"edges":links,"pending":pending,
-        "cache_inventory":inventory,"cache_inventory_sha256":digest(&inventory_bytes),"network_attempts":attempts,"requested_target":target,"candidate_only":true,"runtime_selection_paid":false,"world_truth_paid":false}))
+        "explicit_language_dependency":language,"cache_inventory":inventory,"cache_inventory_sha256":digest(&inventory_bytes),"network_attempts":attempts,"requested_target":target,"candidate_only":true,"runtime_selection_paid":false,"world_truth_paid":false}))
 }
 /// Type-coordinate check for the canonical Abstract input representation.
 /// This checks only the named type/list head and declared primitive field
@@ -386,6 +394,117 @@ pub fn inspect_historical_tester_contracts(graph:&Value)->R<Value>{
     Ok(json!({"schema":"slr.native-historical-tester-contracts.v1","contracts":contracts,
         "candidate_only":true,"type_check_paid":false,"tester_acceptance_paid":false,"world_truth_paid":false}))
 }
+/// Prepare an invocation from the historical function signature and bind
+/// the already computed value via a local argument reference. Never
+/// reinterpret a computed value as executable syntax.
+fn injected_call(nodes:&Value,partial:&Value,value:&Value)->R<(Value,BTreeMap<String,Value>)>{
+    let id=reference(&partial["Z7K1"]).filter(|z|zid(z)).ok_or_else(||err("invalid injected call target"))?;
+    req(reference(&partial["Z1K1"])==Some("Z7"),"not a partial call")?;
+    let fun=&nodes[id]["body"];
+    req(reference(&fun["Z1K1"])==Some("Z8"),"injected function definition held")?;
+    let sig=fun["Z8K1"].as_array().ok_or_else(||err("injected signature held"))?;
+    req(sig.first().and_then(reference)==Some("Z17")&&sig.len()>=2,"injected argument list held")?;
+    let first=reference(&sig[1]["Z17K2"]).ok_or_else(||err("missing first argument key"))?;
+    req(partial.get(first).is_none(),"first argument already supplied")?;
+    // Reserved local binding: reject collisions rather than capture a
+    // historical argument reference inside the original comparator.
+    let local="SLR_INJECTED_RESULT";
+    req(!partial.to_string().contains(local),"injection binding collision")?;
+    let mut call=partial.clone();
+    call.as_object_mut().ok_or_else(||err("partial call shape held"))?.insert(first.into(),json!({"Z1K1":"Z18","Z18K1":local}));
+    req(call_shape(&call,id,fun),"injected call shape held")?;
+    Ok((call,BTreeMap::from([(local.into(),value.clone())])))
+}
+fn run_injected(graph:&Value,partial:&Value,value:&Value,choices:&BTreeMap<String,String>)->Value{
+    let nodes=&graph["nodes"];
+    let id=reference(&partial["Z7K1"]);
+    if let Some(id)=id{
+        if nodes.get(id).is_none(){return json!({"held":"injected function not acquired","frontier":{"kind":"missing_function","function":id}})}
+    }
+    let (call,env)=match injected_call(nodes,partial,value){
+        Ok(x)=>x,
+        Err(e)=>return json!({"held":e.to_string(),"frontier":{"kind":"injection_contract_held","function":id}})
+    };
+    let mut fuel=4096;let mut trace=Vec::new();let mut frontier=Value::Null;
+    let result=eval(&call,&env,nodes,&mut fuel,&mut BTreeSet::new(),&mut trace,choices,&mut frontier);
+    let (value,held)=match result{Ok(x)=>(x,Value::Null),Err(e)=>(Value::Null,json!(e.to_string()))};
+    json!({"value":value,"held":held,"frontier":frontier,"trace":trace,"injected_call":call,"fuel_used":4096-fuel})
+}
+fn boolean_coordinate(v:&Value)->Option<bool>{
+    match reference(v){
+        Some("Z41")=>Some(true),
+        Some("Z42")=>Some(false),
+        _ if reference(&v["Z1K1"])==Some("Z40")=>match reference(&v["Z40K1"]){
+            Some("Z41")=>Some(true),Some("Z42")=>Some(false),_=>None
+        },
+        _=>None
+    }
+}
+/// Execute the historical root tester contracts through the existing
+/// candidate evaluator. Z20K3 is a partial call; inject Z20K2 result into
+/// its first declared argument. True/false is a candidate outcome only.
+pub fn inspect_root_tester_runs(graph:&Value,budget:usize)->R<Value>{
+    req((1..=64).contains(&budget),"invalid tester budget")?;
+    let inventory=inspect_historical_tester_contracts(graph)?;
+    let contracts=inventory["contracts"].as_array().ok_or_else(||err("missing tester contracts"))?;
+    let roots=graph["roots"].as_array().ok_or_else(||err("missing roots"))?;
+    let mut runs=Vec::new();let mut deferred=Vec::new();
+    for contract in contracts.iter().filter(|c|roots.contains(&c["function"])){
+        if runs.len()>=budget{deferred.push(contract.clone());continue}
+        if contract["status"]!="recorded_contract"{
+            runs.push(json!({"contract":contract,"status":"contract_held"}));continue
+        }
+        let input=evaluate_selected(graph,&contract["input"],None,&BTreeMap::new());
+        if !input["held"].is_null(){
+            runs.push(json!({"contract":contract,"status":"input_held","input_run":input}));continue
+        }
+        let comparator=run_injected(graph,&contract["comparator"],&input["value"],&BTreeMap::new());
+        let status=if !comparator["held"].is_null(){"comparator_held"}
+            else{match boolean_coordinate(&comparator["value"]){Some(true)=>"candidate_true",Some(false)=>"candidate_false",None=>"non_boolean_held"}};
+        runs.push(json!({"contract":contract,"status":status,"input_run":input,"comparator_run":comparator,
+            "tester_acceptance_paid":false}));
+    }
+    Ok(json!({"schema":"slr.native-root-tester-runs.v1","runs":runs,"deferred":deferred,
+        "candidate_only":true,"runtime_selection_paid":false,"tester_acceptance_paid":false,"world_truth_paid":false}))
+}
+/// Execute unary historical Z4K3 validators on the explicit root arguments
+/// where a concrete nominal type is declared. Validators return a value
+/// or error, not a Boolean tester; do not treat either as certification.
+pub fn inspect_root_validator_runs(graph:&Value,root_shapes:&[Value],budget:usize)->R<Value>{
+    req((1..=64).contains(&budget),"invalid validator budget")?;
+    let mut runs=Vec::new();let mut deferred=Vec::new();
+    for shape in root_shapes{
+        let args=shape["arguments"].as_array().ok_or_else(||err("missing argument shapes"))?;
+        for arg in args{
+            let coordinate=json!({"function":shape["function"],"argument":arg});
+            if runs.len()>=budget{deferred.push(coordinate);continue}
+            let Some(ty)=reference(&arg["declared_type"]).filter(|z|zid(z))else{
+                runs.push(json!({"coordinate":coordinate,"status":"dependent_type_held"}));continue
+            };
+            let t=&graph["nodes"][ty]["body"];
+            if reference(&t["Z1K1"])!=Some("Z4")||reference(&t["Z4K1"])!=Some(ty){
+                runs.push(json!({"coordinate":coordinate,"status":"type_definition_held"}));continue
+            }
+            let Some(validator)=reference(&t["Z4K3"]).filter(|z|zid(z))else{
+                runs.push(json!({"coordinate":coordinate,"status":"validator_declaration_held"}));continue
+            };
+            // No validation of unresolved references or unsupported shapes.
+            if arg["shape"]["status"]!="shape_match"{
+                runs.push(json!({"coordinate":coordinate,"validator":validator,"status":"input_shape_held"}));continue
+            }
+            let partial=json!({"Z1K1":"Z7","Z7K1":validator});
+            let result=run_injected(graph,&partial,&arg["bound"],&BTreeMap::new());
+            let status=if !result["held"].is_null(){"validator_held"}
+                else if reference(&result["value"]["Z1K1"])==Some("Z5"){"candidate_error"}
+                else if result["value"]==arg["bound"]{"candidate_value_returned"}
+                else{"validator_result_held"};
+            runs.push(json!({"coordinate":coordinate,"validator":validator,"type_receipt":graph["nodes"][ty]["receipt"],
+                "status":status,"run":result,"type_check_paid":false}));
+        }
+    }
+    Ok(json!({"schema":"slr.native-root-validator-runs.v1","runs":runs,"deferred":deferred,
+        "candidate_only":true,"type_check_paid":false,"world_truth_paid":false}))
+}
 /// Reverse acquisition from actual evaluator holds. Do not schedule a
 /// missing function/implementation unless the existing graph identifies
 /// the same target as pending. Other holds remain visible, not fetches.
@@ -483,6 +602,21 @@ mod tests{
         assert!(image_code_model("Z36038","Z36039",&nodes,&args).is_none());
         args.insert("Z36038K2".into(),json!({"Z1K1":"Z6","Z6K1":"example"}));
         assert!(image_code_model("Z36038","Z36040",&nodes,&args).is_none());
+    }
+    #[test]fn comparator_injection_uses_first_declared_key_and_value_not_code(){
+        let nodes=json!({"Z100":{"body":{"Z1K1":"Z8","Z8K1":["Z17",{"Z1K1":"Z17","Z17K2":"Z100K7"},{"Z1K1":"Z17","Z17K2":"Z100K2"}],"Z8K4":["Z14","Z101"]}},
+            "Z101":{"body":{"Z1K1":"Z14","Z14K1":"Z100","Z14K2":{"Z1K1":"Z18","Z18K1":"Z100K7"}}}});
+        let graph=json!({"nodes":nodes});
+        let partial=json!({"Z1K1":"Z7","Z7K1":"Z100","Z100K2":"expected"});
+        let value=json!({"Z1K1":"Z7","Z7K1":"Z999"});
+        let r=run_injected(&graph,&partial,&value,&BTreeMap::new());
+        assert_eq!(r["value"],value);
+        assert!(r["held"].is_null());
+        let mut bad=partial.clone();bad["Z100K7"]=json!("already supplied");
+        assert!(!run_injected(&graph,&bad,&value,&BTreeMap::new())["held"].is_null());
+        assert_eq!(boolean_coordinate(&json!({"Z1K1":"Z40","Z40K1":"Z41"})),Some(true));
+        assert_eq!(boolean_coordinate(&json!("Z42")),Some(false));
+        assert_eq!(boolean_coordinate(&json!(true)),None);
     }
     #[test]fn demands_only_schedule_reachable_pending_execution_targets(){
         let graph=json!({"pending":[{"target":"Z813","reason":"not_acquired"}],
