@@ -601,7 +601,7 @@ pub fn inspect_execution_demands(graph:&Value,answers:&[Value])->R<Value>{
             Some("missing_implementation")=>f["implementation"].as_str(),
             _=>None
         };
-        let occurrence=json!({"root_index":root,"frontier":f,"held":answer["held"],"candidate_choices":answer["candidate_choices"]});
+        let occurrence=json!({"root_index":root,"frontier":f,"held":answer["held"],"candidate_choices":answer["candidate_choices"],"demand_coordinate":answer["demand_coordinate"]});
         if let Some(id)=id.filter(|id|pending.iter().any(|p|p["target"].as_str()==Some(*id)&&p["reason"]=="not_acquired")){
             targets.entry(id.into()).or_default().push(occurrence);
         }else{non_acquisition.push(occurrence);}
@@ -622,6 +622,12 @@ pub fn inspect_execution_demands(graph:&Value,answers:&[Value])->R<Value>{
 /// never treated as an alternative value. Assignments are global per function
 /// for this diagnostic, not a claim about contextual Wikifunctions dispatch.
 pub fn inspect_composition_envelope(graph:&Value,expression:&Value,language:Option<&str>,budget:usize)->R<Value>{
+    explore_choices(budget,|choices|evaluate_selected(graph,expression,language,choices))
+}
+/// One deterministic bounded choice explorer for expression, tester and
+/// independent lookup diagnostics. Never drop a held arm at the bound.
+fn explore_choices<F>(budget:usize,mut evaluate:F)->R<Value>
+where F:FnMut(&BTreeMap<String,String>)->Value{
     req((1..=64).contains(&budget),"invalid candidate envelope budget")?;
     let mut queue=std::collections::VecDeque::from([BTreeMap::<String,String>::new()]);
     let mut branches=Vec::new();
@@ -629,10 +635,12 @@ pub fn inspect_composition_envelope(graph:&Value,expression:&Value,language:Opti
     while explored<budget{
         let Some(choices)=queue.pop_front()else{break};
         explored+=1;
-        let answer=evaluate_selected(graph,expression,language,&choices);
+        let mut answer=evaluate(&choices);
+        answer["candidate_choices"]=json!(choices);
         if answer["frontier"]["kind"]=="implementation_choice"{
             let id=text(&answer["frontier"],"function")?;
             let listed=answer["frontier"]["listed"].as_array().ok_or_else(||err("invalid choice frontier"))?;
+            req(!choices.contains_key(id)&&listed.len()>=2,"invalid repeated choice frontier")?;
             // Keep the parent held if its full child set cannot fit the
             // bounded queue. Never silently truncate the choice fibre.
             if explored+queue.len()+listed.len()>budget{
@@ -653,6 +661,73 @@ pub fn inspect_composition_envelope(graph:&Value,expression:&Value,language:Opti
         "symbolic_values_equal":equal,"candidate_only":true,"admissibility_paid":false,
         "type_check_paid":false,"tester_acceptance_paid":false,"runtime_selection_paid":false,
         "source_query_licence_paid":false,"world_truth_paid":false}))
+}
+/// Execute a recorded tester jointly under the same candidate choice map
+/// on both the input and comparator sides. Choices encountered on either
+/// side are expanded by the existing envelope explorer.
+fn tester_candidate(graph:&Value,contract:&Value,choices:&BTreeMap<String,String>)->Value{
+    let input=evaluate_selected(graph,&contract["input"],None,choices);
+    if !input["held"].is_null(){
+        return json!({"value":null,"held":input["held"],"frontier":input["frontier"],"stage":"input","input_run":input})
+    }
+    let comparator=run_injected(graph,&contract["comparator"],&input["value"],choices);
+    let decoded=boolean_coordinate(&comparator["value"]);
+    let held=if !comparator["held"].is_null(){comparator["held"].clone()}
+        else if decoded.is_none(){json!("non_boolean_held")}else{Value::Null};
+    json!({"value":if held.is_null(){json!(decoded)}else{Value::Null},"held":held,"frontier":comparator["frontier"],
+        "stage":"comparator","input_run":input,"comparator_run":comparator,"tester_acceptance_paid":false})
+}
+pub fn inspect_root_tester_envelopes(graph:&Value,budget:usize)->R<Value>{
+    req((1..=64).contains(&budget),"invalid tester envelope budget")?;
+    let inventory=inspect_historical_tester_contracts(graph)?;
+    let contracts=inventory["contracts"].as_array().ok_or_else(||err("missing tester contracts"))?;
+    let roots=graph["roots"].as_array().ok_or_else(||err("missing roots"))?;
+    let mut runs=Vec::new();
+    // Only the bounded root tester cohort; no tester row silently dropped.
+    let mut deferred=Vec::new();
+    for c in contracts.iter().filter(|c|roots.contains(&c["function"])){
+        if runs.len()>=16{deferred.push(c.clone());continue}
+        if c["status"]!="recorded_contract"{runs.push(json!({"contract":c,"status":"contract_held"}));continue}
+        let envelope=explore_choices(budget,|choices|tester_candidate(graph,c,choices))?;
+        runs.push(json!({"contract":c,"envelope":envelope,"tester_acceptance_paid":false}));
+    }
+    Ok(json!({"schema":"slr.native-root-tester-envelopes.v1","runs":runs,"deferred":deferred,
+        "candidate_only":true,"tester_acceptance_paid":false,"runtime_selection_paid":false,"world_truth_paid":false}))
+}
+/// Independently evaluate the statically reconstructed lookup coordinate.
+/// This is not evidence that the enclosing root reached the lookup.
+pub fn inspect_person_lookup_envelope(graph:&Value,request:&Value,budget:usize)->R<Value>{
+    if !request["held"].is_null(){
+        return Ok(json!({"status":"static_request_held","held":request["held"],"runtime_lookup_paid":false}))
+    }
+    let call=&request["request"]["lookup_call"];
+    req(call_shape(call,"Z30120",&graph["nodes"]["Z30120"]["body"]),"lookup call shape held")?;
+    let envelope=inspect_composition_envelope(graph,call,None,budget)?;
+    Ok(json!({"schema":"slr.native-person-lookup-envelope.v1","envelope":envelope,
+        "lookup_call":call,"cache_inventory_sha256":graph["cache_inventory_sha256"],
+        "runtime_reached":false,"candidate_only":true,"runtime_lookup_paid":false,
+        "source_query_licence_paid":false,"world_truth_paid":false}))
+}
+/// Union of actual bounded branch holds across root, tester and lookup
+/// cohorts. Preserve cohort and branch coordinates in the reverse demand
+/// receipt; never select an implementation to hide its missing arm.
+pub fn inspect_branch_execution_demands(graph:&Value,roots:&[Value],testers:&Value,lookups:&[Value])->R<Value>{
+    let mut answers=Vec::new();
+    let mut append=|cohort:&str,index:usize,envelope:&Value|->R<()>{
+        if envelope.is_null(){return Ok(())}
+        let branches=envelope["branches"].as_array().ok_or_else(||err("missing envelope branches"))?;
+        for (branch,answer) in branches.iter().enumerate(){
+            let mut a=answer.clone();
+            a["demand_coordinate"]=json!({"cohort":cohort,"index":index,"branch":branch});
+            answers.push(a);
+        }
+        Ok(())
+    };
+    for (i,e) in roots.iter().enumerate(){append("root",i,e)?;}
+    let runs=testers["runs"].as_array().ok_or_else(||err("missing tester runs"))?;
+    for (i,r) in runs.iter().enumerate(){append("tester",i,&r["envelope"])?;}
+    for (i,r) in lookups.iter().enumerate(){append("static_lookup",i,&r["envelope"])?;}
+    inspect_execution_demands(graph,&answers)
 }
 #[cfg(test)]
 mod tests{
@@ -683,6 +758,33 @@ mod tests{
         assert!(image_code_model("Z36038","Z36039",&nodes,&args).is_none());
         args.insert("Z36038K2".into(),json!({"Z1K1":"Z6","Z6K1":"example"}));
         assert!(image_code_model("Z36038","Z36040",&nodes,&args).is_none());
+    }
+    #[test]fn joint_tester_branches_preserve_both_implementation_choices(){
+        let graph=json!({"nodes":{
+            "Z100":{"body":{"Z1K1":"Z8","Z8K1":["Z17"],"Z8K4":["Z14","Z101","Z102"]}},
+            "Z101":{"body":{"Z1K1":"Z14","Z14K1":"Z100","Z14K2":{"Z1K1":"Z40","Z40K1":"Z41"}}},
+            "Z102":{"body":{"Z1K1":"Z14","Z14K1":"Z100","Z14K2":{"Z1K1":"Z40","Z40K1":"Z42"}}},
+            "Z200":{"body":{"Z1K1":"Z8","Z8K1":["Z17",{"Z1K1":"Z17","Z17K2":"Z200K1"}],"Z8K4":["Z14","Z201"]}},
+            "Z201":{"body":{"Z1K1":"Z14","Z14K1":"Z200","Z14K2":{"Z1K1":"Z18","Z18K1":"Z200K1"}}}
+        }});
+        let c=json!({"input":{"Z1K1":"Z7","Z7K1":"Z100"},"comparator":{"Z1K1":"Z7","Z7K1":"Z200"}});
+        let r=explore_choices(3,|choices|tester_candidate(&graph,&c,choices)).unwrap();
+        assert_eq!(r["symbolic_envelope_complete"],true);
+        assert_eq!(r["symbolic_values_equal"],false);
+        assert_eq!(r["branches"][0]["value"],true);
+        assert_eq!(r["branches"][1]["value"],false);
+        assert_eq!(r["branches"][0]["candidate_choices"]["Z100"],"Z101");
+        assert_eq!(r["tester_acceptance_paid"],false);
+        let held=explore_choices(2,|choices|tester_candidate(&graph,&c,choices)).unwrap();
+        assert_eq!(held["symbolic_envelope_complete"],false);
+    }
+    #[test]fn branch_demands_keep_cohort_and_branch(){
+        let graph=json!({"pending":[{"target":"Z6820","reason":"not_acquired"}],"edges":[]});
+        let e=json!({"branches":[{"held":"missing","frontier":{"kind":"missing_function","function":"Z6820"},"candidate_choices":{"Z30120":"Z30197"}}]});
+        let r=inspect_branch_execution_demands(&graph,&[],&json!({"runs":[]}),&[json!({"envelope":e})]).unwrap();
+        assert_eq!(r["demands"][0]["target"],"Z6820");
+        assert_eq!(r["demands"][0]["occurrences"][0]["demand_coordinate"]["cohort"],"static_lookup");
+        assert_eq!(r["demands"][0]["occurrences"][0]["candidate_choices"]["Z30120"],"Z30197");
     }
     #[test]fn static_lookup_substitution_is_not_evaluation(){
         let v=json!({"Z1K1":"Z7","Z7K1":"Z6820","Z6820K1":["Z6091",{"Z1K1":"Z18","Z18K1":"Z30120K1"}]});

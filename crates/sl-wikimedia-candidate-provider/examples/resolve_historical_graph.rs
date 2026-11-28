@@ -1,4 +1,4 @@
-use sensiblaw_wikimedia_candidate_provider::{resolve_historical_graph_with_language,evaluate_composition_with_language,inspect_composition_envelope,inspect_historical_tester_contracts,inspect_abstract_call_types,inspect_execution_demands,inspect_root_tester_runs,inspect_root_validator_runs,inspect_person_lookup_requests};
+use sensiblaw_wikimedia_candidate_provider::{resolve_historical_graph_with_language,evaluate_composition_with_language,inspect_composition_envelope,inspect_historical_tester_contracts,inspect_abstract_call_types,inspect_execution_demands,inspect_root_tester_runs,inspect_root_validator_runs,inspect_person_lookup_requests,inspect_person_lookup_envelope,inspect_root_tester_envelopes,inspect_branch_execution_demands};
 use std::{env,fs,path::Path};
 fn main()->Result<(),Box<dyn std::error::Error>>{
     let args:Vec<_>=env::args().skip(1).collect();
@@ -18,6 +18,9 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
     let execution_demands=inspect_execution_demands(&graph,&evaluations)?;
     let root_validator_runs=inspect_root_validator_runs(&graph,&root_type_shapes,16)?;
     let person_lookup_requests=calls.iter().filter(|v|v["Z7K1"]=="Z38757").map(|v|inspect_person_lookup_requests(&graph,v)).collect::<Result<Vec<_>,_>>()?;
-    println!("{}",serde_json::to_string_pretty(&serde_json::json!({"graph":graph,"composition_candidates":evaluations,"composition_envelopes":envelopes,"tester_contracts":inspect_historical_tester_contracts(&graph)?,"root_type_shapes":root_type_shapes,"execution_demands":execution_demands,"root_tester_runs":inspect_root_tester_runs(&graph,16)?,"root_validator_runs":root_validator_runs,"person_lookup_requests":person_lookup_requests}))?);
+    let person_lookup_envelopes=person_lookup_requests.iter().map(|r|inspect_person_lookup_envelope(&graph,r,32)).collect::<Result<Vec<_>,_>>()?;
+    let root_tester_envelopes=inspect_root_tester_envelopes(&graph,16)?;
+    let branch_execution_demands=inspect_branch_execution_demands(&graph,&envelopes,&root_tester_envelopes,&person_lookup_envelopes)?;
+    println!("{}",serde_json::to_string_pretty(&serde_json::json!({"graph":graph,"composition_candidates":evaluations,"composition_envelopes":envelopes,"tester_contracts":inspect_historical_tester_contracts(&graph)?,"root_type_shapes":root_type_shapes,"execution_demands":execution_demands,"root_tester_runs":inspect_root_tester_runs(&graph,16)?,"root_validator_runs":root_validator_runs,"person_lookup_requests":person_lookup_requests,"person_lookup_envelopes":person_lookup_envelopes,"root_tester_envelopes":root_tester_envelopes,"branch_execution_demands":branch_execution_demands}))?);
     Ok(())
 }
