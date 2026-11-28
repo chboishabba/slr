@@ -65,15 +65,24 @@ def projection_module(lean):
     spec.loader.exec_module(module)
     return module
 
-def prepare_view(v, manifest, module, lean, out):
+def source_coordinates(v, manifest):
+    matches = [s for s in manifest["sources"] if s["edition"] == v["edition"]]
+    require(len(matches) == 1, "ambiguous source edition")
+    s = matches[0]
+    require(s["source_revision_ref"] == v["source_revision_ref"]
+            and s["canonical_sha256"] == v["source_sha256"]
+            and s["active_exact_parser_run_ref"] == v["parser_run_ref"],
+            "source ledger / active parser coordinate mismatch")
+    raw_path = ACQ / f"{v['edition']}-canonical.txt"
+    raw = raw_path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == v["source_sha256"], "canonical SHA mismatch")
+    return s, raw_path, raw.decode("utf-8")
+
+def export_view(v, manifest, module, out):
     edition = v["edition"]
-    s = next(s for s in manifest["sources"] if s["edition"] == edition)
+    s, raw_path, text = source_coordinates(v, manifest)
     a = out / edition
     a.mkdir(parents=True, exist_ok=True)
-    raw_path = ACQ / f"{edition}-canonical.txt"
-    raw = raw_path.read_bytes()
-    text = raw.decode("utf-8")
-    require(hashlib.sha256(raw).hexdigest() == v["source_sha256"], "canonical SHA mismatch")
     source = a / "slr-record.json"
     projection = a / "article-candidates.json"
     receipt = a / "indexed-world-fibre.json"
@@ -91,6 +100,27 @@ def prepare_view(v, manifest, module, lean, out):
     projected = module.derive_projection(record, text, old["sections"])
     require(projected.get("projection_policy") == "native-multilingual-syntax-v2", "wrong projection policy")
     put(projection, projected)
+
+def check_export(v, manifest, out):
+    s, raw_path, text = source_coordinates(v, manifest)
+    a = out / v["edition"]
+    source, projection = a / "slr-record.json", a / "article-candidates.json"
+    record, projected = load(source), load(projection)
+    require(record["parser_receipt"]["parser_run_ref"] == v["parser_run_ref"]
+            and record["revision_ref"] == v["source_revision_ref"]
+            and record["manifestation"]["source_text_sha256"] == v["source_sha256"],
+            "transferred source/parser coordinate mismatch")
+    require(projected["projection_policy"] == "native-multilingual-syntax-v2"
+            and projected["source_text_sha256"] == v["source_sha256"], "transferred projection mismatch")
+    return s, raw_path, text, source, projection
+
+def golden_view(v, manifest, lean, out):
+    edition = v["edition"]
+    s, raw_path, text, source, projection = check_export(v, manifest, out)
+    a = out / edition
+    receipt = a / "indexed-world-fibre.json"
+    receipt.unlink(missing_ok=True)
+    title = s["source_ref"].split(":")[3]
     p = command(["lake", "env", "lean", "--run", "tools/IndexedWorldFibreRunner.lean", "--edition", edition,
                  "Q207", title.replace("_", " "), raw_path, source, projection,
                  ACQ / "Q207-EntityData.json", receipt, ACQ / "properties.txt"],
@@ -104,8 +134,21 @@ def prepare_view(v, manifest, module, lean, out):
                        raw_path, source, projection, ACQ / "Q207-EntityData.json", wrong, ACQ / "properties.txt"],
                       a / "wrong-edition.log", cwd=lean, allowed=(1,))
     require(not wrong.exists() and b"INDEXED_WORLD_FIBRE_REJECTED" in control.stderr, "wrong-edition rejection not established")
+    return reopen_golden_view(v, manifest, out)
+
+def reopen_golden_view(v, manifest, out):
+    edition = v["edition"]
+    _, _, text, source, projection = check_export(v, manifest, out)
+    a = out / edition
+    receipt = a / "indexed-world-fibre.json"
+    require(load(receipt)["schema"] == "slr.jmd-indexed-world-fibre-receipt.v2", "wrong golden receipt version")
+    require(b"INDEXED_WORLD_FIBRE_KERNEL_OK" in (a / "lean.log").read_bytes(), "missing transferred kernel marker")
+    require(not (a / "wrong-edition-receipt.json").exists()
+            and b"INDEXED_WORLD_FIBRE_REJECTED" in (a / "wrong-edition.log.stderr").read_bytes(),
+            "missing transferred edition negative control")
     bound = bind(edition, receipt, source_record=source, projection_record=projection)
     put(a / "bound-receipt.json", bound)
+    # Transport readback is not a new independent verifier run.
     return (text, source, projection, receipt, bound)
 
 def selected(v, view, out, commit, max_steps):
@@ -171,27 +214,54 @@ def selected(v, view, out, commit, max_steps):
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--lean-root", required=True, type=Path)
+    ap.add_argument("--lean-root", type=Path)
+    ap.add_argument("--stage", choices=("full", "export", "golden", "native"), default="full",
+                    help="export on PG host, golden on Lean host, native on PG host; transfer same --out directory")
+
     ap.add_argument("--out", type=Path, default=BASE / "office-multiview-local")
     ap.add_argument("--commit", action="store_true")
     ap.add_argument("--max-steps", type=int, default=32)
     args=ap.parse_args()
     require(1 <= args.max_steps <= 128, "invalid step limit")
-    lean, out = args.lean_root.resolve(), args.out.resolve()
-    require(BIN.is_file(), "build native sensiblaw CLI first")
+    lean = args.lean_root.resolve() if args.lean_root else None
+    out = args.out.resolve()
+    require(args.stage == "native" or lean is not None, "--lean-root required for this stage")
+    require(not args.commit or args.stage in ("full","native"), "--commit only for native/full stage")
+    if args.stage in ("full","native"):
+        require(BIN.is_file(), "build native sensiblaw CLI first")
     if args.commit:
         for key in ("GWB_VIEW_CONSUMER_REF","GWB_VIEW_QUERY_REF","GWB_VIEW_ACCESS_REF"):
             require(os.environ.get(key), f"explicit {key} required")
     manifest=load(BASE / "native-acquisition-manifest-v1.json")
     cohort=load(BASE / "gwb-office-query-candidate-cohort-v1.json")
     negative=load(BASE / "gwb-native-view-inputs-v1.json")
-    module=projection_module(lean)
+    module=projection_module(lean) if args.stage in ("export","full") else None
     summary={"schema":"slr.gwb-multiview-local-campaign.v1","commit_requested":args.commit,
-             "views":[],"cohorts":{},"semantic_alignment_paid":False,"world_truth_paid":False}
+             "stage":args.stage,"views":[],"cohorts":{},"semantic_alignment_paid":False,"world_truth_paid":False}
+    # Stage-specific receipt; a transferred run must not overwrite prior stage receipts.
+    summary_path=out / ("campaign.json" if args.stage in ("full","native") else f"{args.stage}-campaign.json")
+    if args.stage == "export":
+        for v in cohort["views"]:
+            row={"edition":v["edition"]}
+            summary["views"].append(row)
+            try:
+                export_view(v,manifest,module,out/"views")
+                check_export(v,manifest,out/"views")
+                row["status"]="exact_export_ready"
+            except (ValueError,RuntimeError,OSError,KeyError) as exc:
+                row.update(status="held",reason=str(exc))
+            put(summary_path,summary)
+        print(json.dumps(summary,indent=2))
+        return 0 if len(summary["views"])==3 and all(v["status"]=="exact_export_ready" for v in summary["views"]) else 3
     try:
-        command(["lake", "env", "lean", "--run", "tools/GwbMultilingualOfficeRunner.lean",
+        if args.stage in ("full","golden"):
+            command(["lake", "env", "lean", "--run", "tools/GwbMultilingualOfficeRunner.lean",
                  *(ACQ / f"{e}-canonical.txt" for e in ("en", "simple", "es"))],
                 out / "controlled-office.log", cwd=lean)
+        evaluation=load(out/"controlled-office.log")
+        require(evaluation["schema"]=="slr.gwb-controlled-office-evaluation.v1"
+                and evaluation["bounded_rule_only"] is True and evaluation["world_truth_paid"] is False
+                and evaluation["referee_authority_paid"] is False, "invalid controlled office receipt")
         summary["controlled_office_rule"] = "bounded_rule_evaluated_no_referee_authority"
     except (ValueError, RuntimeError, OSError, KeyError) as exc:
         summary["controlled_office_rule"] = {"held": str(exc)}
@@ -201,7 +271,20 @@ def main():
         summary["abstract_constructor"] = "structural_inventory_only_signature_interpretation_held"
     except (ValueError, RuntimeError, OSError, KeyError) as exc:
         summary["abstract_constructor"] = {"held": str(exc)}
+    if args.stage=="golden":
+        for v in cohort["views"]:
+            row={"edition":v["edition"]}
+            summary["views"].append(row)
+            try:
+                golden_view(v,manifest,lean,out/"views")
+                row["status"]="kernel_accepted"
+            except (ValueError,RuntimeError,OSError,KeyError) as exc:
+                row.update(status="held",reason=str(exc))
+            put(summary_path,summary)
+        print(json.dumps(summary,indent=2))
+        return 0 if len(summary["views"])==3 and all(v["status"]=="kernel_accepted" for v in summary["views"]) and isinstance(summary["controlled_office_rule"],str) else 3
     attachments=[]
+    (out/"positive"/"referee-handoff.json").unlink(missing_ok=True)
     # Always emit the per-view failures, even if another edition is held.
     rows={"positive":[], "negative":[]}
     for v in cohort["views"]:
@@ -209,11 +292,15 @@ def main():
         result={"edition":edition,"stages":{}}
         summary["views"].append(result)
         try:
-            view=prepare_view(v,manifest,module,lean,out/"views")
-            result["stages"]["projection"]="kernel_accepted"
+            if args.stage=="full":
+                export_view(v,manifest,module,out/"views")
+                view=golden_view(v,manifest,lean,out/"views")
+            else:
+                view=reopen_golden_view(v,manifest,out/"views")
+            result["stages"]["projection"]="kernel_accepted" if args.stage=="full" else "kernel_receipt_reopened"
         except (ValueError, RuntimeError, OSError, KeyError) as exc:
             result["stages"]["projection"]={"held":str(exc)}
-            put(out/"campaign.json",summary)
+            put(summary_path,summary)
             continue
         old=next(x for x in negative if x["edition"]==edition)
         neg=dict(v,predicate=old["selected_literal"],predicate_span=old["selected_span"])
@@ -221,17 +308,23 @@ def main():
         for name,selection in (("positive",v),("negative",neg)):
             try:
                 row=selected(selection,view,out/name/edition,args.commit,args.max_steps)
-                if name=="positive":
-                    evaluation_path=out/"controlled-office.log"
-                    attached=attach(v,row,load(evaluation_path),load(out/name/edition/"checked-inverse.json"),
-                                    load(Path(row["receipt_path"])),evaluation_path)
-                    put(out/name/edition/"office-attachment.json",attached)
-                    attachments.append(attached)
                 rows[name].append(row)
                 result["stages"][name]="packet_reopened" if args.commit else "checked_inverse_and_plan"
+                if name=="positive":
+                    # A semantic attachment hold must not suppress the native
+                    # comparison family or its candidate context capsule.
+                    try:
+                        evaluation_path=out/"controlled-office.log"
+                        attached=attach(v,row,load(evaluation_path),load(out/name/edition/"checked-inverse.json"),
+                                        load(Path(row["receipt_path"])),evaluation_path)
+                        put(out/name/edition/"office-attachment.json",attached)
+                        attachments.append(attached)
+                        result["stages"]["office_attachment"]="candidate_ready"
+                    except (ValueError,RuntimeError,OSError,KeyError) as exc:
+                        result["stages"]["office_attachment"]={"held":str(exc)}
             except (ValueError, RuntimeError, OSError, KeyError) as exc:
                 result["stages"][name]={"held":str(exc)}
-        put(out/"campaign.json",summary)
+        put(summary_path,summary)
     for name,members in rows.items():
         target=out/name/"view-inputs.json"
         put(target,members)
@@ -253,14 +346,20 @@ def main():
                 summary["cohorts"][name]="bounded_parity_reported" if p.returncode==0 else "held_or_partial"
                 if name=="positive" and (out/name/"family"/"journey.json").exists():
                     family=load(out/name/"family"/"journey.json")["family"]
-                    handoff=bind_family(family,attachments)
-                    put(out/name/"referee-handoff.json",handoff)
+                    if len(attachments)==3:
+                        handoff=bind_family(family,attachments)
+                        put(out/name/"referee-handoff.json",handoff)
+                        summary["referee_handoff"]="candidate_ready"
+                    else:
+                        summary["referee_handoff"]={"held":"incomplete office attachments","count":len(attachments)}
             except (ValueError,RuntimeError,OSError) as exc:
                 summary["cohorts"][name]={"held":str(exc)}
-        put(out/"campaign.json",summary)
+        put(summary_path,summary)
     print(json.dumps(summary,indent=2))
     # This is an implementation/acceptance campaign, not a historical proof.
-    return 0 if not args.commit and all(x=="read_only_preflight_ready" for x in summary["cohorts"].values()) and isinstance(summary["controlled_office_rule"], str) and isinstance(summary["abstract_constructor"], str) else 3
+    # Abstract acquisition is an independent campaign, never a gate on
+    # ordinary prose/KB native source preflight.
+    return 0 if not args.commit and all(x=="read_only_preflight_ready" for x in summary["cohorts"].values()) else 3
 
 if __name__=="__main__":
     raise SystemExit(main())
