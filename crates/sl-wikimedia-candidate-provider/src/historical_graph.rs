@@ -41,6 +41,9 @@ fn walk(v:&Value,p:&str,out:&mut BTreeSet<Edge>){
                 (Some("Z7"),"Z7K1")=>push(out,x,q.clone(),"call_target",1),
                 (Some("Z14"),"Z14K1")=>push(out,x,q.clone(),"implementation_owner",2),
                 (Some("Z20"),"Z20K1")=>push(out,x,q.clone(),"tester_owner",2),
+                (Some("Z4"),"Z4K3")=>push(out,x,q.clone(),"type_validator",3),
+                (Some("Z4"),"Z4K4")=>push(out,x,q.clone(),"type_equality",3),
+                (Some("Z3"),"Z3K1")=>push(out,x,q.clone(),"field_type",3),
                 (Some("Z17"),"Z17K1")|(Some("Z8"),"Z8K2")=>push(out,x,q.clone(),"signature_type",3),
                 (_,"Z1K1")=>push(out,x,q.clone(),"object_type",5),
                 _=>{},
@@ -132,6 +135,84 @@ pub fn resolve_historical_graph_targeted(repo:&Path,manifest:&Path,cache:&Path,n
         "roots":["Z35370","Z38053","Z38757"],"nodes":nodes,"edges":links,"pending":pending,
         "cache_inventory":inventory,"cache_inventory_sha256":digest(&inventory_bytes),"network_attempts":attempts,"requested_target":target,"candidate_only":true,"runtime_selection_paid":false,"world_truth_paid":false}))
 }
+/// Type-coordinate check for the canonical Abstract input representation.
+/// This checks only the named type/list head and declared primitive field
+/// shape. It does not execute Z4K3 validators, establish nominal subtype
+/// relations, or resolve runtime language/entity meanings.
+fn type_shape(nodes:&Value,decl:&Value,value:&Value,fuel:usize)->Value{
+    if fuel==0{return json!({"status":"shape_bound"})}
+    if reference(&decl["Z1K1"])==Some("Z7")&&reference(&decl["Z7K1"])==Some("Z881"){
+        let ctor=&nodes["Z881"]["body"];
+        if reference(&ctor["Z1K1"])!=Some("Z8")||reference(&ctor["Z8K2"])!=Some("Z4")||decl.as_object().map_or(true,|o|o.len()!=3){
+            return json!({"status":"list_constructor_held","target":"Z881"})
+        }
+        let item=&decl["Z881K1"];
+        let Some(item_id)=reference(item).filter(|z|zid(z))else{return json!({"status":"list_item_type_held"})};
+        let Some(a)=value.as_array()else{return json!({"status":"list_representation_held"})};
+        if a.first().and_then(reference)!=Some(item_id){return json!({"status":"list_head_mismatch","expected":item_id,"observed":a.first()})}
+        // Empty lists still need the declared item type to exist.
+        if reference(&nodes[item_id]["body"]["Z1K1"])!=Some("Z4"){return json!({"status":"type_definition_held","target":item_id})}
+        let items:Vec<_>=a.iter().skip(1).map(|v|type_shape(nodes,item,v,fuel-1)).collect();
+        let status=if items.iter().all(|x|x["status"]=="shape_match"){"shape_match"}else{"list_element_held"};
+        return json!({"status":status,"constructor":"Z881","constructor_receipt":nodes["Z881"]["receipt"],"item_type":item_id,"items":items});
+    }
+    let Some(ty)=reference(decl).filter(|z|zid(z))else{return json!({"status":"dependent_type_held"})};
+    let t=&nodes[ty]["body"];
+    if reference(&t["Z1K1"])!=Some("Z4")||reference(&t["Z4K1"])!=Some(ty){
+        return json!({"status":"type_definition_held","target":ty});
+    }
+    if reference(&value["Z1K1"])==Some("Z18"){return json!({"status":"argument_reference_held"})}
+    if reference(&value["Z1K1"])==Some("Z7"){return json!({"status":"call_value_held"})}
+    // Compact string literals that look like ZIDs are not silently treated
+    // as resolved references. For nominal non-string types, require a
+    // historical object before recursing on a persistent reference.
+    let ref_id=if reference(&value["Z1K1"])==Some("Z9"){reference(value)}
+        else if ty!="Z6"{value.as_str().filter(|z|zid(z))}else{None};
+    if let Some(id)=ref_id.filter(|z|zid(z)){
+        if nodes.get(id).is_none(){return json!({"status":"value_reference_held","target":id})}
+        let inner=type_shape(nodes,decl,&nodes[id]["body"],fuel-1);
+        return json!({"status":inner["status"],"resolved_reference":id,"receipt":nodes[id]["receipt"],"inner":inner});
+    }
+    if ty=="Z6"{
+        let ok=value.is_string()||(reference(&value["Z1K1"])==Some("Z6")&&value["Z6K1"].is_string());
+        return json!({"status":if ok{"shape_match"}else{"string_shape_held"},"type":ty,"type_receipt":nodes[ty]["receipt"],"validator":t["Z4K3"]})
+    }
+    if reference(&value["Z1K1"])!=Some(ty){return json!({"status":"nominal_shape_held","expected":ty,"observed":value["Z1K1"]})}
+    let Some(fields)=t["Z4K2"].as_array()else{return json!({"status":"field_declarations_held","type":ty})};
+    if fields.first().and_then(reference)!=Some("Z3"){return json!({"status":"field_declarations_held","type":ty})}
+    let mut seen=BTreeSet::new();
+    let mut checks=Vec::new();
+    for field in fields.iter().skip(1){
+        let Some(k)=reference(&field["Z3K2"])else{return json!({"status":"field_key_held","type":ty})};
+        if reference(&field["Z1K1"])!=Some("Z3")||!seen.insert(k){return json!({"status":"field_declarations_held","type":ty})}
+        let Some(v)=value.get(k)else{return json!({"status":"field_missing","type":ty,"key":k})};
+        checks.push(json!({"key":k,"check":type_shape(nodes,&field["Z3K1"],v,fuel-1)}));
+    }
+    let exact=value.as_object().is_some_and(|o|o.len()==seen.len()+1);
+    let status=if exact&&checks.iter().all(|x|x["check"]["status"]=="shape_match"){"shape_match"}else{"field_shape_held"};
+    json!({"status":status,"type":ty,"type_receipt":nodes[ty]["receipt"],"validator":t["Z4K3"],"fields":checks})
+}
+/// Inspect the root arguments independently of the composition evaluator:
+/// a missing nested function must not hide the original argument geometry.
+pub fn inspect_abstract_call_types(graph:&Value,call:&Value,language:Option<&str>)->R<Value>{
+    let id=reference(&call["Z7K1"]).ok_or_else(||err("missing call target"))?;
+    let nodes=&graph["nodes"];let fun=&nodes[id]["body"];
+    req(reference(&fun["Z1K1"])==Some("Z8")&&call_shape(call,id,fun),"root call shape held")?;
+    let sig=fun["Z8K1"].as_array().ok_or_else(||err("signature held"))?;
+    let mut args=Vec::new();
+    for d in sig.iter().skip(1){
+        let k=reference(&d["Z17K2"]).ok_or_else(||err("argument key held"))?;
+        let original=&call[k];
+        let bound=if reference(&original["Z1K1"])==Some("Z18")&&reference(&original["Z18K1"])==Some("Z825K2"){
+            language.filter(|x|zid(x)).map(|z|json!({"Z1K1":"Z9","Z9K1":z})).unwrap_or_else(||original.clone())
+        }else{original.clone()};
+        args.push(json!({"key":k,"original":original,"bound":bound,"declared_type":d["Z17K1"],
+            "shape":type_shape(nodes,&d["Z17K1"],&bound,16)}));
+    }
+    Ok(json!({"schema":"slr.native-abstract-type-shape.v1","function":id,"function_receipt":nodes[id]["receipt"],
+        "arguments":args,"declared_return_type":fun["Z8K2"],"candidate_only":true,"type_check_paid":false,
+        "validator_execution_paid":false,"runtime_selection_paid":false,"world_truth_paid":false}))
+}
 /// Symbolic call-by-value subset. No arbitrary code or assumed builtins.
 fn eval(v:&Value,env:&BTreeMap<String,Value>,nodes:&Value,fuel:&mut usize,stack:&mut BTreeSet<String>,trace:&mut Vec<Value>,choices:&BTreeMap<String,String>,frontier:&mut Value)->R<Value>{
     req(*fuel>0,"evaluation fuel exhausted")?;*fuel-=1;
@@ -184,10 +265,18 @@ fn eval(v:&Value,env:&BTreeMap<String,Value>,nodes:&Value,fuel:&mut usize,stack:
                 return Err(err("code/builtin or unsupported implementation held"));
             }
             req(stack.insert(id.into()),"recursive call held")?;
-            let declared_args:Vec<_>=sig.iter().skip(1).map(|d|json!({"key":d["Z17K2"],"declared_type":d["Z17K1"]})).collect();
+            let declared_args:Vec<_>=sig.iter().skip(1).map(|d|{
+                let shape=reference(&d["Z17K2"]).and_then(|k|bindings.get(k))
+                    .map(|v|type_shape(nodes,&d["Z17K1"],v,16));
+                json!({"key":d["Z17K2"],"declared_type":d["Z17K1"],"shape":shape})
+            }).collect();
             trace.push(json!({"function":id,"implementation":imp,"function_receipt":nodes[id]["receipt"],"implementation_receipt":nodes[imp]["receipt"],
                 "declared_arguments":declared_args,"declared_return_type":fun["Z8K2"],"bound_arguments":bindings,"type_check_paid":false}));
+            let trace_index=trace.len()-1;
             let out=eval(&body["Z14K2"],&bindings,nodes,fuel,stack,trace,choices,frontier);
+            if let Ok(value)=&out{
+                trace[trace_index]["return_shape"]=type_shape(nodes,&fun["Z8K2"],value,16);
+            }
             stack.remove(id);out
         },
         _=>{
@@ -313,6 +402,27 @@ mod tests{
         let root:Value=serde_json::from_str(include_str!("../../../artifacts/gwb/native-zobjects/Z38757.326825.64ee066e2c1cf0f4a924b87b7fc87211d344517509141748da70a0e6cf6babe4.json")).unwrap();
         let e=edges(&root["Z2K2"]);
         for (id,kind) in [("Z38758","implementation"),("Z38759","tester"),("Z39656","tester"),("Z881","call_target")]{assert!(e.iter().any(|x|x.target==id&&x.kind==kind));}
+    }
+    #[test]fn explicit_type_shape_preserves_list_elements_and_unresolved_reference(){
+        let nodes=json!({
+            "Z6":{"body":{"Z1K1":"Z4","Z4K1":"Z6","Z4K3":"Z106"}},
+            "Z6091":{"body":{"Z1K1":"Z4","Z4K1":"Z6091","Z4K2":["Z3",{"Z1K1":"Z3","Z3K1":"Z6","Z3K2":"Z6091K1"}],"Z4K3":"Z101"}},
+            "Z881":{"body":{"Z1K1":"Z8","Z8K2":"Z4"}},
+            "Z60":{"body":{"Z1K1":"Z4","Z4K1":"Z60","Z4K2":["Z3",{"Z1K1":"Z3","Z3K1":"Z6","Z3K2":"Z60K1"}]}}
+        });
+        let decl=json!({"Z1K1":"Z7","Z7K1":"Z881","Z881K1":"Z6091"});
+        let item=json!({"Z1K1":"Z6091","Z6091K1":"Q207"});
+        assert_eq!(type_shape(&nodes,&decl,&json!(["Z6091",item]),16)["status"],"shape_match");
+        assert_eq!(type_shape(&nodes,&decl,&json!(["Z60",item]),16)["status"],"list_head_mismatch");
+        assert_eq!(type_shape(&nodes,&decl,&json!(["Z6091",{"Z1K1":"Z6091"}]),16)["status"],"list_element_held");
+        assert_eq!(type_shape(&nodes,&json!("Z60"),&json!({"Z1K1":"Z9","Z9K1":"Z1002"}),16)["status"],"value_reference_held");
+        assert_eq!(type_shape(&nodes,&json!("Z6091"),&json!({"Z1K1":"Z6091","Z6091K1":7}),16)["status"],"field_shape_held");
+    }
+    #[test]fn type_validator_and_field_dependencies_are_explicit(){
+        let e=edges(&json!({"Z1K1":"Z4","Z4K3":"Z101","Z4K4":"Z877","Z4K2":["Z3",{"Z1K1":"Z3","Z3K1":"Z6"}]}));
+        for (id,kind) in [("Z101","type_validator"),("Z877","type_equality"),("Z6","field_type")]{
+            assert!(e.iter().any(|x|x.target==id&&x.kind==kind));
+        }
     }
     #[test]fn historical_tester_contracts_hold_on_foreign_and_missing(){
         let mut g=json!({"nodes":{
