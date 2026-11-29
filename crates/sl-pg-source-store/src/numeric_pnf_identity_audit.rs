@@ -4618,8 +4618,6 @@ fn query_complete_persisted_pnf_relations(
     url:&str, numeric_run:&str, parser_run:&str, doc:&str, snapshot:&str, packet_digest:&str,
     source_revision:&str, source_sha:&str,
 ) -> Result<serde_json::Value,NativeNumericAuditError> {
-    use serde_json::json;
-    let progress=sensiblaw_core::progress::Progress::new("complete-persisted-pnf-source-read","regions",None);
     let bad=||NativeNumericAuditError::ForeignSource;
     if doc!=format!("document:sha256:{source_sha}")||packet_digest.len()!=64||
         !packet_digest.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()){return Err(bad());}
@@ -4641,8 +4639,22 @@ fn query_complete_persisted_pnf_relations(
         anchor["comparison"]["parser_run_ref"]!=parser_run{return Err(bad());}
     validate_reopened_relation_packet(&anchor,doc,source_sha,text.as_bytes())?;
     drop(anchor);
+    let packet=complete_recorded_source_predicates_on_tx(&mut tx,source_revision,parser_run,
+        doc,source_sha,&text,Some((numeric_run,snapshot,packet_digest)))?;
+    tx.commit()?;
+    Ok(packet)
+}
+
+/// Generic complete recorded source projection; historical anchor is optional
+/// and never fabricated for a source that has no numeric packet.
+fn complete_recorded_source_predicates_on_tx(tx:&mut postgres::Transaction<'_>,
+    source_revision:&str,parser_run:&str,doc:&str,source_sha:&str,text:&str,
+    historical:Option<(&str,&str,&str)>)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let progress=sensiblaw_core::progress::Progress::new("complete-persisted-pnf-source-read","regions",None);
+    let bad=||NativeNumericAuditError::ForeignSource;
     let (evidence,_)=crate::numeric_pnf_source_bridge::load_exact_native_numeric_evidence_on_client(
-        &mut tx,source_revision,parser_run,"slr-strict-numeric-pnf-v1",None,None).map_err(|_|bad())?;
+        &mut *tx,source_revision,parser_run,"slr-strict-numeric-pnf-v1",None,None).map_err(|_|bad())?;
     if evidence.manifest.canonical_content_sha256!=source_sha{return Err(bad());}
     let regions=evidence.parser_regions.iter().map(|r|(r.region_ref.as_str(),r)).collect::<BTreeMap<_,_>>();
     if regions.len()!=evidence.parser_regions.len(){return Err(bad());}
@@ -4652,7 +4664,7 @@ fn query_complete_persisted_pnf_relations(
         FROM pnf.statement_candidate_batch b JOIN corpus.source_statement s ON s.statement_ref=b.statement_ref
         WHERE s.source_revision_ref=$1 AND b.parser_receipt_ref='db-parser:'||$2||':'||b.exact_span_ref
         ORDER BY b.batch_ref",&[&source_revision,&parser_run])?;
-    if rows.is_empty(){return Err(bad());}
+    // Empty recorded batch universe is an explicit coverage hold, not absence.
     let mut bounds=text.char_indices().map(|(i,_)|i).collect::<Vec<_>>();bounds.push(text.len());
     let mut refs=Vec::new();let mut region_for_batch=BTreeMap::new();let mut represented=BTreeSet::new();
     for row in rows{
@@ -4671,7 +4683,7 @@ fn query_complete_persisted_pnf_relations(
     let mut factor_count=0usize;let mut old_head_count=0usize;
     progress.phase("complete-persisted-pnf-checked-incidence","batches",Some(refs.len()),0,"bulk reopen, original parser direct-child projection");
     for chunk in refs.chunks(128){
-        let (mut batches,_)=crate::candidate_pnf_store::load_candidate_pnf_batches_with_client(&mut tx,chunk).map_err(|_|bad())?;
+        let (mut batches,_)=crate::candidate_pnf_store::load_candidate_pnf_batches_with_client(&mut *tx,chunk).map_err(|_|bad())?;
         for id in chunk{
             let batch=batches.remove(id).ok_or_else(bad)?;
             if !batch.candidate_only||batch.semantic_admission_paid||batch.proposition_support_paid||
@@ -4694,15 +4706,15 @@ fn query_complete_persisted_pnf_relations(
             progress.update(factor_batches.len(),&format!("predicate_rows={} original_factors={factor_count}",answers.len()));
         }
     }
-    tx.commit()?;
     let missing_tags=evidence.parser_regions.iter().flat_map(|r|&r.tokens).filter(|t|t.original_tag_unavailable).count();
     let inventory_digest=original_relation_digest(&json!({"batches":factor_batches,"answers":answers}))?;
     progress.finish("complete",&format!("checked_heads={} coarse_heads={old_head_count} missing_batch_regions={}",answers.len(),unrepresented.len()));
+    let (numeric_run,snapshot,packet_digest)=historical.map(|(r,s,p)|(Some(r),Some(s),Some(p))).unwrap_or((None,None,None));
     Ok(json!({"schema":"slr.original-relation-query.v1","numeric_run_ref":numeric_run,
         "document_ref":doc,"snapshot_ref":snapshot,"packet_sha256":packet_digest,
         "source_sha256":source_sha,"source_revision_ref":source_revision,"parser_run_ref":parser_run,
         "scope":"complete_recorded_checked_pnf_batches","prefix_end_char":null,
-        "historical_packet_anchor_reopened":true,"full_inventory_is_historical_packet":false,
+        "historical_packet_anchor_reopened":historical.is_some(),"full_inventory_is_historical_packet":false,
         "recorded_inventory_sha256":inventory_digest,"original_factor_batches":factor_batches,
         "original_factor_count":factor_count,"original_region_count":regions.len(),
         "represented_region_count":represented.len(),"unrepresented_region_refs":unrepresented,
@@ -4713,9 +4725,32 @@ fn query_complete_persisted_pnf_relations(
         "legacy_coarse_predicate_count":old_head_count,"checked_predicate_count":answers.len(),
         "query_relation_type":"predicate","relation_type_inventory":{"predicate":answers.len()},
         "recorded_relation_count":answers.len(),"answer_count":answers.len(),"answers":answers,
-        "exact_persisted_packet_readback":true,"complete_recorded_query":true,
+        "exact_persisted_packet_readback":historical.is_some(),"complete_recorded_query":true,
         "all_live_semantic_readings_covered":false,"outside_model_possible":true,
         "numeric_token_inverse_paid":false,"governed_identity_paid":false,"level_three_paid":false,"world_truth_paid":false}))
+}
+
+/// Report producer: both original names and all recorded predicate batches
+/// share a read-only source snapshot. No numeric packet or QID is required.
+pub fn inspect_native_source_report_inputs(config:&crate::DatabaseConfig,revision:&str,
+    parser_run:&str,consumer:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    let bad=||NativeNumericAuditError::ForeignSource;
+    let mut client=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=client.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,revision)
+        .map_err(|_|bad())?;
+    let sha=hex(&Sha256::digest(text.as_bytes()));
+    if source.content_digest_ref!=format!("sha256:{sha}")||
+        source.document_ref!=format!("document:sha256:{sha}"){return Err(bad());}
+    let relations=complete_recorded_source_predicates_on_tx(&mut tx,revision,parser_run,
+        &source.document_ref,&sha,&text,None)?;
+    let names=inspect_original_source_name_demands_on_client(&mut tx,revision,parser_run,consumer)?;
+    let report=serde_json::json!({"schema":"slr.native-source-report-inputs.v1",
+        "relations":relations,"names":names,"source_utf8_bytes":text.len(),
+        "shared_transaction_snapshot":true,"candidate_only":true,"world_truth_paid":false});
+    tx.commit()?;
+    Ok(report)
 }
 
 pub fn query_native_original_relations(

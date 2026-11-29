@@ -785,6 +785,184 @@ pub fn expand_source_region_reading_capsule(cap:&serde_json::Value,expected:&str
     Ok(view)
 }
 
+
+//// Agent-facing report over the existing checked predicate and name owners.
+// This is a read projection, not a second semantic graph. A page returns
+// recorded direct-child incidence; exact full-name alternatives remain
+// separate and source-scoped. Co-region occurrence is NOT interaction.
+pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,offset:usize,limit:usize)
+    ->Result<serde_json::Value,IndexedObservationError>{
+    use serde_json::{json,Value};
+    use std::collections::{BTreeMap,BTreeSet};
+    use sha2::{Digest,Sha256};
+    let bad=||IndexedObservationError::InvalidReceipt;
+    if input["schema"]!="slr.native-source-report-inputs.v1"||input["shared_transaction_snapshot"]!=true||
+        input["candidate_only"]!=true||input["world_truth_paid"]!=false||
+        !matches!(kind,"overview"|"name"|"predicate"|"region")||!(1..=100).contains(&limit)||
+        (kind=="overview"&&!needle.is_empty())||(kind!="overview"&&needle.trim().is_empty()){
+        return Err(bad());
+    }
+    let rel=&input["relations"];let names=&input["names"];
+    if rel["schema"]!="slr.original-relation-query.v1"||rel["scope"]!="complete_recorded_checked_pnf_batches"||
+        rel["complete_recorded_query"]!=true||rel["world_truth_paid"]!=false||
+        names["schema"]!="slr.original-source-name-demands.v1"||names["identity_paid"]!=false||
+        names["candidate_only"]!=true{return Err(bad());}
+    for key in ["source_revision_ref","source_sha256","parser_run_ref"]{
+        if rel[key]!=names[key]||rel[key].as_str().is_none(){return Err(bad());}
+    }
+    let batches=rel["original_factor_batches"].as_array().ok_or_else(bad)?;
+    let rows=rel["answers"].as_array().ok_or_else(bad)?;
+    let ds=names["demands"].as_array().ok_or_else(bad)?;
+    if rel["answer_count"].as_u64()!=Some(rows.len() as u64){return Err(bad());}
+    let span=|v:&Value|->Result<(u64,u64),IndexedObservationError>{
+        let a=v["span"][0].as_u64().ok_or_else(bad)?;
+        let b=v["span"][1].as_u64().ok_or_else(bad)?;
+        if a>=b{return Err(bad());}Ok((a,b))
+    };
+    let mut by_region=BTreeMap::<&str,Vec<usize>>::new();
+    let mut name_counts=BTreeMap::<&str,usize>::new();
+    let mut ids=BTreeSet::new();
+    for (i,d) in ds.iter().enumerate(){
+        let c=&d["original_coordinate"];
+        let (a,b)=span(c)?;
+        let literal=c["literal"].as_str().ok_or_else(bad)?;
+        let id=d["demand_ref"].as_str().ok_or_else(bad)?;
+        let region=c["original_region_ref"].as_str().ok_or_else(bad)?;
+        if !ids.insert(id)||literal.chars().count() as u64!=b-a||d["candidate_search_literal"]!=literal||
+            d["candidate_only"]!=true||d["identity_paid"]!=false||
+            c["source_revision_ref"]!=names["source_revision_ref"]||c["source_sha256"]!=names["source_sha256"]||
+            c["parser_run_ref"]!=names["parser_run_ref"]||c["consumer_ref"]!=names["consumer_ref"]{return Err(bad());}
+        by_region.entry(region).or_default().push(i);
+        if d["page_search_candidate"]==true{*name_counts.entry(literal).or_default()+=1;}
+    }
+    let query=needle.to_lowercase();
+    let mut predicates=BTreeMap::<&str,usize>::new();
+    let mut dep_counts=BTreeMap::<&str,usize>::new();
+    let mut feature_rows=Vec::<BTreeSet<String>>::new();
+    let mut regions=Vec::<&str>::new();
+    // MP uses the existing uncalibrated diagnostic, only over source-local
+    // observed POS/dependency/lemma features; no pruning follows.
+    for batch in batches{
+        let r=batch["region_ref"].as_str().ok_or_else(bad)?;
+        let mut fs=BTreeSet::new();
+        for atom in batch["atoms"].as_object().ok_or_else(bad)?.values(){
+            fs.insert(serde_json::to_string(&(&atom["pos"],&atom["dependency"],&atom["lemma"])).map_err(|_|bad())?);
+        }
+        feature_rows.push(fs);regions.push(r);
+    }
+    let mut selected=Vec::new();
+    let mut match_count=0usize;let mut direct_matches=0usize;
+    let mut recorded_regions=BTreeSet::new();
+    let mut relation_ids=BTreeSet::new();
+    for row in rows{
+        let index=row["original_factor_batch_index"].as_u64().and_then(|x|usize::try_from(x).ok()).ok_or_else(bad)?;
+        let batch=batches.get(index).ok_or_else(bad)?;
+        let r=batch["region_ref"].as_str().ok_or_else(bad)?;
+        let relation=row["relation_ref"].as_str().ok_or_else(bad)?;
+        if !relation_ids.insert(relation)||row["original_factor_batch_ref"]!=batch["batch_ref"]||
+            row["semantic_coverage_paid"]!=false{return Err(bad());}
+        let roles=row["role_inverse"].as_array().filter(|x|!x.is_empty()).ok_or_else(bad)?;
+        let head=&roles[0]["original_atom"];
+        let lemma=head["lemma"].as_str().ok_or_else(bad)?;
+        if roles[0]["original_role"]["role"]!="head"{return Err(bad());}
+        *predicates.entry(lemma).or_default()+=1;
+        recorded_regions.insert(r);
+        let mentions=by_region.get(r).map(Vec::as_slice).unwrap_or(&[]);
+        let region_matches=mentions.iter().copied().filter(|i|ds[*i]["candidate_search_literal"].as_str()
+            .is_some_and(|s|s.to_lowercase()==query)).collect::<BTreeSet<_>>();
+        let mut incidence=Vec::new();
+        let mut direct=BTreeSet::new();
+        for role in roles{
+            let atom=&role["original_atom"];
+            let rf=role["original_role"]["role"].as_str().ok_or_else(bad)?;
+            let factor=atom["candidate_ref"].as_str().ok_or_else(bad)?;
+            if batch["atoms"].get(factor)!=Some(atom){return Err(bad());}
+            let (a,b)=span(atom)?;
+            let literal=atom["surface"].as_str().ok_or_else(bad)?;
+            let pos=atom["pos"].as_str().ok_or_else(bad)?;
+            *dep_counts.entry(rf).or_default()+=1;
+            let mut containing=Vec::new();
+            if rf!="head"{
+                for &i in mentions{
+                    let c=&ds[i]["original_coordinate"];let (x,y)=span(c)?;
+                    if x<=a&&b<=y{
+                        let full=c["literal"].as_str().ok_or_else(bad)?;
+                        if full.chars().skip((a-x) as usize).take((b-a) as usize).collect::<String>()!=literal{return Err(bad());}
+                        containing.push(json!([c["literal"],x,y]));
+                        if region_matches.contains(&i){direct.insert(i);}
+                    }
+                }
+            }
+            // Local token ordinal and exact spans are inverse locators.
+            // Do not inline duplicated full factor IDs or original text.
+            incidence.push(json!([rf,role["original_role"]["occurrence"],atom["token_ordinal"],a,b,literal,pos,containing]));
+        }
+        let matched=match kind{
+            "overview"=>true,"name"=>!region_matches.is_empty(),
+            "predicate"=>lemma.to_lowercase()==query,"region"=>r==needle,_=>false};
+        if !matched{continue;}
+        if !direct.is_empty(){direct_matches+=1;}
+        if match_count>=offset&&selected.len()<limit{
+            let contextual=region_matches.iter().map(|i|{
+                let c=&ds[*i]["original_coordinate"];json!([c["literal"],c["span"]])
+            }).collect::<Vec<_>>();
+            selected.push(json!({"relation_ref":relation,"region_ref":r,"head_lemma":lemma,
+                "role_rows":incidence,"query_name_occurrences_in_region":contextual,
+                "query_name_direct_role_count":direct.len(),
+                "status":if kind=="name"&&direct.is_empty(){"same_region_only"}else{"recorded_direct_dependency"},
+                "semantic_actor_or_interaction_paid":false}));
+        }
+        match_count+=1;
+    }
+    let mut top_names=name_counts.into_iter().collect::<Vec<_>>();
+    top_names.sort_by(|a,b|b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mut top_pred=predicates.into_iter().collect::<Vec<_>>();
+    top_pred.sort_by(|a,b|b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mp=book_mp_candidate_diagnostic(&feature_rows);
+    let mut mp_summary=mp.clone();
+    let scores=mp_summary.as_object_mut().and_then(|m|m.remove("scores"));
+    let mut review=Vec::new();
+    if let Some(Value::Array(scores))=scores{
+        let mut ix=(0..scores.len()).collect::<Vec<_>>();
+        ix.sort_by(|&a,&b|scores[b]["above_edge_energy"].as_f64().unwrap_or(0.0)
+            .total_cmp(&scores[a]["above_edge_energy"].as_f64().unwrap_or(0.0)).then(a.cmp(&b)));
+        for i in ix.into_iter().take(12){review.push(json!([regions.get(i).ok_or_else(bad)?,scores[i]["above_edge_energy"]]));}
+    }
+    // Bounded first view. Full original graph is replayable from its source
+    // owner; zero matches is a scoped recorded result, never world absence.
+    let body=json!({"schema":"slr.native-source-book-report.v1",
+        "source_revision_ref":rel["source_revision_ref"],"source_sha256":rel["source_sha256"],
+        "parser_run_ref":rel["parser_run_ref"],"consumer_ref":names["consumer_ref"],
+        "recorded_inventory_sha256":rel["recorded_inventory_sha256"],
+        "source_utf8_bytes":input["source_utf8_bytes"],
+        "counts":{"original_regions":rel["original_region_count"],"represented_regions":rel["represented_region_count"],
+            "regions_with_predicates":recorded_regions.len(),"predicates":rows.len(),"name_alternatives":ds.len(),
+            "original_factors":rel["original_factor_count"],"missing_original_tags":rel["missing_original_tag_count"]},
+        "coverage":{"parser":rel["full_document_parser_coverage"],"checked_batches":rel["complete_recorded_parser_region_batch_coverage"],
+            "unrepresented_region_count":rel["unrepresented_region_refs"].as_array().map_or(0,Vec::len),
+            "coverage_residuals":rel["coverage_residuals"],"semantic_coverage_paid":false},
+        "top_name_literals":top_names.into_iter().take(20).collect::<Vec<_>>(),
+        "top_predicate_lemmas":top_pred.into_iter().take(20).collect::<Vec<_>>(),
+        "recorded_role_counts":dep_counts,
+        "mp_review":{"diagnostic":mp_summary,"high_energy_region_examples":review,"omission_authorized":false},
+        "query":{"kind":kind,"literal":needle,"offset":offset,"limit":limit,"match_count":match_count,
+            "direct_name_match_count":if kind=="name"{Some(direct_matches)}else{None},
+            "next_offset":if offset.saturating_add(selected.len())<match_count{Some(offset+selected.len())}else{None},
+            "recorded_absence_only":match_count==0,"world_absence_paid":false},
+        "role_columns":["dependency","occurrence","token_ordinal","start","end","surface","pos","containing_name_alternatives"],
+        "relations":selected,"source_reopen_required_for_full_text":true,
+        "same_region_is_not_interaction":true,"all_live_semantic_readings_covered":false,
+        "canonical_source_retained":true,"semantic_omission_authorized":false,
+        "candidate_only":true,"identity_paid":false,"world_truth_paid":false,"writes_database":false});
+    let raw=serde_json::to_vec(&body).map_err(|_|bad())?;
+    let bytes=raw.len();
+    let original=input["source_utf8_bytes"].as_u64().ok_or_else(bad)?;
+    Ok(json!({"report":body,"report_body_sha256":format!("sha256:{:x}",Sha256::digest(&raw)),
+        "report_body_json_bytes":bytes,"source_utf8_bytes":original,
+        "report_body_smaller_than_original":(bytes as u64)<original,
+        "measurement":"compact JSON view, excludes DB and envelope; not semantic sufficiency or physical compression"}))
+}
+
 fn book_mp_candidate_diagnostic(rows:&[std::collections::BTreeSet<String>])->serde_json::Value{
     use serde_json::json;
     use std::collections::BTreeMap;
