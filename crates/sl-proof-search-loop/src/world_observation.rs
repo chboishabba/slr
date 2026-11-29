@@ -1367,6 +1367,50 @@ mod heterogeneous_overlap_tests {
     }
 
     #[test]
+    fn source_name_incidence_preserves_full_name_and_component_and_refuses_foreign_literal(){
+        let (indexed,mut native)=fixture();
+        native["parser_run_ref"]=json!("parser:book");
+        native["answers"][0]["role_inverse"][1]["original_atom"]["pos"]=json!("PROPN");
+        native["answers"][0]["role_inverse"][1]["original_atom"]["span"]=json!([20,25]);
+        let out=inspect_heterogeneous_predicate_overlap(&indexed,&native,"consumer:test").unwrap();
+        let name=|id:&str,a:u64,b:u64,literal:&str|json!({
+            "demand_ref":id,"candidate_search_literal":literal,"candidate_only":true,"identity_paid":false,
+            "original_coordinate":{"source_revision_ref":"book:rev:1","source_sha256":native["source_sha256"],
+                "parser_run_ref":"parser:book","span":[a,b],"literal":literal}});
+        let mut names=json!({"schema":"slr.original-source-name-demands.v1","consumer_ref":"consumer:test",
+            "source_revision_ref":"book:rev:1","source_sha256":native["source_sha256"],
+            "parser_run_ref":"parser:book","candidate_only":true,"identity_paid":false,"writes_database":false,
+            "demands":[name("full",20,31,"Alice Smith"),name("component",20,25,"Alice"),name("other",40,43,"Bob")]});
+        let joined=attach_source_name_event_incidence(&out,&names).unwrap();
+        assert_eq!(joined["participant_atom_inverse"][0]["containing_name_indices"],json!([0,1]));
+        assert_eq!(joined["names"][2]["event_incidence_available"],false);
+        names["demands"][0]["candidate_search_literal"]=json!("Wrong Smith");
+        names["demands"][0]["original_coordinate"]["literal"]=json!("Wrong Smith");
+        assert!(attach_source_name_event_incidence(&out,&names).is_err());
+    }
+
+    #[test]
+    fn reading_view_preserves_exact_unicode_gaps_and_duplicate_occurrences(){
+        use sha2::{Digest,Sha256};
+        let sha=format!("{:x}",Sha256::digest("é é".as_bytes()));
+        let row=|i:usize,a:usize,b:usize,literal:&str,region:Value|json!({
+            "row_index":i,"coordinate":{"span":[a,b],"literal_sha256":format!("{:x}",Sha256::digest(literal.as_bytes())),
+                "source_revision_ref":"rev","source_sha256":sha,"parser_run_ref":"parser","original_region_ref":region},
+            "literal":literal,"features":["noun"],"retained":true,
+            "reviewed_omission_paid":false,"protection_candidate_reasons":[]});
+        let mut panel=json!({"schema":"slr.original-source-region-panel.v1","source_revision_ref":"rev",
+            "source_sha256":sha,"parser_run_ref":"parser","source_codepoints":3,
+            "exact_ordered_source_expansion":true,"candidate_only":true,"writes_database":false,"world_truth_paid":false,
+            "rows":[row(0,0,1,"é",json!("r1")),row(1,1,2," ",Value::Null),row(2,2,3,"é",json!("r2"))]});
+        let view=inspect_source_region_reading_view(&panel).unwrap();
+        assert_eq!(view["omitted_row_count"],0);
+        assert_eq!(view["spectral_row_to_original_row"],json!([0,2]));
+        assert_eq!(view["exact_duplicate_display_groups"][0]["occurrence_indices"],json!([0,2]));
+        panel["rows"][1]["literal"]=json!("x");
+        assert!(inspect_source_region_reading_view(&panel).is_err());
+    }
+
+    #[test]
     fn proper_name_demands_bind_exact_occurrence_and_never_guess_identity(){
         let (indexed,mut native)=fixture();
         native["answers"][0]["role_inverse"][1]["original_atom"]["pos"]=json!("PROPN");

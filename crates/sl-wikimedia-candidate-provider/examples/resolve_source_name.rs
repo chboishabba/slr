@@ -16,7 +16,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
         .filter(|d|d["demand_ref"]==args[1]).collect();
     if matches.len()!=1{return Err("demand not unique".into());}
     let d=matches[0];
-    if d["candidate_only"]!=true||d["identity_paid"]!=false||
+    if d["candidate_only"]!=true||d["identity_paid"]!=false||d["page_search_candidate"]!=true||
         d["original_coordinate"]["source_revision_ref"]!=input["source_revision_ref"]||
         d["original_coordinate"]["source_sha256"]!=input["source_sha256"]||
         d["original_coordinate"]["parser_run_ref"]!=input["parser_run_ref"]||

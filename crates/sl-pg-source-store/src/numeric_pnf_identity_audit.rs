@@ -2185,6 +2185,13 @@ pub fn inspect_original_source_name_demands(config:&crate::DatabaseConfig,
             if witnesses.iter().any(|w|w["kind"]=="original_parser_entity"&&w["original_surface"]!=literal){
                 return Err(NativeNumericAuditError::ForeignSource);
             }
+            // Preserve parser entity spans even when they denote quantities,
+            // times, or unknown types. Page-search eligibility is not identity.
+            let named_shape=witnesses.iter().any(|w|w["kind"]=="original_nominal_span");
+            let page_entity=witnesses.iter().filter_map(|w|w["label_ref"].as_str())
+                .any(|label|matches!(label.rsplit(':').next().unwrap_or(label).to_ascii_uppercase().as_str(),
+                    "PERSON"|"ORG"|"GPE"|"LOC"|"FAC"|"NORP"|"EVENT"|"WORK_OF_ART"|"PRODUCT"|"LAW"|"LANGUAGE"));
+            let page_search_candidate=named_shape||page_entity;
             let coordinate=json!({"source_revision_ref":revision,"source_sha256":sha,
                 "parser_run_ref":parser_run,"original_region_ref":r.region_ref,
                 "original_compilation_key":r.compilation_key,"span":[start,end],"literal":literal,
@@ -2192,7 +2199,8 @@ pub fn inspect_original_source_name_demands(config:&crate::DatabaseConfig,
             let id=format!("candidate-source-name:sha256:{}",bridge_digest(&coordinate)?);
             demands.push(json!({"demand_ref":id,"original_coordinate":coordinate,
                 "mention_witnesses":witnesses,"candidate_search_literal":literal,
-                "target_provider_candidates":["wikidata","wikipedia"],
+                "target_provider_candidates":if page_search_candidate{vec!["wikidata","wikipedia"]}else{vec![]},
+                "page_search_candidate":page_search_candidate,
                 "candidate_only":true,"identity_paid":false,"resolved_qid":null,
                 "creates_acquisition_authority":false,"provider_acquisition_executed":false}));
         }
