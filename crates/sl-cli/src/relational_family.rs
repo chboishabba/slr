@@ -551,6 +551,12 @@ fn run_heterogeneous_family(config:&sensiblaw_pg_source_store::DatabaseConfig,
 }
 
 pub fn run(args:&[String])->Result<(),String>{
+    if let [mode,root,digest,side,index,offset,limit]=args{
+        if mode=="inspect-heterogeneous-member-candidates"{
+            let parse=|s:&str|s.parse::<usize>().map_err(|e|e.to_string());
+            return print_json(&crate::relational_pages::member_candidates(std::path::Path::new(root),digest,side,parse(index)?,parse(offset)?,parse(limit)?)?);
+        }
+    }
     if let [mode,root,manifest_sha,lane,page]=args{
         if mode=="read-heterogeneous-page"{
             let page=page.parse::<usize>().map_err(|e|e.to_string())?;

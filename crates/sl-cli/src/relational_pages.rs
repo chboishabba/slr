@@ -213,9 +213,116 @@ pub fn reopen(root:&Path,expected:&str)->Result<Value,String>{
     progress.finish("complete","all original overlap fields reconstructed");
     Ok(base)
 }
+
+/// Exact bounded alternative readback for one original occurrence member.
+/// The complete factorised postings are scanned, but the Cartesian product
+/// is never materialized. Pagination is over distinct opposite member IDs.
+pub fn member_candidates(root:&Path,expected:&str,side:&str,index:usize,offset:usize,limit:usize)->Result<Value,String>{
+    use std::collections::BTreeSet;
+    if !(1..=64).contains(&limit){return Err("candidate limit must be 1..=64".into());}
+    let (own_lane,other_lane,own_key,other_key)=match side{
+        "wiki"=>("wiki-members","book-members","left_members","right_members"),
+        "book"=>("book-members","wiki-members","right_members","left_members"),
+        _=>return Err("expected wiki or book member side".into()),
+    };
+    let m=manifest(root,expected)?;
+    let own_total=u(&m["lanes"][own_lane]["row_count"])?;
+    let other_total=u(&m["lanes"][other_lane]["row_count"])?;
+    if index>=own_total{return Err("original member out of range".into());}
+    let read_member=|lane:&str,i:usize|->Result<Value,String>{
+        let p=page_from_manifest(root,&m,lane,i/PAGE_ROWS)?;
+        p["rows"].as_array().and_then(|a|a.get(i%PAGE_ROWS)).cloned().ok_or("missing member".into())
+    };
+    let own=read_member(own_lane,index)?;
+    let own_ref=strv(&own["member_ref"])?;
+    if own_ref.is_empty(){return Err("empty original member ref".into());}
+    let lane=&m["lanes"]["feature-groups"];
+    let count=u(&lane["row_count"])?;
+    let pages=lane["pages"].as_array().ok_or("missing feature pages")?;
+    if pages.len()!=count/PAGE_ROWS+(count%PAGE_ROWS!=0) as usize{
+        return Err("feature page count mismatch".into());
+    }
+    let mut partners=BTreeSet::new();
+    let mut groups=Vec::new();
+    let progress=sensiblaw_core::progress::Progress::new("event-member-candidate-postings","pages",Some(pages.len()));
+    for page in 0..pages.len(){
+        let p=page_from_manifest(root,&m,"feature-groups",page)?;
+        for (j,g) in p["rows"].as_array().ok_or("missing feature rows")?.iter().enumerate(){
+            if g["semantic_alignment_paid"]!=false{return Err("promoted feature group".into());}
+            let own_ids=g[own_key].as_array().ok_or("missing own posting list")?;
+            let opposite=g[other_key].as_array().ok_or("missing opposite posting list")?;
+            if !own_ids.iter().any(|v|v.as_u64()==Some(index as u64)){continue;}
+            if own_ids.iter().any(|v|u(v).map_or(true,|n|n>=own_total)){
+                return Err("own posting out of range".into());
+            }
+            for n in opposite{
+                let n=u(n)?;
+                if n>=other_total{return Err("opposite posting out of range".into());}
+                partners.insert(n);
+            }
+            groups.push(json!({"group_index":page*PAGE_ROWS+j,"axis":g["axis"],"value":g["value"],
+                "own_posting_count":own_ids.len(),"opposite_posting_count":opposite.len()}));
+        }
+        progress.update(page+1,"verified original feature postings");
+    }
+    if offset>partners.len(){return Err("candidate offset out of range".into());}
+    let mut rows=Vec::new();
+    for i in partners.iter().skip(offset).take(limit){
+        let opposite=read_member(other_lane,*i)?;
+        let opposite_ref=strv(&opposite["member_ref"])?;
+        if opposite_ref.is_empty(){return Err("empty opposite member ref".into());}
+        let (left,right)=if side=="wiki"{(own_ref,opposite_ref)}else{(opposite_ref,own_ref)};
+        rows.push(json!({"opposite_member_index":i,"opposite_member_ref":opposite_ref,
+            "indexed_member_ref":left,"other_relation_ref":right,"original":opposite}));
+    }
+    let next=offset+rows.len();
+    progress.finish("complete","all opposite posting alternatives retained by index");
+    Ok(json!({"schema":"slr.heterogeneous-member-candidates.v1","manifest_sha256":expected,
+        "original_overlap_sha256":m["original_overlap_sha256"],"consumer_ref":m["summary"]["consumer_ref"],
+        "left_source":m["summary"]["left_source"],"right_source":m["summary"]["right_source"],
+        "side":side,"member_index":index,"member":own,"feature_group_witnesses":groups,
+        "candidate_count":partners.len(),"offset":offset,"rows":rows,
+        "next_offset":if next<partners.len(){Some(next)}else{None},
+        "complete_recorded_feature_partner_union":true,"semantic_absence_paid":false,
+        "semantic_alignment_paid":false,"identity_paid":false,"candidate_only":true,
+        "world_truth_paid":false,"writes_database":false}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn member_alternatives_preserve_union_and_reverse_coordinates(){
+        let root=std::env::temp_dir().join(format!("slr-event-member-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let original=json!({"schema":"slr.heterogeneous-predicate-overlap.v1",
+            "candidate_only":true,"world_truth_paid":false,"consumer_ref":"consumer:test",
+            "left_members":[{"member_ref":"wiki:0"},{"member_ref":"wiki:1"}],
+            "right_members":[{"member_ref":"book:0"},{"member_ref":"book:1"},{"member_ref":"book:2"}],
+            "feature_groups":[
+                {"axis":"a","value":"x","left_members":[0],"right_members":[0,1],"semantic_alignment_paid":false},
+                {"axis":"b","value":"y","left_members":[0,1],"right_members":[1],"semantic_alignment_paid":false}],
+            "event_coverage":{"all_original_members_retained":true,"whole_source_absence_paid":false}});
+        let publication=pack(&root,original).unwrap();
+        let digest=publication["manifest_sha256"].as_str().unwrap();
+        let first=member_candidates(&root,digest,"wiki",0,0,1).unwrap();
+        assert_eq!(first["candidate_count"],2);
+        assert_eq!(first["next_offset"],1);
+        let second=member_candidates(&root,digest,"wiki",0,1,1).unwrap();
+        assert_eq!(second["rows"][0]["other_relation_ref"],"book:1");
+        assert!(second["next_offset"].is_null());
+        let reverse=member_candidates(&root,digest,"book",1,0,64).unwrap();
+        assert_eq!(reverse["candidate_count"],2);
+        assert_eq!(reverse["rows"][0]["indexed_member_ref"],"wiki:0");
+        let unmatched=member_candidates(&root,digest,"book",2,0,64).unwrap();
+        assert_eq!(unmatched["candidate_count"],0);
+        assert_eq!(unmatched["semantic_absence_paid"],false);
+        assert!(member_candidates(&root,digest,"wiki",0,0,65).is_err());
+        assert!(member_candidates(&root,digest,"wiki",0,3,1).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn page_roundtrip_and_corruption_refusal(){
         let root=std::env::temp_dir().join(format!("slr-event-pages-{}-{}",std::process::id(),
