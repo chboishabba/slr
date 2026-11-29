@@ -427,8 +427,14 @@ def main():
                 if name=="negative" and p.returncode==0:
                     raise ValueError("negative control unexpectedly reported authenticated parity")
                 summary["cohorts"][name]="bounded_parity_reported" if p.returncode==0 else "held_or_partial"
-                if name=="positive" and (out/name/"family"/"journey.json").exists():
-                    family=load(out/name/"family"/"journey.json")["family"]
+                journey_path=out/name/"family"/"journey.json"
+                if journey_path.exists():
+                    family=load(journey_path)["family"]
+                    require(family["projection"]["consumer_ref"]==env["GWB_VIEW_CONSUMER_REF"]
+                            and len(family["projection"]["directed_comparisons"])==6,
+                            "current cohort identity/comparison count mismatch")
+                    summary.setdefault("native_families",{})[name]=family["family_ref"]
+                if name=="positive" and journey_path.exists():
                     if len(attachments)==3:
                         handoff=bind_family(family,attachments)
                         put(out/name/"referee-handoff.json",handoff)
