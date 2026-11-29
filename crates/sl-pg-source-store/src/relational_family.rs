@@ -1049,12 +1049,25 @@ fn prepare_relational_family_revision_on_tx(tx:&mut postgres::Transaction<'_>,fa
 /// owners in one snapshot; require an actual acquired revision and receipt,
 /// an executable nominated route, an exact GOV declaration and an owned
 /// affected selector. No caller-supplied source bytes, graph or answer.
+fn acquired_route_declaration_matches(access:crate::AccessDisposition,governance:crate::GovernanceAccessState,
+    authority:Option<&str>,controls:&[String],evidence:&[String],constraint:&str,route:&str,receipt:&str)->bool{
+    use crate::{AccessDisposition,GovernanceAccessState};
+    let declared=match (access,governance){
+        (AccessDisposition::Public,GovernanceAccessState::Public)=>true,
+        (AccessDisposition::Authorized,GovernanceAccessState::Authorized)=>authority
+            .is_some_and(|r|!r.trim().is_empty()&&evidence.iter().any(|e|e==r)),
+        _=>false,
+    };
+    declared&&[constraint,route,receipt].iter().all(|s|!s.trim().is_empty())&&
+        controls.iter().any(|s|s==constraint)&&evidence.iter().any(|s|s==route)&&
+        evidence.iter().any(|s|s==receipt)
+}
 fn acquisition_reentry_binding(
     tx:&mut postgres::Transaction<'_>,family_ref:&str,obligation_ref:&str,route_ref:&str,
     governance_ref:&str,old_selector:&str,new_selector:&str,
 )->Result<serde_json::Value,RelationalFamilyError>{
     use serde_json::json;
-    use crate::{RecordAvailability,AccessDisposition,GovernanceAccessState};
+    use crate::RecordAvailability;
     let bad=||RelationalFamilyError::AcquisitionReentryBinding;
     let manifest=read_manifest(tx,family_ref)?;
     let family=read_family_on_client(tx,&manifest)?;
@@ -1081,17 +1094,10 @@ fn acquisition_reentry_binding(
         .map(String::as_str).collect::<BTreeSet<_>>();
     if !affected.contains(obligation_ref)||!affected.contains(pair.comparison.comparison_ref.as_str())||
         reopening.unrelated_refs_not_reopened.iter().any(|r|affected.contains(r.as_str())){return Err(bad());}
-    let governance=crate::governance_control_case_store::load_inv_governance_for_queue_on_client(tx,governance_ref,queue)?;
-    let declared_access_matches=match (route.access_disposition,governance.access_state){
-        (AccessDisposition::Public,GovernanceAccessState::Public)=>true,
-        (AccessDisposition::Authorized,GovernanceAccessState::Authorized)=>route.authority_receipt_ref.as_ref()
-            .is_some_and(|r|governance.evidence_refs.contains(r)),
-        _=>false,
-    };
-    if !declared_access_matches||
-        !governance.control_refs.contains(&queue.obligation.authority_or_access_constraint_ref)||
-        !governance.evidence_refs.iter().any(|r|r==route_ref)||
-        !governance.evidence_refs.contains(&update.acquisition_receipt_ref){return Err(bad());}
+    let governance=crate::workbench_projection::governance_control_case_store::load_inv_governance_for_queue_on_client(tx,governance_ref,queue)?;
+    if !acquired_route_declaration_matches(route.access_disposition,governance.access_state,
+        route.authority_receipt_ref.as_deref(),&governance.control_refs,&governance.evidence_refs,
+        &queue.obligation.authority_or_access_constraint_ref,route_ref,&update.acquisition_receipt_ref){return Err(bad());}
     let (source,_)=crate::generic_source_content_store::load_generic_text_source_on_client(tx,revision)
         .map_err(|_|bad())?;
     if source.acquisition_receipt_ref!=update.acquisition_receipt_ref||
@@ -2258,5 +2264,25 @@ mod recorded_syntax_parity_tests{
         assert!(foreign["recorded_answer_equal"].is_null());
         let mut forged=b;forged.observation.predicate_candidate_ref=a.observation.predicate_candidate_ref.clone();
         assert_eq!(recorded_syntax_pair(&a,&forged,"digest","digest")["status"],"invalid_checked_coordinate");
+    }
+}
+
+#[cfg(test)]
+mod acquired_reentry_binding_tests{
+    use super::*;
+    use crate::{AccessDisposition as A,GovernanceAccessState as G};
+    #[test]
+    fn foreign_or_blocked_acquisition_declaration_is_not_a_reentry_binding(){
+        let controls=vec!["scope".to_owned()];
+        let evidence=vec!["route".to_owned(),"receipt".to_owned(),"authority".to_owned()];
+        let check=|access,gov,authority,route,receipt|
+            acquired_route_declaration_matches(access,gov,authority,&controls,&evidence,"scope",route,receipt);
+        assert!(check(A::Public,G::Public,None,"route","receipt"));
+        assert!(check(A::Authorized,G::Authorized,Some("authority"),"route","receipt"));
+        assert!(!check(A::RequiresAuthorization,G::Authorized,Some("authority"),"route","receipt"));
+        assert!(!check(A::Authorized,G::Authorized,None,"route","receipt"));
+        assert!(!check(A::Authorized,G::Authorized,Some("foreign"),"route","receipt"));
+        assert!(!check(A::Public,G::Public,None,"foreign","receipt"));
+        assert!(!check(A::Public,G::Public,None,"route","foreign"));
     }
 }

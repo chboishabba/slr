@@ -132,7 +132,7 @@ pub(crate) fn load_inv_governance_for_queue_on_client(
     let body:String=row.get(3);
     let packet:AcquisitionGovernancePacket=serde_json::from_str(&body)?;
     if digest(&body)!=row.get::<_,String>(2)||
-        (4..8).any(|i|row.get::<_,bool>(i))||
+        (4usize..8).any(|i|row.get::<_,bool>(i))||
         packet.schema!=INV_GOVERNANCE_SCHEMA||packet.packet_ref!=packet_ref||
         packet.obligation_ref!=queue.obligation.obligation_ref||
         packet.comparison_ref!=queue.obligation.comparison_ref||

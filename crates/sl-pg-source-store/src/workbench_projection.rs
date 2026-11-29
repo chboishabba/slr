@@ -7,7 +7,7 @@ mod governance_control_case;
 pub use governance_control_case::*;
 
 #[path = "governance_control_case_store.rs"]
-mod governance_control_case_store;
+pub(crate) mod governance_control_case_store;
 pub use governance_control_case_store::*;
 
 #[path = "investigation_graph_binding.rs"]

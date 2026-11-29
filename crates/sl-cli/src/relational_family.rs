@@ -1389,3 +1389,26 @@ mod source_route_seed_tests{
         assert!(exact_seed_observation(&bad,&original).is_err());
     }
 }
+
+#[cfg(test)]
+mod indexed_checked_selection_tests{
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn original_indexed_occurrences_are_not_collapsed_by_same_span(){
+        let a="a".repeat(64);
+        let row=json!({"predicate":{"surface":"met","start_char":0,"end_char":3}});
+        let member=json!({"original":row});
+        let mut receipt=json!({"schema":"slr.jmd-indexed-world-fibre-receipt.v1","qid":"Q9","title":"Example",
+            "source_observation_checked":true,"cross_source_alignment_paid":false,"world_truth_paid":false,
+            "source_sha256":a,"original_slr_sha256":a,"projection_sha256":a,"entity_sha256":a,"entity_revision":42,
+            "inventory":{"schema":"slr.jmd-indexed-world-fibre.v1","qid":"Q9","title":"Example","article_revision":"enwiki-revid:23",
+                "article_lanes":{"event_candidates":[row]},"wikidata_lanes":{},"semantic_coverage_paid":false,
+                "cross_source_alignment_paid":false,"world_truth_paid":false}});
+        assert_eq!(indexed_head_coordinate_count(&receipt,&member).unwrap(),1);
+        receipt["inventory"]["article_lanes"]["event_candidates"].as_array_mut().unwrap().push(row);
+        assert_eq!(indexed_head_coordinate_count(&receipt,&member).unwrap(),2);
+        receipt["inventory"]["article_lanes"]["event_candidates"][1]["predicate"]["end_char"]=json!(4);
+        assert!(indexed_head_coordinate_count(&receipt,&member).is_err());
+    }
+}
