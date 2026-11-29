@@ -1,3 +1,5 @@
+mod article_revision;
+pub use article_revision::{fetch_selected_article_revision,parse_exact_article_revision};
 mod name_candidates;
 pub use name_candidates::{parse_name_search_candidates,fetch_name_search_candidates};
 mod latest_revision;

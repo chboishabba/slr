@@ -39,7 +39,16 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
         fs::write(out.join("entity.rdf"),&entity.rdf_bytes)?;
         let mut routes=Vec::new();
         let projected=emit_multilingual_wikipedia_candidates_from_rdf(qid,entity.rdf_bytes.as_slice(),&mut routes)?;
-        fs::write(out.join("wikipedia-candidate-routes.jsonl"),routes)?;
+        // The existing provider emits binary SLRG frames, not JSONL.
+        fs::write(out.join("wikipedia-candidate-routes.slrg"),&routes)?;
+        let mut cursor=std::io::Cursor::new(&routes);
+        let mut candidates=Vec::new();
+        while let Some(route)=sensiblaw_route_selector::decode_route_candidate(&mut cursor)?{
+            candidates.push(json!({"candidate_id":route.candidate_id,"source_ref":route.source_ref,
+                "target_ref":route.target_ref,"candidate_only":true}));
+        }
+        fs::write(out.join("wikipedia-candidate-routes.json"),serde_json::to_vec_pretty(&candidates)?)?;
+        report["wikipedia_candidates"]=json!(candidates);
         report["selected_qid_candidate"]=json!(qid);
         report["entity_revision"]=json!({"source_revision_ref":entity.source_revision_ref,
             "revision_id":entity.revision_id,"content_digest_ref":entity.content_digest_ref,
