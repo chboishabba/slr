@@ -214,6 +214,18 @@ pub struct CheckedRelationalBatch {
     pub semantic_coverage_paid: bool,
 }
 
+// The persisted M12 role is an original coordinate, not an exhaustive
+// predicate inventory. Relative/clausal modifier verbs can be qualifiers
+// in M12 and heads in the independently checked dependency projection.
+// Preserve legacy predicate members and admit only the explicit extended
+// syntactic heads from original parser evidence; never relabel the factor.
+fn checked_predicate_head(token:&ParserTokenRecord,role:&CandidatePnfRole)->bool {
+    *role==CandidatePnfRole::Predicate ||
+        (matches!(token.pos.as_str(),"VERB"|"AUX") &&
+         matches!(token.dependency_ref.as_str(),"ROOT"|"conj"|"ccomp"|"xcomp"|
+             "advcl"|"acl"|"relcl"|"pcomp"|"acl:relcl"))
+}
+
 struct CheckedDependencyFibre<'a> {
     tokens: &'a [ParserTokenRecord],
     batch: &'a CandidatePnfBatch,
@@ -281,7 +293,7 @@ impl<'a> CheckedDependencyFibre<'a> {
     {
         let i = *self.index.get(selected)
             .ok_or(PersistedRelationalObservationError::MissingPredicate)?;
-        if self.batch.candidates[i].role != CandidatePnfRole::Predicate {
+        if !checked_predicate_head(&self.tokens[i],&self.batch.candidates[i].role) {
             return Err(PersistedRelationalObservationError::MissingPredicate);
         }
         let predicate = &self.tokens[i];
@@ -290,6 +302,12 @@ impl<'a> CheckedDependencyFibre<'a> {
             format!("syntax:predicate-span:{}:{}", predicate.start_char, predicate.end_char),
             format!("syntax:predicate-dependency:{}", predicate.dependency_ref),
         ];
+        // Do not change existing predicate observation identities. A newly
+        // recovered head retains its original stored coarse role explicitly.
+        if self.batch.candidates[i].role != CandidatePnfRole::Predicate {
+            metadata.push("syntax:predicate-projection:extended-head-v2".into());
+            metadata.push(format!("syntax:original-coarse-role:{:?}",self.batch.candidates[i].role));
+        }
         if let Some(head) = predicate.head_ordinal.filter(|h| *h != predicate.token_ordinal) {
             let parent = &self.batch.candidates[self.by_ordinal[&head]];
             metadata.push(format!("syntax:parent-factor:{}", parent.candidate_ref));
@@ -376,9 +394,9 @@ pub(crate) fn relational_observations_from_checked_batch_on_client(
         statement.statement_ref.clone(), source.acquisition_receipt_ref.clone(),
         source.content_digest_ref.clone()]);
     provenance.sort(); provenance.dedup();
-    let predicate_candidate_refs = pnf.candidates.iter()
-        .filter(|f| f.role == CandidatePnfRole::Predicate)
-        .map(|f| f.candidate_ref.clone()).collect::<Vec<_>>();
+    let predicate_candidate_refs = evidence.tokens().iter().zip(&pnf.candidates)
+        .filter(|(t,f)| checked_predicate_head(t,&f.role))
+        .map(|(_,f)| f.candidate_ref.clone()).collect::<Vec<_>>();
     let mut observations = Vec::with_capacity(predicate_candidate_refs.len());
     for predicate in &predicate_candidate_refs {
         let (role_bindings, mut native_metadata_refs) = fibre.project(predicate)?;
@@ -875,6 +893,36 @@ mod checked_dependency_tests {
     }
 
     #[test]
+    fn relative_clause_head_reuses_original_qualifier_factor_without_relabel(){
+        let (mut tokens,mut batch)=fixture();
+        tokens[5].dependency_ref="relcl".into();
+        batch.candidates[5].dependency_ref="relcl".into();
+        batch.candidates[5].role=crate::candidate_pnf::role_for("VERB","relcl");
+        assert_eq!(batch.candidates[5].role,CandidatePnfRole::Qualifier);
+        let f=CheckedDependencyFibre::new(&tokens,&batch).unwrap();
+        let (roles,metadata)=f.project("factor:5").unwrap();
+        assert_eq!(roles.iter().map(|r|r.filler_candidate_ref.as_str()).collect::<Vec<_>>(),
+            vec!["factor:2","factor:3","factor:4"]);
+        assert!(metadata.contains(&"syntax:predicate-projection:extended-head-v2".into()));
+        assert!(metadata.contains(&"syntax:original-coarse-role:Qualifier".into()));
+        assert!(metadata.contains(&"syntax:parent-factor:factor:1".into()));
+        assert_eq!(batch.candidates[5].role,CandidatePnfRole::Qualifier);
+        assert!(f.project("factor:0").is_err());
+        assert!(!f.project("factor:1").unwrap().1.iter().any(|m|m.contains("extended-head-v2")));
+    }
+
+    #[test]
+    fn nominal_modifier_cannot_become_extended_predicate(){
+        let (mut tokens,mut batch)=fixture();
+        tokens[5].pos="NOUN".into();
+        tokens[5].dependency_ref="acl".into();
+        batch.candidates[5].dependency_ref="acl".into();
+        batch.candidates[5].role=crate::candidate_pnf::role_for("NOUN","acl");
+        let f=CheckedDependencyFibre::new(&tokens,&batch).unwrap();
+        assert!(f.project("factor:5").is_err());
+    }
+
+    #[test]
     fn nested_predicate_and_local_negation_do_not_share_all_sentence_roles() {
         let (tokens,batch)=fixture();
         let f=CheckedDependencyFibre::new(&tokens,&batch).unwrap();
@@ -956,12 +1004,12 @@ pub fn discover_checked_predicate(config:&DatabaseConfig,revision:&str,sha:&str,
         return Err(PersistedRelationalObservationError::CheckedSourceMismatch);
     }
     let start64=i64::from(start);let end64=i64::from(end);
-    let mut rows=tx.query("SELECT DISTINCT b.batch_ref,f.candidate_ref
+    let rows=tx.query("SELECT DISTINCT b.batch_ref,f.candidate_ref
         FROM pnf.statement_candidate_batch b
         JOIN corpus.source_statement s ON s.statement_ref=b.statement_ref
         JOIN pnf.statement_candidate_factor f ON f.batch_ref=b.batch_ref AND f.statement_ref=b.statement_ref
         WHERE s.source_revision_ref=$1 AND s.exact_span_ref=b.exact_span_ref
-        AND f.role_ref='predicate' AND f.source_start_char=$2 AND f.source_end_char=$3 AND f.surface=$4
+        AND f.source_start_char=$2 AND f.source_end_char=$3 AND f.surface=$4
         AND b.parser_receipt_ref LIKE 'db-parser:%'
         AND ($5::text IS NULL OR b.parser_receipt_ref='db-parser:'||$5||':'||b.exact_span_ref)
         ORDER BY b.batch_ref,f.candidate_ref LIMIT 65",
@@ -971,8 +1019,9 @@ pub fn discover_checked_predicate(config:&DatabaseConfig,revision:&str,sha:&str,
     // too; do not synthesize a candidate ref or choose a first row.  The
     // candidate reference is exactly the one produced by
     // load_candidate_pnf_batch_with_client for product-backed batches.
-    if rows.is_empty() {
-        rows=tx.query("SELECT DISTINCT b.batch_ref,
+    // Both storage representations must be searched even if one returns
+    // a match. SQL nominates exact factors, not predicate meaning.
+    let product_rows=tx.query("SELECT DISTINCT b.batch_ref,
                 format('candidate-pnf-db:%s:%s:%s:%s:%s',
                     j.parser_run_ref, b.exact_span_ref,
                     pf.token_ordinal,
@@ -988,28 +1037,43 @@ pub fn discover_checked_predicate(config:&DatabaseConfig,revision:&str,sha:&str,
              AND ('db-parser:' || j.parser_run_ref || ':' || j.region_ref)=b.parser_receipt_ref
              AND j.status='succeeded'
             WHERE s.source_revision_ref=$1 AND s.exact_span_ref=b.exact_span_ref
-              AND pf.role_ref='predicate'
               AND j.region_start_char + pf.start_offset=$2
               AND j.region_start_char + pf.end_offset=$3
               AND pf.surface=$4
               AND ($5::text IS NULL OR j.parser_run_ref=$5)
-            ORDER BY b.batch_ref LIMIT 65",
+            ORDER BY b.batch_ref,2 LIMIT 65",
             &[&revision,&start64,&end64,&literal,&parser_run])?;
-    }
-    let truncated=rows.len()>64;
+    let lane_truncated=rows.len()>64||product_rows.len()>64;
+    let nominations:BTreeSet<(String,String)>=rows.iter().chain(product_rows.iter())
+        .map(|r|(r.get(0),r.get(1))).collect();
+    let truncated=lane_truncated||nominations.len()>64;
     let family=crate::workbench_projection::acceptance_control_store::relational_family_for_ingest(&source.source_family_ref);
     let mut candidates=Vec::new();
-    for row in rows.iter().take(64){
-        let batch:String=row.get(0);let predicate:String=row.get(1);
-        let checked=relational_observations_from_checked_batch_on_client(&mut tx,&batch,family.clone(),
+    let mut excluded=Vec::new();
+    for (batch,predicate) in nominations.iter().take(64){
+        let checked=relational_observations_from_checked_batch_on_client(&mut tx,batch,family.clone(),
             &ObservationContext::default(),&[])?;
         if checked.source_revision_ref!=revision || checked.source_content_digest_ref!=source.content_digest_ref
             || parser_run.is_some_and(|r|checked.original_parser_run_ref!=r){
             return Err(PersistedRelationalObservationError::CheckedSourceMismatch);
         }
-        let inverse=checked.observations.iter().find(|o|o.predicate_candidate_ref==predicate)
-            .ok_or(PersistedRelationalObservationError::MissingPredicate)?;
+        // Confirm that even an excluded nomination is an original persisted
+        // factor rather than a fabricated reference from a join.
+        let original=crate::candidate_pnf_store::load_candidate_pnf_batch_with_client(&mut tx,batch)?
+            .ok_or(PersistedRelationalObservationError::MissingBatch)?;
+        let factor=original.factors.iter().find(|f|&f.candidate_ref==predicate)
+            .ok_or(PersistedRelationalObservationError::CheckedSourceMismatch)?;
+        if factor.source_start_char!=start||factor.source_end_char!=end||factor.surface!=literal{
+            return Err(PersistedRelationalObservationError::CheckedSourceMismatch);
+        }
+        let Some(inverse)=checked.observations.iter().find(|o|&o.predicate_candidate_ref==predicate)else{
+            excluded.push(json!({"batch_ref":batch,"factor_ref":predicate,
+                "original_role":format!("{:?}",factor.role),"dependency":factor.dependency_ref,
+                "status":"original_factor_not_checked_predicate_head"}));
+            continue
+        };
         candidates.push(json!({"batch_ref":batch,"predicate_candidate_ref":predicate,
+            "original_role":format!("{:?}",factor.role),"original_dependency":factor.dependency_ref,
             "parser_run_ref":checked.original_parser_run_ref,"region_ref":checked.original_region_ref,
             "observation":inverse}));
     }
@@ -1019,5 +1083,7 @@ pub fn discover_checked_predicate(config:&DatabaseConfig,revision:&str,sha:&str,
     Ok(json!({"schema":"slr.checked-predicate-occurrence-discovery.v1","source_revision_ref":revision,
         "source_sha256":sha,"source_start_char":start,"source_end_char":end,"literal":literal,
         "parser_run_constraint":parser_run,"status":status,"truncated":truncated,"candidates":candidates,
+        "exact_factor_nominations":nominations.len(),"excluded_nonpredicate_factors":excluded,
+        "predicate_projection_policy":"legacy-plus-original-extended-head-v2",
         "candidate_only":true,"semantic_coverage_paid":false,"world_truth_paid":false,"writes_database":false}))
 }
