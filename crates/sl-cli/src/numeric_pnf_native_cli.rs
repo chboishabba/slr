@@ -77,8 +77,14 @@ fn exact_plan(
 }
 
 fn print_json<T:Serialize>(value:&T)->Result<(),String>{
-    println!("{}",serde_json::to_string_pretty(value)
-        .map_err(|e|e.to_string())?);
+    use std::io::Write;
+    let progress=sensiblaw_core::progress::Progress::new("numeric-json-output","operations",None);
+    let stdout=std::io::stdout();
+    let mut out=std::io::BufWriter::with_capacity(65536,stdout.lock());
+    serde_json::to_writer_pretty(&mut out,value).map_err(|e|e.to_string())?;
+    out.write_all(b"\n").map_err(|e|e.to_string())?;
+    out.flush().map_err(|e|e.to_string())?;
+    progress.finish("complete","JSON flushed; stdout format unchanged");
     Ok(())
 }
 pub fn run(args:&[String])->Result<(),String>{

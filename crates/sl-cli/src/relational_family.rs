@@ -6,7 +6,28 @@ use sensiblaw_pg_source_store::{
     seed_relational_pnf_pair,seed_relational_pnf_pair_scoped,inspect_recorded_family_parity,inspect_family_local_corpus,
 };
 fn print_json<T:serde::Serialize>(value:&T)->Result<(),String>{
-    println!("{}",serde_json::to_string_pretty(value).map_err(|e|e.to_string())?);Ok(())
+    // Stream JSON instead of allocating another potentially multi-GB string.
+    use std::io::Write;
+    let progress=sensiblaw_core::progress::Progress::new("relational-json-output","bytes",None);
+    struct Counted<'a,W>{inner:W,bytes:usize,progress:&'a sensiblaw_core::progress::Progress}
+    impl<W:Write> Write for Counted<'_,W>{
+        fn write(&mut self,buf:&[u8])->std::io::Result<usize>{
+            let n=self.inner.write(buf)?;
+            self.bytes=self.bytes.saturating_add(n);
+            self.progress.update(self.bytes,"bytes accepted by output buffer");
+            Ok(n)
+        }
+        fn flush(&mut self)->std::io::Result<()>{self.inner.flush()}
+    }
+    let stdout=std::io::stdout();
+    // Count at the buffered writer's downstream boundary, not per JSON token.
+    let counted=Counted{inner:stdout.lock(),bytes:0,progress:&progress};
+    let mut writer=std::io::BufWriter::with_capacity(65536,counted);
+    serde_json::to_writer_pretty(&mut writer,value).map_err(|e|e.to_string())?;
+    writer.write_all(b"\n").map_err(|e|e.to_string())?;
+    writer.flush().map_err(|e|e.to_string())?;
+    progress.finish("complete",&format!("output_bytes={}",writer.get_ref().bytes));
+    Ok(())
 }
 
 /// Project the exact native family residuals into the existing proof-search

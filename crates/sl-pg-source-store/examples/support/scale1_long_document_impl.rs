@@ -630,9 +630,11 @@ fn drain_local_worker(
     let mut parser_process_ns = 0u128;
     let mut parser_persist_ns = 0u128;
     let mut parser_job_ns = Vec::new();
+    let progress=sensiblaw_core::progress::Progress::new("parser-worker-connect","regions",None);
     let mut parser_writer = DbNativeParserWriter::connect(config)?;
-
+    let mut batches=0usize;
     loop {
+        progress.phase("parser-worker-claim","regions",None,0,&format!("batch={} worker={worker_ref} local_succeeded={succeeded} local_residual={residual} deferred_retry={deferred_retry}",batches+1));
         let jobs = claim_parser_jobs(
             config,
             parser_run_ref,
@@ -642,6 +644,9 @@ fn drain_local_worker(
         if jobs.is_empty() {
             break;
         }
+        batches+=1;
+        let batch_count=jobs.len();
+        progress.phase("parser-worker-load-input","regions",Some(batch_count),0,&format!("batch={batches} worker={worker_ref}"));
 
         // Parser jobs in a run share an identity/configuration, but retain the
         // per-region lease and persistence boundary.  Feed each homogeneous
@@ -651,7 +656,8 @@ fn drain_local_worker(
             (String, String, String, String),
             Vec<(String, String)>,
         > = BTreeMap::new();
-        for job in &jobs {
+        for (i,job) in jobs.iter().enumerate() {
+            progress.update(i,"loading claimed original region");
             if job.parser_family == "spacy" {
                 let region_text = load_claimed_job_text(config, job)?;
                 requests_by_identity
@@ -666,6 +672,9 @@ fn drain_local_worker(
             }
         }
 
+        progress.update(batch_count,"claimed regions inspected");
+        progress.phase("parser-worker-model-execution","model_batches",Some(requests_by_identity.len()),0,"model process and identity check");
+        let mut processed_groups=0usize;
         let mut batched_outputs: BTreeMap<String, Result<Vec<u8>, String>> = BTreeMap::new();
         for ((parser_family, parser_version, model_ref, config_json), requests) in requests_by_identity {
             let description = parser_description(parser_script, &model_ref);
@@ -689,6 +698,8 @@ fn drain_local_worker(
                 for (request_ref, _) in requests {
                     batched_outputs.insert(request_ref, Err(error.clone()));
                 }
+                processed_groups+=1;
+                progress.update(processed_groups,"model identity held; jobs require disposition");
                 continue;
             }
 
@@ -713,9 +724,13 @@ fn drain_local_worker(
                     }
                 }
             }
+            processed_groups+=1;
+            progress.update(processed_groups,&format!("model_process_seconds={:.2} returned_or_held_regions={}",parser_process_ns as f64/1e9,batched_outputs.len()));
         }
 
-        for job in jobs {
+        progress.phase("parser-worker-persistence","dispositioned_regions",Some(batch_count),0,"success, residual, or deferred retry (not all successful)");
+        for (i,job) in jobs.into_iter().enumerate() {
+            progress.update(i,&format!("local_succeeded={succeeded} local_residual={residual} deferred_retry={deferred_retry} tokens={token_count} entities={entity_count}"));
             let job_started = Instant::now();
             if job.parser_family != "spacy" {
                 persist_parser_residual(
@@ -864,8 +879,16 @@ fn drain_local_worker(
             succeeded += 1;
             parser_job_ns.push(job_started.elapsed().as_nanos());
         }
+        progress.update(batch_count,&format!("batch={batches} local_succeeded={succeeded} local_residual={residual} deferred_retry={deferred_retry}"));
+        // Only read the global queue once per batch. Other workers can move it;
+        // local worker throughput does not imply a global ETA.
+        if let Ok(state)=parser_run_state(config,parser_run_ref){
+            eprintln!("[slr-progress] phase=parser-worker-global-snapshot batch={batches} worker={worker_ref} succeeded={} residual={} queued={} leased={} complete={}",
+                state.succeeded,state.residual,state.queued,state.leased,state.complete);
+        }
     }
 
+    progress.finish("worker_drained",&format!("batches={batches} local_succeeded={succeeded} local_residual={residual} deferred_retry={deferred_retry}; global completion not inferred"));
     Ok(LocalWorkerReceipt {
         succeeded,
         residual,

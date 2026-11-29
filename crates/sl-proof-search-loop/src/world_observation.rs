@@ -943,6 +943,7 @@ pub fn inspect_heterogeneous_predicate_overlap(receipt:&serde_json::Value,
     use std::collections::{BTreeMap,BTreeSet};
     use sha2::{Digest,Sha256};
     let bad=||IndexedObservationError::InvalidReceipt;
+    let progress=sensiblaw_core::progress::Progress::new("heterogeneous-indexed-receipt","members",None);
     let inv=indexed_inventory_observations(receipt)?;
     if consumer.trim().is_empty() || native["schema"]!="slr.original-relation-query.v1"
         ||native["query_relation_type"]!="predicate"||native["exact_persisted_packet_readback"]!=true
@@ -977,7 +978,10 @@ pub fn inspect_heterogeneous_predicate_overlap(receipt:&serde_json::Value,
         out
     };
     let mut index=BTreeMap::<(String,String),(Vec<usize>,Vec<usize>)>::new();
+    let left_count=inv.members.iter().filter(|m|m.lane==lane).count();
+    progress.phase("heterogeneous-left-index","occurrences",Some(left_count),0,"indexed event candidates");
     for m in inv.members.iter().filter(|m|m.lane==lane){
+        progress.update(left.len(),"constructing left retrieval features");
         let head=&m.original["predicate"];
         let mut keys=features(head);
         let mut dependents=Vec::new();
@@ -994,8 +998,11 @@ pub fn inspect_heterogeneous_predicate_overlap(receipt:&serde_json::Value,
         left.push(json!({"member_ref":m.observation.request_ref,"ordinal":m.ordinal,
             "features":keys,"original":m.original}));
     }
+    progress.update(left.len(),"left retrieval features built");
+    progress.phase("heterogeneous-right-index","relation_rows",Some(rows.len()),0,"original numeric candidates");
     let mut seen=BTreeSet::new();
     for row in rows{
+        progress.update(right.len(),"constructing right retrieval features and inverse");
         if row["original_relation"]["type"]!="predicate"{return Err(bad());}
         let id=row["relation_ref"].as_str().filter(|s|!s.is_empty()).ok_or_else(bad)?;
         if !seen.insert(id){return Err(bad());}
@@ -1019,7 +1026,11 @@ pub fn inspect_heterogeneous_predicate_overlap(receipt:&serde_json::Value,
     let mut ambiguity_l=BTreeMap::<String,BTreeSet<usize>>::new();
     let mut ambiguity_r=BTreeMap::<String,BTreeSet<usize>>::new();
     let mut groups=Vec::new();
+    progress.update(right.len(),"right retrieval features built");
+    let group_count=index.len();
+    progress.phase("heterogeneous-postings","feature_groups",Some(group_count),0,"factorised posting lists");
     for ((axis,value),(l,r)) in index{
+        progress.update(groups.len(),"constructing directional postings");
         if !l.is_empty()&&!r.is_empty(){
             matched_l.entry(axis.clone()).or_default().extend(l.iter().copied());
             matched_r.entry(axis.clone()).or_default().extend(r.iter().copied());
@@ -1033,8 +1044,11 @@ pub fn inspect_heterogeneous_predicate_overlap(receipt:&serde_json::Value,
         groups.push(json!({"axis":axis,"value":value,"left_members":l,"right_members":r,
             "status":status,"semantic_alignment_paid":false}));
     }
+    progress.update(groups.len(),"posting groups built");
+    progress.phase("heterogeneous-directional-coverage","axes",Some(5),0,"coverage and ambiguity");
     let mut coverage=Vec::new();
     for axis in ["literal_surface","predicate_lemma","predicate_dependency","predicate_dependency_surface","predicate_dependency_lemma"]{
+        progress.update(coverage.len(),axis);
         let axis_members=|members:&Vec<Value>| members.iter().enumerate()
             .filter(|(_,m)|m["features"].as_array().is_some_and(|fs|fs.iter().any(|f|f[0]==axis)))
             .map(|(i,_)|i).collect::<BTreeSet<_>>();
@@ -1056,10 +1070,18 @@ pub fn inspect_heterogeneous_predicate_overlap(receipt:&serde_json::Value,
     let digest=|v:&Value| -> Result<String,IndexedObservationError>{
         Ok(format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(v).map_err(|_|bad())?)))
     };
+    progress.update(coverage.len(),"coverage axes complete");
+    progress.phase("heterogeneous-event-coverage-and-mp","operations",None,0,"event grouping, spectral diagnostics and review samples");
     let event_coverage=event_coverage_projection(&left,&right,&groups,left_available);
     let usability_samples=event_review_samples(&left,&right,&event_coverage);
-    Ok(json!({"schema":"slr.heterogeneous-predicate-overlap.v1","consumer_ref":consumer,
-        "left_receipt_digest":digest(receipt)?,"right_receipt_digest":digest(native)?,
+    progress.phase("heterogeneous-receipt-digest","receipts",Some(2),0,"hashing original receipt bytes");
+    let left_digest=digest(receipt)?;
+    progress.update(1,"left receipt hashed");
+    let right_digest=digest(native)?;
+    progress.update(2,"both receipts hashed");
+    progress.phase("heterogeneous-result-materialization","operations",None,0,"building original inverse-bearing result");
+    let output=json!({"schema":"slr.heterogeneous-predicate-overlap.v1","consumer_ref":consumer,
+        "left_receipt_digest":left_digest,"right_receipt_digest":right_digest,
         "left_source":{"revision":left_rev,"sha256":left_sha,"lane_available":left_available,
             "recorded_scope":"indexed_event_candidates"},
         "right_source":{"revision":rev,"sha256":sha,"parser_run_ref":native["parser_run_ref"],"scope":native["scope"],
@@ -1075,7 +1097,9 @@ pub fn inspect_heterogeneous_predicate_overlap(receipt:&serde_json::Value,
         "ambiguity_scope":"per feature group; singleton is not a unique global event correspondence",
         "same_manifestation_paid":false,"candidate_only":true,"source_independence_paid":false,
         "semantic_coverage_paid":false,"governed_identity_paid":false,"world_truth_paid":false,
-        "licensed_crosswalk_count":0,"original_checker_replayed":false,"writes_database":false}))
+        "licensed_crosswalk_count":0,"original_checker_replayed":false,"writes_database":false});
+    progress.finish("complete",&format!("wiki_occurrences={} book_relation_rows={}",output["event_coverage"]["wiki_occurrence_count"],output["event_coverage"]["book_relation_count"]));
+    Ok(output)
 }
 
 

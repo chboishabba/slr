@@ -2154,7 +2154,9 @@ pub fn inspect_original_source_name_demands(config:&crate::DatabaseConfig,
     let chars:Vec<char>=text.chars().collect();
     let mut demands=Vec::new();
     let mut coordinates=BTreeSet::new();
+    let progress=sensiblaw_core::progress::Progress::new("original-name-demand-inventory","regions",Some(evidence.parser_regions.len()));
     for (region_index,r) in evidence.parser_regions.iter().enumerate(){
+        progress.update(region_index,&format!("candidate_names={}",demands.len()));
         // Local position IDs are used only for the existing span generator;
         // output uses original parser ordinals, regions and source coordinates.
         let tokens:Vec<_>=r.tokens.iter().enumerate().map(|(i,t)|NativeMentionToken{
@@ -2205,6 +2207,8 @@ pub fn inspect_original_source_name_demands(config:&crate::DatabaseConfig,
                 "creates_acquisition_authority":false,"provider_acquisition_executed":false}));
         }
     }
+    progress.update(evidence.parser_regions.len(),"original name inventory scanned");
+    progress.finish("complete",&format!("candidate_names={}",demands.len()));
     Ok(json!({"schema":"slr.original-source-name-demands.v1","source_revision_ref":revision,
         "source_sha256":sha,"parser_run_ref":parser_run,"consumer_ref":consumer,
         "original_region_count":evidence.original_region_count,
@@ -2234,6 +2238,7 @@ pub fn inspect_original_source_region_panel(config:&crate::DatabaseConfig,
     let total=offsets.len()-1;
     let mut rows=Vec::new();
     let mut cursor=0usize;
+    let progress=sensiblaw_core::progress::Progress::new("source-region-panel","source_codepoints",Some(total));
     let mut emit=|a:usize,b:usize,region:Option<&crate::OriginalNumericSentenceFibre>|
         ->Result<(),NativeNumericAuditError>{
         if a>=b||b>total{return Err(NativeNumericAuditError::ForeignSource);}
@@ -2278,6 +2283,7 @@ pub fn inspect_original_source_region_panel(config:&crate::DatabaseConfig,
             "event_token_ordinals":event_tokens,"missing_original_tags":missing_tags,
             "reviewed_omission_paid":false,"formal_protection_checked":false,
             "retained":true}));
+        progress.update(b,&format!("partition_rows={}",rows.len()));
         Ok(())
     };
     for r in &evidence.parser_regions{
@@ -2291,6 +2297,7 @@ pub fn inspect_original_source_region_panel(config:&crate::DatabaseConfig,
     drop(emit);
     let restored=rows.iter().filter_map(|r|r["literal"].as_str()).collect::<String>();
     if restored!=text{return Err(NativeNumericAuditError::ForeignSource);}
+    progress.finish("complete","exact original source expansion checked");
     Ok(json!({"schema":"slr.original-source-region-panel.v1","source_revision_ref":revision,
         "source_sha256":sha,"parser_run_ref":parser_run,"consumer_ref":consumer,
         "source_codepoints":total,"rows":rows,"exact_ordered_source_expansion":true,
