@@ -953,6 +953,239 @@ fn name_route_for_current_family(config:&sensiblaw_pg_source_store::DatabaseConf
         "world_truth_paid":false,"provider_acquisition_executed":false,"atomic_family_and_queue_snapshot":false,"writes_database":commit}))
 }
 
+
+fn participant_role(role:&str)->bool{
+    matches!(role,"syntax:nsubj"|"syntax:nsubjpass"|"syntax:nsubj:pass"|"syntax:obj"|
+        "syntax:dobj"|"syntax:iobj"|"syntax:pobj"|"syntax:agent"|"syntax:obl:agent"|"syntax:obl"|"syntax:nmod")
+}
+fn name_contains_factor(d:&serde_json::Value,f:&serde_json::Value,region:&serde_json::Value)->Result<bool,String>{
+    let c=&d["original_coordinate"];
+    if c["source_revision_ref"]!=region["revision"]||c["parser_run_ref"]!=region["parser_run_ref"]||
+        c["original_region_ref"]!=region["region_ref"]{return Ok(false);}
+    if d["candidate_only"]!=true||d["identity_paid"]!=false||d["creates_acquisition_authority"]!=false||
+        d["provider_acquisition_executed"]!=false||d["page_search_candidate"]!=true{return Ok(false);}
+    let n=|v:&serde_json::Value|v.as_u64().ok_or("invalid source coordinate".to_owned());
+    let a=n(&c["span"][0])?;let b=n(&c["span"][1])?;
+    let x=n(&f["span"][0])?;let y=n(&f["span"][1])?;
+    let literal=c["literal"].as_str().ok_or("missing name literal")?;
+    if a>=b||x>=y||literal.chars().count() as u64!=b-a||d["candidate_search_literal"]!=literal{
+        return Err("invalid name/factor coordinate".into());
+    }
+    if !(a<=x&&y<=b){return Ok(false);}
+    let exact=literal.chars().skip((x-a) as usize).take((y-x) as usize).collect::<String>();
+    if f["literal"]!=exact{return Err("source name/factor inverse disagrees".into());}
+    Ok(true)
+}
+/// Demand-conditioned join over every original directed residual and both
+/// selected source charts. A source-only name never creates an obligation;
+/// an absent eligible name remains a residual, not a proved non-entity.
+fn family_name_route_plan(config:&sensiblaw_pg_source_store::DatabaseConfig,family_ref:&str,query:&str,
+    evidence:&[sensiblaw_pg_source_store::ViewPairEvidence])->Result<serde_json::Value,String>{
+    use serde_json::{json,Value};
+    use sha2::{Digest,Sha256};
+    use std::collections::BTreeMap;
+    use sensiblaw_pg_source_store::{AcquisitionRouteCandidate,AccessDisposition,DuplicateRelation,EvidenceIndependence};
+    let closure=sensiblaw_pg_source_store::inspect_family_closure(config,family_ref,query,evidence,false,None).map_err(|e|e.to_string())?;
+    let rows=closure["review_rows"].as_array().ok_or("missing residual orbits")?;
+    let sources=closure["sources"].as_array().ok_or("missing original sources")?;
+    let consumer=closure["consumer_ref"].as_str().ok_or("missing consumer")?;
+    let strv=|v:&Value|v.as_str().filter(|s|!s.is_empty()).map(str::to_owned).ok_or("missing exact source coordinate".to_owned());
+    let mut alternatives=BTreeMap::<(String,String,String), (Value,Value,Vec<Value>)>::new();
+    let mut dispositions=BTreeMap::<String,Vec<(String,String,String)>>::new();
+    let mut residuals=BTreeMap::<String,Value>::new();
+    for row in rows{
+        for r in row["orbit"]["members"].as_array().ok_or("missing original residuals")?{
+            let rr=strv(&r["residual_ref"])?;
+            if residuals.insert(rr.clone(),r.clone()).is_some(){return Err("duplicate directed residual".into());}
+            dispositions.insert(rr,Vec::new());
+        }
+    }
+    let progress=sensiblaw_core::progress::Progress::new("family-name-route-join","sources",Some(sources.len()));
+    for (i,source) in sources.iter().enumerate(){
+        let region=&source["source_region"];
+        if region.is_null(){progress.update(i+1,"non-PNF source retained");continue;}
+        let selector=strv(&source["selector_ref"])?;
+        let obs=&source["observation"];
+        let roles=obs["role_bindings"].as_array().ok_or("missing original roles")?;
+        let factors=source["original_batch_factors"].as_array().ok_or("missing original factors")?;
+        let mut targets=Vec::new();
+        for (rr,r) in &residuals{
+            if r["lifecycle"]["terminal_update"]!=Value::Null||r["exact_residual"]["kind"]!="unaligned_role_filler"{continue;}
+            for (sel,side) in [("left_selector_ref","left_ref"),("right_selector_ref","right_ref")]{
+                if r[sel]!=selector{continue;}
+                let Some(filler)=r["exact_residual"][side].as_str()else{continue;};
+                for role in roles.iter().filter(|b|b["filler_candidate_ref"]==filler&&b["role_ref"].as_str().is_some_and(participant_role)){
+                    let hits=factors.iter().filter(|f|f["factor_ref"]==filler&&f["selected_head_or_child"]==true).collect::<Vec<_>>();
+                    if hits.len()!=1{return Err("participant factor not uniquely reopened".into());}
+                    targets.push((rr,r,role,hits[0]));
+                }
+            }
+        }
+        if targets.is_empty(){progress.update(i+1,"no source-local participant residual");continue;}
+        let names=sensiblaw_pg_source_store::inspect_original_source_name_demands(config,
+            &strv(&region["revision"])?,&strv(&region["parser_run_ref"])?,consumer).map_err(|e|e.to_string())?;
+        if names["schema"]!="slr.original-source-name-demands.v1"||names["candidate_only"]!=true||
+            names["source_revision_ref"]!=region["revision"]||names["parser_run_ref"]!=region["parser_run_ref"]||
+            region["content_digest_ref"]!=format!("sha256:{}",strv(&names["source_sha256"])?)||
+            names["consumer_ref"]!=consumer{return Err("foreign original name inventory".into());}
+        for d in names["demands"].as_array().ok_or("missing original name demands")?{
+            let literal=d["candidate_search_literal"].as_str().unwrap_or("");
+            if literal.trim().is_empty()||literal.chars().count()>256{continue;}
+            for (rr,r,role,factor) in &targets{
+                if !name_contains_factor(d,factor,region)?{continue;}
+                let obligation=strv(&r["obligation"]["obligation_ref"])?;
+                let key=(obligation,strv(&d["demand_ref"])?,selector.clone());
+                let entry=alternatives.entry(key.clone()).or_insert_with(||{
+                    let mut envelope=names.clone();
+                    envelope["demands"]=json!([d]);
+                    envelope["all_original_demands_included"]=json!(false);
+                    (d.clone(),envelope,Vec::new())
+                });
+                let witness=json!({"residual_ref":rr,"comparison_ref":r["comparison_ref"],
+                    "original_role":role,"original_factor":factor,"exact_residual":r["exact_residual"]});
+                if !entry.2.contains(&witness){entry.2.push(witness);}
+                let keys=dispositions.get_mut(*rr).ok_or("missing residual inverse")?;
+                if !keys.contains(&key){keys.push(key);}
+            }
+        }
+        progress.update(i+1,"all eligible original participant demands retained");
+    }
+    let mut route_rows=Vec::new();
+    let mut route_refs=BTreeMap::new();
+    for (key,(demand,envelope,witnesses)) in alternatives{
+        let binding=json!({"family_ref":family_ref,"consumer_ref":consumer,
+            "obligation_ref":key.0,"selector_ref":key.2,"demand_ref":key.1,
+            "original_coordinate":demand["original_coordinate"],"witnesses":witnesses});
+        let hash=format!("{:x}",Sha256::digest(serde_json::to_vec(&binding).map_err(|e|e.to_string())?));
+        let route=AcquisitionRouteCandidate{
+            route_ref:format!("route:gwb-family-name:sha256:{hash}"),obligation_ref:key.0.clone(),
+            route_description:"Source-bound candidate lookup; cache/snapshot before live, explicit authority review required".into(),
+            source_locator_ref:key.1.clone(),access_disposition:AccessDisposition::RequiresAuthorization,
+            authority_receipt_ref:None,provenance_genealogy_ref:format!("source-demand-binding:sha256:{hash}"),
+            independence:EvidenceIndependence::Unknown,independence_receipt_ref:None,duplicate_relation:DuplicateRelation::Unknown,
+            information_gain:0,dependency_closure_impact:0,residual_coverage:0,provenance_novelty:0,acquisition_cost:1,
+            axis_estimation_receipt_ref:format!("unestimated-gwb-lookup:sha256:{hash}"),
+            candidate_only:true,creates_acquisition_authority:false};
+        route_refs.insert(key,route.route_ref.clone());
+        route_rows.push(json!({"binding":binding,"route":route,"name_demand_envelope":envelope,
+            "route_axis_estimates_paid":false,"requires_external_access_review":true}));
+    }
+    let mut disposition_rows=Vec::new();
+    for (rr,keys) in dispositions{
+        let r=&residuals[&rr];
+        let refs=keys.iter().map(|k|route_refs.get(k).ok_or("missing route inverse")).collect::<Result<Vec<_>,_>>()?;
+        let state=if !r["lifecycle"]["terminal_update"].is_null(){"terminal_requires_reentry"}
+            else if r["exact_residual"]["kind"]!="unaligned_role_filler"{"non_name_discriminator_required"}
+            else if refs.is_empty(){"no_recorded_eligible_name_witness"}else{"candidate_name_routes_require_access_review"};
+        disposition_rows.push(json!({"residual_ref":rr,"disposition":state,"route_refs":refs,"residual_paid":false}));
+    }
+    progress.finish("complete","every directed residual has an explicit name-route disposition");
+    // Source inventories have independent snapshots; ensure the family
+    // and exact proof/readback state did not change while deriving routes.
+    let after=sensiblaw_pg_source_store::inspect_family_closure(config,family_ref,query,evidence,false,None).map_err(|e|e.to_string())?;
+    if after!=closure{return Err("family closure changed during original name replay".into());}
+    let mut plan=json!({"schema":"slr.family-name-route-plan.v1","family_ref":family_ref,"consumer_ref":consumer,"query_ref":query,
+        "closure_scope_digest":closure["scope_digest"],"residual_dispositions":disposition_rows,
+        "candidate_routes":route_rows,"all_recorded_residuals_retained":true,"atomic_snapshot":false,
+        "semantic_absence_paid":false,"identity_paid":false,"world_truth_paid":false,
+        "provider_acquisition_executed":false,"candidate_only":true,"writes_database":false});
+    let hash=format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(&plan).map_err(|e|e.to_string())?));
+    plan["plan_digest"]=json!(hash);
+    Ok(plan)
+}
+fn publish_family_name_route(config:&sensiblaw_pg_source_store::DatabaseConfig,family_ref:&str,query:&str,
+    evidence:&[sensiblaw_pg_source_store::ViewPairEvidence],route_ref:&str,expected:&str)->Result<serde_json::Value,String>{
+    use serde_json::json;
+    let plan=family_name_route_plan(config,family_ref,query,evidence)?;
+    if plan["plan_digest"]!=expected{return Err("stale name route plan".into());}
+    let mut matches=plan["candidate_routes"].as_array().ok_or("missing candidate routes")?.iter()
+        .filter(|r|r["route"]["route_ref"]==route_ref);
+    let row=matches.next().ok_or("missing exact route")?;
+    if matches.next().is_some(){return Err("ambiguous route identity".into());}
+    let route:sensiblaw_pg_source_store::AcquisitionRouteCandidate=serde_json::from_value(row["route"].clone()).map_err(|e|e.to_string())?;
+    let queue=sensiblaw_pg_source_store::load_acquisition_queue(config,&route.obligation_ref).map_err(|e|e.to_string())?
+        .ok_or("missing exact acquisition queue")?;
+    let mut routes=queue.routes;
+    if let Some(existing)=routes.iter().find(|r|r.route_ref==route_ref){
+        if existing!=&route{return Err("immutable route conflict".into());}
+    }else{routes.push(route);}
+    let saved=sensiblaw_pg_source_store::persist_acquisition_queue(config,&queue.obligation,&routes).map_err(|e|e.to_string())?;
+    let reopened=sensiblaw_pg_source_store::load_acquisition_queue(config,&queue.obligation.obligation_ref).map_err(|e|e.to_string())?
+        .ok_or("queue missing on reopen")?;
+    if reopened!=saved{return Err("queue changed on reopen".into());}
+    Ok(json!({"schema":"slr.family-name-route-publication.v1","plan_digest":expected,"family_ref":family_ref,
+        "selected":row,"queue":reopened,"candidate_only":true,"creates_access_authority":false,
+        "provider_acquisition_executed":false,"identity_paid":false,"world_truth_paid":false,
+        "atomic_family_and_queue_snapshot":false,"writes_database":true}))
+}
+/// A protected capsule is a source-complete inverse plus exact region join.
+/// Neither the MP diagnostic nor a candidate review authorizes deletion.
+fn family_protected_reading(config:&sensiblaw_pg_source_store::DatabaseConfig,family_ref:&str,query:&str,
+    evidence:&[sensiblaw_pg_source_store::ViewPairEvidence],selector:&str,expected:Option<&str>)
+    ->Result<serde_json::Value,String>{
+    use serde_json::{json,Value};
+    use sha2::{Digest,Sha256};
+    use sensiblaw_proof_search_loop::world_observation::{inspect_source_region_reading_view,
+        compact_source_region_reading_view,expand_source_region_reading_capsule};
+    let closure=sensiblaw_pg_source_store::inspect_family_closure(config,family_ref,query,evidence,false,None).map_err(|e|e.to_string())?;
+    let mut matches=closure["protected_source_regions"].as_array().ok_or("missing protection regions")?.iter()
+        .filter(|r|r["selector_ref"]==selector);
+    let protection=matches.next().ok_or("unknown exact selector")?;
+    if matches.next().is_some(){return Err("ambiguous selector".into());}
+    let region=&protection["source_region"];
+    if region.is_null(){return Err("this source is not a checked PNF chart".into());}
+    let s=|v:&Value|v.as_str().filter(|s|!s.is_empty()).map(str::to_owned).ok_or("missing source coordinate".to_owned());
+    let panel=sensiblaw_pg_source_store::inspect_original_source_region_panel(config,&s(&region["revision"])?,
+        &s(&region["parser_run_ref"])?,&s(&closure["consumer_ref"])?).map_err(|e|e.to_string())?;
+    if region["content_digest_ref"]!=format!("sha256:{}",s(&panel["source_sha256"])?)||
+        panel["source_revision_ref"]!=region["revision"]||panel["parser_run_ref"]!=region["parser_run_ref"]{
+        return Err("foreign source region panel".into());
+    }
+    let rows=panel["rows"].as_array().ok_or("missing original panel rows")?;
+    let source=closure["sources"].as_array().ok_or("missing original sources")?.iter()
+        .find(|r|r["selector_ref"]==selector).ok_or("missing selected original inverse")?;
+    let region_rows=rows.iter().filter(|r|r["coordinate"]["original_region_ref"]==region["region_ref"]).collect::<Vec<_>>();
+    if region_rows.len()!=1{return Err("selected parser region absent or ambiguous in source partition".into());}
+    let row=region_rows[0];
+    let coordinate=&row["coordinate"];
+    let n=|v:&Value|v.as_u64().ok_or("invalid exact span".to_owned());
+    let a=n(&coordinate["span"][0])?;let b=n(&coordinate["span"][1])?;
+    let literal=s(&row["literal"])?;
+    for factor in source["original_batch_factors"].as_array().ok_or("missing batch factors")?{
+        let x=n(&factor["span"][0])?;let y=n(&factor["span"][1])?;
+        if !(a<=x&&x<y&&y<=b)||factor["literal"]!=literal.chars().skip((x-a) as usize).take((y-x) as usize).collect::<String>(){
+            return Err("original factor does not invert into selected region".into());
+        }
+    }
+    let view=inspect_source_region_reading_view(&panel).map_err(|e|format!("{e:?}"))?;
+    let capsule=compact_source_region_reading_view(&view).map_err(|e|format!("{e:?}"))?;
+    let digest=s(&capsule["original_view_sha256"])?;
+    if expand_source_region_reading_capsule(&capsule,&digest).map_err(|e|format!("{e:?}"))?!=view{
+        return Err("reading capsule inverse mismatch".into());
+    }
+    let after=sensiblaw_pg_source_store::inspect_family_closure(config,family_ref,query,evidence,false,None).map_err(|e|e.to_string())?;
+    if after!=closure{return Err("family changed during source protection replay".into());}
+    let reviews=closure["review_rows"].as_array().ok_or("missing current review rows")?.iter()
+        .filter(|r|protection["orbit_refs"].as_array().is_some_and(|refs|refs.contains(&r["orbit"]["orbit_ref"])))
+        .map(|r|json!({"orbit_ref":r["orbit"]["orbit_ref"],"review_item_ref":r["review_item_ref"],
+            "review_status":r["review_status"],"review_history":r["review_history"]})).collect::<Vec<_>>();
+    let body=json!({"schema":"slr.family-protected-reading.v1","family_ref":family_ref,"query_ref":query,
+        "consumer_ref":closure["consumer_ref"],"selector_ref":selector,"closure_scope_digest":closure["scope_digest"],
+        "selected_region_row_index":row["row_index"],"selected_region_coordinate":coordinate,
+        "protection":protection,"joined_review_coordinates":reviews,
+        "reading_capsule":capsule,"exact_expansion_verified":true,"all_original_rows_retained":true,
+        "semantic_omission_count":0,"consumer_sufficiency_paid":false,"world_truth_paid":false,
+        "candidate_only":true,"shared_transaction_snapshot":false,"writes_database":false});
+    let binding=format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(&body).map_err(|e|e.to_string())?));
+    if let Some(expected)=expected{
+        if binding!=expected{return Err("stale protected reading binding".into());}
+        return Ok(json!({"schema":"slr.family-protected-reading-expanded.v1","binding_digest":binding,
+            "exact_current_replay":true,"original_view":view,"protected_reading":body,
+            "candidate_only":true,"world_truth_paid":false,"writes_database":false}));
+    }
+    Ok(json!({"binding_digest":binding,"protected_reading":body,"candidate_only":true,"writes_database":false}))
+}
+
 pub fn run(args:&[String])->Result<(),String>{
     if let [mode,receipt,root,digest,left,right,parser,axes]=args{
         if mode=="prepare-paged-checked-selection-request"{
@@ -1296,6 +1529,44 @@ pub fn run(args:&[String])->Result<(),String>{
             print_json(&sensiblaw_pg_source_store::pay_authenticated_reciprocal_query(
                 &config,family,left,right,query,evidence,&locator).map_err(|e|e.to_string())?)
         },
+        [mode,family,query,requests_json] if mode=="inspect-family-name-routes"=>{
+            if requests_json.len()>65536{return Err("bounded evidence coordinates required".into());}
+            let evidence:Vec<sensiblaw_pg_source_store::ViewPairEvidence>=serde_json::from_str(requests_json).map_err(|e|e.to_string())?;
+            print_json(&family_name_route_plan(&config,family,query,&evidence)?)
+        },
+        [mode,family,query,requests_json,route,expected,flag] if mode=="publish-family-name-route"=>{
+            if flag!="--commit"||requests_json.len()>65536{return Err("explicit commit and bounded evidence required".into());}
+            let evidence:Vec<sensiblaw_pg_source_store::ViewPairEvidence>=serde_json::from_str(requests_json).map_err(|e|e.to_string())?;
+            print_json(&publish_family_name_route(&config,family,query,&evidence,route,expected)?)
+        },
+        [mode,family,query,requests_json,selector] if mode=="inspect-family-protected-reading"=>{
+            if requests_json.len()>65536{return Err("bounded evidence coordinates required".into());}
+            let evidence:Vec<sensiblaw_pg_source_store::ViewPairEvidence>=serde_json::from_str(requests_json).map_err(|e|e.to_string())?;
+            print_json(&family_protected_reading(&config,family,query,&evidence,selector,None)?)
+        },
+        [mode,family,query,requests_json,selector,expected] if mode=="expand-family-protected-reading"=>{
+            if requests_json.len()>65536{return Err("bounded evidence coordinates required".into());}
+            let evidence:Vec<sensiblaw_pg_source_store::ViewPairEvidence>=serde_json::from_str(requests_json).map_err(|e|e.to_string())?;
+            print_json(&family_protected_reading(&config,family,query,&evidence,selector,Some(expected))?)
+        },
+        [mode,family,query,requests_json,expected,orbit,command,reviewer,action,flag] if mode=="review-family-orbit"=>{
+            if flag!="--commit"||requests_json.len()>65536{return Err("explicit commit and bounded evidence required".into());}
+            let evidence:Vec<sensiblaw_pg_source_store::ViewPairEvidence>=serde_json::from_str(requests_json).map_err(|e|e.to_string())?;
+            let closure=sensiblaw_pg_source_store::inspect_family_closure(&config,family,query,&evidence,false,None).map_err(|e|e.to_string())?;
+            if closure["scope_digest"]!=expected{return Err("stale orbit review scope".into());}
+            let mut rows=closure["review_rows"].as_array().ok_or("missing original orbits")?.iter().filter(|r|r["orbit"]["orbit_ref"]==orbit.as_str());
+            let row=rows.next().ok_or("missing original orbit")?;
+            if rows.next().is_some()||row["review_status"]=="not_prepared"{return Err("prepare exact S29 orbit first".into());}
+            let review_item=row["review_item_ref"].as_str().ok_or("missing review item")?;
+            let action=match action.as_str(){"accept"=>ReviewAction::Accept,"reject"=>ReviewAction::Reject,"abstain"=>ReviewAction::Abstain,
+                _=>return Err("explicit review disposition required".into())};
+            let (receipt,item)=apply_persisted_review_command(&config,&ReviewCommand{command_ref:command.clone(),review_item_ref:review_item.into(),
+                reviewer_ref:reviewer.clone(),action,qualification_ref:None,evidence_request_ref:None}).map_err(|e|e.to_string())?;
+            print_json(&serde_json::json!({"schema":"slr.family-orbit-review.v1","family_ref":family,"orbit_ref":orbit,
+                "command_ref":receipt.command_ref,"review_item_ref":item.review_item_ref,
+                "candidate_review_status":format!("{:?}",item.current_status),"candidate_only":true,"identity_paid":false,
+                "semantic_residual_paid":false,"world_truth_paid":false,"atomic_family_and_review_snapshot":false,"writes_database":true}))
+        },
         [mode,family,query,requests_json] if mode=="inspect-family-closure"=>{
             if requests_json.len()>65536{return Err("bounded evidence coordinates required".into());}
             let requests:Vec<sensiblaw_pg_source_store::ViewPairEvidence>=serde_json::from_str(requests_json).map_err(|e|e.to_string())?;
@@ -1424,5 +1695,25 @@ mod indexed_checked_selection_tests{
         assert_eq!(indexed_head_coordinate_count(&receipt,&member).unwrap(),2);
         receipt["inventory"]["article_lanes"]["event_candidates"][1]["predicate"]["end_char"]=json!(4);
         assert!(indexed_head_coordinate_count(&receipt,&member).is_err());
+    }
+}
+
+#[cfg(test)]
+mod family_name_witness_tests{
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn exact_full_name_and_participant_containment_not_lemma_or_same_name(){
+        let region=json!({"revision":"rev","parser_run_ref":"run","region_ref":"region"});
+        let demand=json!({"original_coordinate":{"source_revision_ref":"rev","parser_run_ref":"run",
+            "original_region_ref":"region","span":[10,20],"literal":"Alice Chen"},"candidate_search_literal":"Alice Chen",
+            "candidate_only":true,"identity_paid":false,"creates_acquisition_authority":false,"provider_acquisition_executed":false,"page_search_candidate":true});
+        let f=json!({"span":[16,20],"literal":"Chen"});
+        assert!(name_contains_factor(&demand,&f,&region).unwrap());
+        let mut foreign=region.clone();foreign["region_ref"]=json!("other");
+        assert!(!name_contains_factor(&demand,&f,&foreign).unwrap());
+        assert!(name_contains_factor(&demand,&json!({"span":[16,20],"literal":"Chan"}),&region).is_err());
+        assert!(!name_contains_factor(&demand,&json!({"span":[21,25],"literal":"Chen"}),&region).unwrap());
+        assert!(!participant_role("syntax:aux"));assert!(participant_role("syntax:nsubj"));
     }
 }

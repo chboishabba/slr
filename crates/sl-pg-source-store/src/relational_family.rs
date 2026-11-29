@@ -1638,7 +1638,7 @@ fn authenticated_reciprocal_on_tx(
 
 /// The referee owns the signed pair answer. A caller supplies coordinates
 /// only, never signs, a coverage assertion, or a theorem result.
-#[derive(Debug,Clone,Deserialize)]
+#[derive(Debug,Clone,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ViewPairEvidence {
     pub left_selector_ref:String,
