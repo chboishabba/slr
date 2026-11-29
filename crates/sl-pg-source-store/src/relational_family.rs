@@ -1193,7 +1193,7 @@ fn family_acquisition_arrival_on_tx(tx:&mut postgres::Transaction<'_>,family_ref
     let hash=digest_bytes(&serde_json::to_vec(raw)?);
     let receipt=format!("acquisition:gwb-family-name:{hash}");
     if replay["acquisition_receipt_ref"]!=receipt||replay["candidate_only"]!=true||replay["writes_database"]!=false||
-        raw["schema"]!="slr.family-name-acquisition-replay.v1"||raw["family_ref"]!=family_ref||
+        raw["schema"]!="slr.family-name-acquisition-replay.v2"||raw["family_ref"]!=family_ref||
         raw["obligation_ref"]!=obligation_ref||raw["raw_manifestation_replay_checked"]!=true||
         raw["network_origin_authenticated"]!=false||raw["access_authority_verified"]!=false||
         raw["candidate_only"]!=true||raw["identity_paid"]!=false||raw["world_truth_paid"]!=false||
@@ -1225,6 +1225,16 @@ fn family_acquisition_arrival_on_tx(tx:&mut postgres::Transaction<'_>,family_ref
         after:RecordAvailability::Present,acquired_source_revision_ref:Some(source_revision.into()),acquisition_receipt_ref:receipt.clone()};
     let life=family.acquisition_lifecycles.iter().find(|l|l.obligation_ref==obligation_ref).ok_or_else(bad)?;
     if life.terminal_update.as_ref().is_some_and(|u|u!=&update){return Err(bad());}
+    // The raw replay must retain the exact original nomination inverse,
+    // not just a caller-provided demand ID that happens to match a route.
+    // Empty pair evidence deliberately makes this a recorded-coordinate
+    // check, independent of any meaning-level referee.
+    let closure=family_closure_on_tx(tx,family_ref,"query:family-arrival:original-nomination:v2",&[],false,None)?;
+    let nomination=&raw["original_nomination_binding"];
+    let checked=check_blocked_name_nomination_with_terminal(&closure,nomination,original,Some(&update))?;
+    if checked!=queue.obligation{return Err(bad());}
+    let demand=verify_selected_name_demand_on_tx(tx,&closure,nomination,original)?;
+    if demand!=raw["demand"]{return Err(bad());}
     // Reopen the affected directed comparison and exact reciprocal coordinate
     // orbits. Do not retire either original selection or any other pair.
     let orbits=reciprocal_residual_orbits(&family)?;
@@ -1255,7 +1265,9 @@ fn family_acquisition_arrival_on_tx(tx:&mut postgres::Transaction<'_>,family_ref
     let binding=json!({"family_ref":family_ref,"consumer_ref":manifest.consumer_ref,"obligation":queue.obligation,
         "original_route":original,"executable_route":route,"governance_declaration":governance,
         "source_revision_ref":source_revision,"source_content_digest_ref":source.content_digest_ref,
-        "provider_replay_ref":receipt,"update":update,"reopening":reopening,"dependency_graph_ref":graph_ref,
+        "provider_replay_ref":receipt,"original_nomination_binding":nomination,
+        "original_name_producer_reopened":true,
+        "update":update,"reopening":reopening,"dependency_graph_ref":graph_ref,
         "candidate_only":true,"access_authority_verified":false,"network_origin_authenticated":false,
         "identity_paid":false,"world_truth_paid":false});
     let binding_digest=digest_bytes(&serde_json::to_vec(&binding)?);
@@ -2215,7 +2227,15 @@ pub fn family_name_contains_factor(d:&serde_json::Value,f:&serde_json::Value,reg
 fn check_blocked_name_nomination(
     closure:&serde_json::Value,binding:&serde_json::Value,route:&crate::AcquisitionRouteCandidate,
 )->Result<AcquisitionObligation,RelationalFamilyError>{
+    check_blocked_name_nomination_with_terminal(closure,binding,route,None)
+}
+/// Arrival may replay its own exact terminal update; nomination never may.
+fn check_blocked_name_nomination_with_terminal(
+    closure:&serde_json::Value,binding:&serde_json::Value,route:&crate::AcquisitionRouteCandidate,
+    exact_arrival:Option<&crate::AcquisitionUpdate>,
+)->Result<AcquisitionObligation,RelationalFamilyError>{
     use serde_json::Value;
+    let terminal=exact_arrival.map(serde_json::to_value).transpose()?;
     let bad=||RelationalFamilyError::AcquisitionReentryBinding;
     let hash=format!("{:x}",Sha256::digest(serde_json::to_vec(binding)?));
     if binding["family_ref"]!=closure["family_ref"] || binding["consumer_ref"]!=closure["consumer_ref"] ||
@@ -2253,7 +2273,8 @@ fn check_blocked_name_nomination(
         let r=matches.next().ok_or_else(bad)?;
         if matches.next().is_some() || r["comparison_ref"]!=w["comparison_ref"] ||
             r["exact_residual"]!=w["exact_residual"] || r["exact_residual"]["kind"]!="unaligned_role_filler" ||
-            r["lifecycle"]["terminal_update"]!=Value::Null ||
+            (r["lifecycle"]["terminal_update"]!=Value::Null &&
+                terminal.as_ref()!=Some(&r["lifecycle"]["terminal_update"])) ||
             r["obligation"]["obligation_ref"]!=route.obligation_ref ||
             !((r["left_selector_ref"]==selector && r["exact_residual"]["left_ref"]==factor["factor_ref"]) ||
               (r["right_selector_ref"]==selector && r["exact_residual"]["right_ref"]==factor["factor_ref"])){
@@ -2270,7 +2291,7 @@ fn check_blocked_name_nomination(
 /// The caller's selected candidate ID or literal is not a producer receipt.
 fn verify_selected_name_demand_on_tx(tx:&mut postgres::Transaction<'_>,closure:&serde_json::Value,
     binding:&serde_json::Value,route:&crate::AcquisitionRouteCandidate,
-)->Result<(),RelationalFamilyError>{
+)->Result<serde_json::Value,RelationalFamilyError>{
     let bad=||RelationalFamilyError::AcquisitionReentryBinding;
     let selector=binding["selector_ref"].as_str().ok_or_else(bad)?;
     let source=closure["sources"].as_array().ok_or_else(bad)?.iter()
@@ -2298,7 +2319,7 @@ fn verify_selected_name_demand_on_tx(tx:&mut postgres::Transaction<'_>,closure:&
             return Err(bad());
         }
     }
-    Ok(())
+    Ok(demand.clone())
 }
 
 /// Final atomic publication of a BLOCKED nomination. Independently reopen

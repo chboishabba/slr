@@ -29,7 +29,10 @@ fn main()->R<()>{
         route_packet["queue"]["obligation"]["obligation_ref"]==binding["obligation_ref"]&&
         route_packet["queue"]["routes"].as_array().is_some_and(|a|a.contains(route))&&
         route_packet["family_ref"]==binding["family_ref"]&&
-        route["creates_acquisition_authority"]==false,"foreign candidate route publication")?;
+        route_packet["atomic_family_and_queue_snapshot"]==true&&
+        route_packet["source_name_inventory_same_transaction"]==true&&
+        route["access_disposition"]=="requires_authorization"&&route["authority_receipt_ref"].is_null()&&
+        route["creates_acquisition_authority"]==false,"foreign or legacy candidate route publication")?;
     let envelope=&selected["name_demand_envelope"];
     let ds=envelope["demands"].as_array().ok_or("missing name demand")?;
     require(ds.len()==1,"name demand not unique")?;
@@ -92,8 +95,9 @@ fn main()->R<()>{
         p["identity_paid"]==false&&p["world_truth_paid"]==false&&
         html.as_bytes()==bytes(&projection_dir.join("rendered.html"),16<<20)?.as_slice()&&
         canonical.as_bytes()==bytes(&projection_dir.join("canonical.txt"),16<<20)?.as_slice(),"canonical projection inverse mismatch")?;
-    let body=json!({"schema":"slr.family-name-acquisition-replay.v1","family_ref":binding["family_ref"],
+    let body=json!({"schema":"slr.family-name-acquisition-replay.v2","family_ref":binding["family_ref"],
         "obligation_ref":binding["obligation_ref"],"route_ref":route["route_ref"],"demand":demand,
+        "original_nomination_binding":binding,
         "declared_access_scope":access,"selected_qid_candidate":qid,"entity_revision":entity["entity_revision"],
         "search":search,"wikipedia_candidates":candidates,"original":original,"rendering":render,"projection":projection,
         "canonical_prose_digest_ref":sha(canonical.as_bytes()),"provider_ref":"provider:wikimedia:wikipedia-api",
