@@ -2189,6 +2189,29 @@ fn family_closure_on_tx(tx:&mut postgres::Transaction<'_>,family_ref:&str,query:
     Ok(packet)
 }
 
+pub fn family_name_participant_role(role:&str)->bool{
+    matches!(role,"syntax:nsubj"|"syntax:nsubjpass"|"syntax:nsubj:pass"|"syntax:obj"|
+        "syntax:dobj"|"syntax:iobj"|"syntax:pobj"|"syntax:agent"|"syntax:obl:agent"|"syntax:obl"|"syntax:nmod")
+}
+pub fn family_name_contains_factor(d:&serde_json::Value,f:&serde_json::Value,region:&serde_json::Value)->Result<bool,String>{
+    let c=&d["original_coordinate"];
+    if c["source_revision_ref"]!=region["revision"]||c["parser_run_ref"]!=region["parser_run_ref"]||
+        c["original_region_ref"]!=region["region_ref"]{return Ok(false);}
+    if d["candidate_only"]!=true||d["identity_paid"]!=false||d["creates_acquisition_authority"]!=false||
+        d["provider_acquisition_executed"]!=false||d["page_search_candidate"]!=true{return Ok(false);}
+    let n=|v:&serde_json::Value|v.as_u64().ok_or("invalid source coordinate".to_owned());
+    let a=n(&c["span"][0])?;let b=n(&c["span"][1])?;
+    let x=n(&f["span"][0])?;let y=n(&f["span"][1])?;
+    let literal=c["literal"].as_str().ok_or("missing name literal")?;
+    if a>=b||x>=y||literal.chars().count() as u64!=b-a||d["candidate_search_literal"]!=literal{
+        return Err("invalid name/factor coordinate".into());
+    }
+    if !(a<=x&&y<=b){return Ok(false);}
+    let exact=literal.chars().skip((x-a) as usize).take((y-x) as usize).collect::<String>();
+    if f["literal"]!=exact{return Err("source name/factor inverse disagrees".into());}
+    Ok(true)
+}
+
 fn check_blocked_name_nomination(
     closure:&serde_json::Value,binding:&serde_json::Value,route:&crate::AcquisitionRouteCandidate,
 )->Result<AcquisitionObligation,RelationalFamilyError>{
@@ -2221,6 +2244,7 @@ fn check_blocked_name_nomination(
         let role=&w["original_role"];
         let factor=&w["original_factor"];
         if !roles.contains(role) || !factors.contains(factor) ||
+            !role["role_ref"].as_str().is_some_and(family_name_participant_role) ||
             factor["selected_head_or_child"]!=true ||
             role["filler_candidate_ref"]!=factor["factor_ref"]{return Err(bad());}
         let rr=w["residual_ref"].as_str().ok_or_else(bad)?;
@@ -2242,10 +2266,45 @@ fn check_blocked_name_nomination(
     obligation.ok_or_else(bad)
 }
 
-/// Final atomic publication of a BLOCKED nomination. The CLI's source-name
-/// inventory has already been replayed; this transaction independently checks
-/// the original family/residual/factor witnesses and unchanged closure packet,
-/// then appends to the existing INV queue. No provider call or grant.
+/// Reopen the original source-name producer inside the same transaction.
+/// The caller's selected candidate ID or literal is not a producer receipt.
+fn verify_selected_name_demand_on_tx(tx:&mut postgres::Transaction<'_>,closure:&serde_json::Value,
+    binding:&serde_json::Value,route:&crate::AcquisitionRouteCandidate,
+)->Result<(),RelationalFamilyError>{
+    let bad=||RelationalFamilyError::AcquisitionReentryBinding;
+    let selector=binding["selector_ref"].as_str().ok_or_else(bad)?;
+    let source=closure["sources"].as_array().ok_or_else(bad)?.iter()
+        .find(|s|s["selector_ref"]==selector).ok_or_else(bad)?;
+    let region=&source["source_region"];
+    let revision=region["revision"].as_str().ok_or_else(bad)?;
+    let parser=region["parser_run_ref"].as_str().ok_or_else(bad)?;
+    let consumer=closure["consumer_ref"].as_str().ok_or_else(bad)?;
+    let names=crate::numeric_pnf_identity_audit::inspect_original_source_name_demands_on_client(
+        tx,revision,parser,consumer).map_err(|_|bad())?;
+    let sha=names["source_sha256"].as_str().ok_or_else(bad)?;
+    if names["schema"]!="slr.original-source-name-demands.v1" ||
+        names["candidate_only"]!=true || names["source_revision_ref"]!=revision ||
+        names["parser_run_ref"]!=parser || names["consumer_ref"]!=consumer ||
+        region["content_digest_ref"]!=format!("sha256:{sha}"){return Err(bad());}
+    let mut matches=names["demands"].as_array().ok_or_else(bad)?.iter()
+        .filter(|d|d["demand_ref"]==route.source_locator_ref);
+    let demand=matches.next().ok_or_else(bad)?;
+    if matches.next().is_some() || demand["original_coordinate"]!=binding["original_coordinate"] ||
+        demand["candidate_search_literal"].as_str().is_none_or(|s|s.trim().is_empty()||s.chars().count()>256){
+        return Err(bad());
+    }
+    for w in binding["witnesses"].as_array().ok_or_else(bad)?{
+        if !family_name_contains_factor(demand,&w["original_factor"],region).map_err(|_|bad())?{
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
+/// Final atomic publication of a BLOCKED nomination. Independently reopen
+/// the selected name producer, original family/residual/factor witnesses
+/// and unchanged closure packet, then append to the existing INV queue.
+/// No provider call or grant.
 pub fn publish_blocked_family_name_nomination(
     config:&DatabaseConfig,family_ref:&str,query:&str,requests:&[ViewPairEvidence],
     expected_closure_digest:&str,binding:&serde_json::Value,route:&crate::AcquisitionRouteCandidate,
@@ -2258,6 +2317,7 @@ pub fn publish_blocked_family_name_nomination(
         return Err(RelationalFamilyError::ChangedReplay);
     }
     let obligation=check_blocked_name_nomination(&closure,binding,route)?;
+    verify_selected_name_demand_on_tx(&mut tx,&closure,binding,route)?;
     let queue=crate::investigation_acquisition_store::append_blocked_candidate_on_tx(&mut tx,&obligation,route)?;
     tx.commit()?;
     Ok(queue)

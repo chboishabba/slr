@@ -2141,11 +2141,21 @@ fn nominal_span_indices(tokens:&[NativeMentionToken])->BTreeMap<(usize,usize),Ve
 /// Original parser entity intervals are alternatives, not automatic identities.
 pub fn inspect_original_source_name_demands(config:&crate::DatabaseConfig,
     revision:&str,parser_run:&str,consumer:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let packet=inspect_original_source_name_demands_on_client(&mut tx,revision,parser_run,consumer)?;
+    tx.commit()?;
+    Ok(packet)
+}
+/// Same original numeric/parser owner, usable within a family transaction.
+pub(crate) fn inspect_original_source_name_demands_on_client(db:&mut impl postgres::GenericClient,
+    revision:&str,parser_run:&str,consumer:&str)->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::{json,Value};
     if consumer.trim().is_empty(){return Err(NativeNumericAuditError::SourcePolicy);}
-    let evidence=crate::load_exact_native_numeric_evidence(config,revision,parser_run,"slr-strict-numeric-pnf-v1")
+    let (evidence,_)=crate::numeric_pnf_source_bridge::load_exact_native_numeric_evidence_on_client(db,revision,parser_run,"slr-strict-numeric-pnf-v1",None,None)
         .map_err(|_|NativeNumericAuditError::ForeignSource)?;
-    let (source,text)=crate::load_generic_text_source(config,revision)
+    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(db,revision)
         .map_err(|_|NativeNumericAuditError::ForeignSource)?;
     let sha=&evidence.manifest.canonical_content_sha256;
     if source.content_digest_ref!=format!("sha256:{sha}")||hex(&Sha256::digest(text.as_bytes()))!=*sha{

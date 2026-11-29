@@ -954,28 +954,8 @@ fn name_route_for_current_family(config:&sensiblaw_pg_source_store::DatabaseConf
 }
 
 
-fn participant_role(role:&str)->bool{
-    matches!(role,"syntax:nsubj"|"syntax:nsubjpass"|"syntax:nsubj:pass"|"syntax:obj"|
-        "syntax:dobj"|"syntax:iobj"|"syntax:pobj"|"syntax:agent"|"syntax:obl:agent"|"syntax:obl"|"syntax:nmod")
-}
-fn name_contains_factor(d:&serde_json::Value,f:&serde_json::Value,region:&serde_json::Value)->Result<bool,String>{
-    let c=&d["original_coordinate"];
-    if c["source_revision_ref"]!=region["revision"]||c["parser_run_ref"]!=region["parser_run_ref"]||
-        c["original_region_ref"]!=region["region_ref"]{return Ok(false);}
-    if d["candidate_only"]!=true||d["identity_paid"]!=false||d["creates_acquisition_authority"]!=false||
-        d["provider_acquisition_executed"]!=false||d["page_search_candidate"]!=true{return Ok(false);}
-    let n=|v:&serde_json::Value|v.as_u64().ok_or("invalid source coordinate".to_owned());
-    let a=n(&c["span"][0])?;let b=n(&c["span"][1])?;
-    let x=n(&f["span"][0])?;let y=n(&f["span"][1])?;
-    let literal=c["literal"].as_str().ok_or("missing name literal")?;
-    if a>=b||x>=y||literal.chars().count() as u64!=b-a||d["candidate_search_literal"]!=literal{
-        return Err("invalid name/factor coordinate".into());
-    }
-    if !(a<=x&&y<=b){return Ok(false);}
-    let exact=literal.chars().skip((x-a) as usize).take((y-x) as usize).collect::<String>();
-    if f["literal"]!=exact{return Err("source name/factor inverse disagrees".into());}
-    Ok(true)
-}
+use sensiblaw_pg_source_store::{family_name_participant_role as participant_role,
+    family_name_contains_factor as name_contains_factor};
 /// Demand-conditioned join over every original directed residual and both
 /// selected source charts. A source-only name never creates an obligation;
 /// an absent eligible name remains a residual, not a proved non-entity.
@@ -1111,7 +1091,7 @@ fn publish_family_name_route(config:&sensiblaw_pg_source_store::DatabaseConfig,f
     Ok(json!({"schema":"slr.family-name-route-publication.v1","plan_digest":expected,"family_ref":family_ref,
         "selected":row,"queue":saved,"candidate_only":true,"creates_access_authority":false,
         "provider_acquisition_executed":false,"identity_paid":false,"world_truth_paid":false,
-        "atomic_family_and_queue_snapshot":true,"source_name_inventory_same_transaction":false,"writes_database":true}))
+        "atomic_family_and_queue_snapshot":true,"source_name_inventory_same_transaction":true,"writes_database":true}))
 }
 /// A protected capsule is a source-complete inverse plus exact region join.
 /// Neither the MP diagnostic nor a candidate review authorizes deletion.
