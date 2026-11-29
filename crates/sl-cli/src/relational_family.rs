@@ -716,7 +716,151 @@ fn inspect_paged_selection(config:&sensiblaw_pg_source_store::DatabaseConfig,req
     Ok(selection)
 }
 
+
+fn exact_seed_observation(seed:&serde_json::Value,original:&serde_json::Value)->Result<(),String>{
+    let mut expected=original.clone();let mut actual=seed.clone();
+    let obj=expected.as_object_mut().ok_or("missing original observation")?;
+    obj.remove("observation_ref");
+    let provenance=obj.get_mut("provenance_refs").and_then(serde_json::Value::as_array_mut)
+        .ok_or("missing original provenance")?;
+    if !provenance.iter().any(|v|v=="native-pnf-existing-run"){
+        provenance.push(serde_json::json!("native-pnf-existing-run"));
+        provenance.sort_by(|a,b|a.as_str().cmp(&b.as_str()));
+    }
+    let id=actual.as_object_mut().ok_or("missing seeded observation")?
+        .remove("observation_ref").ok_or("missing seed identity")?;
+    if !id.as_str().is_some_and(|s|!s.is_empty())||actual!=expected{
+        return Err("seeded observation differs from exact checked inverse".into());
+    }
+    Ok(())
+}
+/// Nominate a blocked lookup under an actual selected participant residual.
+/// This does not authorize network execution or select an entity.
+fn name_route_for_current_family(config:&sensiblaw_pg_source_store::DatabaseConfig,
+    request:&HeterogeneousSelectionRequest,root:&str,digest:&str,left:&str,right:&str,
+    family_ref:&str,obligation_ref:&str,name_index:&str,expected_selection:&str,commit:bool)
+    ->Result<serde_json::Value,String>{
+    use serde_json::{json,Value};
+    use sha2::{Digest,Sha256};
+    use sensiblaw_pg_source_store::{AcquisitionRouteCandidate,AccessDisposition,
+        EvidenceIndependence,DuplicateRelation,RecordAvailability};
+    let selection=inspect_paged_selection(config,request,root,digest,left,right)?;
+    if selection["candidate_selector_ready"]!=true||selection["selection_ref"]!=expected_selection||
+        selection["right_inverse_policy"]!="checked-original-parser-not-numeric-prefix"{
+        return Err("current exact full-book pair selection required".into());
+    }
+    let family=inspect_persisted_relational_family(config,family_ref).map_err(|e|e.to_string())?;
+    if family.superseded_by.is_some()||family.projection.consumer_ref!=request.consumer_ref||
+        family.projection.sources.len()!=2{return Err("current two-source consumer family required".into());}
+    let mut selectors=Vec::new();
+    for side in ["left_inverse","right_inverse"]{
+        let original=&selection[side][0]["observation"];
+        let candidates=family.projection.sources.iter().filter(|s|
+            original["source_revision_ref"]==s.observation.source_revision_ref&&
+            original["predicate_candidate_ref"]==s.observation.predicate_candidate_ref)
+            .collect::<Vec<_>>();
+        if candidates.len()!=1{return Err("selected observation not unique in family".into());}
+        let source=candidates[0];
+        exact_seed_observation(&serde_json::to_value(&source.observation).map_err(|e|e.to_string())?,original)?;
+        selectors.push(source.selector_ref.as_str());
+    }
+    if selectors[0]==selectors[1]{return Err("pair selector identity collision".into());}
+    let queues=family.durable_acquisition_queues.iter().filter(|q|q.obligation.obligation_ref==obligation_ref)
+        .collect::<Vec<_>>();
+    if queues.len()!=1{return Err("exact family acquisition obligation required".into());}
+    let queue=queues[0];
+    let life=family.acquisition_lifecycles.iter().find(|l|l.obligation_ref==obligation_ref)
+        .ok_or("missing acquisition lifecycle")?;
+    if life.terminal_update.is_some()||life.effective_availability!=RecordAvailability::NotLocated{
+        return Err("acquisition obligation is terminal".into());
+    }
+    let pair=family.projection.directed_comparisons.iter()
+        .find(|p|p.comparison.comparison_ref==queue.obligation.comparison_ref)
+        .ok_or("exact directed comparison required")?;
+    let book_on_left=pair.left_selector_ref==selectors[1]&&pair.right_selector_ref==selectors[0];
+    let book_on_right=pair.right_selector_ref==selectors[1]&&pair.left_selector_ref==selectors[0];
+    if !book_on_left&&!book_on_right{return Err("comparison not owned by selected pair".into());}
+    let index=name_index.parse::<usize>().map_err(|e|e.to_string())?;
+    let envelope=crate::relational_pages::read_name_demand(std::path::Path::new(root),digest,index)?;
+    let demand=&envelope["demands"][0];
+    let source=&selection["right_source"];
+    let string=|v:&Value|v.as_str().filter(|s|!s.is_empty()).map(str::to_owned).ok_or("missing source name coordinate".to_owned());
+    let fresh=sensiblaw_pg_source_store::inspect_original_source_name_demands(config,
+        &string(&source["revision"])?,&string(&source["parser_run_ref"])?,&request.consumer_ref)
+        .map_err(|e|e.to_string())?;
+    let live=fresh["demands"].as_array().ok_or("missing live name demands")?.iter()
+        .filter(|d|d["demand_ref"]==demand["demand_ref"]).collect::<Vec<_>>();
+    if live.len()!=1||live[0]!=demand||demand["page_search_candidate"]!=true||
+        demand["candidate_only"]!=true||demand["identity_paid"]!=false||
+        fresh["source_sha256"]!=source["sha256"]||fresh["source_revision_ref"]!=source["revision"]{
+        return Err("stale or ineligible source name demand".into());
+    }
+    let coord=&demand["original_coordinate"];
+    let a=coord["span"][0].as_u64().ok_or("missing mention start")?;
+    let b=coord["span"][1].as_u64().ok_or("missing mention end")?;
+    let literal=string(&coord["literal"])?;
+    if a>=b||literal.chars().count() as u64!=b-a||demand["candidate_search_literal"]!=literal{
+        return Err("invalid original name literal".into());
+    }
+    let mut witnesses=Vec::new();
+    for role in selection["right_member"]["original"]["role_inverse"].as_array().ok_or("missing book inverse")?{
+        if role["original_role"]["role"]=="head"||role["original_atom"]["pos"]!="PROPN"{continue;}
+        let atom=&role["original_atom"];
+        let start=atom["span"][0].as_u64().ok_or("missing participant start")?;
+        let end=atom["span"][1].as_u64().ok_or("missing participant end")?;
+        if !(a<=start&&start<end&&end<=b){continue;}
+        if literal.chars().skip((start-a) as usize).take((end-start) as usize).collect::<String>()!=string(&atom["text"])?{
+            return Err("name/participant literal inverse mismatch".into());
+        }
+        let filler=string(&atom["candidate_ref"])?;
+        for residual in &pair.comparison.residuals{
+            let target=if book_on_left{&residual.left_ref}else{&residual.right_ref};
+            if residual.obligation_ref==queue.obligation.residual_obligation_ref&&target.as_deref()==Some(filler.as_str()){
+                witnesses.push(json!({"participant_role":role,"exact_residual":residual}));
+            }
+        }
+    }
+    if witnesses.is_empty(){return Err("name demand does not witness this exact participant residual".into());}
+    let binding=json!({"family_ref":family_ref,"obligation_ref":obligation_ref,
+        "selection_ref":expected_selection,"page_manifest_sha256":digest,
+        "demand_ref":demand["demand_ref"],"original_coordinate":coord,"witnesses":witnesses});
+    let hash=format!("{:x}",Sha256::digest(serde_json::to_vec(&binding).map_err(|e|e.to_string())?));
+    let route=AcquisitionRouteCandidate{
+        route_ref:format!("route:gwb-wikidata-name:sha256:{hash}"),obligation_ref:obligation_ref.into(),
+        route_description:"Source-bound Wikidata name candidate search; external access review required".into(),
+        source_locator_ref:string(&demand["demand_ref"])?,access_disposition:AccessDisposition::RequiresAuthorization,
+        authority_receipt_ref:None,provenance_genealogy_ref:format!("source-demand-binding:sha256:{hash}"),
+        independence:EvidenceIndependence::Unknown,independence_receipt_ref:None,duplicate_relation:DuplicateRelation::Unknown,
+        information_gain:0,dependency_closure_impact:0,residual_coverage:0,provenance_novelty:0,acquisition_cost:1,
+        axis_estimation_receipt_ref:format!("unestimated-gwb-lookup:sha256:{hash}"),
+        candidate_only:true,creates_acquisition_authority:false,
+    };
+    let durable=if commit{
+        let mut routes=queue.routes.clone();
+        if let Some(existing)=routes.iter().find(|r|r.route_ref==route.route_ref){
+            if existing!=&route{return Err("changed immutable route replay".into());}
+        }else{routes.push(route.clone());}
+        let saved=sensiblaw_pg_source_store::persist_acquisition_queue(config,&queue.obligation,&routes).map_err(|e|e.to_string())?;
+        let reopened=sensiblaw_pg_source_store::load_acquisition_queue(config,obligation_ref).map_err(|e|e.to_string())?
+            .ok_or("acquisition queue did not reopen")?;
+        if reopened!=saved{return Err("acquisition queue changed on reopen".into());}
+        Some(reopened)
+    }else{None};
+    Ok(json!({"schema":"slr.gwb-source-name-residual-route.v1","binding":binding,"name_demand_envelope":envelope,
+        "route":route,"persisted_queue":durable,"route_authority_verified":false,"requires_external_access_review":true,
+        "route_axis_estimates_paid":false,"candidate_only":true,"identity_paid":false,"semantic_alignment_paid":false,
+        "world_truth_paid":false,"provider_acquisition_executed":false,"atomic_family_and_queue_snapshot":false,"writes_database":commit}))
+}
+
 pub fn run(args:&[String])->Result<(),String>{
+    if let [mode,path,root,digest,left,right,family,obligation,name,expected,flag]=args{
+        if mode=="gwb-source-name-residual-route"{
+            if flag!="--inspect"&&flag!="--commit"{return Err("explicit --inspect or --commit required".into());}
+            let request:HeterogeneousSelectionRequest=bounded_json(path,4*1024*1024)?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            return print_json(&name_route_for_current_family(&config,&request,root,digest,left,right,family,obligation,name,expected,flag=="--commit")?);
+        }
+    }
     if let [mode,path,root,digest,left,right]=args{
         if mode=="inspect-paged-heterogeneous-selection"{
             let request:HeterogeneousSelectionRequest=bounded_json(path,4*1024*1024)?;
@@ -1118,5 +1262,21 @@ mod checked_full_book_pair_tests{
         assert!(checked_book_role_inverse(&row,&foreign).is_err());
         let mut numeric=row.clone();numeric["role_inverse"][0]["numeric_token_id"]=json!(1);
         assert!(checked_book_role_inverse(&numeric,&obs).is_err());
+    }
+}
+
+#[cfg(test)]
+mod source_route_seed_tests{
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn only_known_seed_marker_and_identity_may_change(){
+        let original=json!({"observation_ref":"original","provenance_refs":["batch","digest"],"role_bindings":["a"]});
+        let seed=json!({"observation_ref":"seed","provenance_refs":["batch","digest","native-pnf-existing-run"],"role_bindings":["a"]});
+        assert!(exact_seed_observation(&seed,&original).is_ok());
+        let mut bad=seed.clone();bad["role_bindings"][0]=json!("b");
+        assert!(exact_seed_observation(&bad,&original).is_err());
+        let mut bad=seed.clone();bad["provenance_refs"][0]=json!("foreign");
+        assert!(exact_seed_observation(&bad,&original).is_err());
     }
 }
