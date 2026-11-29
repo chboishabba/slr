@@ -52,6 +52,9 @@ pub enum RelationalFamilyError {
     MissingFamily,
     #[error("revision transition requires the current exact S29 candidate review to be accepted")]
     ReviewRequired,
+    #[error("acquired-source reentry binding is missing, foreign, stale or not reviewable")]
+    AcquisitionReentryBinding,
+    #[error(transparent)] Governance(#[from] crate::GovernanceStoreError),
     #[error("family already superseded or replacement does not preserve all unaffected selections")]
     InvalidTransition,
 }
@@ -1041,6 +1044,129 @@ fn prepare_relational_family_revision_on_tx(tx:&mut postgres::Transaction<'_>,fa
     if read_transition(tx,&t.transition_ref)?!=t{return Err(RelationalFamilyError::ChangedReplay);}
     Ok(t)
 }
+
+/// Reentry is distinct from dispatch and identity payment. Reopen existing
+/// owners in one snapshot; require an actual acquired revision and receipt,
+/// an executable nominated route, an exact GOV declaration and an owned
+/// affected selector. No caller-supplied source bytes, graph or answer.
+fn acquisition_reentry_binding(
+    tx:&mut postgres::Transaction<'_>,family_ref:&str,obligation_ref:&str,route_ref:&str,
+    governance_ref:&str,old_selector:&str,new_selector:&str,
+)->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::json;
+    use crate::{RecordAvailability,AccessDisposition,GovernanceAccessState};
+    let bad=||RelationalFamilyError::AcquisitionReentryBinding;
+    let manifest=read_manifest(tx,family_ref)?;
+    let family=read_family_on_client(tx,&manifest)?;
+    if family.superseded_by.is_some()||old_selector==new_selector{return Err(bad());}
+    let queues=family.durable_acquisition_queues.iter().filter(|q|q.obligation.obligation_ref==obligation_ref).collect::<Vec<_>>();
+    if queues.len()!=1{return Err(bad());}
+    let queue=queues[0];
+    let routes=queue.routes.iter().filter(|r|r.route_ref==route_ref).collect::<Vec<_>>();
+    if routes.len()!=1||!queue.priority.executable_frontier_route_refs.iter().any(|r|r==route_ref){return Err(bad());}
+    let route=routes[0];
+    let lifecycle=family.acquisition_lifecycles.iter().find(|l|l.obligation_ref==obligation_ref).ok_or_else(bad)?;
+    let update=lifecycle.terminal_update.as_ref().ok_or_else(bad)?;
+    let reopening=lifecycle.reopening.as_ref().ok_or_else(bad)?;
+    if lifecycle.effective_availability!=RecordAvailability::Present||
+        update.after!=RecordAvailability::Present||update.before!=RecordAvailability::NotLocated||
+        update.obligation_ref!=obligation_ref||reopening.creates_semantic_authority{return Err(bad());}
+    let revision=update.acquired_source_revision_ref.as_deref().ok_or_else(bad)?;
+    if reopening.changed_source_revision_ref!=revision||manifest.members.iter().any(|m|m.source_revision_ref==revision){
+        return Err(bad());
+    }
+    let pair=family.projection.directed_comparisons.iter().find(|p|p.comparison.comparison_ref==queue.obligation.comparison_ref).ok_or_else(bad)?;
+    if pair.left_selector_ref!=old_selector&&pair.right_selector_ref!=old_selector{return Err(bad());}
+    let affected=reopening.directly_affected_refs.iter().chain(&reopening.transitively_affected_refs)
+        .map(String::as_str).collect::<BTreeSet<_>>();
+    if !affected.contains(obligation_ref)||!affected.contains(pair.comparison.comparison_ref.as_str())||
+        reopening.unrelated_refs_not_reopened.iter().any(|r|affected.contains(r.as_str())){return Err(bad());}
+    let governance=crate::governance_control_case_store::load_inv_governance_for_queue_on_client(tx,governance_ref,queue)?;
+    let declared_access_matches=match (route.access_disposition,governance.access_state){
+        (AccessDisposition::Public,GovernanceAccessState::Public)=>true,
+        (AccessDisposition::Authorized,GovernanceAccessState::Authorized)=>route.authority_receipt_ref.as_ref()
+            .is_some_and(|r|governance.evidence_refs.contains(r)),
+        _=>false,
+    };
+    if !declared_access_matches||
+        !governance.control_refs.contains(&queue.obligation.authority_or_access_constraint_ref)||
+        !governance.evidence_refs.iter().any(|r|r==route_ref)||
+        !governance.evidence_refs.contains(&update.acquisition_receipt_ref){return Err(bad());}
+    let (source,_)=crate::generic_source_content_store::load_generic_text_source_on_client(tx,revision)
+        .map_err(|_|bad())?;
+    if source.acquisition_receipt_ref!=update.acquisition_receipt_ref||
+        source.source_revision_ref!=revision||!source.candidate_only||source.creates_semantic_authority||
+        source.applicability_promoted||source.claim_truth_promoted{return Err(bad());}
+    let mut refs=manifest.members.iter().map(|m|m.selector_ref.clone()).collect::<Vec<_>>();
+    let slot=refs.iter_mut().find(|r|r.as_str()==old_selector).ok_or_else(bad)?;
+    *slot=new_selector.into();
+    let (_,child)=current_projection(tx,&manifest.consumer_ref,&manifest.access_constraint_ref,&refs)?;
+    let selected=child.sources.iter().find(|s|s.selector_ref==new_selector).ok_or_else(bad)?;
+    if selected.observation.source_revision_ref!=revision||
+        !selected.observation.provenance_refs.contains(&source.content_digest_ref)||
+        !selected.observation.provenance_refs.contains(&source.acquisition_receipt_ref){return Err(bad());}
+    let child_manifest=family_manifest(&child,&manifest.access_constraint_ref)?;
+    let transition=revision_transition(&manifest,&child_manifest,old_selector,new_selector)?;
+    let binding=json!({"schema":"slr.acquired-family-reentry-binding.v1","family_ref":family_ref,
+        "consumer_ref":manifest.consumer_ref,"obligation":queue.obligation,"route":route,
+        "governance_declaration":governance,"acquisition_update":update,"reopening":reopening,
+        "source":{"revision":source.source_revision_ref,"source_ref":source.source_ref,
+            "document_ref":source.document_ref,"content_digest_ref":source.content_digest_ref,
+            "acquisition_receipt_ref":source.acquisition_receipt_ref,"provider_ref":source.provider_ref},
+        "replacement_observation":selected,"proposed_transition":transition,
+        "candidate_only":true,"access_authority_verified":false,"identity_paid":false,
+        "formal_consumer_equivalence_paid":false,"world_truth_paid":false});
+    let hash=digest_bytes(&serde_json::to_vec(&binding)?);
+    Ok(json!({"schema":"slr.acquired-family-reentry-preflight.v1","binding_digest":hash,
+        "binding":binding,"requires_transition_review":true,"writes_database":false}))
+}
+pub fn inspect_acquired_family_reentry(config:&DatabaseConfig,family_ref:&str,obligation_ref:&str,
+    route_ref:&str,governance_ref:&str,old_selector:&str,new_selector:&str)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    let mut connection=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=connection.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let value=acquisition_reentry_binding(&mut tx,family_ref,obligation_ref,route_ref,governance_ref,old_selector,new_selector)?;
+    tx.commit()?;
+    Ok(value)
+}
+/// Prepare, do not publish, the exact candidate child. Freshly reopen the
+/// bound source, GOV, INV and REL observations before any mutation. Existing
+/// S29 transition review remains the publication owner.
+pub fn prepare_acquired_family_reentry(config:&DatabaseConfig,family_ref:&str,obligation_ref:&str,
+    route_ref:&str,governance_ref:&str,old_selector:&str,new_selector:&str,expected:&str)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::json;
+    let mut connection=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=connection.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='5000ms'")?;
+    let preflight=acquisition_reentry_binding(&mut tx,family_ref,obligation_ref,route_ref,governance_ref,old_selector,new_selector)?;
+    if preflight["binding_digest"]!=expected{return Err(RelationalFamilyError::ChangedReplay);}
+    let transition=prepare_relational_family_revision_on_tx(&mut tx,family_ref,old_selector,new_selector)?;
+    if serde_json::to_value(&transition)?!=preflight["binding"]["proposed_transition"]{return Err(RelationalFamilyError::ChangedReplay);}
+    // Retain this additional review coordinate in the existing S29 owner.
+    // It describes the acquisition evidence, not permission or semantic truth.
+    let evidence_item=ReviewItem{
+        review_item_ref:format!("review-item:acquired-reentry:{expected}"),
+        semantic_ref:format!("acquired-reentry:{expected}"),item_kind:ReviewItemKind::SourceCorrespondence,
+        reason:"Inspect acquired evidence and its exact candidate replacement; no identity or access authority inferred".into(),
+        provenance_refs:vec![obligation_ref.into(),route_ref.into(),governance_ref.into(),
+            transition.transition_ref.clone(),expected.into()],
+        source_refs:vec![transition.old_source_revision_ref.clone(),transition.new_source_revision_ref.clone()],
+        current_status:ReviewStatus::Pending,
+        available_actions:vec![ReviewAction::Accept,ReviewAction::Reject,ReviewAction::Abstain,ReviewAction::OpenSource],
+        affected_consumer_refs:vec![preflight["binding"]["consumer_ref"].as_str().ok_or(RelationalFamilyError::AcquisitionReentryBinding)?.into()],
+        candidate_only:true,creates_semantic_authority:false,applicability_promoted:false,claim_truth_promoted:false,
+    };
+    let review=persist_review_projection_on_tx(&mut tx,&evidence_item)?;
+    tx.commit()?;
+    Ok(json!({"schema":"slr.acquired-family-reentry-prepared.v1","preflight":preflight,
+        "transition":transition,"acquisition_evidence_review_item_ref":review.review_item_ref,
+        "requires_transition_review":true,"publishes_revision":false,"executes_acquisition":false,
+        "access_authority_verified":false,"identity_paid":false,"formal_consumer_equivalence_paid":false,
+        "world_truth_paid":false,"candidate_only":true,"writes_database":true}))
+}
+
 /// A local S29 candidate review can retire an old *family selection*,
 /// without deleting any source, pair, evidence, or governed L3 derivation.
 pub fn publish_relational_family_revision(config:&DatabaseConfig,transition_ref:&str)

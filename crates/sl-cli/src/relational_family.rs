@@ -1327,6 +1327,13 @@ pub fn run(args:&[String])->Result<(),String>{
             print_json(&family_research_frontier(&reopened)?)
         },
         [mode,family] if mode=="inspect"=>print_json(&inspect_persisted_relational_family(&config,family).map_err(|e|e.to_string())?),
+        [mode,family,obligation,route,governance,old,new] if mode=="inspect-acquired-family-reentry"=>{
+            print_json(&sensiblaw_pg_source_store::inspect_acquired_family_reentry(&config,family,obligation,route,governance,old,new).map_err(|e|e.to_string())?)
+        },
+        [mode,family,obligation,route,governance,old,new,expected,flag] if mode=="prepare-acquired-family-reentry"=>{
+            if flag!="--commit"{return Err("explicit --commit required".into());}
+            print_json(&sensiblaw_pg_source_store::prepare_acquired_family_reentry(&config,family,obligation,route,governance,old,new,expected).map_err(|e|e.to_string())?)
+        },
         [mode,family,old,new] if mode=="prepare-revision"=>print_json(&prepare_relational_family_revision(&config,family,old,new).map_err(|e|e.to_string())?),
         [mode,transition] if mode=="inspect-revision"=>print_json(&inspect_relational_family_revision(&config,transition).map_err(|e|e.to_string())?),
         [mode,transition] if mode=="publish-revision"=>print_json(&publish_relational_family_revision(&config,transition).map_err(|e|e.to_string())?),
