@@ -53,9 +53,24 @@ def bind_family(family, attachments):
     require(len(sources)==len(attachments)==3,"incomplete cohort")
     result=[]
     for a in attachments:
-        matches=[s for s in sources if s["observation"]==a["observation"]]
+        original=a["observation"]
+        # Cohort seeding adds this exact provenance marker; the native checked
+        # observation digest consequently changes. Compare every other field
+        # and the exact expected provenance union, retain both original IDs.
+        expected=dict(original)
+        expected.pop("observation_ref")
+        expected["provenance_refs"]=sorted(set(original["provenance_refs"]) |
+                                           {a["batch_ref"],"native-pnf-existing-run"})
+        matches=[]
+        for s in sources:
+            current=dict(s["observation"])
+            ref=current.pop("observation_ref")
+            if current==expected and ref.startswith("checked-pnf-observation:sha256:"):
+                matches.append(s)
         require(len(matches)==1,"native family observation differs from attached observation")
-        result.append(dict(a,selector_ref=matches[0]["selector_ref"]))
+        result.append(dict(a,selector_ref=matches[0]["selector_ref"],
+                           discovery_observation_ref=original["observation_ref"],
+                           observation=matches[0]["observation"]))
     require(len({x["selector_ref"] for x in result})==3,"duplicate family selector")
     return {"schema":"slr.gwb-office-referee-handoff.v1","family_ref":family["family_ref"],
             "consumer_ref":family["projection"]["consumer_ref"],"views":result,

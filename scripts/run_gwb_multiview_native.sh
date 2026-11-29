@@ -95,6 +95,13 @@ fi
 invoke journey.json run-pnf-cohort "$GWB_VIEW_CONSUMER_REF" "$GWB_VIEW_ACCESS_REF" "$OUT/selected.json" \
   '["scope","time","modality","quantifier","attribution","ontology","language"]' --commit
 family="$(jq -er .family.family_ref "$OUT/journey.json")"
+# All ordered comparisons and their original selector inverses must exist.
+jq -e '.family.projection as $p |
+  ($p.sources|map(.selector_ref)) as $s |
+  ($p.directed_comparisons|map([.left_selector_ref,.right_selector_ref])|sort) ==
+    ([$s[] as $a | $s[] | select(.!=$a) | [$a,.]]|sort)' "$OUT/journey.json" >/dev/null
+invoke frontier.json inspect-research-frontier "$family"
+invoke local-research.json inspect-local-research "$family"
 evidence='[]'
 if [[ -n "${GWB_VIEW_PAIR_EVIDENCE_JSON:-}" ]]; then
   evidence="$(jq -ce 'type as $t | if $t=="array" then . else error("expected exact evidence locators") end' "$GWB_VIEW_PAIR_EVIDENCE_JSON")"

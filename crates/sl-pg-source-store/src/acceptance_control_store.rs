@@ -16,7 +16,6 @@ use crate::{
     RelationalConsumer, RelationalSourceFamily, ResidualKind, RoleTypeDemand,
 };
 use crate::candidate_pnf_store::load_candidate_pnf_batch_with_client;
-use crate::CandidatePnfRole;
 
 /// REL/common acceptance tables.  This deliberately has no reviewed-evidence
 /// dependency, so a REL-only corpus can persist independently of legal/INV.
@@ -493,7 +492,8 @@ fn seed_pnf_view_coordinates(
             || batch.proposition_support_paid || batch.applicability_paid || batch.claim_truth_paid {
             return Err(AcceptanceControlStoreError::ExistingRowConflict);
         }
-        if !batch.factors.iter().any(|f|f.candidate_ref==predicate&&f.role==CandidatePnfRole::Predicate){
+        // Original factor existence plus checked head membership below is the admission gate.
+        if !batch.factors.iter().any(|f|f.candidate_ref==predicate&&f.candidate_only){
             return Err(AcceptanceControlStoreError::NotFound(predicate.to_owned()));
         }
         let statement=crate::statement_trace_store::load_source_statement_with_client(&mut tx,&batch.statement_ref)
