@@ -1,6 +1,7 @@
 //! Revision-bound Wikipedia acquisition for an explicitly selected candidate
 //! route. Wikitext is an original manifestation, not canonical prose.
 use crate::{ProviderError,hex_digest};
+use sensiblaw_route_executor::project_wikipedia_html;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::io::Read;
@@ -31,6 +32,9 @@ fn response_bytes(request:ureq::Request)->Result<Vec<u8>,ProviderError>{
     response.into_reader().take((CAP+1) as u64).read_to_end(&mut bytes)?;
     if bytes.len()>CAP{return Err(bad());}Ok(bytes)
 }
+fn path_segment(value:&str)->String{value.bytes().map(|b|match b{
+    b'A'..=b'Z'|b'a'..=b'z'|b'0'..=b'9'|b'-'|b'_'|b'.'|b'~'=>char::from(b).to_string(),
+    _=>format!("%{b:02X}"),}).collect()}
 fn page_and_revision(raw:&Value)->Result<(&Value,&Value),ProviderError>{
     if raw.get("error").is_some(){return Err(bad());}
     let pages=raw["query"]["pages"].as_array().ok_or_else(bad)?;
@@ -80,6 +84,44 @@ pub fn fetch_selected_article_revision(route:&str)->Result<(Value,Vec<u8>,Vec<u8
     receipt["redirects"]=raw["query"]["redirects"].clone();
     Ok((receipt,discovery,exact,content))
 }
+
+pub fn parse_exact_article_rendering(route:&str,page_id:u64,revision_id:u64,
+    original_receipt:&Value,html:&[u8])->Result<(Value,String),ProviderError>{
+    let (host,title)=route_parts(route)?;
+    if page_id==0||revision_id==0||html.is_empty(){return Err(bad());}
+    if original_receipt["page_id"].as_u64()!=Some(page_id)||
+       original_receipt["revision_id"].as_u64()!=Some(revision_id)||
+       original_receipt["site"]!=host{return Err(bad());}
+    let prose=project_wikipedia_html(html)
+        .map_err(|e|ProviderError::InvalidInput(format!("invalid Wikipedia rendering: {e}")))?;
+    let html_digest=hex_digest(&Sha256::digest(html));
+    let prose_digest=hex_digest(&Sha256::digest(prose.as_bytes()));
+    let receipt=json!({"schema":"slr.wikipedia-canonical-prose-projection.v1",
+        "candidate_route":route,"site":host,"page_id":page_id,"revision_id":revision_id,
+        "title":title,"original_revision_ref":original_receipt["original_revision_ref"],
+        "original_wikitext_digest_ref":original_receipt["content_digest_ref"],
+        "rendered_html_digest_ref":format!("sha256:{html_digest}"),
+        "canonical_prose_digest_ref":format!("sha256:{prose_digest}"),
+        "projection_policy":"slr-route-executor:wikipedia-main-blocks-v1",
+        "source_region_mapping":"html-node-order-within-main",
+        "candidate_only":true,"identity_paid":false,"canonical_prose_paid":true,
+        "source_independence_paid":false,"world_truth_paid":false});
+    Ok((receipt,prose))
+}
+
+pub fn fetch_selected_article_rendering(route:&str,original_receipt:&Value)
+    ->Result<(Value,Vec<u8>,String),ProviderError>{
+    let (host,title)=route_parts(route)?;
+    let page=original_receipt["page_id"].as_u64().filter(|v|*v>0).ok_or_else(bad)?;
+    let revision=original_receipt["revision_id"].as_u64().filter(|v|*v>0).ok_or_else(bad)?;
+    if original_receipt["site"]!=host{return Err(bad());}
+    let url=format!("https://{host}/w/rest.php/v1/page/{}/html/{revision}",path_segment(&title));
+    let html=response_bytes(ureq::get(&url))?;
+    let (mut receipt,prose)=parse_exact_article_rendering(route,page,revision,original_receipt,&html)?;
+    receipt["render_url"]=json!(url);
+    receipt["render_response_sha256"]=json!(format!("sha256:{}",hex_digest(&Sha256::digest(&html))));
+    Ok((receipt,html,prose))
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -92,6 +134,20 @@ mod tests{
         let (r,t)=parse_exact_article_revision(route,10,20,b).unwrap();
         assert_eq!(t,"example");assert_eq!(r["canonical_prose_paid"],false);
         assert!(parse_exact_article_revision(route,10,21,b).is_err());
+    }
+
+    #[test]
+    fn exact_rendering_reuses_revision_and_projects_main_blocks(){
+        let route="https://en.wikipedia.org/wiki/Example";
+        let original=json!({"site":"en.wikipedia.org","page_id":10,"revision_id":20,
+            "original_revision_ref":"mediawiki:en.wikipedia.org:page:10:revision:20",
+            "content_digest_ref":"sha256:original"});
+        let html=br#"<html><body><main><h1>Example</h1><p>First fact.</p><ul><li>Second fact.</li></ul></main><footer>ignore</footer></body></html>"#;
+        let (receipt,prose)=parse_exact_article_rendering(route,10,20,&original,html).unwrap();
+        assert!(prose.contains("First fact."));assert!(prose.contains("Second fact."));
+        assert!(!prose.contains("ignore"));
+        assert_eq!(receipt["projection_policy"],"slr-route-executor:wikipedia-main-blocks-v1");
+        assert!(parse_exact_article_rendering(route,10,21,&original,html).is_err());
     }
 }
 

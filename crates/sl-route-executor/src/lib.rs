@@ -185,6 +185,11 @@ fn rendered_text(html: &[u8]) -> Result<String, RouteExecutorError> {
     Ok(text)
 }
 
+/// Production Rust projection. Python/SensibLaw renderers are reference-only.
+pub fn project_wikipedia_html(html: &[u8]) -> Result<String, RouteExecutorError> {
+    rendered_text(html)
+}
+
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     let digest = Sha256::digest(bytes);
     let mut out = [0u8; 32];
