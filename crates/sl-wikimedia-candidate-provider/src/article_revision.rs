@@ -94,3 +94,67 @@ mod tests{
         assert!(parse_exact_article_revision(route,10,21,b).is_err());
     }
 }
+
+/// Validate a separately acquired MediaWiki parse manifestation against the
+/// original revision. Rendering may depend on current templates; never claim
+/// historical rendering, full prose coverage, or semantic authority.
+pub fn parse_revision_rendering(original:&Value,bytes:&[u8])->Result<(Value,String),ProviderError>{
+    if bytes.len()>CAP||original["schema"]!="slr.wikipedia-original-revision-acquisition.v1"||
+        original["candidate_only"]!=true{return Err(bad());}
+    let route=original["candidate_route"].as_str().ok_or_else(bad)?;
+    let (host,_)=route_parts(route)?;
+    let page=original["page_id"].as_u64().filter(|x|*x>0).ok_or_else(bad)?;
+    let rev=original["revision_id"].as_u64().filter(|x|*x>0).ok_or_else(bad)?;
+    if original["site"]!=host||original["original_revision_ref"]!=format!("mediawiki:{host}:page:{page}:revision:{rev}"){return Err(bad());}
+    let raw:Value=serde_json::from_slice(bytes).map_err(|_|bad())?;
+    let p=&raw["parse"];
+    if raw.get("error").is_some()||p["pageid"].as_u64()!=Some(page)||p["revid"].as_u64()!=Some(rev){return Err(bad());}
+    let html=p["text"].as_str().filter(|s|!s.trim().is_empty()).ok_or_else(bad)?.to_owned();
+    Ok((json!({"schema":"slr.wikipedia-revision-rendering.v1",
+        "original_revision_ref":original["original_revision_ref"],
+        "original_content_digest_ref":original["content_digest_ref"],
+        "origin_demand":original["origin_demand"],
+        "entity_revision":original["entity_revision"],
+        "declared_access_scope":original["declared_access_scope"],
+        "access_authority_verified":false,
+        "response_sha256":hex_digest(&Sha256::digest(bytes)),
+        "rendered_html_sha256":hex_digest(&Sha256::digest(html.as_bytes())),
+        "byte_length":html.len(),"candidate_only":true,
+        "historical_template_state_verified":false,"canonical_prose_paid":false,
+        "identity_paid":false,"source_independence_paid":false,"world_truth_paid":false}),html))
+}
+pub fn fetch_revision_rendering(original:&Value,original_response:&[u8],wikitext:&str)
+    ->Result<(Value,Vec<u8>,String),ProviderError>{
+    let route=original["candidate_route"].as_str().ok_or_else(bad)?;
+    let page=original["page_id"].as_u64().ok_or_else(bad)?;
+    let rev=original["revision_id"].as_u64().ok_or_else(bad)?;
+    let (reopened,text)=parse_exact_article_revision(route,page,rev,original_response)?;
+    if text!=wikitext||["original_revision_ref","content_digest_ref","response_sha256","site","page_id","revision_id","candidate_only","identity_paid"].iter().any(|key|original[*key]!=reopened[*key]){
+        return Err(bad());
+    }
+    let (host,_)=route_parts(route)?;
+    let api=format!("https://{host}/w/api.php");
+    let bytes=response_bytes(ureq::get(&api).query("action","parse")
+        .query("format","json").query("formatversion","2")
+        .query("oldid",&rev.to_string()).query("prop","text|revid"))?;
+    let (receipt,html)=parse_revision_rendering(original,&bytes)?;
+    Ok((receipt,bytes,html))
+}
+#[cfg(test)]
+mod rendering_tests{
+    use super::*;
+    #[test]
+    fn rendering_is_revision_bound_and_candidate_only(){
+        let route="https://en.wikipedia.org/wiki/Example";
+        let raw=br#"{"query":{"pages":[{"ns":0,"pageid":10,"title":"Example","revisions":[{"revid":20,"timestamp":"2020-01-01T00:00:00Z","slots":{"main":{"contentmodel":"wikitext","content":"example"}}}]}]}}"#;
+        let (original,_)=parse_exact_article_revision(route,10,20,raw).unwrap();
+        let good=br#"{"parse":{"pageid":10,"revid":20,"text":"<p>example</p>"}}"#;
+        let (r,html)=parse_revision_rendering(&original,good).unwrap();
+        assert_eq!(html,"<p>example</p>");
+        assert_eq!(r["canonical_prose_paid"],false);
+        assert_eq!(r["historical_template_state_verified"],false);
+        assert!(parse_revision_rendering(&original,br#"{"parse":{"pageid":10,"revid":21,"text":"wrong"}}"#).is_err());
+        assert!(parse_revision_rendering(&original,br#"{"parse":{"pageid":11,"revid":20,"text":"wrong"}}"#).is_err());
+        assert!(fetch_revision_rendering(&original,raw,"changed").is_err());
+    }
+}
