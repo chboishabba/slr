@@ -22,7 +22,7 @@ jq -e '.qid=="Q207" and .source_observation_checked and (.world_truth_paid==fals
   and .source_sha256=="a88ef63b9c109f0f09c2fc2a266373a9ecaae855104cb0e11c4e6c53d90d3233"' "$GWB_INDEXED_RECEIPT" >/dev/null
 timeout --kill-after=5s "$LIMIT" "$BIN" relational-family inspect-heterogeneous-source-demands \
   "$GWB_INDEXED_RECEIPT" "$GWB_INVESTIGATION_CONSUMER" "$run" "document:sha256:$sha" "$snapshot" "$packet" \
-  >"$OUT/overlap.json.tmp" 2>"$OUT/overlap.stderr"
+  >"$OUT/overlap.json.tmp" 2> >(tee "$OUT/overlap.stderr" >&2)
 jq -e '.candidate_only and (.world_truth_paid==false) and
   .event_coverage.all_original_members_retained and
   (.event_coverage.whole_source_absence_paid==false)' "$OUT/overlap.json.tmp" >/dev/null

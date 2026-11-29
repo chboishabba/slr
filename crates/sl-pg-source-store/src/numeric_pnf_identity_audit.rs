@@ -4489,6 +4489,7 @@ fn query_complete_persisted_pnf_relations(
     source_revision:&str, source_sha:&str,
 ) -> Result<serde_json::Value,NativeNumericAuditError> {
     use serde_json::json;
+    let progress=sensiblaw_core::progress::Progress::new("complete-persisted-pnf-sql-read","factors",None);
 
     if doc != format!("document:sha256:{source_sha}") {
         return Err(NativeNumericAuditError::ForeignSource);
@@ -4523,7 +4524,10 @@ fn query_complete_persisted_pnf_relations(
         &[&source_revision,&parser_run])?;
     if factor_rows.is_empty() { return Err(NativeNumericAuditError::ForeignSource); }
     let mut factor_groups=BTreeMap::<String,Vec<serde_json::Value>>::new();
-    for row in factor_rows {
+    let factor_count=factor_rows.len();
+    progress.phase("complete-persisted-pnf-factor-index","factors",Some(factor_count),0,"recorded candidate factors");
+    for (i,row) in factor_rows.into_iter().enumerate() {
+        progress.update(i,"grouping original factor inverses");
         let batch_ref:String=row.get(0);
         let observed_run:String=row.get(1);
         if observed_run!=parser_run { return Err(NativeNumericAuditError::ForeignSource); }
@@ -4543,7 +4547,11 @@ fn query_complete_persisted_pnf_relations(
     let mut answers=Vec::new();
     let mut seen=BTreeSet::new();
     let mut inventory=BTreeMap::<String,usize>::new();
-    for (batch_ref,factors) in factor_groups {
+    progress.update(factor_count,"factor index built");
+    let batch_count=factor_groups.len();
+    progress.phase("complete-persisted-pnf-predicate-projection","batches",Some(batch_count),0,"candidate occurrences, not event identity");
+    for (i,(batch_ref,factors)) in factor_groups.into_iter().enumerate() {
+        progress.update(i,&format!("predicate_rows={}",answers.len()));
         let heads=factors.iter().filter(|f|f["role_ref"]=="predicate").cloned().collect::<Vec<_>>();
         for head in heads {
             let mut roles=vec![json!({
@@ -4569,6 +4577,8 @@ fn query_complete_persisted_pnf_relations(
         }
     }
     tx.commit()?;
+    progress.update(batch_count,"read transaction closed");
+    progress.finish("complete",&format!("predicate_rows={} original_factors={factor_count}",answers.len()));
     Ok(json!({
         "schema":"slr.original-relation-query.v1",
         "numeric_run_ref":numeric_run,"document_ref":doc,"snapshot_ref":snapshot,

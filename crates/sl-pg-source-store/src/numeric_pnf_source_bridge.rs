@@ -140,6 +140,7 @@ pub(crate) fn load_exact_native_numeric_evidence_on_client(
     db:&mut impl postgres::GenericClient,source_revision_ref:&str,parser_run_ref:&str,
     rule_set_revision:&str,focus:Option<i64>,window:Option<(usize,usize)>,
 )->Result<(OriginalNativeNumericEvidence,Vec<(i64,i64)>),NativeNumericSourceError>{
+    let progress=sensiblaw_core::progress::Progress::new("original-parser-source-read","regions",None);
     if source_revision_ref.is_empty()||parser_run_ref.is_empty()||rule_set_revision.is_empty()
         ||window.is_some_and(|(_,count)|!(1..=64).contains(&count)){
         return Err(NativeNumericSourceError::SourceManifest);
@@ -248,7 +249,9 @@ pub(crate) fn load_exact_native_numeric_evidence_on_client(
     let mut inventory=Vec::with_capacity(jobs.len());
     let mut last_end=0i64;
     let mut full_document=true;
+    progress.phase("original-parser-region-validation","regions",Some(jobs.len()),0,"exact original parser rows; not numeric publication");
     for (job_index,job) in jobs.into_iter().enumerate(){
+        progress.update(job_index,"validating original region and token/entity inverses");
         let compilation_key:String=job.get(0);
         let region_ref:String=job.get(1);
         let start:i64=job.get(2);
@@ -358,6 +361,8 @@ pub(crate) fn load_exact_native_numeric_evidence_on_client(
     if !token_rows_by_job.is_empty()||!entity_rows_by_job.is_empty(){
         return Err(NativeNumericSourceError::JobScope);
     }
+    progress.update(inventory.len(),"original inventory scanned");
+    progress.finish("complete",&format!("selected_regions={} full_document_parser_coverage={full_document}",fibres.len()));
     let original_token_count=fibres.iter().map(|f|f.tokens.len()).sum();
     let mut residuals=vec![
         "original_numeric_PNF_object_and_H9_typed_demand_not_paid".into(),
