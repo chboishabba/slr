@@ -460,16 +460,18 @@ mod investigation_diagnostic_tests{
 }
 
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize,serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct NativeChartRequest {
     revision:String,run:String,document:String,snapshot:String,packet_digest:String,batches:Vec<String>,
 }
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize,serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct HeterogeneousSelectionRequest {
     indexed_receipt_path:String,consumer_ref:String,indexed_member_ref:String,other_relation_ref:String,
     article:NativeChartRequest,other:NativeChartRequest,context_axes:Vec<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    article_parser_run_ref:Option<String>,
 }
 fn bounded_json<T:serde::de::DeserializeOwned>(path:&str,max:u64)->Result<T,String>{
     use std::io::Read;
@@ -524,19 +526,108 @@ fn checked_book_role_inverse(row:&serde_json::Value,observation:&serde_json::Val
     }
     Ok(())
 }
+
+/// Exact coordinate cardinality in the full indexed event lane. Preserve
+/// repeated records at the same source occurrence rather than choosing one.
+fn indexed_head_coordinate_count(receipt:&serde_json::Value,member:&serde_json::Value)
+    ->Result<usize,String>{
+    use sensiblaw_proof_search_loop::world_observation::indexed_inventory_observations;
+    let inventory=indexed_inventory_observations(receipt).map_err(|e|format!("{e:?}"))?;
+    let predicate=&member["original"]["predicate"];
+    let coordinate=|p:&serde_json::Value|->Result<(u64,u64,String),String>{
+        let a=p["start_char"].as_u64().ok_or("missing indexed start")?;
+        let b=p["end_char"].as_u64().ok_or("missing indexed end")?;
+        let s=p["surface"].as_str().ok_or("missing indexed literal")?;
+        if a>=b||s.chars().count() as u64!=b-a{return Err("invalid indexed span".into());}
+        Ok((a,b,s.to_owned()))
+    };
+    let target=coordinate(predicate)?;
+    let mut count=0;
+    for m in inventory.members.iter().filter(|m|m.lane=="article_lanes:event_candidates"){
+        if coordinate(&m.original["predicate"])?==target{count+=1;}
+    }
+    if count==0{return Err("indexed occurrence missing".into());}
+    Ok(count)
+}
+fn reopen_checked_article_head(config:&sensiblaw_pg_source_store::DatabaseConfig,
+    request:&HeterogeneousSelectionRequest,receipt:&serde_json::Value,member:&serde_json::Value)
+    ->Result<(Vec<serde_json::Value>,serde_json::Value),String>{
+    use serde_json::json;
+    let parser=request.article_parser_run_ref.as_deref().filter(|s|!s.trim().is_empty())
+        .ok_or("explicit original article parser run required")?;
+    let revision=receipt["inventory"]["article_revision"].as_str().ok_or("missing indexed revision")?;
+    let sha=receipt["source_sha256"].as_str().ok_or("missing indexed source digest")?;
+    if revision!=request.article.revision||request.article.document!=format!("document:sha256:{sha}"){
+        return Err("indexed article source differs from explicit chart".into());
+    }
+    let count=indexed_head_coordinate_count(receipt,member)?;
+    let p=&member["original"]["predicate"];
+    let start=p["start_char"].as_u64().and_then(|x|u32::try_from(x).ok()).ok_or("invalid article start")?;
+    let end=p["end_char"].as_u64().and_then(|x|u32::try_from(x).ok()).ok_or("invalid article end")?;
+    let literal=p["surface"].as_str().ok_or("missing article literal")?;
+    let discovery=sensiblaw_pg_source_store::discover_checked_predicate(config,revision,sha,start,end,literal,Some(parser))
+        .map_err(|e|e.to_string())?;
+    let mut inverses=Vec::new();
+    let candidates=discovery["candidates"].as_array().ok_or("missing article checked candidates")?;
+    for d in candidates{
+        let obs=&d["observation"];
+        if d["parser_run_ref"]!=parser||obs["source_revision_ref"]!=revision||
+            !obs["native_metadata_refs"].as_array().is_some_and(|r|r.iter().any(|x|x=="native-source-family:wiki"))||
+            !obs["provenance_refs"].as_array().is_some_and(|r|r.iter().any(|x|x==&format!("sha256:{sha}"))){
+            return Err("article checked predicate source mismatch".into());
+        }
+        inverses.push(json!({"coordinate_status":if count==1&&discovery["status"]=="unique_checked_candidate"&&
+                discovery["truncated"]==false&&candidates.len()==1{"unique_coordinate_match"}else{"ambiguous_coordinate_match"},
+            "indexed_count":count,"native_count":candidates.len(),"batch_ref":d["batch_ref"],
+            "predicate_candidate_ref":d["predicate_candidate_ref"],"observation":obs,
+            "original_checked_discovery":d,"numeric_token_inverse_paid":false}));
+    }
+    Ok((inverses,discovery))
+}
+/// Build explicit input coordinates from the immutable manifest and a
+/// caller-selected occurrence pair. No chart guesses or automatic pair choice.
+fn prepare_checked_paged_request(receipt_path:&str,root:&str,digest:&str,left:&str,right:&str,
+    article_parser:&str,axes:&str)->Result<HeterogeneousSelectionRequest,String>{
+    use serde_json::Value;
+    use sha2::{Digest,Sha256};
+    let parse=|s:&str|s.parse::<usize>().map_err(|e|e.to_string());
+    let pair=crate::relational_pages::pair_coordinates(std::path::Path::new(root),digest,parse(left)?,parse(right)?)?;
+    let receipt:Value=bounded_json(receipt_path,64*1024*1024)?;
+    let hash=format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(&receipt).map_err(|e|e.to_string())?));
+    if pair["left_receipt_digest"]!=hash||pair["left_source"]["revision"]!=receipt["inventory"]["article_revision"]||
+        pair["left_source"]["sha256"]!=receipt["source_sha256"]||article_parser.trim().is_empty()||
+        pair["right_source"]["scope"]!="complete_recorded_checked_pnf_batches"{
+        return Err("foreign indexed receipt or incomplete recorded book scope".into());
+    }
+    let coord=|v:&Value|v.as_str().filter(|s|!s.is_empty()).map(str::to_owned).ok_or("missing manifest coordinate".to_owned());
+    let r=&pair["right_source"];
+    let context_axes:Vec<String>=serde_json::from_str(axes).map_err(|e|e.to_string())?;
+    Ok(HeterogeneousSelectionRequest{
+        indexed_receipt_path:receipt_path.into(),consumer_ref:coord(&pair["consumer_ref"])?,
+        indexed_member_ref:coord(&pair["indexed_member_ref"])?,other_relation_ref:coord(&pair["other_relation_ref"])?,
+        article:NativeChartRequest{revision:coord(&pair["left_source"]["revision"])?,
+            document:format!("document:sha256:{}",coord(&pair["left_source"]["sha256"])?),
+            run:String::new(),snapshot:String::new(),packet_digest:String::new(),batches:vec![]},
+        other:NativeChartRequest{revision:coord(&r["revision"])?,run:coord(&r["numeric_run_ref"])?,
+            document:coord(&r["document_ref"])?,snapshot:coord(&r["snapshot_ref"])?,packet_digest:coord(&r["packet_sha256"])?,
+            batches:vec![]},context_axes,article_parser_run_ref:Some(article_parser.into())
+    })
+}
+
 fn select_checked_full_book_pair(config:&sensiblaw_pg_source_store::DatabaseConfig,
     request:&HeterogeneousSelectionRequest,receipt:&serde_json::Value,
-    article_transport:&serde_json::Value,predicates:&serde_json::Value)->Result<serde_json::Value,String>{
+    article_transport:Option<&serde_json::Value>,predicates:&serde_json::Value)->Result<serde_json::Value,String>{
     use serde_json::{json,Value};
     use sha2::{Digest,Sha256};
     use sensiblaw_proof_search_loop::world_observation::{
         inspect_heterogeneous_predicate_overlap,inspect_indexed_native_predicate_meet};
     let overlap=inspect_heterogeneous_predicate_overlap(receipt,predicates,&request.consumer_ref)
         .map_err(|e|format!("{e:?}"))?;
-    let article=inspect_indexed_native_predicate_meet(receipt,article_transport,&request.consumer_ref)
-        .map_err(|e|format!("{e:?}"))?;
-    if article_transport["source_coordinate_meet"]["native_source_family"]!="wiki"||
-        predicates["scope"]!="complete_recorded_checked_pnf_batches"||
+    let article=if let Some(transport)=article_transport{
+        if transport["source_coordinate_meet"]["native_source_family"]!="wiki"{return Err("foreign article source family".into());}
+        Some(inspect_indexed_native_predicate_meet(receipt,transport,&request.consumer_ref).map_err(|e|format!("{e:?}"))?)
+    }else{None};
+    if predicates["scope"]!="complete_recorded_checked_pnf_batches"||
         predicates["historical_packet_anchor_reopened"]!=true||
         predicates["full_inventory_is_historical_packet"]!=false||
         predicates["source_revision_ref"]!=request.other.revision||
@@ -564,6 +655,8 @@ fn select_checked_full_book_pair(config:&sensiblaw_pg_source_store::DatabaseConf
             "right_posting_count":g["right_members"].as_array().map(Vec::len),"status":g["status"],"semantic_alignment_paid":false}))
         .collect::<Vec<_>>();
     let mut left_inverse=Vec::new();
+    let mut article_discovery=Value::Null;
+    if let Some(article)=article{
     for row in article["coordinates"].as_array().ok_or("missing indexed meet")?{
         let indexed=row["indexed"].as_array().ok_or("missing indexed coordinates")?;
         if !indexed.iter().any(|r|r["request_ref"]==request.indexed_member_ref){continue;}
@@ -573,6 +666,9 @@ fn select_checked_full_book_pair(config:&sensiblaw_pg_source_store::DatabaseConf
                 "batch_ref":n["original"]["batch_ref"],"predicate_candidate_ref":n["original"]["checked_observation"]["predicate_candidate_ref"],
                 "observation":n["original"]["checked_observation"],"original_transport":n["original"]}));
         }
+    }
+    }else{
+        (left_inverse,article_discovery)=reopen_checked_article_head(config,request,receipt,&left)?;
     }
     let row=&right["original"];
     let head=row["role_inverse"].as_array().ok_or("missing full book role inverse")?.iter()
@@ -609,12 +705,12 @@ fn select_checked_full_book_pair(config:&sensiblaw_pg_source_store::DatabaseConf
     }else{holds.push("other_checked_predicate_inverse_not_unique");}
     let digest=format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(&(
         &overlap["left_receipt_digest"],&overlap["right_receipt_digest"],&request.consumer_ref,
-        &request.indexed_member_ref,&request.other_relation_ref,&left_inverse,&right_inverse,&shared,&discovery)).map_err(|e|e.to_string())?));
+        &request.indexed_member_ref,&request.other_relation_ref,&left_inverse,&right_inverse,&shared,&discovery,&article_discovery)).map_err(|e|e.to_string())?));
     Ok(json!({"schema":"slr.heterogeneous-native-selection.v1","consumer_ref":request.consumer_ref,
         "selection_ref":format!("selection:{digest}"),"left_receipt_digest":overlap["left_receipt_digest"],
         "right_receipt_digest":overlap["right_receipt_digest"],"left_source":overlap["left_source"],"right_source":overlap["right_source"],
         "left_member":left,"right_member":right,"shared_features":shared,"left_inverse":left_inverse,"right_inverse":right_inverse,
-        "right_checked_discovery":discovery,"holds":holds,"candidate_selector_ready":holds.is_empty(),
+        "left_checked_discovery":article_discovery,"right_checked_discovery":discovery,"holds":holds,"candidate_selector_ready":holds.is_empty(),
         "right_inverse_policy":"checked-original-parser-not-numeric-prefix","candidate_only":true,
         "semantic_alignment_paid":false,"source_independence_paid":false,"formal_consumer_equivalence_paid":false,
         "world_truth_paid":false,"original_checker_replayed":false,"writes_database":false}))
@@ -623,7 +719,7 @@ fn select_checked_full_book_pair(config:&sensiblaw_pg_source_store::DatabaseConf
 fn inspect_heterogeneous_selection(config:&sensiblaw_pg_source_store::DatabaseConfig,
     request:&HeterogeneousSelectionRequest)->Result<serde_json::Value,String>{
     for chart in [&request.article,&request.other]{
-        if chart.batches.is_empty()||chart.batches.len()>4096||
+        if (request.article_parser_run_ref.is_none()&&chart.batches.is_empty())||chart.batches.len()>4096||
             chart.batches.iter().any(|r|r.trim().is_empty()||r.len()>2048){
             return Err("invalid bounded native chart batches".into());
         }
@@ -631,16 +727,17 @@ fn inspect_heterogeneous_selection(config:&sensiblaw_pg_source_store::DatabaseCo
     let receipt:serde_json::Value=bounded_json(&request.indexed_receipt_path,64*1024*1024)?;
     let transport=|c:&NativeChartRequest|sensiblaw_pg_source_store::read_article_numeric_predicate_transport(
         config,&c.revision,&c.batches,&c.run,&c.document,&c.snapshot,&c.packet_digest).map_err(|e|e.to_string());
-    let article=transport(&request.article)?;
+    let article=if request.article_parser_run_ref.is_some(){None}else{Some(transport(&request.article)?)};
     let c=&request.other;
     let predicates=sensiblaw_pg_source_store::query_native_original_relations(
         config.database_url(),&c.run,&c.document,&c.snapshot,&c.packet_digest,"predicate").map_err(|e|e.to_string())?;
     let mut selected=if predicates["scope"]=="complete_recorded_checked_pnf_batches"{
-        select_checked_full_book_pair(config,request,&receipt,&article,&predicates)?
+        select_checked_full_book_pair(config,request,&receipt,article.as_ref(),&predicates)?
     }else{
+        let article=article.as_ref().ok_or("historical scope requires historical article chart")?;
         let other=transport(&request.other)?;
         sensiblaw_proof_search_loop::world_observation::select_heterogeneous_native_pair(
-            &receipt,&article,&other,&predicates,&request.consumer_ref,&request.indexed_member_ref,
+            &receipt,article,&other,&predicates,&request.consumer_ref,&request.indexed_member_ref,
             &request.other_relation_ref).map_err(|e|format!("{e:?}"))?
     };
     use sha2::{Digest,Sha256};
@@ -853,6 +950,11 @@ fn name_route_for_current_family(config:&sensiblaw_pg_source_store::DatabaseConf
 }
 
 pub fn run(args:&[String])->Result<(),String>{
+    if let [mode,receipt,root,digest,left,right,parser,axes]=args{
+        if mode=="prepare-paged-checked-selection-request"{
+            return print_json(&prepare_checked_paged_request(receipt,root,digest,left,right,parser,axes)?);
+        }
+    }
     if let [mode,path,root,digest,left,right,family,obligation,name,expected,flag]=args{
         if mode=="gwb-source-name-residual-route"{
             if flag!="--inspect"&&flag!="--commit"{return Err("explicit --inspect or --commit required".into());}
