@@ -786,7 +786,7 @@ pub fn expand_source_region_reading_capsule(cap:&serde_json::Value,expected:&str
 }
 
 
-//// Agent-facing report over the existing checked predicate and name owners.
+/// Agent-facing report over the existing checked predicate and name owners.
 // This is a read projection, not a second semantic graph. A page returns
 // recorded direct-child incidence; exact full-name alternatives remain
 // separate and source-scoped. Co-region occurrence is NOT interaction.
@@ -881,10 +881,11 @@ pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,
         *predicates.entry(lemma).or_default()+=1;
         recorded_regions.insert(r);
         let mentions=by_region.get(r).map(Vec::as_slice).unwrap_or(&[]);
-        let region_matches=mentions.iter().copied().filter(|i|ds[*i]["candidate_search_literal"].as_str()
-            .is_some_and(&matches_name)).collect::<BTreeSet<_>>();
+        let region_matches=mentions.iter().copied().filter(|i|matches!(kind,"name"|"pair")&&
+            ds[*i]["candidate_search_literal"].as_str().is_some_and(&matches_name)).collect::<BTreeSet<_>>();
         let mut incidence=Vec::new();
         let mut direct=BTreeSet::new();
+        let mut direct_factors=BTreeMap::<usize,BTreeSet<&str>>::new();
         for role in roles{
             let atom=&role["original_atom"];
             let rf=role["original_role"]["role"].as_str().ok_or_else(bad)?;
@@ -902,7 +903,9 @@ pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,
                         let full=c["literal"].as_str().ok_or_else(bad)?;
                         if full.chars().skip((a-x) as usize).take((b-a) as usize).collect::<String>()!=literal{return Err(bad());}
                         containing.push(json!([c["literal"],x,y]));
-                        if region_matches.contains(&i){direct.insert(i);}
+                        if region_matches.contains(&i){
+                            direct.insert(i);direct_factors.entry(i).or_default().insert(factor);
+                        }
                     }
                 }
             }
@@ -916,7 +919,24 @@ pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,
             "overview"=>true,"name"=>!region_matches.is_empty(),"pair"=>pair_present(&region_matches),
             "predicate"=>lemma.to_lowercase()==query,"region"=>r==needle,_=>false};
         if !matched{continue;}
-        if if kind=="pair"{pair_present(&direct)}else{!direct.is_empty()}{direct_matches+=1;}
+        // Distinct factors and disjoint original name spans are required
+        // even for a *recorded* two-role hit. Overlapping aliases must not
+        // appear as two people or two participant occurrences.
+        let mut distinct_pair=false;
+        if let Some(p)=&pair{
+            for (&i,fi) in &direct_factors{
+                if !ds[i]["candidate_search_literal"].as_str().is_some_and(|s|s.to_lowercase()==p[0]){continue;}
+                let (a,b)=span(&ds[i]["original_coordinate"])?;
+                for (&j,fj) in &direct_factors{
+                    if !ds[j]["candidate_search_literal"].as_str().is_some_and(|s|s.to_lowercase()==p[1]){continue;}
+                    let (x,y)=span(&ds[j]["original_coordinate"])?;
+                    if (b<=x||y<=a)&&fi.iter().any(|f|fj.iter().any(|g|f!=g)){
+                        distinct_pair=true;
+                    }
+                }
+            }
+        }
+        if if kind=="pair"{distinct_pair}else{!direct.is_empty()}{direct_matches+=1;}
         if match_count>=offset&&selected.len()<limit{
             let contextual=region_matches.iter().map(|i|{
                 let c=&ds[*i]["original_coordinate"];json!([c["literal"],c["span"]])
@@ -924,7 +944,7 @@ pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,
             selected.push(json!({"relation_ref":relation,"region_ref":r,"head_lemma":lemma,
                 "role_rows":incidence,"query_name_occurrences_in_region":contextual,
                 "query_name_direct_role_count":direct.len(),
-                "status":if kind=="pair"{if pair_present(&direct){"both_names_direct_roles"}else{"same_region_only_or_partial_direct_role"}}
+                "status":if kind=="pair"{if distinct_pair{"both_names_distinct_direct_roles"}else{"same_region_only_or_partial_direct_role"}}
                     else if kind=="name"&&direct.is_empty(){"same_region_only"}else{"recorded_direct_dependency"},
                 "semantic_actor_or_interaction_paid":false}));
         }
@@ -946,7 +966,9 @@ pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,
     }
     // Bounded first view. Full original graph is replayable from its source
     // owner; zero matches is a scoped recorded result, never world absence.
+    let input_digest=format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(input).map_err(|_|bad())?));
     let body=json!({"schema":"slr.native-source-book-report.v1",
+        "source_inventory_digest":input_digest,
         "source_revision_ref":rel["source_revision_ref"],"source_sha256":rel["source_sha256"],
         "parser_run_ref":rel["parser_run_ref"],"consumer_ref":names["consumer_ref"],
         "recorded_inventory_sha256":rel["recorded_inventory_sha256"],
@@ -1890,5 +1912,54 @@ mod heterogeneous_overlap_tests {
         native["source_sha256"]=indexed["source_sha256"].clone();
         native["document_ref"]=json!(format!("document:sha256:{}",indexed["source_sha256"].as_str().unwrap()));
         assert!(inspect_heterogeneous_predicate_overlap(&indexed,&native,"consumer:test").is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod native_book_report_tests {
+    use super::native_source_book_report;
+    use serde_json::{json,Value};
+    fn fixture()->Value{
+        let actor=json!({"candidate_ref":"a","span":[0,5],"surface":"Alice","lemma":"Alice","pos":"PROPN","dependency":"nsubj","token_ordinal":0});
+        let head=json!({"candidate_ref":"h","span":[6,9],"surface":"met","lemma":"meet","pos":"VERB","dependency":"ROOT","token_ordinal":1});
+        let patient=json!({"candidate_ref":"b","span":[10,13],"surface":"Bob","lemma":"Bob","pos":"PROPN","dependency":"obj","token_ordinal":2});
+        let role=|r:&str,a:&Value|json!({"original_role":{"role":r,"occurrence":0},"original_atom":a});
+        let name=|id:&str,literal:&str,a:u64,b:u64|json!({"demand_ref":id,
+            "original_coordinate":{"source_revision_ref":"rev","source_sha256":"sha","parser_run_ref":"parser",
+                "consumer_ref":"consumer","original_region_ref":"region","span":[a,b],"literal":literal},
+            "candidate_search_literal":literal,"page_search_candidate":true,"candidate_only":true,"identity_paid":false});
+        json!({"schema":"slr.native-source-report-inputs.v1","shared_transaction_snapshot":true,
+            "candidate_only":true,"world_truth_paid":false,"source_utf8_bytes":13,
+            "relations":{"schema":"slr.original-relation-query.v1","scope":"complete_recorded_checked_pnf_batches",
+                "complete_recorded_query":true,"world_truth_paid":false,"source_revision_ref":"rev","source_sha256":"sha","parser_run_ref":"parser",
+                "original_factor_batches":[{"region_ref":"region","batch_ref":"batch","atoms":{"a":actor,"h":head,"b":patient}}],
+                "answers":[{"original_factor_batch_index":0,"original_factor_batch_ref":"batch","relation_ref":"r",
+                    "semantic_coverage_paid":false,"role_inverse":[role("head",&head),role("nsubj",&actor),role("obj",&patient)]}],
+                "answer_count":1,"original_region_count":1,"represented_region_count":1,"original_factor_count":3,
+                "unrepresented_region_refs":[],"full_document_parser_coverage":true,"complete_recorded_parser_region_batch_coverage":true,
+                "coverage_residuals":[],"recorded_inventory_sha256":"inventory","missing_original_tag_count":0},
+            "names":{"schema":"slr.original-source-name-demands.v1","candidate_only":true,"identity_paid":false,
+                "source_revision_ref":"rev","source_sha256":"sha","parser_run_ref":"parser","consumer_ref":"consumer",
+                "demands":[name("n1","Alice",0,5),name("n2","Bob",10,13),name("n3","Alice met",0,9)]}})
+    }
+    #[test]
+    fn two_distinct_roles_not_identity_or_world_interaction(){
+        let r=native_source_book_report(&fixture(),"pair",r#"["Alice","Bob"]"#,0,10).unwrap();
+        assert_eq!(r["report"]["query"]["match_count"],1);
+        assert_eq!(r["report"]["query"]["direct_name_match_count"],1);
+        assert_eq!(r["report"]["relations"][0]["status"],"both_names_distinct_direct_roles");
+        assert_eq!(r["report"]["relations"][0]["semantic_actor_or_interaction_paid"],false);
+        assert_eq!(r["report"]["identity_paid"],false);
+    }
+    #[test]
+    fn overlapping_name_alternatives_and_missing_names_do_not_pay_interaction_or_absence(){
+        let r=native_source_book_report(&fixture(),"pair",r#"["Alice","Alice met"]"#,0,10).unwrap();
+        assert_eq!(r["report"]["query"]["match_count"],1);
+        assert_eq!(r["report"]["query"]["direct_name_match_count"],0);
+        let r=native_source_book_report(&fixture(),"name","unrecorded",0,10).unwrap();
+        assert_eq!(r["report"]["query"]["match_count"],0);
+        assert_eq!(r["report"]["query"]["world_absence_paid"],false);
+        assert_eq!(r["report_body_smaller_than_original"],false);
     }
 }
