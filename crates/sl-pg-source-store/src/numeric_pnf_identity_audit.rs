@@ -2136,6 +2136,77 @@ fn nominal_span_indices(tokens:&[NativeMentionToken])->BTreeMap<(usize,usize),Ve
     }
     spans
 }
+/// Read-only source-generated name demands, reusing the original nominal-span
+/// policy over exact original parser regions, not the selected event packet.
+/// Original parser entity intervals are alternatives, not automatic identities.
+pub fn inspect_original_source_name_demands(config:&crate::DatabaseConfig,
+    revision:&str,parser_run:&str,consumer:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::{json,Value};
+    if consumer.trim().is_empty(){return Err(NativeNumericAuditError::SourcePolicy);}
+    let evidence=crate::load_exact_native_numeric_evidence(config,revision,parser_run,"slr-strict-numeric-pnf-v1")
+        .map_err(|_|NativeNumericAuditError::ForeignSource)?;
+    let (source,text)=crate::load_generic_text_source(config,revision)
+        .map_err(|_|NativeNumericAuditError::ForeignSource)?;
+    let sha=&evidence.manifest.canonical_content_sha256;
+    if source.content_digest_ref!=format!("sha256:{sha}")||hex(&Sha256::digest(text.as_bytes()))!=*sha{
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
+    let chars:Vec<char>=text.chars().collect();
+    let mut demands=Vec::new();
+    let mut coordinates=BTreeSet::new();
+    for (region_index,r) in evidence.parser_regions.iter().enumerate(){
+        // Local position IDs are used only for the existing span generator;
+        // output uses original parser ordinals, regions and source coordinates.
+        let tokens:Vec<_>=r.tokens.iter().enumerate().map(|(i,t)|NativeMentionToken{
+            id:i as i64,region:region_index as i64,sentence:region_index as i64,
+            start:t.start_char,end:t.end_char,orth:t.surface.clone(),pos:t.pos.clone(),
+            lemma:0,head:None,morph:vec![]}).collect();
+        let mut spans=BTreeMap::<(i64,i64),Vec<Value>>::new();
+        for ((a,b),licenses) in nominal_span_indices(&tokens){
+            if !licenses.contains(&"named_entity_shape") && tokens[a].pos!="PROPN"{continue;}
+            spans.entry((tokens[a].start,tokens[b-1].end)).or_default().push(json!({
+                "kind":"original_nominal_span","licenses":licenses,
+                "original_token_ordinals":r.tokens[a..b].iter().map(|t|t.original_token_ordinal).collect::<Vec<_>>()}));
+        }
+        for e in &r.entities{
+            if !e.candidate_only{return Err(NativeNumericAuditError::ForeignSource);}
+            spans.entry((e.start_char,e.end_char)).or_default().push(json!({
+                "kind":"original_parser_entity","original_entity_ordinal":e.original_entity_ordinal,
+                "label_ref":e.label_ref,"original_surface":e.surface}));
+        }
+        for ((start,end),witnesses) in spans{
+            let a=usize::try_from(start).map_err(|_|NativeNumericAuditError::ForeignSource)?;
+            let b=usize::try_from(end).map_err(|_|NativeNumericAuditError::ForeignSource)?;
+            if a>=b||b>chars.len()||start<r.start_char||end>r.end_char||
+                !coordinates.insert((r.region_ref.clone(),start,end)){
+                return Err(NativeNumericAuditError::ForeignSource);
+            }
+            let literal=chars[a..b].iter().collect::<String>();
+            if witnesses.iter().any(|w|w["kind"]=="original_parser_entity"&&w["original_surface"]!=literal){
+                return Err(NativeNumericAuditError::ForeignSource);
+            }
+            let coordinate=json!({"source_revision_ref":revision,"source_sha256":sha,
+                "parser_run_ref":parser_run,"original_region_ref":r.region_ref,
+                "original_compilation_key":r.compilation_key,"span":[start,end],"literal":literal,
+                "consumer_ref":consumer});
+            let id=format!("candidate-source-name:sha256:{}",bridge_digest(&coordinate)?);
+            demands.push(json!({"demand_ref":id,"original_coordinate":coordinate,
+                "mention_witnesses":witnesses,"candidate_search_literal":literal,
+                "target_provider_candidates":["wikidata","wikipedia"],
+                "candidate_only":true,"identity_paid":false,"resolved_qid":null,
+                "creates_acquisition_authority":false,"provider_acquisition_executed":false}));
+        }
+    }
+    Ok(json!({"schema":"slr.original-source-name-demands.v1","source_revision_ref":revision,
+        "source_sha256":sha,"parser_run_ref":parser_run,"consumer_ref":consumer,
+        "original_region_count":evidence.original_region_count,
+        "original_token_count":evidence.original_token_count,
+        "full_document_parser_coverage":evidence.full_document_coverage_paid,
+        "coverage_residuals":evidence.residuals,"demands":demands,
+        "candidate_only":true,"identity_paid":false,"writes_database":false,
+        "world_truth_paid":false,"provider_acquisition_executed":false}))
+}
+
 fn original_mention_binding_campaign(
     tx:&mut postgres::Transaction<'_>,run_ref:&str,doc:&str,sha:&str,focus_token:i64,
     budget:usize,
