@@ -4564,6 +4564,46 @@ fn project_original_predicate_batch(
         "checked_direct_dependency_projection":true}),answers))
 }
 
+#[cfg(test)]
+mod checked_full_book_incidence_tests{
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn nested_predicate_retains_own_children_and_all_original_factors(){
+        use crate::{OriginalNumericRawToken,OriginalNumericSentenceFibre,CandidatePnfFactor,CandidatePnfBatch};
+        let raw=[("Alice",0,5,"PROPN","nsubj",1),("met",6,9,"VERB","ROOT",1),
+            ("Bob",10,13,"PROPN","dobj",1),("who",14,17,"PRON","nsubj",4),
+            ("spoke",18,23,"VERB","relcl",2)];
+        let tokens=raw.iter().enumerate().map(|(i,(surface,start,end,pos,dep,head))|OriginalNumericRawToken{
+            compilation_key:"c".into(),original_token_ordinal:i as i32,start_char:*start,end_char:*end,
+            surface:(*surface).into(),lemma:(*surface).into(),pos:(*pos).into(),morph_json:None,
+            head_ordinal:Some(*head),dependency_ref:(*dep).into(),original_tag:None,
+            original_tag_unavailable:true,semantic_admission_paid:false}).collect::<Vec<_>>();
+        let factors=tokens.iter().map(|t|CandidatePnfFactor{
+            candidate_ref:format!("candidate-pnf-db:p:r:{}:{}:{}",t.original_token_ordinal,t.start_char,t.end_char),
+            role:crate::candidate_pnf::role_for(&t.pos,&t.dependency_ref),
+            source_start_char:t.start_char as u32,source_end_char:t.end_char as u32,
+            surface:t.surface.clone(),lemma:t.lemma.clone(),dependency_ref:t.dependency_ref.clone(),candidate_only:true
+        }).collect();
+        let region=OriginalNumericSentenceFibre{compilation_key:"c".into(),region_ref:"r".into(),
+            start_char:0,end_char:23,tokens,entities:vec![],full_numeric_tag_capability_available:false};
+        let mut batch=CandidatePnfBatch{exact_span_ref:"r".into(),candidates:factors,
+            proposition_support_paid:false,applicability_paid:false,claim_truth_paid:false};
+        let (inventory,rows)=project_original_predicate_batch(&region,"b","p",&batch).unwrap();
+        assert_eq!(rows.len(),2);
+        assert_eq!(inventory["atoms"].as_object().unwrap().len(),5);
+        let atoms=|row:&serde_json::Value|row["role_inverse"].as_array().unwrap().iter()
+            .map(|r|r["original_atom"]["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(atoms(&rows[0]),vec!["met".to_owned(),"Alice".to_owned(),"Bob".to_owned()]);
+        assert_eq!(atoms(&rows[1]),vec!["spoke".to_owned(),"who".to_owned()]);
+        assert_eq!(rows[0]["role_inverse"][1]["original_atom"]["pos"],json!("PROPN"));
+        assert!(rows[0]["role_inverse"][0]["numeric_token_id"].is_null());
+        assert_eq!(rows[1]["role_inverse"][0]["original_atom"]["role_ref"],"qualifier");
+        batch.candidates[0].candidate_ref="foreign".into();
+        assert!(project_original_predicate_batch(&region,"b","p",&batch).is_err());
+    }
+}
+
 fn query_complete_persisted_pnf_relations(
     url:&str, numeric_run:&str, parser_run:&str, doc:&str, snapshot:&str, packet_digest:&str,
     source_revision:&str, source_sha:&str,
@@ -4677,22 +4717,24 @@ pub fn query_native_original_relations(
     // is intentionally retained for audit/replay, but may be only a bounded
     // prefix and must not be used as the article event inventory.
     if kind=="predicate" {
-      if let Ok(mut db)=Client::connect(url,NoTls) {
-        let rows=db.query(
-            "SELECT DISTINCT source_revision_ref,parser_run_ref,source_sha256
-               FROM execution.slr_native_parser_sentence_receipt
-              WHERE run_ref=$1 AND document_ref=$2",
-            &[&run,&doc]).unwrap_or_default();
-        if rows.len()==1 {
-            let source_revision:String=rows[0].get(0);
-            let parser_run:String=rows[0].get(1);
-            let source_sha:String=rows[0].get(2);
-            if doc==format!("document:sha256:{source_sha}") {
+        let mut db=Client::connect(url,NoTls)?;
+        let has_receipts:bool=db.query_one("SELECT to_regclass('execution.slr_native_parser_sentence_receipt') IS NOT NULL",&[])?.get(0);
+        if has_receipts{
+            let rows=db.query(
+                "SELECT DISTINCT source_revision_ref,parser_run_ref,source_sha256
+                   FROM execution.slr_native_parser_sentence_receipt
+                  WHERE run_ref=$1 AND document_ref=$2",
+                &[&run,&doc])?;
+            if rows.len()>1{return Err(NativeNumericAuditError::ForeignSource);}
+            if let Some(row)=rows.first(){
+                let source_revision:String=row.get(0);
+                let parser_run:String=row.get(1);
+                let source_sha:String=row.get(2);
+                if doc!=format!("document:sha256:{source_sha}"){return Err(NativeNumericAuditError::ForeignSource);}
                 return query_complete_persisted_pnf_relations(
                     url,run,&parser_run,doc,snapshot,digest,&source_revision,&source_sha);
             }
         }
-      }
     }
     let native=reopen_native_original_relation_packet(url,run,doc,snapshot,digest)?;
     let packet=&native["packet"];

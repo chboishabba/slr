@@ -166,7 +166,7 @@ pub fn reopen(root:&Path,expected:&str)->Result<Value,String>{
         if !slot.is_null(){return Err("base slot not empty".into());}
         let count=u(&l["row_count"])?;
         let pages=l["pages"].as_array().ok_or("missing pages")?;
-        let expected_pages=count/PAGE_ROWS+usize::from(count%PAGE_ROWS!=0);
+        let expected_pages=count/PAGE_ROWS+(count%PAGE_ROWS!=0) as usize;
         if pages.len()!=expected_pages{return Err("page count mismatch".into());}
         let mut rows=Vec::new();
         for i in 0..pages.len(){
