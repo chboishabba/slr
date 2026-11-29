@@ -571,8 +571,12 @@ fn reopen_checked_article_head(config:&sensiblaw_pg_source_store::DatabaseConfig
     let candidates=discovery["candidates"].as_array().ok_or("missing article checked candidates")?;
     for d in candidates{
         let obs=&d["observation"];
+        // The persisted article carrier currently records the coarse family
+        // as `document`, even for Wikimedia article observations.  Bind the
+        // source by its exact revision, digest, parser and Wikimedia provider
+        // provenance instead of rejecting a valid carrier on that label.
         if d["parser_run_ref"]!=parser||obs["source_revision_ref"]!=revision||
-            !obs["native_metadata_refs"].as_array().is_some_and(|r|r.iter().any(|x|x=="native-source-family:wiki"))||
+            !obs["native_metadata_refs"].as_array().is_some_and(|r|r.iter().any(|x|x=="native-source-provider:provider:wikimedia:wikipedia-api"))||
             !obs["provenance_refs"].as_array().is_some_and(|r|r.iter().any(|x|x==&format!("sha256:{sha}"))){
             return Err("article checked predicate source mismatch".into());
         }
