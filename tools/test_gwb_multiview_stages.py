@@ -50,5 +50,26 @@ class NumericStageTests(unittest.TestCase):
                     numeric_selected(v,"wrong!",Path(d),False,1)
                 owner.assert_not_called()
 
+class FamilyHandoffTests(unittest.TestCase):
+    def test_expected_provenance_extension_only(self):
+        from gwb_office_attachment import bind_family
+        attachments=[]
+        sources=[]
+        for i,e in enumerate(("en","simple","es")):
+            o={"observation_ref":f"original:{i}","source_revision_ref":f"revision:{i}",
+               "provenance_refs":["source"],"role_bindings":[]}
+            a={"edition":e,"batch_ref":f"batch:{i}","observation":o}
+            attachments.append(a)
+            current=dict(o,observation_ref=f"checked-pnf-observation:sha256:{i}",
+                         provenance_refs=[f"batch:{i}","native-pnf-existing-run","source"])
+            sources.append({"selector_ref":f"selector:{i}","observation":current})
+        family={"family_ref":"family","projection":{"consumer_ref":"consumer","sources":sources}}
+        h=bind_family(family,attachments)
+        self.assertEqual(h["views"][0]["discovery_observation_ref"],"original:0")
+        self.assertEqual(h["views"][0]["observation"],sources[0]["observation"])
+        sources[0]["observation"]["role_bindings"]=["mutated"]
+        with self.assertRaises(ValueError):
+            bind_family(family,attachments)
+
 if __name__=="__main__":
     unittest.main()

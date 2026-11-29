@@ -417,6 +417,10 @@ def main():
             # Negative control must never consume the positive proof evidence.
             if name=="negative":
                 env.pop("GWB_VIEW_PAIR_EVIDENCE_JSON",None)
+                if os.environ.get("GWB_NEGATIVE_CONSUMER_REF"):
+                    env["GWB_VIEW_CONSUMER_REF"]=os.environ["GWB_NEGATIVE_CONSUMER_REF"]
+                if os.environ.get("GWB_NEGATIVE_QUERY_REF"):
+                    env["GWB_VIEW_QUERY_REF"]=os.environ["GWB_NEGATIVE_QUERY_REF"]
             try:
                 p=command(["bash",ROOT/"scripts/run_gwb_multiview_native.sh","--commit"],
                           out/name/"family.log",env=env,timeout=None,allowed=(0,3))
