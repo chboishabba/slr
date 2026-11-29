@@ -576,7 +576,7 @@ pub fn run(args:&[String])->Result<(),String>{
     // Local operator supplies indexed article receipt; reopen independent
     // native corpus predicate inventory through its existing immutable owner.
     if let [mode,receipt_path,consumer,run,doc,snapshot,digest]=args{
-        if mode=="inspect-heterogeneous-overlap"||mode=="inspect-heterogeneous-source-demands"{
+        if matches!(mode.as_str(),"inspect-heterogeneous-overlap"|"inspect-heterogeneous-source-demands"|"inspect-heterogeneous-usability"){
             let raw=std::fs::read(receipt_path).map_err(|e|e.to_string())?;
             let receipt:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
             let config=load_database_config(None).map_err(|e|e.to_string())?;
@@ -592,6 +592,21 @@ pub fn run(args:&[String])->Result<(),String>{
                 let incidence=sensiblaw_proof_search_loop::world_observation::attach_source_name_event_incidence(&out,&names)
                     .map_err(|e|format!("{e:?}"))?;
                 out["source_name_demands"]=names;out["source_name_event_incidence"]=incidence;
+            }
+            if mode=="inspect-heterogeneous-usability"{
+                let review=serde_json::json!({
+                    "schema":"slr.heterogeneous-event-review.v1",
+                    "consumer_ref":consumer,"left_source":out["left_source"],
+                    "right_source":out["right_source"],"left_receipt_digest":out["left_receipt_digest"],
+                    "right_receipt_digest":out["right_receipt_digest"],
+                    "wiki_occurrence_count":out["event_coverage"]["wiki_occurrence_count"],
+                    "book_head_count":out["event_coverage"]["book_head_count"],
+                    "usability_samples":out["usability_samples"],
+                    "book_participant_entity_demand_count":out["book_participant_entity_demands"].as_array().map(Vec::len),
+                    "book_mp_status":out["event_coverage"]["book_mp_diagnostic"]["status"],
+                    "whole_source_absence_paid":false,"semantic_precision_paid":false,
+                    "candidate_only":true,"world_truth_paid":false,"writes_database":false});
+                return print_json(&review);
             }
             return print_json(&out);
         }
@@ -832,6 +847,6 @@ pub fn run(args:&[String])->Result<(),String>{
                 "candidate_review_status":format!("{:?}",item.current_status),"creates_semantic_authority":false}))
         },
         _ if (4..=12).contains(&args.len())=>print_json(&run_persisted_relational_family(&config,&args[0],&args[1],&args[2..]).map_err(|e|e.to_string())?),
-        _=>Err("usage: relational-family inspect-indexed-cohort MANIFEST_JSON CONSUMER | inspect-heterogeneous-selection REQUEST_JSON | run-heterogeneous-family REQUEST_JSON ACCESS EXPECTED_SELECTION --commit | inspect-heterogeneous-overlap RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST | inspect-indexed-native-meet RECEIPT CONSUMER REVISION RUN DOC SNAPSHOT DIGEST BATCH_REFS_JSON | inspect-indexed-inventory RECEIPT CONSUMER REQUIRED_LANES_JSON | CONSUMER ACCESS SELECTOR SELECTOR ... | licensed-semantic REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST OBSERVATION CONSUMER QUERY EVIDENCE REPO SHA PATH THREAD | predicate-transport REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | semantic-candidates REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | coordinate-meet REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | numeric-action-roles RUN DOC SNAPSHOT DIGEST MENTION_TOKEN_IDS_JSON | article-actions REVISION BATCH_REFS_JSON MENTION_REFS_JSON | run-pnf-cohort CONSUMER ACCESS VIEWS_JSON AXES_JSON --commit | inspect-query-context-capsule FAMILY QUERY EVIDENCE_JSON | expand-query-context-capsule FAMILY QUERY EVIDENCE_JSON EXPECTED_DIGEST | inspect-licensed-view-cohort FAMILY QUERY EVIDENCE_JSON | licensed-reciprocal FAMILY LEFT RIGHT QUERY EVIDENCE REPO SHA PATH THREAD | reciprocal FAMILY LEFT RIGHT | participant FAMILY FILLER_REF | seed-pnf-pair-scoped CONSUMER LEFT_BATCH LEFT_PRED RIGHT_BATCH RIGHT_PRED AXES_JSON | inspect-mabo-formal-demands OBLIGATION | inspect-investigation FAMILY | inspect-recorded-parity FAMILY | inspect-local-research FAMILY | plan-local-research FAMILY CALIBRATION_JSON_PATH | inspect-research-frontier FAMILY | inspect FAMILY | prepare-revision FAMILY OLD_SELECTOR NEW_SELECTOR | inspect-revision TRANSITION | review-revision TRANSITION COMMAND REVIEWER accept|reject|abstain | publish-revision TRANSITION".into())
+        _=>Err("usage: relational-family inspect-indexed-cohort MANIFEST_JSON CONSUMER | inspect-heterogeneous-selection REQUEST_JSON | run-heterogeneous-family REQUEST_JSON ACCESS EXPECTED_SELECTION --commit | inspect-heterogeneous-overlap RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST | inspect-heterogeneous-source-demands RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST | inspect-heterogeneous-usability RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST | inspect-indexed-native-meet RECEIPT CONSUMER REVISION RUN DOC SNAPSHOT DIGEST BATCH_REFS_JSON | inspect-indexed-inventory RECEIPT CONSUMER REQUIRED_LANES_JSON | CONSUMER ACCESS SELECTOR SELECTOR ... | licensed-semantic REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST OBSERVATION CONSUMER QUERY EVIDENCE REPO SHA PATH THREAD | predicate-transport REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | semantic-candidates REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | coordinate-meet REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | numeric-action-roles RUN DOC SNAPSHOT DIGEST MENTION_TOKEN_IDS_JSON | article-actions REVISION BATCH_REFS_JSON MENTION_REFS_JSON | run-pnf-cohort CONSUMER ACCESS VIEWS_JSON AXES_JSON --commit | inspect-query-context-capsule FAMILY QUERY EVIDENCE_JSON | expand-query-context-capsule FAMILY QUERY EVIDENCE_JSON EXPECTED_DIGEST | inspect-licensed-view-cohort FAMILY QUERY EVIDENCE_JSON | licensed-reciprocal FAMILY LEFT RIGHT QUERY EVIDENCE REPO SHA PATH THREAD | reciprocal FAMILY LEFT RIGHT | participant FAMILY FILLER_REF | seed-pnf-pair-scoped CONSUMER LEFT_BATCH LEFT_PRED RIGHT_BATCH RIGHT_PRED AXES_JSON | inspect-mabo-formal-demands OBLIGATION | inspect-investigation FAMILY | inspect-recorded-parity FAMILY | inspect-local-research FAMILY | plan-local-research FAMILY CALIBRATION_JSON_PATH | inspect-research-frontier FAMILY | inspect FAMILY | prepare-revision FAMILY OLD_SELECTOR NEW_SELECTOR | inspect-revision TRANSITION | review-revision TRANSITION COMMAND REVIEWER accept|reject|abstain | publish-revision TRANSITION".into())
     }
 }
