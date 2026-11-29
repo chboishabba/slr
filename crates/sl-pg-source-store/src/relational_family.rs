@@ -1291,6 +1291,46 @@ pub fn record_family_acquisition_arrival(config:&DatabaseConfig,family_ref:&str,
     tx.commit()?;
     Ok(packet)
 }
+/// Restriction of an acquired-source extension must be the exact original
+/// directed family, not just an equal number of comparison references.
+/// Global meet/synthesis may change; original observations, directed signed
+/// comparisons and their acquisition residual occurrences may not.
+fn verify_acquired_extension_restriction(
+    parent:&RelationalFamilyProjection, child:&RelationalFamilyProjection, added:&str,
+)->Result<(),RelationalFamilyError>{
+    let bad=||RelationalFamilyError::ChangedReplay;
+    let n=parent.sources.len();
+    if child.consumer_ref!=parent.consumer_ref || child.sources.len()!=n+1 ||
+        parent.sources.iter().any(|s|s.selector_ref==added) ||
+        child.sources.iter().filter(|s|s.selector_ref==added).count()!=1 ||
+        !parent.sources.iter().all(|s|child.sources.contains(s)) {
+        return Err(bad());
+    }
+    let old=parent.sources.iter().map(|s|s.selector_ref.as_str()).collect::<BTreeSet<_>>();
+    let restricted=child.directed_comparisons.iter().filter(|p|
+        old.contains(p.left_selector_ref.as_str()) && old.contains(p.right_selector_ref.as_str())
+    ).collect::<Vec<_>>();
+    if restricted.len()!=parent.directed_comparisons.len() ||
+        !parent.directed_comparisons.iter().all(|p|restricted.iter().filter(|q|**q==p).count()==1) {
+        return Err(bad());
+    }
+    let star=child.directed_comparisons.iter().filter(|p|
+        p.left_selector_ref==added || p.right_selector_ref==added
+    ).collect::<Vec<_>>();
+    if star.len()!=2*n || child.directed_comparisons.len()!=restricted.len()+star.len() ||
+        !old.iter().all(|s|
+            star.iter().filter(|p|p.left_selector_ref.as_str()==*s && p.right_selector_ref==added).count()==1 &&
+            star.iter().filter(|p|p.right_selector_ref.as_str()==*s && p.left_selector_ref==added).count()==1
+        ) { return Err(bad()); }
+    let old_refs=parent.directed_comparisons.iter().map(|p|p.comparison.comparison_ref.as_str()).collect::<BTreeSet<_>>();
+    let retained=child.acquisition_demands.iter().filter(|d|old_refs.contains(d.obligation.comparison_ref.as_str())).collect::<Vec<_>>();
+    if retained.len()!=parent.acquisition_demands.len() ||
+        !parent.acquisition_demands.iter().all(|d|retained.iter().filter(|r|**r==d).count()==1) {
+        return Err(bad());
+    }
+    Ok(())
+}
+
 /// An acquired third source is an additional view, not a replacement
 /// revision of either original. Keep all original comparisons and build
 /// exactly the new directed star, through the existing family owner.
@@ -1314,6 +1354,7 @@ pub fn prepare_acquired_family_extension(config:&DatabaseConfig,family_ref:&str,
     if source.acquisition_receipt_ref!=update.acquisition_receipt_ref||source.source_revision_ref!=revision{return Err(bad());}
     let refs=parent.members.iter().map(|m|m.selector_ref.clone()).chain(std::iter::once(new_selector.into())).collect::<Vec<_>>();
     let (consumer,projection)=current_projection(&mut tx,&parent.consumer_ref,&parent.access_constraint_ref,&refs)?;
+    verify_acquired_extension_restriction(&original.projection,&projection,new_selector)?;
     let new=family_manifest(&projection,&parent.access_constraint_ref)?;
     let selector=projection.sources.iter().find(|s|s.selector_ref==new_selector).ok_or_else(bad)?;
     if selector.observation.source_revision_ref!=revision||
@@ -1329,6 +1370,7 @@ pub fn prepare_acquired_family_extension(config:&DatabaseConfig,family_ref:&str,
         "reopening":reopening,"new_selector_ref":new_selector,"new_source_revision_ref":revision,
         "retained_comparison_refs":before,"new_comparison_refs":after.difference(&before).collect::<Vec<_>>(),
         "original_members_retained":true,"original_family_retired":false,
+        "exact_original_directed_restriction_checked":true,
         "transfers_prior_pair_licences":false,"candidate_only":true,"identity_paid":false,"world_truth_paid":false});
     let digest=digest_bytes(&serde_json::to_vec(&binding)?);
     if let Some(expected)=expected{if expected!=digest{return Err(RelationalFamilyError::ChangedReplay);}}
@@ -1344,6 +1386,15 @@ pub fn prepare_acquired_family_extension(config:&DatabaseConfig,family_ref:&str,
         if expected.is_none(){return Err(bad());}
         let child=materialize_family(&mut tx,&consumer,projection,&parent.access_constraint_ref,true)?;
         if child.family_ref!=new.family_ref||child.superseded_by.is_some(){return Err(bad());}
+        verify_acquired_extension_restriction(&original.projection,&child.projection,new_selector)?;
+        // The existing pair owners are shared with the child. Check their
+        // durable records and acquisition/review lifecycle, not a new copy.
+        if !original.durable_comparisons.iter().all(|p|child.durable_comparisons.contains(p)) ||
+            !original.durable_acquisition_queues.iter().all(|p|child.durable_acquisition_queues.contains(p)) ||
+            !original.acquisition_lifecycles.iter().all(|p|child.acquisition_lifecycles.contains(p)) ||
+            !original.residual_review_items.iter().all(|p|child.residual_review_items.contains(p)) {
+            return Err(RelationalFamilyError::ChangedReplay);
+        }
         Some(persist_review_projection_on_tx(&mut tx,&item)?)
     }else{load_review_item_with_client(&mut tx,&item.review_item_ref)?};
     let status=if let Some(r)=prepared{
@@ -1431,6 +1482,32 @@ mod tests{
             required_roles:vec![],required_role_types:vec![],compare_scope:false,compare_time:false,
             compare_modality:false,compare_quantifier:false,compare_attribution:false,compare_ontology:false,
             compare_language:false,predicate_alignments:vec![],role_alignments:vec![],filler_alignments:vec![],type_alignments:vec![]}
+    }
+    #[test]
+    fn acquired_extension_restricts_to_original_signed_pairs_and_demands(){
+        let q=consumer();
+        let a=source("a","p",Polarity::Supports);
+        let b=source("b","different",Polarity::Counters);
+        let d=source("d","p",Polarity::Undetermined);
+        let old=project_relational_family(&[a.clone(),b.clone()],&q,"review").unwrap();
+        let child=project_relational_family(&[d,a,b],&q,"review").unwrap();
+        assert!(verify_acquired_extension_restriction(&old,&child,"selector:d").is_ok());
+        let mut changed=child.clone();
+        let pair=changed.directed_comparisons.iter_mut().find(|p|
+            p.left_selector_ref=="selector:a" && p.right_selector_ref=="selector:b").unwrap();
+        pair.source_polarity_class=SourcePolarityClass::BothUnknown;
+        assert!(verify_acquired_extension_restriction(&old,&changed,"selector:d").is_err());
+        let mut missing=child.clone();
+        missing.directed_comparisons.retain(|p|!(p.left_selector_ref=="selector:d" && p.right_selector_ref=="selector:a"));
+        assert!(verify_acquired_extension_restriction(&old,&missing,"selector:d").is_err());
+        let mut altered=child.clone();
+        altered.sources.iter_mut().find(|s|s.selector_ref=="selector:a").unwrap().observation.polarity=Polarity::Undetermined;
+        assert!(verify_acquired_extension_restriction(&old,&altered,"selector:d").is_err());
+        if let Some(demand)=old.acquisition_demands.first(){
+            let mut omitted=child.clone();
+            omitted.acquisition_demands.retain(|d|d.obligation.obligation_ref!=demand.obligation.obligation_ref);
+            assert!(verify_acquired_extension_restriction(&old,&omitted,"selector:d").is_err());
+        }
     }
     #[test]
     fn one_revision_replacement_preserves_exact_unaffected_pairs(){
