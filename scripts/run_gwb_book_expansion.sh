@@ -35,6 +35,10 @@ for ((i=0;i<STEPS;i++));do
  invoke "$f" compile-prefix "$rev" "$parser" "$start" 64 --commit
  if jq -e '.sentence_jobs_remaining==0 and .exact_parser_sentence_receipts and
    ([.residuals[]|select(startswith("original_numeric_parser_sentence_bootstrap_pending:"))]|length==0)' "$f" >/dev/null;then ready=1;break;fi
+ if jq -e '.sentence_jobs_remaining==0 and (.exact_parser_sentence_receipts|not)' "$f" >/dev/null;then
+   echo "HOLD: source jobs are exhausted but exact original parser receipts remain unavailable; stopping without redundant zero-work commits." >&2
+   exit 3
+ fi
 done
 if ((ready==0));then echo "HOLD: bounded source extension incomplete; native persisted progress retained.";exit 3;fi
 invoke "$OUT/publication.json" publish-relation-prefix "$rev" "$parser" "$start" "$end" "$literal" --commit
