@@ -798,7 +798,7 @@ pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,
     let bad=||IndexedObservationError::InvalidReceipt;
     if input["schema"]!="slr.native-source-report-inputs.v1"||input["shared_transaction_snapshot"]!=true||
         input["candidate_only"]!=true||input["world_truth_paid"]!=false||
-        !matches!(kind,"overview"|"name"|"predicate"|"region")||!(1..=100).contains(&limit)||
+        !matches!(kind,"overview"|"name"|"pair"|"predicate"|"region")||!(1..=100).contains(&limit)||
         (kind=="overview"&&!needle.is_empty())||(kind!="overview"&&needle.trim().is_empty()){
         return Err(bad());
     }
@@ -836,6 +836,19 @@ pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,
         if d["page_search_candidate"]==true{*name_counts.entry(literal).or_default()+=1;}
     }
     let query=needle.to_lowercase();
+    let pair:Option<[String;2]>=if kind=="pair"{
+        let p:[String;2]=serde_json::from_str(needle).map_err(|_|bad())?;
+        let p=p.map(|s|s.to_lowercase());
+        if p.iter().any(|s|s.trim().is_empty())||p[0]==p[1]{return Err(bad());}
+        Some(p)
+    }else{None};
+    let matches_name=|s:&str|if let Some(p)=&pair{p.iter().any(|x|x==&s.to_lowercase())}else{s.to_lowercase()==query};
+    let matching_mentions=ds.iter().filter(|d|matches!(kind,"name"|"pair")&&
+        d["candidate_search_literal"].as_str().is_some_and(&matches_name)).collect::<Vec<_>>();
+    let name_occurrence_count=matching_mentions.len();
+    let name_page=matching_mentions.iter().skip(offset).take(limit).map(|d|{
+        let c=&d["original_coordinate"];json!([c["literal"],c["original_region_ref"],c["span"],d["demand_ref"]])
+    }).collect::<Vec<_>>();
     let mut predicates=BTreeMap::<&str,usize>::new();
     let mut dep_counts=BTreeMap::<&str,usize>::new();
     let mut feature_rows=Vec::<BTreeSet<String>>::new();
@@ -869,7 +882,7 @@ pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,
         recorded_regions.insert(r);
         let mentions=by_region.get(r).map(Vec::as_slice).unwrap_or(&[]);
         let region_matches=mentions.iter().copied().filter(|i|ds[*i]["candidate_search_literal"].as_str()
-            .is_some_and(|s|s.to_lowercase()==query)).collect::<BTreeSet<_>>();
+            .is_some_and(&matches_name)).collect::<BTreeSet<_>>();
         let mut incidence=Vec::new();
         let mut direct=BTreeSet::new();
         for role in roles{
@@ -897,11 +910,13 @@ pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,
             // Do not inline duplicated full factor IDs or original text.
             incidence.push(json!([rf,role["original_role"]["occurrence"],atom["token_ordinal"],a,b,literal,pos,containing]));
         }
+        let pair_present=|indices:&BTreeSet<usize>|pair.as_ref().is_some_and(|p|p.iter().all(|q|
+            indices.iter().any(|&i|ds[i]["candidate_search_literal"].as_str().is_some_and(|s|s.to_lowercase()==*q))));
         let matched=match kind{
-            "overview"=>true,"name"=>!region_matches.is_empty(),
+            "overview"=>true,"name"=>!region_matches.is_empty(),"pair"=>pair_present(&region_matches),
             "predicate"=>lemma.to_lowercase()==query,"region"=>r==needle,_=>false};
         if !matched{continue;}
-        if !direct.is_empty(){direct_matches+=1;}
+        if if kind=="pair"{pair_present(&direct)}else{!direct.is_empty()}{direct_matches+=1;}
         if match_count>=offset&&selected.len()<limit{
             let contextual=region_matches.iter().map(|i|{
                 let c=&ds[*i]["original_coordinate"];json!([c["literal"],c["span"]])
@@ -909,7 +924,8 @@ pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,
             selected.push(json!({"relation_ref":relation,"region_ref":r,"head_lemma":lemma,
                 "role_rows":incidence,"query_name_occurrences_in_region":contextual,
                 "query_name_direct_role_count":direct.len(),
-                "status":if kind=="name"&&direct.is_empty(){"same_region_only"}else{"recorded_direct_dependency"},
+                "status":if kind=="pair"{if pair_present(&direct){"both_names_direct_roles"}else{"same_region_only_or_partial_direct_role"}}
+                    else if kind=="name"&&direct.is_empty(){"same_region_only"}else{"recorded_direct_dependency"},
                 "semantic_actor_or_interaction_paid":false}));
         }
         match_count+=1;
@@ -946,9 +962,11 @@ pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,
         "recorded_role_counts":dep_counts,
         "mp_review":{"diagnostic":mp_summary,"high_energy_region_examples":review,"omission_authorized":false},
         "query":{"kind":kind,"literal":needle,"offset":offset,"limit":limit,"match_count":match_count,
-            "direct_name_match_count":if kind=="name"{Some(direct_matches)}else{None},
+            "direct_name_match_count":if matches!(kind,"name"|"pair"){Some(direct_matches)}else{None},
+            "matching_name_occurrence_count":name_occurrence_count,"matching_name_occurrence_page":name_page,
+            "name_occurrence_next_offset":if offset.saturating_add(name_page.len())<name_occurrence_count{Some(offset+name_page.len())}else{None},
             "next_offset":if offset.saturating_add(selected.len())<match_count{Some(offset+selected.len())}else{None},
-            "recorded_absence_only":match_count==0,"world_absence_paid":false},
+            "recorded_relation_match_empty":match_count==0,"world_absence_paid":false},
         "role_columns":["dependency","occurrence","token_ordinal","start","end","surface","pos","containing_name_alternatives"],
         "relations":selected,"source_reopen_required_for_full_text":true,
         "same_region_is_not_interaction":true,"all_live_semantic_readings_covered":false,

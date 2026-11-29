@@ -4730,6 +4730,59 @@ fn complete_recorded_source_predicates_on_tx(tx:&mut postgres::Transaction<'_>,
         "numeric_token_inverse_paid":false,"governed_identity_paid":false,"level_three_paid":false,"world_truth_paid":false}))
 }
 
+/// Whole database physical inventory. Ordinary/partition leaf tables and
+/// materialized views are counted once; pg_total_relation_size includes
+/// their indexes and TOAST. System, temporary and foreign storage excluded.
+/// The canonical denominator is unique stored canonical UTF-8, not the raw
+/// producing PDF/archive denominator (which needs its own artifact manifest).
+pub fn inspect_native_corpus_storage_budget(config:&crate::DatabaseConfig)
+    ->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let mut client=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=client.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let rows=tx.query("SELECT n.nspname,c.relname,pg_relation_size(c.oid),
+        pg_indexes_size(c.oid),pg_total_relation_size(c.oid)
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE c.relkind IN ('r','m') AND c.relpersistence<>'t'
+          AND n.nspname NOT IN ('pg_catalog','information_schema')
+          AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
+        ORDER BY n.nspname,c.relname",&[])?;
+    let mut tables=Vec::new();
+    let mut schema_totals=BTreeMap::<String,i64>::new();
+    let mut total=0i64;
+    for r in rows{
+        let schema:String=r.get(0);let name:String=r.get(1);
+        let heap:i64=r.get(2);let indexes:i64=r.get(3);let bytes:i64=r.get(4);
+        total=total.checked_add(bytes).ok_or(NativeNumericAuditError::SourcePolicy)?;
+        let t=schema_totals.entry(schema.clone()).or_default();
+        *t=t.checked_add(bytes).ok_or(NativeNumericAuditError::SourcePolicy)?;
+        tables.push(json!({"schema":schema,"table":name,"heap_main_bytes":heap,"index_bytes":indexes,
+            "other_forks_and_toast_bytes":bytes-heap-indexes,"total_bytes":bytes}));
+    }
+    let row=tx.query_one("SELECT count(*)::bigint,
+        COALESCE(sum(uncompressed_byte_length),0)::text,
+        COALESCE(sum(octet_length(payload)),0)::text,
+        COALESCE(sum(pg_column_size(payload)),0)::text
+        FROM corpus.canonical_content",&[])?;
+    let unique:i64=row.get(0);
+    let canonical:String=row.get(1);let logical:String=row.get(2);let stored:String=row.get(3);
+    let parse=|s:&str|s.parse::<u128>().map_err(|_|NativeNumericAuditError::SourcePolicy);
+    let denominator=parse(&canonical)?;
+    let logical=parse(&logical)?;let stored=parse(&stored)?;
+    let result=json!({"schema":"slr.native-corpus-storage-budget.v1",
+        "scope":"all non-system local ordinary tables and materialized views in connected database",
+        "canonical_unique_payload_count":unique,"canonical_uncompressed_bytes":canonical,
+        "canonical_payload_logical_bytes":logical.to_string(),"canonical_payload_pg_column_size_bytes":stored.to_string(),
+        "physical_relation_total_bytes":total,"physical_bytes_by_schema":schema_totals,"tables":tables,
+        "physical_smaller_than_unique_canonical_text":if denominator==0{None}else{Some((total as u128)<denominator)},
+        "raw_producing_document_bytes":null,"raw_archive_and_external_storage_included":false,
+        "full_corpus_compression_target_paid":false,"measurement":"pg relation allocation at observation time; includes indexes and TOAST; not MVCC-atomic physical sizes; no external archive/WAL",
+        "writes_database":false});
+    tx.commit()?;
+    Ok(result)
+}
+
 /// Report producer: both original names and all recorded predicate batches
 /// share a read-only source snapshot. No numeric packet or QID is required.
 pub fn inspect_native_source_report_inputs(config:&crate::DatabaseConfig,revision:&str,
