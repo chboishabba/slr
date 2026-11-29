@@ -1612,6 +1612,22 @@ pub fn run(args:&[String])->Result<(),String>{
             print_json(&family_research_frontier(&reopened)?)
         },
         [mode,family] if mode=="inspect"=>print_json(&inspect_persisted_relational_family(&config,family).map_err(|e|e.to_string())?),
+        [mode,family,obligation,route,governance,revision,replay_path] if mode=="inspect-family-acquisition-arrival"=>{
+            let replay:serde_json::Value=bounded_json(replay_path,32*1024*1024)?;
+            print_json(&sensiblaw_pg_source_store::record_family_acquisition_arrival(&config,family,obligation,route,governance,revision,&replay,None,false).map_err(|e|e.to_string())?)
+        },
+        [mode,family,obligation,route,governance,revision,replay_path,expected,flag] if mode=="record-family-acquisition-arrival"=>{
+            if flag!="--commit"{return Err("explicit --commit required".into());}
+            let replay:serde_json::Value=bounded_json(replay_path,32*1024*1024)?;
+            print_json(&sensiblaw_pg_source_store::record_family_acquisition_arrival(&config,family,obligation,route,governance,revision,&replay,Some(expected),true).map_err(|e|e.to_string())?)
+        },
+        [mode,family,obligation,new_selector] if mode=="inspect-acquired-family-extension"=>{
+            print_json(&sensiblaw_pg_source_store::prepare_acquired_family_extension(&config,family,obligation,new_selector,None,false).map_err(|e|e.to_string())?)
+        },
+        [mode,family,obligation,new_selector,expected,flag] if mode=="prepare-acquired-family-extension"=>{
+            if flag!="--commit"{return Err("explicit --commit required".into());}
+            print_json(&sensiblaw_pg_source_store::prepare_acquired_family_extension(&config,family,obligation,new_selector,Some(expected),true).map_err(|e|e.to_string())?)
+        },
         [mode,family,obligation,route,governance,old,new] if mode=="inspect-acquired-family-reentry"=>{
             print_json(&sensiblaw_pg_source_store::inspect_acquired_family_reentry(&config,family,obligation,route,governance,old,new).map_err(|e|e.to_string())?)
         },
