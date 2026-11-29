@@ -926,7 +926,7 @@ pub(crate) fn persist_statement_candidate_pnf_with_client_detailed(
 }
 
 pub(crate) fn load_candidate_pnf_batches_with_client(
-    client: &mut Client,
+    client: &mut impl GenericClient,
     batch_refs: &[String],
 ) -> Result<(BTreeMap<String, PersistedCandidatePnfBatch>, usize), CandidatePnfStoreError> {
     if batch_refs.is_empty() {

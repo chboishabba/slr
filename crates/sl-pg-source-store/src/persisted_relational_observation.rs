@@ -219,14 +219,14 @@ pub struct CheckedRelationalBatch {
 // in M12 and heads in the independently checked dependency projection.
 // Preserve legacy predicate members and admit only the explicit extended
 // syntactic heads from original parser evidence; never relabel the factor.
-fn checked_predicate_head(token:&ParserTokenRecord,role:&CandidatePnfRole)->bool {
+pub(crate) fn checked_predicate_head(token:&ParserTokenRecord,role:&CandidatePnfRole)->bool {
     *role==CandidatePnfRole::Predicate ||
         (matches!(token.pos.as_str(),"VERB"|"AUX") &&
          matches!(token.dependency_ref.as_str(),"ROOT"|"conj"|"ccomp"|"xcomp"|
              "advcl"|"acl"|"relcl"|"pcomp"|"acl:relcl"))
 }
 
-struct CheckedDependencyFibre<'a> {
+pub(crate) struct CheckedDependencyFibre<'a> {
     tokens: &'a [ParserTokenRecord],
     batch: &'a CandidatePnfBatch,
     index: BTreeMap<&'a str, usize>,
@@ -235,7 +235,7 @@ struct CheckedDependencyFibre<'a> {
 }
 
 impl<'a> CheckedDependencyFibre<'a> {
-    fn new(tokens: &'a [ParserTokenRecord], batch: &'a CandidatePnfBatch)
+    pub(crate) fn new(tokens: &'a [ParserTokenRecord], batch: &'a CandidatePnfBatch)
         -> Result<Self, PersistedRelationalObservationError>
     {
         if tokens.len() != batch.candidates.len() {
@@ -288,7 +288,7 @@ impl<'a> CheckedDependencyFibre<'a> {
         Ok(Self { tokens, batch, index, children, by_ordinal })
     }
 
-    fn project(&self, selected: &str)
+    pub(crate) fn project(&self, selected: &str)
         -> Result<(Vec<RoleBinding>, Vec<String>), PersistedRelationalObservationError>
     {
         let i = *self.index.get(selected)

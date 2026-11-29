@@ -4491,114 +4491,180 @@ fn validate_reopened_relation_packet(
 /// original relation type; no lexical matching, new parser, or semantic
 /// interpretation is introduced. Only the selected recorded prefix is
 /// exhaustive; all surviving semantic readings remain an open obligation.
+/// Bulk reuse of the same checked syntactic owner used by native family
+/// admission. Original source/parser coordinates are not numeric token IDs.
+/// Full batch inventory is stored once; per-head rows carry direct children.
+fn project_original_predicate_batch(
+    region:&crate::OriginalNumericSentenceFibre,batch_ref:&str,
+    parser_run:&str,pnf:&crate::CandidatePnfBatch
+)->Result<(serde_json::Value,Vec<serde_json::Value>),NativeNumericAuditError>{
+    use serde_json::{json,Value};
+    use crate::persisted_relational_observation::{CheckedDependencyFibre,checked_predicate_head};
+    let bad=||NativeNumericAuditError::ForeignSource;
+    if pnf.exact_span_ref!=region.region_ref||pnf.proposition_support_paid||
+        pnf.applicability_paid||pnf.claim_truth_paid{return Err(bad());}
+    let tokens=region.tokens.iter().map(|t|Ok(crate::ParserTokenRecord{
+        token_ordinal:u32::try_from(t.original_token_ordinal).map_err(|_|bad())?,
+        start_char:u32::try_from(t.start_char).map_err(|_|bad())?,
+        end_char:u32::try_from(t.end_char).map_err(|_|bad())?,
+        surface:t.surface.clone(),lemma:t.lemma.clone(),pos:t.pos.clone(),
+        morph_json:t.morph_json.clone(),
+        head_ordinal:t.head_ordinal.map(u32::try_from).transpose().map_err(|_|bad())?,
+        dependency_ref:t.dependency_ref.clone()
+    })).collect::<Result<Vec<_>,NativeNumericAuditError>>()?;
+    let fibre=CheckedDependencyFibre::new(&tokens,pnf).map_err(|_|bad())?;
+    let mut atoms=BTreeMap::<String,Value>::new();
+    let mut ordered_refs=Vec::new();
+    for (token,factor) in region.tokens.iter().zip(&pnf.candidates){
+        let expected=format!("candidate-pnf-db:{parser_run}:{}:{}:{}:{}",region.region_ref,
+            token.original_token_ordinal,token.start_char,token.end_char);
+        if factor.candidate_ref!=expected{return Err(bad());}
+        let role=match factor.role{crate::CandidatePnfRole::Actor=>"actor",
+            crate::CandidatePnfRole::Predicate=>"predicate",crate::CandidatePnfRole::Patient=>"patient",
+            crate::CandidatePnfRole::Qualifier=>"qualifier",crate::CandidatePnfRole::Other=>"other"};
+        let atom=json!({"candidate_ref":expected,"token_ordinal":token.original_token_ordinal,
+            "span":[token.start_char,token.end_char],"surface":token.surface,"text":token.surface,
+            "lemma":token.lemma,"pos":token.pos,"dependency":token.dependency_ref,
+            "head_ordinal":token.head_ordinal,"original_tag":token.original_tag,
+            "original_tag_unavailable":token.original_tag_unavailable,"role_ref":role,
+            "original_token_coordinate":{"parser_run_ref":parser_run,"region_ref":region.region_ref,
+                "compilation_key":region.compilation_key,"token_ordinal":token.original_token_ordinal},
+            "candidate_only":true});
+        if atoms.insert(expected.clone(),atom).is_some(){return Err(bad());}
+        ordered_refs.push(expected);
+    }
+    let mut answers=Vec::new();
+    for (token,factor) in tokens.iter().zip(&pnf.candidates){
+        if !checked_predicate_head(token,&factor.role){continue;}
+        let (bindings,metadata)=fibre.project(&factor.candidate_ref).map_err(|_|bad())?;
+        let make_role=|role:&str,atom:&Value,occurrence:u32|json!({
+            "original_role":{"role":role,"occurrence":occurrence},"original_atom":atom,
+            "numeric_token_id":null,"numeric_token_inverse_paid":false});
+        let mut roles=vec![make_role("head",&atoms[&factor.candidate_ref],0)];
+        let mut role_refs=vec![json!({"role":"head","candidate_ref":factor.candidate_ref,"occurrence":0})];
+        for binding in bindings{
+            let dep=binding.role_ref.strip_prefix("syntax:").ok_or_else(bad)?;
+            let atom=atoms.get(&binding.filler_candidate_ref).ok_or_else(bad)?;
+            roles.push(make_role(dep,atom,binding.occurrence));
+            role_refs.push(json!({"role":dep,"candidate_ref":binding.filler_candidate_ref,"occurrence":binding.occurrence}));
+        }
+        let original=json!({"type":"predicate","batch_ref":batch_ref,
+            "predicate_candidate_ref":factor.candidate_ref,"role_refs":role_refs,
+            "native_metadata_refs":metadata,"projection_policy":"checked-direct-dependency-v2"});
+        let relation_ref=format!("native-checked-pnf-relation:sha256:{:x}",
+            Sha256::digest(serde_json::to_vec(&original).map_err(|_|bad())?));
+        answers.push(json!({"relation_ref":relation_ref,"original_relation":original,
+            "role_inverse":roles,"original_factors":[],"original_constraints":[],
+            "original_factor_batch_ref":batch_ref,"recorded_residuals":["numeric_token_inverse_not_authenticated"],
+            "semantic_coverage_paid":false}));
+    }
+    Ok((json!({"batch_ref":batch_ref,"region_ref":region.region_ref,
+        "compilation_key":region.compilation_key,"span":[region.start_char,region.end_char],
+        "ordered_factor_refs":ordered_refs,"atoms":atoms,"original_entities":region.entities,
+        "checked_direct_dependency_projection":true}),answers))
+}
+
 fn query_complete_persisted_pnf_relations(
     url:&str, numeric_run:&str, parser_run:&str, doc:&str, snapshot:&str, packet_digest:&str,
     source_revision:&str, source_sha:&str,
 ) -> Result<serde_json::Value,NativeNumericAuditError> {
     use serde_json::json;
-    let progress=sensiblaw_core::progress::Progress::new("complete-persisted-pnf-sql-read","factors",None);
-
-    if doc != format!("document:sha256:{source_sha}") {
-        return Err(NativeNumericAuditError::ForeignSource);
-    }
+    let progress=sensiblaw_core::progress::Progress::new("complete-persisted-pnf-source-read","regions",None);
+    let bad=||NativeNumericAuditError::ForeignSource;
+    if doc!=format!("document:sha256:{source_sha}")||packet_digest.len()!=64||
+        !packet_digest.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()){return Err(bad());}
     let mut client=Client::connect(url,NoTls)?;
     let mut tx=client.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='300000ms'")?;
-    let (source,_)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,source_revision)
-        .map_err(|_|NativeNumericAuditError::ForeignSource)?;
-    if source.document_ref!=doc || source.content_digest_ref!=format!("sha256:{source_sha}") {
-        return Err(NativeNumericAuditError::ForeignSource);
+    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,source_revision)
+        .map_err(|_|bad())?;
+    if source.document_ref!=doc||source.content_digest_ref!=format!("sha256:{source_sha}"){return Err(bad());}
+    // Authenticate the historical packet anchor in this same read snapshot.
+    // It remains a prefix witness; the full candidate universe is independently
+    // reopened from its original parser/PNF owners, not called that packet.
+    let key=format!("native-original-relation-packet:{packet_digest}");
+    let anchor:serde_json::Value=tx.query_one("SELECT payload FROM execution.slr_native_relation_reduction
+        WHERE run_ref=$1 AND document_ref=$2 AND snapshot_ref=$3 AND relation_ref=$4",
+        &[&numeric_run,&doc,&snapshot,&key])?.get(0);
+    if original_relation_digest(&anchor)?!=packet_digest||
+        anchor["comparison"]["source_revision_ref"]!=source_revision||
+        anchor["comparison"]["parser_run_ref"]!=parser_run{return Err(bad());}
+    validate_reopened_relation_packet(&anchor,doc,source_sha,text.as_bytes())?;
+    drop(anchor);
+    let (evidence,_)=crate::numeric_pnf_source_bridge::load_exact_native_numeric_evidence_on_client(
+        &mut tx,source_revision,parser_run,"slr-strict-numeric-pnf-v1",None,None).map_err(|_|bad())?;
+    if evidence.manifest.canonical_content_sha256!=source_sha{return Err(bad());}
+    let regions=evidence.parser_regions.iter().map(|r|(r.region_ref.as_str(),r)).collect::<BTreeMap<_,_>>();
+    if regions.len()!=evidence.parser_regions.len(){return Err(bad());}
+    let rows=tx.query("SELECT b.batch_ref,b.exact_span_ref,s.literal_text,s.document_ref,
+            s.exact_span_ref,s.candidate_only,s.creates_semantic_authority,
+            s.applicability_promoted,s.claim_truth_promoted
+        FROM pnf.statement_candidate_batch b JOIN corpus.source_statement s ON s.statement_ref=b.statement_ref
+        WHERE s.source_revision_ref=$1 AND b.parser_receipt_ref='db-parser:'||$2||':'||b.exact_span_ref
+        ORDER BY b.batch_ref",&[&source_revision,&parser_run])?;
+    if rows.is_empty(){return Err(bad());}
+    let mut bounds=text.char_indices().map(|(i,_)|i).collect::<Vec<_>>();bounds.push(text.len());
+    let mut refs=Vec::new();let mut region_for_batch=BTreeMap::new();let mut represented=BTreeSet::new();
+    for row in rows{
+        let batch:String=row.get(0);let region:String=row.get(1);
+        let r=regions.get(region.as_str()).ok_or_else(bad)?;
+        let a=usize::try_from(r.start_char).map_err(|_|bad())?;
+        let b=usize::try_from(r.end_char).map_err(|_|bad())?;
+        if a>=b||b>=bounds.len()||row.get::<_,String>(2)!=text[bounds[a]..bounds[b]]||
+            row.get::<_,String>(3)!=doc||row.get::<_,String>(4)!=region||
+            !row.get::<_,bool>(5)||row.get::<_,bool>(6)||row.get::<_,bool>(7)||row.get::<_,bool>(8)||
+            region_for_batch.insert(batch.clone(),region.clone()).is_some(){return Err(bad());}
+        represented.insert(region);refs.push(batch);
     }
-    // Reopen the complete product-backed PNF universe in one SQL read. The
-    // old relation packet is a bounded prefix; every original parser batch is
-    // already represented by these immutable candidate factors.
-    let factor_rows=tx.query(
-        "SELECT b.batch_ref,j.parser_run_ref,b.exact_span_ref,j.region_start_char,
-                pf.token_ordinal,pf.start_offset,pf.end_offset,pf.role_ref,
-                pf.surface,pf.lemma,pf.dependency_ref
-           FROM pnf.statement_candidate_batch b
-           JOIN corpus.source_statement s ON s.statement_ref=b.statement_ref
-           JOIN ingest.parser_job j
-             ON j.source_revision_ref=s.source_revision_ref
-            AND j.region_ref=b.exact_span_ref
-            AND ('db-parser:'||j.parser_run_ref||':'||j.region_ref)=b.parser_receipt_ref
-            AND j.status='succeeded'
-           JOIN pnf.candidate_semantic_product_factor pf
-             ON pf.product_ref=b.candidate_product_ref
-          WHERE s.source_revision_ref=$1
-            AND b.parser_receipt_ref='db-parser:'||$2||':'||b.exact_span_ref
-          ORDER BY b.exact_span_ref,b.batch_ref,pf.factor_ordinal",
-        &[&source_revision,&parser_run])?;
-    if factor_rows.is_empty() { return Err(NativeNumericAuditError::ForeignSource); }
-    let mut factor_groups=BTreeMap::<String,Vec<serde_json::Value>>::new();
-    let factor_count=factor_rows.len();
-    progress.phase("complete-persisted-pnf-factor-index","factors",Some(factor_count),0,"recorded candidate factors");
-    for (i,row) in factor_rows.into_iter().enumerate() {
-        progress.update(i,"grouping original factor inverses");
-        let batch_ref:String=row.get(0);
-        let observed_run:String=row.get(1);
-        if observed_run!=parser_run { return Err(NativeNumericAuditError::ForeignSource); }
-        let region_start:i64=row.get(3);
-        let token:i64=i64::from(row.get::<_,i32>(4));
-        let start=region_start+row.get::<_,i64>(5);
-        let end=region_start+row.get::<_,i64>(6);
-        if token<0||start<0||end<=start { return Err(NativeNumericAuditError::ForeignSource); }
-        let candidate_ref=format!("candidate-pnf-db:{parser_run}:{}:{token}:{start}:{end}",row.get::<_,String>(2));
-        factor_groups.entry(batch_ref).or_default().push(json!({
-            "candidate_ref":candidate_ref,"token_ordinal":token,
-            "span":[start,end],"surface":row.get::<_,String>(8),
-            "lemma":row.get::<_,String>(9),"dependency":row.get::<_,String>(10),
-            "role_ref":row.get::<_,String>(7)
-        }));
-    }
-    let mut answers=Vec::new();
-    let mut seen=BTreeSet::new();
-    let mut inventory=BTreeMap::<String,usize>::new();
-    progress.update(factor_count,"factor index built");
-    let batch_count=factor_groups.len();
-    progress.phase("complete-persisted-pnf-predicate-projection","batches",Some(batch_count),0,"candidate occurrences, not event identity");
-    for (i,(batch_ref,factors)) in factor_groups.into_iter().enumerate() {
-        progress.update(i,&format!("predicate_rows={}",answers.len()));
-        let heads=factors.iter().filter(|f|f["role_ref"]=="predicate").cloned().collect::<Vec<_>>();
-        for head in heads {
-            let mut roles=vec![json!({
-                "original_role":{"role":"head"},"original_atom":head.clone(),
-                "numeric_token_id":head["token_ordinal"].as_i64().unwrap_or(0)+1
-            })];
-            for filler in factors.iter().filter(|f|f["candidate_ref"]!=head["candidate_ref"]) {
-                roles.push(json!({
-                    "original_role":{"role":filler["dependency"]},"original_atom":filler,
-                    "numeric_token_id":filler["token_ordinal"].as_i64().unwrap_or(0)+1
-                }));
+    let unrepresented=regions.keys().filter(|r|!represented.contains(**r)).copied().collect::<Vec<_>>();
+    let mut factor_batches=Vec::new();let mut answers=Vec::new();let mut seen=BTreeSet::new();
+    let mut factor_count=0usize;let mut old_head_count=0usize;
+    progress.phase("complete-persisted-pnf-checked-incidence","batches",Some(refs.len()),0,"bulk reopen, original parser direct-child projection");
+    for chunk in refs.chunks(128){
+        let (mut batches,_)=crate::candidate_pnf_store::load_candidate_pnf_batches_with_client(&mut tx,chunk).map_err(|_|bad())?;
+        for id in chunk{
+            let batch=batches.remove(id).ok_or_else(bad)?;
+            if !batch.candidate_only||batch.semantic_admission_paid||batch.proposition_support_paid||
+                batch.applicability_paid||batch.claim_truth_paid||
+                batch.exact_span_ref!=region_for_batch[id]||
+                batch.parser_receipt_ref!=format!("db-parser:{parser_run}:{}",batch.exact_span_ref){return Err(bad());}
+            let region=regions.get(batch.exact_span_ref.as_str()).ok_or_else(bad)?;
+            factor_count+=batch.factors.len();
+            old_head_count+=batch.factors.iter().filter(|f|f.role==crate::CandidatePnfRole::Predicate).count();
+            let pnf=crate::CandidatePnfBatch{exact_span_ref:batch.exact_span_ref,candidates:batch.factors,
+                proposition_support_paid:false,applicability_paid:false,claim_truth_paid:false};
+            let (inventory,projected)=project_original_predicate_batch(region,id,parser_run,&pnf)?;
+            for row in projected{
+                let key=row["relation_ref"].as_str().ok_or_else(bad)?.to_owned();
+                if !seen.insert(key){return Err(bad());}
+                answers.push(row);
             }
-            let original=json!({"type":"predicate","roles":roles.clone(),
-                "batch_ref":batch_ref,"predicate_candidate_ref":head["candidate_ref"]});
-            let relation_ref=format!("native-complete-pnf-relation:sha256:{:x}",
-                Sha256::digest(serde_json::to_vec(&original)
-                    .map_err(|_|NativeNumericAuditError::ForeignSource)?));
-            if !seen.insert(relation_ref.clone()) { return Err(NativeNumericAuditError::ForeignSource); }
-            *inventory.entry("predicate".into()).or_default()+=1;
-            answers.push(json!({"relation_ref":relation_ref,"original_relation":original,
-                "role_inverse":roles,"original_factors":[],"original_constraints":[],
-                "recorded_residuals":[],"semantic_coverage_paid":false}));
+            factor_batches.push(inventory);
+            progress.update(factor_batches.len(),&format!("predicate_rows={} original_factors={factor_count}",answers.len()));
         }
     }
     tx.commit()?;
-    progress.update(batch_count,"read transaction closed");
-    progress.finish("complete",&format!("predicate_rows={} original_factors={factor_count}",answers.len()));
-    Ok(json!({
-        "schema":"slr.original-relation-query.v1",
-        "numeric_run_ref":numeric_run,"document_ref":doc,"snapshot_ref":snapshot,
-        "packet_sha256":packet_digest,"source_sha256":source_sha,
-        "source_revision_ref":source_revision,"parser_run_ref":parser_run,
-        "scope":"complete_persisted_pnf_parser_universe","prefix_end_char":null,
-        "missing_original_tags":[],"prefix_uncovered_nonwhitespace":[],
-        "query_relation_type":"predicate","relation_type_inventory":inventory,
+    let missing_tags=evidence.parser_regions.iter().flat_map(|r|&r.tokens).filter(|t|t.original_tag_unavailable).count();
+    let inventory_digest=original_relation_digest(&json!({"batches":factor_batches,"answers":answers}))?;
+    progress.finish("complete",&format!("checked_heads={} coarse_heads={old_head_count} missing_batch_regions={}",answers.len(),unrepresented.len()));
+    Ok(json!({"schema":"slr.original-relation-query.v1","numeric_run_ref":numeric_run,
+        "document_ref":doc,"snapshot_ref":snapshot,"packet_sha256":packet_digest,
+        "source_sha256":source_sha,"source_revision_ref":source_revision,"parser_run_ref":parser_run,
+        "scope":"complete_recorded_checked_pnf_batches","prefix_end_char":null,
+        "historical_packet_anchor_reopened":true,"full_inventory_is_historical_packet":false,
+        "recorded_inventory_sha256":inventory_digest,"original_factor_batches":factor_batches,
+        "original_factor_count":factor_count,"original_region_count":regions.len(),
+        "represented_region_count":represented.len(),"unrepresented_region_refs":unrepresented,
+        "full_document_parser_coverage":evidence.full_document_coverage_paid,
+        "complete_recorded_parser_region_batch_coverage":unrepresented.is_empty(),
+        "coverage_residuals":evidence.residuals,"missing_original_tag_count":missing_tags,
+        "missing_original_tags":null,"prefix_uncovered_nonwhitespace":null,
+        "legacy_coarse_predicate_count":old_head_count,"checked_predicate_count":answers.len(),
+        "query_relation_type":"predicate","relation_type_inventory":{"predicate":answers.len()},
         "recorded_relation_count":answers.len(),"answer_count":answers.len(),"answers":answers,
         "exact_persisted_packet_readback":true,"complete_recorded_query":true,
         "all_live_semantic_readings_covered":false,"outside_model_possible":true,
-        "governed_identity_paid":false,"level_three_paid":false,"world_truth_paid":false
-    }))
+        "numeric_token_inverse_paid":false,"governed_identity_paid":false,"level_three_paid":false,"world_truth_paid":false}))
 }
 
 pub fn query_native_original_relations(
@@ -4622,19 +4688,8 @@ pub fn query_native_original_relations(
             let parser_run:String=rows[0].get(1);
             let source_sha:String=rows[0].get(2);
             if doc==format!("document:sha256:{source_sha}") {
-                let complete=query_complete_persisted_pnf_relations(
-                    url,run,&parser_run,doc,snapshot,digest,&source_revision,&source_sha)?;
-                if kind=="all" { return Ok(complete); }
-                let mut filtered=complete.clone();
-                let answers=complete["answers"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?
-                    .iter().filter(|row|row["original_relation"]["type"]==kind)
-                    .cloned().collect::<Vec<_>>();
-                filtered["answers"]=json!(answers);
-                filtered["answer_count"]=json!(answers.len());
-                filtered["recorded_relation_count"]=json!(answers.len());
-                filtered["query_relation_type"]=json!(kind);
-                filtered["relation_type_inventory"]=json!({kind:answers.len()});
-                return Ok(filtered);
+                return query_complete_persisted_pnf_relations(
+                    url,run,&parser_run,doc,snapshot,digest,&source_revision,&source_sha);
             }
         }
       }
@@ -4642,7 +4697,7 @@ pub fn query_native_original_relations(
     let native=reopen_native_original_relation_packet(url,run,doc,snapshot,digest)?;
     let packet=&native["packet"];
     let c=&packet["comparison"];
-    if c["scope"]=="supplied_parser_prefix" {
+    if kind=="predicate"&&c["scope"]=="supplied_parser_prefix" {
         let source_revision=c["source_revision_ref"].as_str().ok_or(NativeNumericAuditError::ForeignSource)?;
         let source_sha=c["source_sha256"].as_str().ok_or(NativeNumericAuditError::ForeignSource)?;
         return query_complete_persisted_pnf_relations(url,run,
