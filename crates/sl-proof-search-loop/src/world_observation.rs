@@ -719,6 +719,72 @@ pub fn inspect_source_region_reading_view(panel:&serde_json::Value)
         "candidate_only":true,"writes_database":false}))
 }
 
+
+/// Lossless candidate reading capsule. Factor only identical UTF-8 literals,
+/// never event occurrences, coordinates, protections, or review metadata.
+/// MP remains a review ordering, not an omission authorization. No external
+/// protection claims are accepted: absent joined review/formal evidence the
+/// entire row universe remains protected from semantic omission.
+pub fn compact_source_region_reading_view(view:&serde_json::Value)
+    ->Result<serde_json::Value,IndexedObservationError>{
+    use serde_json::{json,Value};
+    use sha2::{Digest,Sha256};
+    use std::collections::BTreeMap;
+    let bad=||IndexedObservationError::InvalidReceipt;
+    if inspect_source_region_reading_view(&view["original_panel"])?!=*view{return Err(bad());}
+    let original_sha=format!("{:x}",Sha256::digest(serde_json::to_vec(view).map_err(|_|bad())?));
+    let mut metadata=view.clone();
+    let rows=std::mem::take(&mut metadata["original_panel"]["rows"]);
+    let Value::Array(rows)=rows else{return Err(bad())};
+    let mut dict=BTreeMap::<String,usize>::new();
+    let mut literals=Vec::<String>::new();
+    let mut occurrences=Vec::new();
+    for mut row in rows{
+        let literal=row["literal"].as_str().ok_or_else(bad)?.to_owned();
+        let index=if let Some(i)=dict.get(&literal){*i}else{
+            let i=literals.len();dict.insert(literal.clone(),i);literals.push(literal);i
+        };
+        row.as_object_mut().ok_or_else(bad)?.remove("literal");
+        occurrences.push(json!({"literal_index":index,"row":row}));
+    }
+    let total=occurrences.len();
+    Ok(json!({"schema":"slr.source-region-reading-capsule.v1","original_view_sha256":original_sha,
+        "metadata":metadata,"literal_dictionary":literals,"occurrences":occurrences,
+        "original_row_count":total,"all_occurrences_protected_from_omission":true,
+        "semantic_omission_count":0,"reviewed_protection_join_paid":false,
+        "formal_protection_join_paid":false,"candidate_only":true,"world_truth_paid":false}))
+}
+pub fn expand_source_region_reading_capsule(cap:&serde_json::Value,expected:&str)
+    ->Result<serde_json::Value,IndexedObservationError>{
+    use serde_json::Value;
+    use sha2::{Digest,Sha256};
+    let bad=||IndexedObservationError::InvalidReceipt;
+    if cap["schema"]!="slr.source-region-reading-capsule.v1"||cap["original_view_sha256"]!=expected||
+        cap["all_occurrences_protected_from_omission"]!=true||cap["semantic_omission_count"]!=0||
+        cap["reviewed_protection_join_paid"]!=false||cap["formal_protection_join_paid"]!=false||
+        cap["candidate_only"]!=true||cap["world_truth_paid"]!=false{return Err(bad());}
+    let dict=cap["literal_dictionary"].as_array().ok_or_else(bad)?;
+    let occurrences=cap["occurrences"].as_array().ok_or_else(bad)?;
+    if cap["original_row_count"].as_u64()!=Some(occurrences.len() as u64){return Err(bad());}
+    let mut view=cap["metadata"].clone();
+    if !view["original_panel"]["rows"].is_null(){return Err(bad());}
+    let mut rows=Vec::new();
+    for o in occurrences{
+        let index=o["literal_index"].as_u64().and_then(|i|usize::try_from(i).ok()).ok_or_else(bad)?;
+        let literal=dict.get(index).and_then(Value::as_str).ok_or_else(bad)?;
+        let mut row=o["row"].clone();
+        let obj=row.as_object_mut().ok_or_else(bad)?;
+        if obj.contains_key("literal"){return Err(bad());}
+        obj.insert("literal".into(),Value::String(literal.into()));
+        rows.push(row);
+    }
+    view["original_panel"]["rows"]=Value::Array(rows);
+    if format!("{:x}",Sha256::digest(serde_json::to_vec(&view).map_err(|_|bad())?))!=expected||
+        inspect_source_region_reading_view(&view["original_panel"])?!=view||
+        compact_source_region_reading_view(&view)?!=*cap{return Err(bad());}
+    Ok(view)
+}
+
 fn book_mp_candidate_diagnostic(rows:&[std::collections::BTreeSet<String>])->serde_json::Value{
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -1206,7 +1272,8 @@ pub fn select_heterogeneous_native_pair(receipt:&serde_json::Value,
         &overlap["left_receipt_digest"],&overlap["right_receipt_digest"],consumer,indexed_member,other_relation,
         &left_inverse,&right_inverse,&shared)).map_err(|_|bad())?));
     Ok(json!({"schema":"slr.heterogeneous-native-selection.v1","consumer_ref":consumer,
-        "selection_ref":format!("selection:{digest}"),"left_source":overlap["left_source"],
+        "selection_ref":format!("selection:{digest}"),"left_receipt_digest":overlap["left_receipt_digest"],
+        "right_receipt_digest":overlap["right_receipt_digest"],"left_source":overlap["left_source"],
         "right_source":overlap["right_source"],"left_member":left,"right_member":right,
         "shared_features":shared,"left_inverse":left_inverse,"right_inverse":right_inverse,
         "holds":holds,"candidate_selector_ready":ready,"candidate_only":true,
@@ -1435,6 +1502,14 @@ mod heterogeneous_overlap_tests {
             "exact_ordered_source_expansion":true,"candidate_only":true,"writes_database":false,"world_truth_paid":false,
             "rows":[row(0,0,1,"é",json!("r1")),row(1,1,2," ",Value::Null),row(2,2,3,"é",json!("r2"))]});
         let view=inspect_source_region_reading_view(&panel).unwrap();
+        let cap=compact_source_region_reading_view(&view).unwrap();
+        let expected=cap["original_view_sha256"].as_str().unwrap();
+        assert_eq!(expand_source_region_reading_capsule(&cap,expected).unwrap(),view);
+        let mut corrupt=cap.clone();
+        corrupt["occurrences"][0]["literal_index"]=json!(999999);
+        assert!(expand_source_region_reading_capsule(&corrupt,expected).is_err());
+        assert!(expand_source_region_reading_capsule(&cap,"wrong").is_err());
+        assert_eq!(cap["semantic_omission_count"],0);
         assert_eq!(view["omitted_row_count"],0);
         assert_eq!(view["spectral_row_to_original_row"],json!([0,2]));
         assert_eq!(view["exact_duplicate_display_groups"][0]["occurrence_indices"],json!([0,2]));

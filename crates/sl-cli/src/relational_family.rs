@@ -518,9 +518,15 @@ fn inspect_heterogeneous_selection(config:&sensiblaw_pg_source_store::DatabaseCo
 fn run_heterogeneous_family(config:&sensiblaw_pg_source_store::DatabaseConfig,
     request:&HeterogeneousSelectionRequest,access:&str,expected_selection:&str)
     ->Result<serde_json::Value,String>{
-    use serde_json::json;
     if access.trim().is_empty(){return Err("explicit access constraint required".into());}
     let selection=inspect_heterogeneous_selection(config,request)?;
+    publish_heterogeneous_selection(config,request,access,expected_selection,selection)
+}
+fn publish_heterogeneous_selection(config:&sensiblaw_pg_source_store::DatabaseConfig,
+    request:&HeterogeneousSelectionRequest,access:&str,expected_selection:&str,selection:serde_json::Value)
+    ->Result<serde_json::Value,String>{
+    use serde_json::json;
+    if access.trim().is_empty(){return Err("explicit access constraint required".into());}
     if selection["candidate_selector_ready"]!=true||selection["selection_ref"]!=expected_selection{
         return Err("heterogeneous candidate held or changed since inspection".into());
     }
@@ -550,7 +556,38 @@ fn run_heterogeneous_family(config:&sensiblaw_pg_source_store::DatabaseConfig,
         "world_truth_paid":false,"provider_acquisition_executed":false}))
 }
 
+
+fn inspect_paged_selection(config:&sensiblaw_pg_source_store::DatabaseConfig,request:&HeterogeneousSelectionRequest,
+    root:&str,digest:&str,left:&str,right:&str)->Result<serde_json::Value,String>{
+    let parse=|s:&str|s.parse::<usize>().map_err(|e|e.to_string());
+    let pair=crate::relational_pages::pair_coordinates(std::path::Path::new(root),digest,parse(left)?,parse(right)?)?;
+    if pair["consumer_ref"]!=request.consumer_ref||pair["indexed_member_ref"]!=request.indexed_member_ref||
+        pair["other_relation_ref"]!=request.other_relation_ref{return Err("paged pair request coordinate mismatch".into());}
+    let mut selection=inspect_heterogeneous_selection(config,request)?;
+    if ["left_receipt_digest","right_receipt_digest","left_source","right_source"].iter().any(|k|selection[*k]!=pair[*k]){
+        return Err("stale page inventory: native comparison sources or receipts changed".into());
+    }
+    selection["page_pair"]=pair;
+    Ok(selection)
+}
+
 pub fn run(args:&[String])->Result<(),String>{
+    if let [mode,path,root,digest,left,right]=args{
+        if mode=="inspect-paged-heterogeneous-selection"{
+            let request:HeterogeneousSelectionRequest=bounded_json(path,4*1024*1024)?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            return print_json(&inspect_paged_selection(&config,&request,root,digest,left,right)?);
+        }
+    }
+    if let [mode,path,root,digest,left,right,access,expected,flag]=args{
+        if mode=="run-paged-heterogeneous-family"{
+            if flag!="--commit"{return Err("explicit --commit required".into());}
+            let request:HeterogeneousSelectionRequest=bounded_json(path,4*1024*1024)?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let selection=inspect_paged_selection(&config,&request,root,digest,left,right)?;
+            return print_json(&publish_heterogeneous_selection(&config,&request,access,expected,selection)?);
+        }
+    }
     if let [mode,root,digest,side,index,offset,limit]=args{
         if mode=="inspect-heterogeneous-member-candidates"{
             let parse=|s:&str|s.parse::<usize>().map_err(|e|e.to_string());

@@ -102,13 +102,24 @@ pub fn run(args:&[String])->Result<(),String>{
                 "scope_complete":current==total,"semantic_or_receipt_completion_inferred":false}))
         }
 
-        [mode,revision,parser_run,consumer] if mode=="source-region-reading-view"=>{
+        [mode,revision,parser_run,consumer] if mode=="source-region-reading-view"||mode=="source-region-reading-capsule"=>{
             let config=load_database_config(None).map_err(|e|e.to_string())?;
             let panel=inspect_original_source_region_panel(&config,revision,parser_run,consumer)
                 .map_err(|e|e.to_string())?;
             let view=sensiblaw_proof_search_loop::world_observation::inspect_source_region_reading_view(&panel)
                 .map_err(|e|format!("{e:?}"))?;
-            print_json(&view)
+            if mode=="source-region-reading-capsule"{
+                let capsule=sensiblaw_proof_search_loop::world_observation::compact_source_region_reading_view(&view).map_err(|e|format!("{e:?}"))?;
+                print_json(&capsule)
+            }else{print_json(&view)}
+        }
+        [mode,path,expected] if mode=="expand-source-region-reading-capsule"=>{
+            use std::io::Read;
+            let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
+            let mut raw=Vec::new();file.take(128*1024*1024+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+            if raw.len()>128*1024*1024{return Err("reading capsule too large".into());}
+            let cap:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+            print_json(&sensiblaw_proof_search_loop::world_observation::expand_source_region_reading_capsule(&cap,expected).map_err(|e|format!("{e:?}"))?)
         }
         [mode,revision,parser_run,consumer] if mode=="source-name-demands"=>{
             let config=load_database_config(None).map_err(|e|e.to_string())?;

@@ -214,6 +214,26 @@ pub fn reopen(root:&Path,expected:&str)->Result<Value,String>{
     Ok(base)
 }
 
+/// Select two immutable members by original indices. This is a coordinate
+/// handoff, not proof of shared features or a semantic correspondence.
+pub fn pair_coordinates(root:&Path,expected:&str,left:usize,right:usize)->Result<Value,String>{
+    let m=manifest(root,expected)?;
+    let get=|lane:&str,index:usize|->Result<Value,String>{
+        let p=page_from_manifest(root,&m,lane,index/PAGE_ROWS)?;
+        p["rows"].as_array().and_then(|a|a.get(index%PAGE_ROWS)).cloned().ok_or("member index unavailable".into())
+    };
+    let l=get("wiki-members",left)?;
+    let r=get("book-members",right)?;
+    let lref=strv(&l["member_ref"])?;
+    let rref=strv(&r["member_ref"])?;
+    if lref.is_empty()||rref.is_empty(){return Err("missing pair reference".into());}
+    Ok(json!({"manifest_sha256":expected,"consumer_ref":m["summary"]["consumer_ref"],
+        "left_receipt_digest":m["summary"]["left_receipt_digest"],
+        "right_receipt_digest":m["summary"]["right_receipt_digest"],
+        "indexed_member_ref":lref,"other_relation_ref":rref,"left_index":left,"right_index":right,
+        "left_source":m["summary"]["left_source"],"right_source":m["summary"]["right_source"],
+        "candidate_only":true,"semantic_alignment_paid":false}))
+}
 /// Exact bounded alternative readback for one original occurrence member.
 /// The complete factorised postings are scanned, but the Cartesian product
 /// is never materialized. Pagination is over distinct opposite member IDs.
@@ -315,6 +335,10 @@ mod tests{
         let reverse=member_candidates(&root,digest,"book",1,0,64).unwrap();
         assert_eq!(reverse["candidate_count"],2);
         assert_eq!(reverse["rows"][0]["indexed_member_ref"],"wiki:0");
+        let pair=pair_coordinates(&root,digest,0,1).unwrap();
+        assert_eq!(pair["indexed_member_ref"],"wiki:0");
+        assert_eq!(pair["other_relation_ref"],"book:1");
+        assert!(pair_coordinates(&root,digest,2,1).is_err());
         let unmatched=member_candidates(&root,digest,"book",2,0,64).unwrap();
         assert_eq!(unmatched["candidate_count"],0);
         assert_eq!(unmatched["semantic_absence_paid"],false);
