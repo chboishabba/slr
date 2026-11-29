@@ -675,7 +675,7 @@ fn book_mp_candidate_diagnostic(rows:&[std::collections::BTreeSet<String>])->ser
         for k in 0..p{let(u,w)=(v[k][i],v[k][j]);v[k][i]=c*u-s*w;v[k][j]=s*u+c*w;}
     }
     if !converged||!variance.is_finite()||variance<=0.0||
-        (0..p).any(|i|!a[i][i].is_finite()||a[i][i]<-tol){
+        (0..p).any(|i|!a[i][i].is_finite()||a[i][i] < -tol){
         return json!({"status":"held_numeric_diagonalization","candidate_only":true,"n":n,"p":p});
     }
     let eigen:Vec<_>=(0..p).map(|i|a[i][i].max(0.0)).collect();
