@@ -216,6 +216,41 @@ pub fn persist_acquisition_queue(
     Ok(result)
 }
 
+/// Append one immutable blocked candidate under the original obligation lock.
+/// The caller owns a serializable family replay transaction. Never replace
+/// other routes, reopen a terminal demand, or infer an access grant.
+pub(crate) fn append_blocked_candidate_on_tx(
+    tx:&mut postgres::Transaction<'_>, obligation:&AcquisitionObligation,
+    route:&AcquisitionRouteCandidate,
+)->Result<DurableAcquisitionQueue,InvestigationStoreError>{
+    if route.obligation_ref!=obligation.obligation_ref ||
+        route.access_disposition!=crate::AccessDisposition::RequiresAuthorization ||
+        route.authority_receipt_ref.is_some() || !route.candidate_only ||
+        route.creates_acquisition_authority {
+        return Err(InvestigationStoreError::WrongOwner);
+    }
+    // The obligation must already exist: this path cannot seed a new demand.
+    if insert_and_lock_obligation(tx,obligation)? {
+        return Err(InvestigationStoreError::WrongOwner);
+    }
+    let old=load_acquisition_queue_rows(tx,&obligation.obligation_ref)?
+        .ok_or(InvestigationStoreError::WrongOwner)?;
+    if old.obligation!=*obligation ||
+        load_acquisition_lifecycle_on_client(tx,&old)?.terminal_update.is_some(){
+        return Err(InvestigationStoreError::ChangedReplay);
+    }
+    let mut routes=old.routes.clone();
+    if let Some(prior)=routes.iter().find(|r|r.route_ref==route.route_ref){
+        if prior!=route{return Err(InvestigationStoreError::ChangedReplay);}
+    }else{routes.push(route.clone());}
+    let result=write_routes_and_priority(tx,obligation,&routes)?;
+    if !old.routes.iter().all(|r|result.routes.contains(r)) ||
+        result.priority.executable_frontier_route_refs.contains(&route.route_ref){
+        return Err(InvestigationStoreError::ChangedReplay);
+    }
+    Ok(result)
+}
+
 /// The obligation is immutable initial demand; lifecycle is derived from
 /// its actual terminal update, not from a stale copy of initial availability.
 #[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]

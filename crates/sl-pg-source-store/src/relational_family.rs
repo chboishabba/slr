@@ -1484,6 +1484,29 @@ mod tests{
             compare_language:false,predicate_alignments:vec![],role_alignments:vec![],filler_alignments:vec![],type_alignments:vec![]}
     }
     #[test]
+    fn blocked_nomination_rejects_forged_digest_and_authority(){
+        use serde_json::json;
+        use crate::{AcquisitionRouteCandidate,AccessDisposition,EvidenceIndependence,DuplicateRelation};
+        let binding=json!({"family_ref":"f","consumer_ref":"q","obligation_ref":"o","demand_ref":"d"});
+        let closure=json!({"family_ref":"f","consumer_ref":"q","sources":[],"review_rows":[]});
+        let hash=format!("{:x}",Sha256::digest(serde_json::to_vec(&binding).unwrap()));
+        let mut route=AcquisitionRouteCandidate{
+            route_ref:format!("route:gwb-family-name:sha256:{hash}"),obligation_ref:"o".into(),
+            route_description:"candidate".into(),source_locator_ref:"d".into(),
+            access_disposition:AccessDisposition::RequiresAuthorization,authority_receipt_ref:None,
+            provenance_genealogy_ref:format!("source-demand-binding:sha256:{hash}"),
+            independence:EvidenceIndependence::Unknown,independence_receipt_ref:None,
+            duplicate_relation:DuplicateRelation::Unknown,information_gain:0,dependency_closure_impact:0,
+            residual_coverage:0,provenance_novelty:0,acquisition_cost:1,
+            axis_estimation_receipt_ref:format!("unestimated-gwb-lookup:sha256:{hash}"),
+            candidate_only:true,creates_acquisition_authority:false};
+        assert!(check_blocked_name_nomination(&closure,&binding,&route).is_err()); // no original witness
+        route.access_disposition=AccessDisposition::Public;
+        assert!(check_blocked_name_nomination(&closure,&binding,&route).is_err());
+        route.route_ref="forged".into();
+        assert!(check_blocked_name_nomination(&closure,&binding,&route).is_err());
+    }
+    #[test]
     fn acquired_extension_restricts_to_original_signed_pairs_and_demands(){
         let q=consumer();
         let a=source("a","p",Polarity::Supports);
@@ -2058,7 +2081,6 @@ fn orbit_review_history(tx:&mut impl GenericClient,item:&ReviewItem)->Result<Vec
 pub fn inspect_family_closure(config:&DatabaseConfig,family_ref:&str,query:&str,
     requests:&[ViewPairEvidence],prepare_reviews:bool,expected:Option<&str>)
     ->Result<serde_json::Value,RelationalFamilyError>{
-    use serde_json::{json,Value};
     let mut connection=Client::connect(config.database_url(),NoTls)?;
     let mut tx=connection.transaction()?;
     if prepare_reviews{
@@ -2066,9 +2088,18 @@ pub fn inspect_family_closure(config:&DatabaseConfig,family_ref:&str,query:&str,
     }else{
         tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
     }
-    let (family,cohort)=read_view_cohort_snapshot_on_tx(&mut tx,family_ref,query,requests)?;
+    let packet=family_closure_on_tx(&mut tx,family_ref,query,requests,prepare_reviews,expected)?;
+    tx.commit()?;
+    Ok(packet)
+}
+
+fn family_closure_on_tx(tx:&mut postgres::Transaction<'_>,family_ref:&str,query:&str,
+    requests:&[ViewPairEvidence],prepare_reviews:bool,expected:Option<&str>)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::{json,Value};
+    let (family,cohort)=read_view_cohort_snapshot_on_tx(&mut *tx,family_ref,query,requests)?;
     if family.superseded_by.is_some(){return Err(RelationalFamilyError::ChangedReplay);}
-    let manifest=read_manifest(&mut tx,family_ref)?;
+    let manifest=read_manifest(&mut *tx,family_ref)?;
     let orbits=reciprocal_residual_orbits(&family)?;
     let scope=digest_bytes(&serde_json::to_vec(&(&manifest,query,requests,&orbits,&cohort))?);
     if prepare_reviews&&expected!=Some(scope.as_str()){return Err(RelationalFamilyError::ChangedReplay);}
@@ -2078,7 +2109,7 @@ pub fn inspect_family_closure(config:&DatabaseConfig,family_ref:&str,query:&str,
     // Exact source-region and factor inverse, using the native selector's
     // parser batch, not guessed factor IDs from a string or numeric chart.
     let refs=manifest.members.iter().map(|s|s.selector_ref.clone()).collect::<Vec<_>>();
-    let (_,selectors)=load_relational_selection_on_client(&mut tx,&manifest.consumer_ref,&refs)?;
+    let (_,selectors)=load_relational_selection_on_client(&mut *tx,&manifest.consumer_ref,&refs)?;
     for selector in &selectors{
         let source=family.projection.sources.iter().find(|s|s.selector_ref==selector.selector_ref)
             .ok_or(RelationalFamilyError::ChangedReplay)?;
@@ -2086,13 +2117,13 @@ pub fn inspect_family_closure(config:&DatabaseConfig,family_ref:&str,query:&str,
         let mut factors=Vec::new();
         let mut source_region=Value::Null;
         if let Some(batch_ref)=selector.batch_ref.as_deref(){
-            let batch=crate::candidate_pnf_store::load_candidate_pnf_batch_with_client(&mut tx,batch_ref)
+            let batch=crate::candidate_pnf_store::load_candidate_pnf_batch_with_client(&mut *tx,batch_ref)
                 .map_err(|_|RelationalFamilyError::ChangedReplay)?.ok_or(RelationalFamilyError::ChangedReplay)?;
             if !batch.candidate_only||batch.semantic_admission_paid||batch.claim_truth_paid||
                 batch.exact_span_ref!=obs.source_span_ref||batch.parser_receipt_ref!=obs.parser_or_producer_ref{
                 return Err(RelationalFamilyError::ChangedReplay);
             }
-            let (stored,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,&obs.source_revision_ref)
+            let (stored,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut *tx,&obs.source_revision_ref)
                 .map_err(|_|RelationalFamilyError::ChangedReplay)?;
             let chars=text.chars().collect::<Vec<_>>();
             let selected=BTreeSet::from_iter(std::iter::once(obs.predicate_candidate_ref.as_str())
@@ -2131,15 +2162,15 @@ pub fn inspect_family_closure(config:&DatabaseConfig,family_ref:&str,query:&str,
     for orbit in &orbits{
         let expected_item=orbit_review_item(&family,orbit)?;
         let item=if prepare_reviews{
-            Some(persist_review_projection_on_tx(&mut tx,&expected_item)?)
+            Some(persist_review_projection_on_tx(&mut *tx,&expected_item)?)
         }else{
-            load_review_item_with_client(&mut tx,&expected_item.review_item_ref)?
+            load_review_item_with_client(&mut *tx,&expected_item.review_item_ref)?
         };
         let (status,history)=if let Some(item)=item{
             if !same_review_projection_shape(&canonical_review_item_for_persistence(expected_item.clone()),&item){
                 return Err(RelationalFamilyError::ChangedReplay);
             }
-            (review_status_tag(item.current_status),orbit_review_history(&mut tx,&item)?)
+            (review_status_tag(item.current_status),orbit_review_history(&mut *tx,&item)?)
         }else{("not_prepared",Vec::new())};
         review_rows.push(json!({"orbit":orbit,"review_item_ref":expected_item.review_item_ref,
             "review_status":status,"review_history":history,
@@ -2155,8 +2186,81 @@ pub fn inspect_family_closure(config:&DatabaseConfig,family_ref:&str,query:&str,
         "semantic_omission_count":0,"candidate_only":true,"identity_paid":false,
         "formal_consumer_equivalence_paid":false,"world_truth_paid":false,
         "creates_access_authority":false,"writes_database":prepare_reviews});
-    tx.commit()?;
     Ok(packet)
+}
+
+fn check_blocked_name_nomination(
+    closure:&serde_json::Value,binding:&serde_json::Value,route:&crate::AcquisitionRouteCandidate,
+)->Result<AcquisitionObligation,RelationalFamilyError>{
+    use serde_json::Value;
+    let bad=||RelationalFamilyError::AcquisitionReentryBinding;
+    let hash=format!("{:x}",Sha256::digest(serde_json::to_vec(binding)?));
+    if binding["family_ref"]!=closure["family_ref"] || binding["consumer_ref"]!=closure["consumer_ref"] ||
+        binding["obligation_ref"]!=route.obligation_ref || binding["demand_ref"]!=route.source_locator_ref ||
+        route.route_ref!=format!("route:gwb-family-name:sha256:{hash}") ||
+        route.provenance_genealogy_ref!=format!("source-demand-binding:sha256:{hash}") ||
+        route.axis_estimation_receipt_ref!=format!("unestimated-gwb-lookup:sha256:{hash}") ||
+        route.access_disposition!=crate::AccessDisposition::RequiresAuthorization ||
+        route.authority_receipt_ref.is_some() || route.independence!=crate::EvidenceIndependence::Unknown ||
+        route.independence_receipt_ref.is_some() || route.duplicate_relation!=crate::DuplicateRelation::Unknown ||
+        route.information_gain!=0 || route.dependency_closure_impact!=0 ||
+        route.residual_coverage!=0 || route.provenance_novelty!=0 || route.acquisition_cost!=1 ||
+        !route.candidate_only || route.creates_acquisition_authority {
+        return Err(bad());
+    }
+    let selector=binding["selector_ref"].as_str().ok_or_else(bad)?;
+    let source=closure["sources"].as_array().ok_or_else(bad)?.iter()
+        .find(|s|s["selector_ref"]==selector).ok_or_else(bad)?;
+    let roles=source["observation"]["role_bindings"].as_array().ok_or_else(bad)?;
+    let factors=source["original_batch_factors"].as_array().ok_or_else(bad)?;
+    let witnesses=binding["witnesses"].as_array().filter(|w|!w.is_empty()).ok_or_else(bad)?;
+    let mut obligation:Option<AcquisitionObligation>=None;
+    let mut seen=BTreeSet::new();
+    for w in witnesses{
+        if !seen.insert(serde_json::to_string(w)?){return Err(bad());}
+        let role=&w["original_role"];
+        let factor=&w["original_factor"];
+        if !roles.contains(role) || !factors.contains(factor) ||
+            factor["selected_head_or_child"]!=true ||
+            role["filler_candidate_ref"]!=factor["factor_ref"]{return Err(bad());}
+        let rr=w["residual_ref"].as_str().ok_or_else(bad)?;
+        let mut matches=closure["review_rows"].as_array().ok_or_else(bad)?.iter()
+            .filter_map(|r|r["orbit"]["members"].as_array()).flatten().filter(|r|r["residual_ref"]==rr);
+        let r=matches.next().ok_or_else(bad)?;
+        if matches.next().is_some() || r["comparison_ref"]!=w["comparison_ref"] ||
+            r["exact_residual"]!=w["exact_residual"] || r["exact_residual"]["kind"]!="unaligned_role_filler" ||
+            r["lifecycle"]["terminal_update"]!=Value::Null ||
+            r["obligation"]["obligation_ref"]!=route.obligation_ref ||
+            !((r["left_selector_ref"]==selector && r["exact_residual"]["left_ref"]==factor["factor_ref"]) ||
+              (r["right_selector_ref"]==selector && r["exact_residual"]["right_ref"]==factor["factor_ref"])){
+            return Err(bad());
+        }
+        let current:AcquisitionObligation=serde_json::from_value(r["obligation"].clone())?;
+        if obligation.as_ref().is_some_and(|o|o!=&current){return Err(bad());}
+        obligation=Some(current);
+    }
+    obligation.ok_or_else(bad)
+}
+
+/// Final atomic publication of a BLOCKED nomination. The CLI's source-name
+/// inventory has already been replayed; this transaction independently checks
+/// the original family/residual/factor witnesses and unchanged closure packet,
+/// then appends to the existing INV queue. No provider call or grant.
+pub fn publish_blocked_family_name_nomination(
+    config:&DatabaseConfig,family_ref:&str,query:&str,requests:&[ViewPairEvidence],
+    expected_closure_digest:&str,binding:&serde_json::Value,route:&crate::AcquisitionRouteCandidate,
+)->Result<crate::DurableAcquisitionQueue,RelationalFamilyError>{
+    let mut client=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=client.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='5000ms'")?;
+    let closure=family_closure_on_tx(&mut tx,family_ref,query,requests,false,None)?;
+    if digest_bytes(&serde_json::to_vec(&closure)?)!=expected_closure_digest{
+        return Err(RelationalFamilyError::ChangedReplay);
+    }
+    let obligation=check_blocked_name_nomination(&closure,binding,route)?;
+    let queue=crate::investigation_acquisition_store::append_blocked_candidate_on_tx(&mut tx,&obligation,route)?;
+    tx.commit()?;
+    Ok(queue)
 }
 
 pub fn read_authenticated_view_cohort(config:&DatabaseConfig,family_ref:&str,query:&str,

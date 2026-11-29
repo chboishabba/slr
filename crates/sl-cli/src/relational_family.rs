@@ -1085,7 +1085,9 @@ fn family_name_route_plan(config:&sensiblaw_pg_source_store::DatabaseConfig,fami
     let after=sensiblaw_pg_source_store::inspect_family_closure(config,family_ref,query,evidence,false,None).map_err(|e|e.to_string())?;
     if after!=closure{return Err("family closure changed during original name replay".into());}
     let mut plan=json!({"schema":"slr.family-name-route-plan.v1","family_ref":family_ref,"consumer_ref":consumer,"query_ref":query,
-        "closure_scope_digest":closure["scope_digest"],"residual_dispositions":disposition_rows,
+        "closure_scope_digest":closure["scope_digest"],
+        "closure_packet_digest":format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(&closure).map_err(|e|e.to_string())?)),
+        "residual_dispositions":disposition_rows,
         "candidate_routes":route_rows,"all_recorded_residuals_retained":true,"atomic_snapshot":false,
         "semantic_absence_paid":false,"identity_paid":false,"world_truth_paid":false,
         "provider_acquisition_executed":false,"candidate_only":true,"writes_database":false});
@@ -1103,20 +1105,13 @@ fn publish_family_name_route(config:&sensiblaw_pg_source_store::DatabaseConfig,f
     let row=matches.next().ok_or("missing exact route")?;
     if matches.next().is_some(){return Err("ambiguous route identity".into());}
     let route:sensiblaw_pg_source_store::AcquisitionRouteCandidate=serde_json::from_value(row["route"].clone()).map_err(|e|e.to_string())?;
-    let queue=sensiblaw_pg_source_store::load_acquisition_queue(config,&route.obligation_ref).map_err(|e|e.to_string())?
-        .ok_or("missing exact acquisition queue")?;
-    let mut routes=queue.routes;
-    if let Some(existing)=routes.iter().find(|r|r.route_ref==route_ref){
-        if existing!=&route{return Err("immutable route conflict".into());}
-    }else{routes.push(route);}
-    let saved=sensiblaw_pg_source_store::persist_acquisition_queue(config,&queue.obligation,&routes).map_err(|e|e.to_string())?;
-    let reopened=sensiblaw_pg_source_store::load_acquisition_queue(config,&queue.obligation.obligation_ref).map_err(|e|e.to_string())?
-        .ok_or("queue missing on reopen")?;
-    if reopened!=saved{return Err("queue changed on reopen".into());}
+    let closure_digest=plan["closure_packet_digest"].as_str().ok_or("missing exact closure packet digest")?;
+    let saved=sensiblaw_pg_source_store::publish_blocked_family_name_nomination(
+        config,family_ref,query,evidence,closure_digest,&row["binding"],&route).map_err(|e|e.to_string())?;
     Ok(json!({"schema":"slr.family-name-route-publication.v1","plan_digest":expected,"family_ref":family_ref,
-        "selected":row,"queue":reopened,"candidate_only":true,"creates_access_authority":false,
+        "selected":row,"queue":saved,"candidate_only":true,"creates_access_authority":false,
         "provider_acquisition_executed":false,"identity_paid":false,"world_truth_paid":false,
-        "atomic_family_and_queue_snapshot":false,"writes_database":true}))
+        "atomic_family_and_queue_snapshot":true,"source_name_inventory_same_transaction":false,"writes_database":true}))
 }
 /// A protected capsule is a source-complete inverse plus exact region join.
 /// Neither the MP diagnostic nor a candidate review authorizes deletion.
