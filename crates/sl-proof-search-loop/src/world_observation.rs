@@ -591,6 +591,11 @@ fn event_coverage_projection(left:&[serde_json::Value],right:&[serde_json::Value
     let mut l_any=vec![false;left.len()];let mut r_any=vec![false;book.len()];
     let mut l_strong=l_any.clone();let mut r_strong=r_any.clone();
     let mut l_amb=l_any.clone();let mut r_amb=r_any.clone();
+    // Keep a bounded two-witness union of opposite dependent-feature partners.
+    // Two is enough to distinguish uniqueness from multiplicity; original
+    // feature groups remain the complete posting-list inverse.
+    let mut l_dependent=vec![BTreeSet::<usize>::new();left.len()];
+    let mut r_dependent=vec![BTreeSet::<usize>::new();book.len()];
     for g in groups{
         let l: BTreeSet<_>=g["left_members"].as_array().into_iter().flatten()
             .filter_map(|v|v.as_u64().map(|n|n as usize)).collect();
@@ -598,8 +603,10 @@ fn event_coverage_projection(left:&[serde_json::Value],right:&[serde_json::Value
             .filter_map(|v|v.as_u64().and_then(|n|right_to_event.get(n as usize).copied())).collect();
         if l.is_empty()||r.is_empty(){continue;}
         let strong=matches!(g["axis"].as_str(),Some("predicate_dependency_surface"|"predicate_dependency_lemma"));
-        for i in &l{l_any[*i]=true;l_strong[*i]|=strong;l_amb[*i]|=l.len()!=1||r.len()!=1;}
-        for i in &r{r_any[*i]=true;r_strong[*i]|=strong;r_amb[*i]|=l.len()!=1||r.len()!=1;}
+        for i in &l{l_any[*i]=true;l_strong[*i]|=strong;l_amb[*i]|=l.len()!=1||r.len()!=1;
+            if strong{for j in r.iter().take(2){if l_dependent[*i].len()<2{l_dependent[*i].insert(*j);}}}}
+        for i in &r{r_any[*i]=true;r_strong[*i]|=strong;r_amb[*i]|=l.len()!=1||r.len()!=1;
+            if strong{for j in l.iter().take(2){if r_dependent[*i].len()<2{r_dependent[*i].insert(*j);}}}}
     }
     let feature_set=|row:&Value|->BTreeSet<String>{
         row["features"].as_array().into_iter().flatten().map(|x|x.to_string()).collect()
@@ -611,12 +618,21 @@ fn event_coverage_projection(left:&[serde_json::Value],right:&[serde_json::Value
         else if !any{"no_candidate_in_recorded_scope"}else if amb{"ambiguous_candidate"}
         else if strong{"dependent_feature_candidate"}else{"weak_feature_candidate"}
     };
+    let dependent_status=|xs:&BTreeSet<usize>|match xs.len(){
+        0=>"no_dependent_feature_candidate",1=>"one_directional_dependent_candidate",
+        _=>"multiple_dependent_candidates"};
     let wiki:Vec<_>=left.iter().enumerate().map(|(i,r)|json!({"member_index":i,
         "member_ref":r["member_ref"],"status":status(true,!feature_set(r).is_empty(),l_any[i],l_strong[i],l_amb[i]),
+        "dependent_feature_status":dependent_status(&l_dependent[i]),
+        "dependent_partner_witness_indices":l_dependent[i],
         "opposite_lane_available":true,"semantic_absence_paid":false})).collect();
     let book_rows:Vec<_>=book.iter().enumerate().map(|(i,rs)|json!({"event_index":i,
         "relation_member_indices":rs,"relation_member_refs":rs.iter().map(|j|&right[*j]["member_ref"]).collect::<Vec<_>>(),
         "status":status(left_available,!book_features[i].is_empty(),r_any[i],r_strong[i],r_amb[i]),
+        "dependent_feature_status":dependent_status(&r_dependent[i]),
+        "dependent_partner_witness_indices":r_dependent[i],
+        "reciprocal_singleton_dependent_candidate":r_dependent[i].len()==1&&
+            r_dependent[i].iter().all(|j|l_dependent[*j].len()==1&&l_dependent[*j].contains(&i)),
         "semantic_absence_paid":false})).collect();
     let mp=book_mp_candidate_diagnostic(&book_features);
     json!({"schema":"slr.bidirectional-event-coverage.v1","wiki_occurrences":wiki,
@@ -625,6 +641,8 @@ fn event_coverage_projection(left:&[serde_json::Value],right:&[serde_json::Value
         "wiki_no_candidate_indices":(0..left.len()).filter(|i|!l_any[*i]&&!feature_set(&left[*i]).is_empty()).collect::<Vec<_>>(),
         "book_no_candidate_indices":(0..book.len()).filter(|i|left_available&&!r_any[*i]&&!book_features[*i].is_empty()).collect::<Vec<_>>(),
         "book_mp_diagnostic":mp,"all_original_members_retained":true,
+        "dependent_partner_witness_cap":2,"dependent_partner_indices_are_complete":false,
+        "dependent_status_policy":"opposite partner union on dependent features; reciprocal singleton is retrieval only; full groups retain all alternatives",
         "event_identity_paid":false,"whole_source_absence_paid":false,"world_truth_paid":false,
         "display_reduction":"group relation rows by exact original head; expand through relation_member_indices",
         "protection":"all event occurrences and unmatched/ambiguous residuals retained; formal/review protection must be joined before any further hiding"})
@@ -692,6 +710,47 @@ fn book_mp_candidate_diagnostic(rows:&[std::collections::BTreeSet<String>])->ser
         "above_edge_modes":modes,"scores":scores,"semantic_authority_paid":false,
         "source_specific_null_paid":false,"finite_sample_significance_paid":false,
         "rows_hidden":0,"attribution":"Marchenko–Pastur; DASHI finite numeric/protected reduction donors"})
+}
+
+// Source-local proper-name atoms nominate entity investigation, never a
+// resolved QID or a page title. Full name span expansion belongs to the
+// existing native nominal_span_indices / mention binding owner.
+fn book_participant_entity_demands(native:&serde_json::Value,consumer:&str)
+    ->Vec<serde_json::Value>{
+    use serde_json::{json,Value};
+    use std::collections::BTreeMap;
+    use sha2::{Digest,Sha256};
+    let mut by_occurrence=BTreeMap::<(u64,u64,String),Vec<Value>>::new();
+    for row in native["answers"].as_array().into_iter().flatten(){
+        for role in row["role_inverse"].as_array().into_iter().flatten(){
+            if role["original_role"]["role"]=="head"{continue;}
+            let atom=&role["original_atom"];
+            if atom["pos"]!="PROPN"{continue;}
+            let Some(start)=atom["span"][0].as_u64()else{continue};
+            let Some(end)=atom["span"][1].as_u64()else{continue};
+            let Some(literal)=atom["text"].as_str()else{continue};
+            if start>=end||literal.chars().count() as u64!=end-start{continue;}
+            by_occurrence.entry((start,end,literal.to_owned())).or_default().push(json!({
+                "relation_ref":row["relation_ref"],"role_inverse":role}));
+        }
+    }
+    by_occurrence.into_iter().map(|((start,end,literal),incidence)|{
+        let coordinate=json!({"source_revision_ref":native["source_revision_ref"],
+            "source_sha256":native["source_sha256"],"parser_run_ref":native["parser_run_ref"],
+            "numeric_run_ref":native["numeric_run_ref"],"snapshot_ref":native["snapshot_ref"],
+            "packet_sha256":native["packet_sha256"],"span":[start,end],"literal":literal,
+            "consumer_ref":consumer});
+        let digest=format!("{:x}",Sha256::digest(coordinate.to_string().as_bytes()));
+        json!({"demand_ref":format!("candidate-entity-mention:sha256:{digest}"),
+            "original_coordinate":coordinate,"incident_relations":incidence,
+            "demand_kind":"source_bound_proper_name_atom_resolution",
+            "target_provider_candidates":["wikidata","wikipedia"],
+            "candidate_search_literal":literal,"full_mention_span_paid":false,
+            "resolved_qid":null,"resolved_page_revision":null,
+            "access_scope":null,"status":"requires_native_mention_expansion_and_governed_resolution",
+            "candidate_only":true,"identity_paid":false,"provider_acquisition_executed":false,
+            "creates_acquisition_authority":false,"world_truth_paid":false})
+    }).collect()
 }
 
 pub fn inspect_heterogeneous_predicate_overlap(receipt:&serde_json::Value,
@@ -825,6 +884,7 @@ pub fn inspect_heterogeneous_predicate_overlap(receipt:&serde_json::Value,
             "prefix_uncovered_nonwhitespace":native["prefix_uncovered_nonwhitespace"]},
         "left_members":left,"right_members":right,"feature_groups":groups,"directional_coverage":coverage,
         "event_coverage":event_coverage,
+        "book_participant_entity_demands":book_participant_entity_demands(native,consumer),
         "candidate_relation_encoding":"factorised_by_feature; indices address side member arrays",
         "dependent_feature_policy":"predicate lemma plus normalized original syntactic dependency, optionally dependent surface or lemma; not semantic role alignment",
         "ambiguity_scope":"per feature group; singleton is not a unique global event correspondence",
@@ -1107,6 +1167,36 @@ mod heterogeneous_overlap_tests {
             "answer_count":2,"relation_type_inventory":{"predicate":2},
             "answers":[relation("r1","nsubj","Alice"),relation("r2","nsubj","Bob")]});
         (indexed,native)
+    }
+
+    #[test]
+    fn dependent_partner_union_is_not_overridden_by_generic_ambiguity(){
+        let (indexed,native)=fixture();
+        let out=inspect_heterogeneous_predicate_overlap(&indexed,&native,"consumer:test").unwrap();
+        let e=&out["event_coverage"];
+        assert_eq!(e["book_head_occurrences"][0]["dependent_feature_status"],"multiple_dependent_candidates");
+        // Different broad posting list sizes do not establish or refute
+        // a directional unique dependent partner.
+        assert_eq!(e["book_head_occurrences"][1]["dependent_feature_status"],"no_dependent_feature_candidate");
+        assert_eq!(e["book_head_occurrences"][1]["status"],"ambiguous_candidate");
+    }
+
+    #[test]
+    fn proper_name_demands_bind_exact_occurrence_and_never_guess_identity(){
+        let (indexed,mut native)=fixture();
+        native["answers"][0]["role_inverse"][1]["original_atom"]["pos"]=json!("PROPN");
+        native["answers"][0]["role_inverse"][1]["original_atom"]["span"]=json!([20,25]);
+        native["answers"][1]["role_inverse"][1]["original_atom"]["pos"]=json!("PRON");
+        native["answers"][1]["role_inverse"][1]["original_atom"]["span"]=json!([30,33]);
+        let out=inspect_heterogeneous_predicate_overlap(&indexed,&native,"consumer:test").unwrap();
+        let demands=out["book_participant_entity_demands"].as_array().unwrap();
+        assert_eq!(demands.len(),1);
+        assert_eq!(demands[0]["candidate_search_literal"],"Alice");
+        assert_eq!(demands[0]["original_coordinate"]["span"],json!([20,25]));
+        assert_eq!(demands[0]["resolved_qid"],Value::Null);
+        assert_eq!(demands[0]["full_mention_span_paid"],false);
+        assert_eq!(demands[0]["incident_relations"][0]["relation_ref"],"r1");
+        assert_eq!(demands[0]["creates_acquisition_authority"],false);
     }
 
     #[test]

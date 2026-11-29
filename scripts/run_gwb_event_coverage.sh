@@ -24,6 +24,6 @@ jq -e '.candidate_only and (.world_truth_paid==false) and
   .event_coverage.all_original_members_retained and
   (.event_coverage.whole_source_absence_paid==false)' "$OUT/overlap.json.tmp" >/dev/null
 mv "$OUT/overlap.json.tmp" "$OUT/overlap.json"
-jq '{left_source,right_source,event_coverage}' "$OUT/overlap.json" >"$OUT/event-coverage.json.tmp"
+jq '{left_source,right_source,event_coverage,book_participant_entity_demands}' "$OUT/overlap.json" >"$OUT/event-coverage.json.tmp"
 mv "$OUT/event-coverage.json.tmp" "$OUT/event-coverage.json"
 echo "Recorded event coverage and candidate spectral ranking ready. Original inverses in overlap.json; no semantic absence or authority paid."
