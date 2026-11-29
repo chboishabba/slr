@@ -576,14 +576,23 @@ pub fn run(args:&[String])->Result<(),String>{
     // Local operator supplies indexed article receipt; reopen independent
     // native corpus predicate inventory through its existing immutable owner.
     if let [mode,receipt_path,consumer,run,doc,snapshot,digest]=args{
-        if mode=="inspect-heterogeneous-overlap"{
+        if mode=="inspect-heterogeneous-overlap"||mode=="inspect-heterogeneous-source-demands"{
             let raw=std::fs::read(receipt_path).map_err(|e|e.to_string())?;
             let receipt:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
             let config=load_database_config(None).map_err(|e|e.to_string())?;
             let native=sensiblaw_pg_source_store::query_native_original_relations(
                 config.database_url(),run,doc,snapshot,digest,"predicate").map_err(|e|e.to_string())?;
-            let out=sensiblaw_proof_search_loop::world_observation::inspect_heterogeneous_predicate_overlap(
+            let mut out=sensiblaw_proof_search_loop::world_observation::inspect_heterogeneous_predicate_overlap(
                 &receipt,&native,consumer).map_err(|e|format!("{e:?}"))?;
+            if mode=="inspect-heterogeneous-source-demands"{
+                let revision=native["source_revision_ref"].as_str().ok_or("missing source revision")?;
+                let parser=native["parser_run_ref"].as_str().ok_or("missing original parser run")?;
+                let names=sensiblaw_pg_source_store::inspect_original_source_name_demands(&config,revision,parser,consumer)
+                    .map_err(|e|e.to_string())?;
+                let incidence=sensiblaw_proof_search_loop::world_observation::attach_source_name_event_incidence(&out,&names)
+                    .map_err(|e|format!("{e:?}"))?;
+                out["source_name_demands"]=names;out["source_name_event_incidence"]=incidence;
+            }
             return print_json(&out);
         }
     }

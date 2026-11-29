@@ -23,6 +23,7 @@ invoke(){
  mv "$f.tmp" "$f"
 }
 invoke "$OUT/name-demands.json" source-name-demands "$rev" "$parser" "$GWB_INVESTIGATION_CONSUMER"
+invoke "$OUT/reading-view.json" source-region-reading-view "$rev" "$parser" "$GWB_INVESTIGATION_CONSUMER"
 invoke "$OUT/terminal.json" last-source-token "$rev" "$parser"
 jq -e --arg sha "$sha" '.plan.canonical_source_sha256==$sha and .candidate_only and (.world_truth_paid==false)' "$OUT/terminal.json" >/dev/null
 start="$(jq -er .start "$OUT/terminal.json")"
@@ -43,4 +44,10 @@ snapshot="$(jq -er .snapshot_ref "$OUT/publication.json")"
 digest="$(jq -er .packet_sha256 "$OUT/publication.json")"
 invoke "$OUT/reopened.json" relation-reopen "$run" "$doc" "$snapshot" "$digest"
 jq -e --arg digest "$digest" '.exact_persisted_packet_readback and .packet_sha256==$digest' "$OUT/reopened.json" >/dev/null
+sha256sum "$OUT/name-demands.json" "$OUT/reading-view.json" "$OUT/publication.json" "$OUT/reopened.json" >"$OUT/artifact-digests.txt"
+if [[ -n "${GWB_INDEXED_RECEIPT:-}" ]];then
+ export GWB_BOOK_PACKET_RECEIPT="$OUT/publication.json"
+ export GWB_EVENT_OUT="$OUT/event-coverage"
+ bash scripts/run_gwb_event_coverage.sh
+fi
 echo "Extended packet reopened. Original parser coverage and semantic debt remain explicit."

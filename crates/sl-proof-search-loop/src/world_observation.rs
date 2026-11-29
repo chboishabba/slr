@@ -819,6 +819,124 @@ fn book_participant_entity_demands(native:&serde_json::Value,consumer:&str)
     }).collect()
 }
 
+/// Join source-wide original name alternatives to the exact participant
+/// atom occurrences. All containing spans survive; no surname/full-name
+/// choice, entity identity or provider authorization follows from containment.
+pub fn attach_source_name_event_incidence(overlap:&serde_json::Value,names:&serde_json::Value)
+    ->Result<serde_json::Value,IndexedObservationError>{
+    use serde_json::{json,Value};
+    use std::collections::{BTreeMap,BTreeSet};
+    let bad=||IndexedObservationError::InvalidReceipt;
+    let source=&overlap["right_source"];
+    if overlap["schema"]!="slr.heterogeneous-predicate-overlap.v1"||
+        names["schema"]!="slr.original-source-name-demands.v1"||
+        overlap["consumer_ref"]!=names["consumer_ref"]||
+        source["revision"]!=names["source_revision_ref"]||
+        source["sha256"]!=names["source_sha256"]||source["parser_run_ref"]!=names["parser_run_ref"]||
+        names["candidate_only"]!=true||names["identity_paid"]!=false||names["writes_database"]!=false{
+        return Err(bad());
+    }
+    let spans=|v:&Value|->Result<(u64,u64),IndexedObservationError>{
+        let a=v["span"][0].as_u64().ok_or_else(bad)?;
+        let b=v["span"][1].as_u64().ok_or_else(bad)?;
+        let literal=v["literal"].as_str().ok_or_else(bad)?;
+        if a>=b||literal.chars().count() as u64!=b-a{return Err(bad());}Ok((a,b))
+    };
+    let demands=names["demands"].as_array().ok_or_else(bad)?;
+    let mut ordered=Vec::new();let mut seen=BTreeSet::new();
+    for (i,d) in demands.iter().enumerate(){
+        let c=&d["original_coordinate"];
+        let (a,b)=spans(c)?;
+        let id=d["demand_ref"].as_str().ok_or_else(bad)?;
+        if !seen.insert(id)||c["source_revision_ref"]!=names["source_revision_ref"]||
+            c["source_sha256"]!=names["source_sha256"]||c["parser_run_ref"]!=names["parser_run_ref"]||
+            c["literal"]!=d["candidate_search_literal"]||d["candidate_only"]!=true||d["identity_paid"]!=false{
+            return Err(bad());}
+        ordered.push((a,b,i));
+    }
+    ordered.sort_unstable();
+    let atoms=overlap["book_participant_entity_demands"].as_array().ok_or_else(bad)?;
+    let mut atom_order=Vec::new();
+    for (i,d) in atoms.iter().enumerate(){
+        let c=&d["original_coordinate"];
+        if c["source_revision_ref"]!=names["source_revision_ref"]||c["source_sha256"]!=names["source_sha256"]||
+            c["parser_run_ref"]!=names["parser_run_ref"]{return Err(bad());}
+        let (a,b)=spans(c)?;atom_order.push((a,b,i));
+    }
+    atom_order.sort_unstable();
+    let mut active=BTreeMap::<(u64,usize),u64>::new();let mut next=0usize;
+    let mut inverse=Vec::new();let mut name_to_atoms=BTreeMap::<usize,Vec<usize>>::new();
+    for (a,b,i) in atom_order{
+        while next<ordered.len()&&ordered[next].0<=a{
+            let (start,end,j)=ordered[next];active.insert((end,j),start);next+=1;
+        }
+        active.retain(|(end,_),_|*end>a);
+        let mut hits=Vec::new();
+        for (&(end,j),&start) in &active{
+            if start<=a&&b<=end{
+                let full=demands[j]["candidate_search_literal"].as_str().ok_or_else(bad)?;
+                let part=atoms[i]["candidate_search_literal"].as_str().ok_or_else(bad)?;
+                if full.chars().skip((a-start) as usize).take((b-a) as usize).collect::<String>()!=part{
+                    return Err(bad());}
+                hits.push(j);name_to_atoms.entry(j).or_default().push(i);
+            }
+        }
+        hits.sort_unstable();
+        inverse.push(json!({"participant_atom_index":i,"participant_atom_demand_ref":atoms[i]["demand_ref"],
+            "containing_name_indices":hits,"status":if hits.is_empty(){"no_original_name_span"}else if hits.len()==1{"one_span_candidate"}else{"multiple_span_alternatives"},
+            "identity_paid":false}));
+    }
+    let names_with_incidence:Vec<_>=demands.iter().enumerate().map(|(i,d)|{
+        let linked=name_to_atoms.remove(&i).unwrap_or_default();
+        json!({"name_index":i,"demand_ref":d["demand_ref"],"literal":d["candidate_search_literal"],
+            "original_coordinate":d["original_coordinate"],"participant_atom_indices":linked,
+            "event_incidence_available":!linked.is_empty(),"identity_paid":false})
+    }).collect();
+    Ok(json!({"schema":"slr.source-name-event-incidence.v1","source_revision_ref":names["source_revision_ref"],
+        "source_sha256":names["source_sha256"],"parser_run_ref":names["parser_run_ref"],
+        "names":names_with_incidence,"participant_atom_inverse":inverse,
+        "all_original_name_demands_retained":true,"all_participant_atoms_retained":true,
+        "candidate_only":true,"identity_paid":false,"world_truth_paid":false,
+        "provider_acquisition_executed":false,"writes_database":false}))
+}
+
+/// Deterministic stratified human inspection rows. Original members are
+/// retained in the main overlap receipt. This is a review sample, not
+/// measured precision or a representative statistical estimate.
+fn event_review_samples(left:&[serde_json::Value],right:&[serde_json::Value],
+    coverage:&serde_json::Value)->serde_json::Value{
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    let mut wiki_counts=BTreeMap::<String,usize>::new();
+    let mut book_counts=BTreeMap::<String,usize>::new();
+    let mut wiki=Vec::new();let mut book=Vec::new();
+    for r in coverage["wiki_occurrences"].as_array().into_iter().flatten(){
+        let key=r["status"].as_str().unwrap_or("unknown").to_owned();
+        let count=wiki_counts.entry(key).or_default();*count+=1;
+        if *count<=5{
+            let i=r["member_index"].as_u64().unwrap_or(u64::MAX) as usize;
+            if let Some(m)=left.get(i){wiki.push(json!({"status":r,"original":m["original"],"member_ref":m["member_ref"]}));}
+        }
+    }
+    for r in coverage["book_head_occurrences"].as_array().into_iter().flatten(){
+        let key=r["status"].as_str().unwrap_or("unknown").to_owned();
+        let count=book_counts.entry(key).or_default();*count+=1;
+        if *count<=5{
+            let original:Vec<_>=r["relation_member_indices"].as_array().into_iter().flatten()
+                .filter_map(|v|v.as_u64().and_then(|i|right.get(i as usize))).collect();
+            let partners:Vec<_>=r["dependent_partner_witness_indices"].as_array().into_iter().flatten()
+                .filter_map(|v|v.as_u64().and_then(|i|left.get(i as usize))).collect();
+            book.push(json!({"status":r,"original_relation_members":original,
+                "dependent_wiki_partner_witnesses":partners}));
+        }
+    }
+    json!({"schema":"slr.event-coverage-usability-sample.v1","wiki_status_counts":wiki_counts,
+        "book_status_counts":book_counts,"wiki_samples":wiki,"book_samples":book,
+        "sample_cap_per_status_per_side":5,"sample_policy":"deterministic first original occurrences per status; not statistical sample",
+        "manual_review_complete":false,"semantic_precision_paid":false,
+        "whole_source_absence_paid":false,"candidate_only":true})
+}
+
 pub fn inspect_heterogeneous_predicate_overlap(receipt:&serde_json::Value,
     native:&serde_json::Value,consumer:&str)->Result<serde_json::Value,IndexedObservationError>{
     use serde_json::{json,Value};
@@ -939,17 +1057,18 @@ pub fn inspect_heterogeneous_predicate_overlap(receipt:&serde_json::Value,
         Ok(format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(v).map_err(|_|bad())?)))
     };
     let event_coverage=event_coverage_projection(&left,&right,&groups,left_available);
+    let usability_samples=event_review_samples(&left,&right,&event_coverage);
     Ok(json!({"schema":"slr.heterogeneous-predicate-overlap.v1","consumer_ref":consumer,
         "left_receipt_digest":digest(receipt)?,"right_receipt_digest":digest(native)?,
         "left_source":{"revision":left_rev,"sha256":left_sha,"lane_available":left_available,
             "recorded_scope":"indexed_event_candidates"},
-        "right_source":{"revision":rev,"sha256":sha,"scope":native["scope"],
+        "right_source":{"revision":rev,"sha256":sha,"parser_run_ref":native["parser_run_ref"],"scope":native["scope"],
             "prefix_end_char":native["prefix_end_char"],"packet_sha256":native["packet_sha256"],
             "numeric_run_ref":native["numeric_run_ref"],"document_ref":native["document_ref"],
             "snapshot_ref":native["snapshot_ref"],"missing_original_tags":native["missing_original_tags"],
             "prefix_uncovered_nonwhitespace":native["prefix_uncovered_nonwhitespace"]},
         "left_members":left,"right_members":right,"feature_groups":groups,"directional_coverage":coverage,
-        "event_coverage":event_coverage,
+        "event_coverage":event_coverage,"usability_samples":usability_samples,
         "book_participant_entity_demands":book_participant_entity_demands(native,consumer),
         "candidate_relation_encoding":"factorised_by_feature; indices address side member arrays",
         "dependent_feature_policy":"predicate lemma plus normalized original syntactic dependency, optionally dependent surface or lemma; not semantic role alignment",
