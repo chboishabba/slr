@@ -2207,6 +2207,90 @@ pub fn inspect_original_source_name_demands(config:&crate::DatabaseConfig,
         "world_truth_paid":false,"provider_acquisition_executed":false}))
 }
 
+/// Exact, ordered source partition for a reversible reading surface. Gaps
+/// are explicit original text, never treated as noise. This is a source
+/// inventory and does not certify consumer sufficiency or reviewed omission.
+pub fn inspect_original_source_region_panel(config:&crate::DatabaseConfig,
+    revision:&str,parser_run:&str,consumer:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    if consumer.trim().is_empty(){return Err(NativeNumericAuditError::SourcePolicy);}
+    let evidence=crate::load_exact_native_numeric_evidence(config,revision,parser_run,"slr-strict-numeric-pnf-v1")
+        .map_err(|_|NativeNumericAuditError::ForeignSource)?;
+    let (source,text)=crate::load_generic_text_source(config,revision)
+        .map_err(|_|NativeNumericAuditError::ForeignSource)?;
+    let sha=&evidence.manifest.canonical_content_sha256;
+    if source.content_digest_ref!=format!("sha256:{sha}")||
+        hex(&Sha256::digest(text.as_bytes()))!=*sha{return Err(NativeNumericAuditError::ForeignSource);}
+    let mut offsets:Vec<usize>=text.char_indices().map(|(i,_)|i).collect();
+    offsets.push(text.len());
+    let total=offsets.len()-1;
+    let mut rows=Vec::new();
+    let mut cursor=0usize;
+    let mut emit=|a:usize,b:usize,region:Option<&crate::OriginalNumericSentenceFibre>|
+        ->Result<(),NativeNumericAuditError>{
+        if a>=b||b>total{return Err(NativeNumericAuditError::ForeignSource);}
+        let literal=&text[offsets[a]..offsets[b]];
+        let mut features=BTreeSet::new();
+        let mut reasons=Vec::new();
+        let mut event_tokens=Vec::new();
+        let mut missing_tags=0usize;
+        if let Some(r)=region{
+            let mut covered=vec![false;b-a];
+            for t in &r.tokens{
+                let x=usize::try_from(t.start_char).map_err(|_|NativeNumericAuditError::ForeignSource)?;
+                let y=usize::try_from(t.end_char).map_err(|_|NativeNumericAuditError::ForeignSource)?;
+                if x<a||y>b||x>=y||text[offsets[x]..offsets[y]]!=t.surface{
+                    return Err(NativeNumericAuditError::ForeignSource);
+                }
+                covered[x-a..y-a].fill(true);
+                features.insert(serde_json::to_string(&(&t.pos,&t.dependency_ref,&t.lemma))
+                    .map_err(|_|NativeNumericAuditError::ForeignSource)?);
+                if matches!(t.pos.as_str(),"VERB"|"AUX"){event_tokens.push(t.original_token_ordinal);}
+                if t.original_tag_unavailable{missing_tags+=1;}
+            }
+            if !event_tokens.is_empty(){reasons.push("verbal_event_or_auxiliary_candidate");}
+            if !r.entities.is_empty()||r.tokens.iter().any(|t|t.pos=="PROPN"){
+                reasons.push("entity_or_proper_name_candidate");
+            }
+            if r.tokens.iter().any(|t|t.pos=="NUM"||matches!(t.dependency_ref.as_str(),"neg"|"nummod")){
+                reasons.push("numeric_or_negation_candidate");
+            }
+            if missing_tags>0{reasons.push("original_tag_capability_missing");}
+            if literal.chars().zip(&covered).any(|(ch,seen)|!ch.is_whitespace()&&!*seen){
+                reasons.push("uncovered_original_codepoints");
+            }
+        }else{reasons.push("unparsed_source_interval");}
+        let digest=hex(&Sha256::digest(literal.as_bytes()));
+        let coordinate=json!({"source_revision_ref":revision,"source_sha256":sha,
+            "parser_run_ref":parser_run,"span":[a,b],"literal_sha256":digest,
+            "original_region_ref":region.map(|r|&r.region_ref),
+            "original_compilation_key":region.map(|r|&r.compilation_key)});
+        rows.push(json!({"row_index":rows.len(),"coordinate":coordinate,
+            "literal":literal,"features":features,"protection_candidate_reasons":reasons,
+            "event_token_ordinals":event_tokens,"missing_original_tags":missing_tags,
+            "reviewed_omission_paid":false,"formal_protection_checked":false,
+            "retained":true}));
+        Ok(())
+    };
+    for r in &evidence.parser_regions{
+        let a=usize::try_from(r.start_char).map_err(|_|NativeNumericAuditError::ForeignSource)?;
+        let b=usize::try_from(r.end_char).map_err(|_|NativeNumericAuditError::ForeignSource)?;
+        if a<cursor||b>total||a>=b{return Err(NativeNumericAuditError::ForeignSource);}
+        if cursor<a{emit(cursor,a,None)?;}
+        emit(a,b,Some(r))?;cursor=b;
+    }
+    if cursor<total{emit(cursor,total,None)?;}
+    drop(emit);
+    let restored=rows.iter().filter_map(|r|r["literal"].as_str()).collect::<String>();
+    if restored!=text{return Err(NativeNumericAuditError::ForeignSource);}
+    Ok(json!({"schema":"slr.original-source-region-panel.v1","source_revision_ref":revision,
+        "source_sha256":sha,"parser_run_ref":parser_run,"consumer_ref":consumer,
+        "source_codepoints":total,"rows":rows,"exact_ordered_source_expansion":true,
+        "full_document_parser_coverage":evidence.full_document_coverage_paid,
+        "coverage_residuals":evidence.residuals,"candidate_only":true,"world_truth_paid":false,
+        "writes_database":false}))
+}
+
 fn original_mention_binding_campaign(
     tx:&mut postgres::Transaction<'_>,run_ref:&str,doc:&str,sha:&str,focus_token:i64,
     budget:usize,

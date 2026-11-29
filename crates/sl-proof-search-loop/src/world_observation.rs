@@ -653,6 +653,72 @@ fn event_coverage_projection(left:&[serde_json::Value],right:&[serde_json::Value
 // bounded binary feature panel; no assumption of an IID textual null.
 // Jacobi diagonalization is only a numeric diagnostic; fail closed on
 // nonconvergence, and never hide a row based on its spectral energy.
+/// Reuse finite MP diagnostics on the source-region panel, not just event
+/// heads. Exact duplicate display groups retain every occurrence, and
+/// neither spectral scores nor duplicate text certify reviewed omission.
+pub fn inspect_source_region_reading_view(panel:&serde_json::Value)
+    ->Result<serde_json::Value,IndexedObservationError>{
+    use serde_json::{json,Value};
+    use std::collections::{BTreeMap,BTreeSet};
+    use sha2::{Digest,Sha256};
+    let bad=||IndexedObservationError::InvalidReceipt;
+    if panel["schema"]!="slr.original-source-region-panel.v1"||
+        panel["exact_ordered_source_expansion"]!=true||panel["candidate_only"]!=true||
+        panel["writes_database"]!=false||panel["world_truth_paid"]!=false{return Err(bad());}
+    let rows=panel["rows"].as_array().ok_or_else(bad)?;
+    let mut cursor=0u64;let mut hash=Sha256::new();
+    let mut feature_rows=Vec::new();let mut feature_indices=Vec::new();
+    let mut groups=BTreeMap::<String,Vec<usize>>::new();
+    for (i,r) in rows.iter().enumerate(){
+        let c=&r["coordinate"];
+        let a=c["span"][0].as_u64().ok_or_else(bad)?;
+        let b=c["span"][1].as_u64().ok_or_else(bad)?;
+        let literal=r["literal"].as_str().ok_or_else(bad)?;
+        let digest=format!("{:x}",Sha256::digest(literal.as_bytes()));
+        if a!=cursor||b<=a||literal.chars().count() as u64!=b-a||
+            c["literal_sha256"]!=digest||r["row_index"]!=i||
+            c["source_revision_ref"]!=panel["source_revision_ref"]||
+            c["source_sha256"]!=panel["source_sha256"]||c["parser_run_ref"]!=panel["parser_run_ref"]||
+            r["retained"]!=true||r["reviewed_omission_paid"]!=false{return Err(bad());}
+        hash.update(literal.as_bytes());cursor=b;
+        if !c["original_region_ref"].is_null(){
+            let features=r["features"].as_array().ok_or_else(bad)?.iter()
+                .map(|x|x.as_str().map(str::to_owned).ok_or_else(bad))
+                .collect::<Result<BTreeSet<_>,_>>()?;
+            feature_rows.push(features);feature_indices.push(i);
+        }
+        groups.entry(digest).or_default().push(i);
+    }
+    if panel["source_codepoints"].as_u64()!=Some(cursor)||
+        panel["source_sha256"]!=format!("{:x}",hash.finalize()){return Err(bad());}
+    let duplicates:Vec<_>=groups.into_iter().filter(|(_,ix)|ix.len()>1)
+        .map(|(digest,ix)|json!({"literal_sha256":digest,"occurrence_indices":ix,
+            "display_group_only":true,"semantic_redundancy_paid":false})).collect();
+    let mp=book_mp_candidate_diagnostic(&feature_rows);
+    let mut ranked=Vec::new();
+    if let Some(scores)=mp["scores"].as_array(){
+        if scores.len()!=feature_indices.len(){return Err(bad());}
+        for (j,score) in scores.iter().enumerate(){
+            let i=feature_indices[j];
+            ranked.push(json!({"row_index":i,"coordinate":rows[i]["coordinate"],
+                "above_edge_energy":score["above_edge_energy"],
+                "centered_energy":score["centered_energy"],
+                "protection_candidate_reasons":rows[i]["protection_candidate_reasons"],
+                "omission_authorized":false}));
+        }
+        ranked.sort_by(|a,b|a["above_edge_energy"].as_f64().unwrap_or(f64::INFINITY)
+            .total_cmp(&b["above_edge_energy"].as_f64().unwrap_or(f64::INFINITY))
+            .then(a["row_index"].as_u64().cmp(&b["row_index"].as_u64())));
+    }
+    Ok(json!({"schema":"slr.source-region-reading-view.v1","original_panel":panel,
+        "spectral_row_to_original_row":feature_indices,"mp_diagnostic":mp,
+        "low_energy_review_order":ranked,"exact_duplicate_display_groups":duplicates,
+        "all_original_rows_retained":true,"exact_ordered_source_expansion":true,
+        "protection_status":"reviewed_and_formal_protection_not_joined; all retained",
+        "omitted_row_count":0,"consumer_sufficiency_paid":false,"world_truth_paid":false,
+        "candidate_only":true,"writes_database":false}))
+}
+
 fn book_mp_candidate_diagnostic(rows:&[std::collections::BTreeSet<String>])->serde_json::Value{
     use serde_json::json;
     use std::collections::BTreeMap;
