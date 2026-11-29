@@ -479,6 +479,147 @@ fn bounded_json<T:serde::de::DeserializeOwned>(path:&str,max:u64)->Result<T,Stri
     if bytes.len() as u64>max{return Err("bounded input exceeded".into());}
     serde_json::from_slice(&bytes).map_err(|e|e.to_string())
 }
+
+/// Full recorded checked book rows deliberately have no numeric token IDs.
+/// Reopen their exact original parser predicate rather than trying to
+/// transport through a historical bounded numeric packet.
+fn checked_book_role_inverse(row:&serde_json::Value,observation:&serde_json::Value)->Result<(),String>{
+    use serde_json::{json,Value};
+    let original=&row["original_relation"];
+    if original["projection_policy"]!="checked-direct-dependency-v2"||
+        original["predicate_candidate_ref"]!=observation["predicate_candidate_ref"]{
+        return Err("checked book predicate coordinate mismatch".into());
+    }
+    let roles=row["role_inverse"].as_array().ok_or("missing original book roles")?;
+    let refs=original["role_refs"].as_array().ok_or("missing original role references")?;
+    let checked=observation["role_bindings"].as_array().ok_or("missing checked role bindings")?;
+    if roles.len()!=refs.len()||refs.len()!=checked.len()+1||refs.is_empty(){
+        return Err("checked book role cardinality mismatch".into());
+    }
+    for (i,(role,reference)) in roles.iter().zip(refs).enumerate(){
+        if role["original_role"]["role"]!=reference["role"]||
+            role["original_role"]["occurrence"]!=reference["occurrence"]||
+            role["original_atom"]["candidate_ref"]!=reference["candidate_ref"]||
+            !role["numeric_token_id"].is_null(){
+            return Err("original direct-child inverse mismatch".into());
+        }
+        if i==0{
+            if reference["role"]!="head"||reference["candidate_ref"]!=observation["predicate_candidate_ref"]{
+                return Err("checked head mismatch".into());
+            }
+        }else{
+            let dep=reference["role"].as_str().ok_or("invalid dependency")?;
+            if checked[i-1]!=json!({"role_ref":format!("syntax:{dep}"),
+                "filler_candidate_ref":reference["candidate_ref"],"occurrence":reference["occurrence"]}){
+                return Err("checked child incidence mismatch".into());
+            }
+        }
+    }
+    let metadata=original["native_metadata_refs"].as_array().ok_or("missing original metadata")?;
+    let reopened=observation["native_metadata_refs"].as_array().ok_or("missing checked metadata")?;
+    if !metadata.iter().all(|r|r.as_str().is_some()&&reopened.contains(r))||
+        reopened.iter().filter(|v|v.as_str().is_some_and(|s|s.starts_with("syntax:")))
+            .cloned().collect::<Vec<Value>>()!=*metadata{
+        return Err("checked predicate metadata changed".into());
+    }
+    Ok(())
+}
+fn select_checked_full_book_pair(config:&sensiblaw_pg_source_store::DatabaseConfig,
+    request:&HeterogeneousSelectionRequest,receipt:&serde_json::Value,
+    article_transport:&serde_json::Value,predicates:&serde_json::Value)->Result<serde_json::Value,String>{
+    use serde_json::{json,Value};
+    use sha2::{Digest,Sha256};
+    use sensiblaw_proof_search_loop::world_observation::{
+        inspect_heterogeneous_predicate_overlap,inspect_indexed_native_predicate_meet};
+    let overlap=inspect_heterogeneous_predicate_overlap(receipt,predicates,&request.consumer_ref)
+        .map_err(|e|format!("{e:?}"))?;
+    let article=inspect_indexed_native_predicate_meet(receipt,article_transport,&request.consumer_ref)
+        .map_err(|e|format!("{e:?}"))?;
+    if article_transport["source_coordinate_meet"]["native_source_family"]!="wiki"||
+        predicates["scope"]!="complete_recorded_checked_pnf_batches"||
+        predicates["historical_packet_anchor_reopened"]!=true||
+        predicates["full_inventory_is_historical_packet"]!=false||
+        predicates["source_revision_ref"]!=request.other.revision||
+        predicates["numeric_run_ref"]!=request.other.run||
+        predicates["document_ref"]!=request.other.document||
+        predicates["snapshot_ref"]!=request.other.snapshot||
+        predicates["packet_sha256"]!=request.other.packet_digest||
+        overlap["left_source"]["sha256"]==overlap["right_source"]["sha256"]{
+        return Err("invalid full checked book source scope".into());
+    }
+    let member=|key:&str,id:&str|->Result<(usize,Value),String>{
+        let mut hits=overlap[key].as_array().ok_or("missing overlap lane")?.iter().enumerate()
+            .filter(|(_,r)|r["member_ref"]==id);
+        let (i,r)=hits.next().ok_or("member unavailable")?;
+        if hits.next().is_some(){return Err("ambiguous original member".into());}
+        Ok((i,r.clone()))
+    };
+    let (li,left)=member("left_members",&request.indexed_member_ref)?;
+    let (ri,right)=member("right_members",&request.other_relation_ref)?;
+    let contains=|g:&Value,k:&str,i:usize|g[k].as_array().is_some_and(|a|
+        a.iter().any(|v|v.as_u64()==Some(i as u64)));
+    let shared=overlap["feature_groups"].as_array().ok_or("missing feature groups")?.iter()
+        .filter(|g|contains(g,"left_members",li)&&contains(g,"right_members",ri))
+        .map(|g|json!({"axis":g["axis"],"value":g["value"],"left_posting_count":g["left_members"].as_array().map(Vec::len),
+            "right_posting_count":g["right_members"].as_array().map(Vec::len),"status":g["status"],"semantic_alignment_paid":false}))
+        .collect::<Vec<_>>();
+    let mut left_inverse=Vec::new();
+    for row in article["coordinates"].as_array().ok_or("missing indexed meet")?{
+        let indexed=row["indexed"].as_array().ok_or("missing indexed coordinates")?;
+        if !indexed.iter().any(|r|r["request_ref"]==request.indexed_member_ref){continue;}
+        let native=row["native"].as_array().ok_or("missing native coordinates")?;
+        for n in native.iter().filter(|r|r["kind"]=="checked_predicate"){
+            left_inverse.push(json!({"coordinate_status":row["status"],"indexed_count":indexed.len(),"native_count":native.len(),
+                "batch_ref":n["original"]["batch_ref"],"predicate_candidate_ref":n["original"]["checked_observation"]["predicate_candidate_ref"],
+                "observation":n["original"]["checked_observation"],"original_transport":n["original"]}));
+        }
+    }
+    let row=&right["original"];
+    let head=row["role_inverse"].as_array().ok_or("missing full book role inverse")?.iter()
+        .filter(|r|r["original_role"]["role"]=="head").collect::<Vec<_>>();
+    if head.len()!=1{return Err("invalid checked book head cardinality".into());}
+    let atom=&head[0]["original_atom"];
+    let strval=|v:&Value|v.as_str().filter(|s|!s.is_empty()).map(str::to_owned).ok_or("missing checked source coordinate".to_owned());
+    let span=|v:&Value|v.as_u64().and_then(|n|u32::try_from(n).ok()).ok_or("invalid checked source span".to_owned());
+    let parser=strval(&predicates["parser_run_ref"])?;
+    let discovery=sensiblaw_pg_source_store::discover_checked_predicate(config,
+        &request.other.revision,&strval(&predicates["source_sha256"])?,
+        span(&atom["span"][0])?,span(&atom["span"][1])?,&strval(&atom["text"])?,Some(&parser))
+        .map_err(|e|e.to_string())?;
+    let mut holds=Vec::new();
+    if shared.is_empty(){holds.push("no_shared_retrieval_feature");}
+    if left_inverse.len()!=1||left_inverse[0]["coordinate_status"]!="unique_coordinate_match"||
+        left_inverse[0]["indexed_count"]!=1||left_inverse[0]["native_count"]!=1{
+        holds.push("article_checked_predicate_inverse_not_unique");
+    }
+    let mut right_inverse=Vec::new();
+    if discovery["status"]=="unique_checked_candidate"&&discovery["truncated"]==false{
+        let d=&discovery["candidates"][0];
+        if d["batch_ref"]!=row["original_relation"]["batch_ref"]||
+            d["predicate_candidate_ref"]!=row["original_relation"]["predicate_candidate_ref"]||
+            d["predicate_candidate_ref"]!=atom["candidate_ref"]||
+            d["parser_run_ref"]!=parser||
+            d["region_ref"]!=atom["original_token_coordinate"]["region_ref"]{
+            return Err("full book discovery differs from recorded original predicate".into());
+        }
+        checked_book_role_inverse(row,&d["observation"])?;
+        right_inverse.push(json!({"batch_ref":d["batch_ref"],"predicate_candidate_ref":d["predicate_candidate_ref"],
+            "observation":d["observation"],"original_checked_discovery":d,
+            "numeric_token_inverse_paid":false,"checked_original_role_inverse":row["role_inverse"]}));
+    }else{holds.push("other_checked_predicate_inverse_not_unique");}
+    let digest=format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(&(
+        &overlap["left_receipt_digest"],&overlap["right_receipt_digest"],&request.consumer_ref,
+        &request.indexed_member_ref,&request.other_relation_ref,&left_inverse,&right_inverse,&shared,&discovery)).map_err(|e|e.to_string())?));
+    Ok(json!({"schema":"slr.heterogeneous-native-selection.v1","consumer_ref":request.consumer_ref,
+        "selection_ref":format!("selection:{digest}"),"left_receipt_digest":overlap["left_receipt_digest"],
+        "right_receipt_digest":overlap["right_receipt_digest"],"left_source":overlap["left_source"],"right_source":overlap["right_source"],
+        "left_member":left,"right_member":right,"shared_features":shared,"left_inverse":left_inverse,"right_inverse":right_inverse,
+        "right_checked_discovery":discovery,"holds":holds,"candidate_selector_ready":holds.is_empty(),
+        "right_inverse_policy":"checked-original-parser-not-numeric-prefix","candidate_only":true,
+        "semantic_alignment_paid":false,"source_independence_paid":false,"formal_consumer_equivalence_paid":false,
+        "world_truth_paid":false,"original_checker_replayed":false,"writes_database":false}))
+}
+
 fn inspect_heterogeneous_selection(config:&sensiblaw_pg_source_store::DatabaseConfig,
     request:&HeterogeneousSelectionRequest)->Result<serde_json::Value,String>{
     for chart in [&request.article,&request.other]{
@@ -491,13 +632,17 @@ fn inspect_heterogeneous_selection(config:&sensiblaw_pg_source_store::DatabaseCo
     let transport=|c:&NativeChartRequest|sensiblaw_pg_source_store::read_article_numeric_predicate_transport(
         config,&c.revision,&c.batches,&c.run,&c.document,&c.snapshot,&c.packet_digest).map_err(|e|e.to_string());
     let article=transport(&request.article)?;
-    let other=transport(&request.other)?;
     let c=&request.other;
     let predicates=sensiblaw_pg_source_store::query_native_original_relations(
         config.database_url(),&c.run,&c.document,&c.snapshot,&c.packet_digest,"predicate").map_err(|e|e.to_string())?;
-    let mut selected=sensiblaw_proof_search_loop::world_observation::select_heterogeneous_native_pair(
-        &receipt,&article,&other,&predicates,&request.consumer_ref,&request.indexed_member_ref,
-        &request.other_relation_ref).map_err(|e|format!("{e:?}"))?;
+    let mut selected=if predicates["scope"]=="complete_recorded_checked_pnf_batches"{
+        select_checked_full_book_pair(config,request,&receipt,&article,&predicates)?
+    }else{
+        let other=transport(&request.other)?;
+        sensiblaw_proof_search_loop::world_observation::select_heterogeneous_native_pair(
+            &receipt,&article,&other,&predicates,&request.consumer_ref,&request.indexed_member_ref,
+            &request.other_relation_ref).map_err(|e|format!("{e:?}"))?
+    };
     use sha2::{Digest,Sha256};
     use std::collections::BTreeSet;
     let axes:BTreeSet<_>=request.context_axes.iter().map(String::as_str).collect();
@@ -952,5 +1097,26 @@ pub fn run(args:&[String])->Result<(),String>{
         },
         _ if (4..=12).contains(&args.len())=>print_json(&run_persisted_relational_family(&config,&args[0],&args[1],&args[2..]).map_err(|e|e.to_string())?),
         _=>Err("usage: relational-family inspect-indexed-cohort MANIFEST_JSON CONSUMER | inspect-heterogeneous-selection REQUEST_JSON | run-heterogeneous-family REQUEST_JSON ACCESS EXPECTED_SELECTION --commit | publish-heterogeneous-pages RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST NEW_DIR | read-heterogeneous-page DIR MANIFEST_SHA LANE PAGE | reopen-heterogeneous-pages DIR MANIFEST_SHA | inspect-heterogeneous-overlap RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST | inspect-heterogeneous-source-demands RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST | inspect-heterogeneous-usability RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST | inspect-indexed-native-meet RECEIPT CONSUMER REVISION RUN DOC SNAPSHOT DIGEST BATCH_REFS_JSON | inspect-indexed-inventory RECEIPT CONSUMER REQUIRED_LANES_JSON | CONSUMER ACCESS SELECTOR SELECTOR ... | licensed-semantic REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST OBSERVATION CONSUMER QUERY EVIDENCE REPO SHA PATH THREAD | predicate-transport REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | semantic-candidates REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | coordinate-meet REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | numeric-action-roles RUN DOC SNAPSHOT DIGEST MENTION_TOKEN_IDS_JSON | article-actions REVISION BATCH_REFS_JSON MENTION_REFS_JSON | run-pnf-cohort CONSUMER ACCESS VIEWS_JSON AXES_JSON --commit | inspect-query-context-capsule FAMILY QUERY EVIDENCE_JSON | expand-query-context-capsule FAMILY QUERY EVIDENCE_JSON EXPECTED_DIGEST | inspect-licensed-view-cohort FAMILY QUERY EVIDENCE_JSON | licensed-reciprocal FAMILY LEFT RIGHT QUERY EVIDENCE REPO SHA PATH THREAD | reciprocal FAMILY LEFT RIGHT | participant FAMILY FILLER_REF | seed-pnf-pair-scoped CONSUMER LEFT_BATCH LEFT_PRED RIGHT_BATCH RIGHT_PRED AXES_JSON | inspect-mabo-formal-demands OBLIGATION | inspect-investigation FAMILY | inspect-recorded-parity FAMILY | inspect-local-research FAMILY | plan-local-research FAMILY CALIBRATION_JSON_PATH | inspect-research-frontier FAMILY | inspect FAMILY | prepare-revision FAMILY OLD_SELECTOR NEW_SELECTOR | inspect-revision TRANSITION | review-revision TRANSITION COMMAND REVIEWER accept|reject|abstain | publish-revision TRANSITION".into())
+    }
+}
+
+#[cfg(test)]
+mod checked_full_book_pair_tests{
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn checked_role_inverse_uses_factor_refs_not_fabricated_numeric_ids(){
+        let row=json!({"original_relation":{"projection_policy":"checked-direct-dependency-v2","predicate_candidate_ref":"p",
+            "role_refs":[{"role":"head","candidate_ref":"p","occurrence":0},{"role":"nsubj","candidate_ref":"a","occurrence":0}],
+            "native_metadata_refs":["syntax:predicate-ordinal:1"]},
+            "role_inverse":[{"original_role":{"role":"head","occurrence":0},"original_atom":{"candidate_ref":"p"},"numeric_token_id":null},
+                {"original_role":{"role":"nsubj","occurrence":0},"original_atom":{"candidate_ref":"a"},"numeric_token_id":null}]});
+        let obs=json!({"predicate_candidate_ref":"p","role_bindings":[{"role_ref":"syntax:nsubj","filler_candidate_ref":"a","occurrence":0}],
+            "native_metadata_refs":["syntax:predicate-ordinal:1","native-source-family:document"]});
+        assert!(checked_book_role_inverse(&row,&obs).is_ok());
+        let mut foreign=obs.clone();foreign["role_bindings"][0]["filler_candidate_ref"]=json!("b");
+        assert!(checked_book_role_inverse(&row,&foreign).is_err());
+        let mut numeric=row.clone();numeric["role_inverse"][0]["numeric_token_id"]=json!(1);
+        assert!(checked_book_role_inverse(&numeric,&obs).is_err());
     }
 }
