@@ -11,6 +11,7 @@ mod waltons_live;
 mod pnf_candidate;
 mod pnf_db_checked;
 mod relational_family;
+mod relational_pages;
 mod gwb_semantic;
 mod native_antecedent_review;
 mod numeric_pnf_native_cli;

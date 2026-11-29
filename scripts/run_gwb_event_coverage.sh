@@ -20,6 +20,25 @@ packet="$(jq -er .packet_sha256 "$book")"
 sha="$(jq -er .source_sha256 "$book")"
 jq -e '.qid=="Q207" and .source_observation_checked and (.world_truth_paid==false)
   and .source_sha256=="a88ef63b9c109f0f09c2fc2a266373a9ecaae855104cb0e11c4e6c53d90d3233"' "$GWB_INDEXED_RECEIPT" >/dev/null
+# Explicit paged mode preserves legacy artifact contract by default. The
+# output directory must be fresh; failed partial writes never replace receipts.
+if [[ "${GWB_EVENT_PAGED:-0}" == 1 ]];then
+ pages="$OUT/pages"
+ [[ ! -e "$pages" ]] || { echo "HOLD: page directory already exists; use fresh GWB_EVENT_OUT" >&2; exit 2; }
+ timeout --kill-after=5s "$LIMIT" "$BIN" relational-family publish-heterogeneous-pages \
+   "$GWB_INDEXED_RECEIPT" "$GWB_INVESTIGATION_CONSUMER" "$run" "document:sha256:$sha" "$snapshot" "$packet" "$pages" \
+   >"$OUT/page-publication.json.tmp" 2> >(tee "$OUT/overlap.stderr" >&2)
+ jq -e '.schema=="slr.heterogeneous-overlap-page-publication.v1" and .candidate_only and (.world_truth_paid==false)' "$OUT/page-publication.json.tmp" >/dev/null
+ expected="$(jq -er .manifest_sha256 "$OUT/page-publication.json.tmp")"
+ actual="$(sha256sum "$pages/manifest.json" | cut -d' ' -f1)"
+ [[ "$actual" == "$expected" ]]
+ mv "$OUT/page-publication.json.tmp" "$OUT/page-publication.json"
+ jq '.summary' "$OUT/page-publication.json" >"$OUT/usability-samples.json.tmp"
+ mv "$OUT/usability-samples.json.tmp" "$OUT/usability-samples.json"
+ sha256sum "$pages/manifest.json" "$OUT/page-publication.json" "$OUT/usability-samples.json" >"$OUT/artifact-digests.txt"
+ echo "Paged recorded event inventory ready; no full overlap JSON required for review."
+ exit 0
+fi
 timeout --kill-after=5s "$LIMIT" "$BIN" relational-family inspect-heterogeneous-source-demands \
   "$GWB_INDEXED_RECEIPT" "$GWB_INVESTIGATION_CONSUMER" "$run" "document:sha256:$sha" "$snapshot" "$packet" \
   >"$OUT/overlap.json.tmp" 2> >(tee "$OUT/overlap.stderr" >&2)

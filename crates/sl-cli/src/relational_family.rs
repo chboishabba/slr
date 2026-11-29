@@ -551,6 +551,37 @@ fn run_heterogeneous_family(config:&sensiblaw_pg_source_store::DatabaseConfig,
 }
 
 pub fn run(args:&[String])->Result<(),String>{
+    if let [mode,root,manifest_sha,lane,page]=args{
+        if mode=="read-heterogeneous-page"{
+            let page=page.parse::<usize>().map_err(|e|e.to_string())?;
+            return print_json(&crate::relational_pages::read_page(std::path::Path::new(root),manifest_sha,lane,page)?);
+        }
+    }
+    if let [mode,root,manifest_sha]=args{
+        if mode=="reopen-heterogeneous-pages"{
+            return print_json(&crate::relational_pages::reopen(std::path::Path::new(root),manifest_sha)?);
+        }
+    }
+    if let [mode,receipt_path,consumer,run,doc,snapshot,digest,root]=args{
+        if mode=="publish-heterogeneous-pages"{
+            let raw=std::fs::read(receipt_path).map_err(|e|e.to_string())?;
+            let receipt:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let native=sensiblaw_pg_source_store::query_native_original_relations(
+                config.database_url(),run,doc,snapshot,digest,"predicate").map_err(|e|e.to_string())?;
+            let mut out=sensiblaw_proof_search_loop::world_observation::inspect_heterogeneous_predicate_overlap(
+                &receipt,&native,consumer).map_err(|e|format!("{e:?}"))?;
+            let revision=native["source_revision_ref"].as_str().ok_or("missing source revision")?;
+            let parser=native["parser_run_ref"].as_str().ok_or("missing original parser run")?;
+            let names=sensiblaw_pg_source_store::inspect_original_source_name_demands(&config,revision,parser,consumer)
+                .map_err(|e|e.to_string())?;
+            let incidence=sensiblaw_proof_search_loop::world_observation::attach_source_name_event_incidence(&out,&names)
+                .map_err(|e|format!("{e:?}"))?;
+            out["source_name_demands"]=names;out["source_name_event_incidence"]=incidence;
+            drop(native);drop(receipt);
+            return print_json(&crate::relational_pages::pack(std::path::Path::new(root),out)?);
+        }
+    }
     // Local operator-only bounded cohort manifest. No arbitrary remote
     // filesystem paths, DB writes, network acquisition or proof promotion.
     if let [mode,manifest,consumer]=args{
@@ -868,6 +899,6 @@ pub fn run(args:&[String])->Result<(),String>{
                 "candidate_review_status":format!("{:?}",item.current_status),"creates_semantic_authority":false}))
         },
         _ if (4..=12).contains(&args.len())=>print_json(&run_persisted_relational_family(&config,&args[0],&args[1],&args[2..]).map_err(|e|e.to_string())?),
-        _=>Err("usage: relational-family inspect-indexed-cohort MANIFEST_JSON CONSUMER | inspect-heterogeneous-selection REQUEST_JSON | run-heterogeneous-family REQUEST_JSON ACCESS EXPECTED_SELECTION --commit | inspect-heterogeneous-overlap RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST | inspect-heterogeneous-source-demands RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST | inspect-heterogeneous-usability RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST | inspect-indexed-native-meet RECEIPT CONSUMER REVISION RUN DOC SNAPSHOT DIGEST BATCH_REFS_JSON | inspect-indexed-inventory RECEIPT CONSUMER REQUIRED_LANES_JSON | CONSUMER ACCESS SELECTOR SELECTOR ... | licensed-semantic REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST OBSERVATION CONSUMER QUERY EVIDENCE REPO SHA PATH THREAD | predicate-transport REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | semantic-candidates REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | coordinate-meet REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | numeric-action-roles RUN DOC SNAPSHOT DIGEST MENTION_TOKEN_IDS_JSON | article-actions REVISION BATCH_REFS_JSON MENTION_REFS_JSON | run-pnf-cohort CONSUMER ACCESS VIEWS_JSON AXES_JSON --commit | inspect-query-context-capsule FAMILY QUERY EVIDENCE_JSON | expand-query-context-capsule FAMILY QUERY EVIDENCE_JSON EXPECTED_DIGEST | inspect-licensed-view-cohort FAMILY QUERY EVIDENCE_JSON | licensed-reciprocal FAMILY LEFT RIGHT QUERY EVIDENCE REPO SHA PATH THREAD | reciprocal FAMILY LEFT RIGHT | participant FAMILY FILLER_REF | seed-pnf-pair-scoped CONSUMER LEFT_BATCH LEFT_PRED RIGHT_BATCH RIGHT_PRED AXES_JSON | inspect-mabo-formal-demands OBLIGATION | inspect-investigation FAMILY | inspect-recorded-parity FAMILY | inspect-local-research FAMILY | plan-local-research FAMILY CALIBRATION_JSON_PATH | inspect-research-frontier FAMILY | inspect FAMILY | prepare-revision FAMILY OLD_SELECTOR NEW_SELECTOR | inspect-revision TRANSITION | review-revision TRANSITION COMMAND REVIEWER accept|reject|abstain | publish-revision TRANSITION".into())
+        _=>Err("usage: relational-family inspect-indexed-cohort MANIFEST_JSON CONSUMER | inspect-heterogeneous-selection REQUEST_JSON | run-heterogeneous-family REQUEST_JSON ACCESS EXPECTED_SELECTION --commit | publish-heterogeneous-pages RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST NEW_DIR | read-heterogeneous-page DIR MANIFEST_SHA LANE PAGE | reopen-heterogeneous-pages DIR MANIFEST_SHA | inspect-heterogeneous-overlap RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST | inspect-heterogeneous-source-demands RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST | inspect-heterogeneous-usability RECEIPT CONSUMER RUN DOC SNAPSHOT DIGEST | inspect-indexed-native-meet RECEIPT CONSUMER REVISION RUN DOC SNAPSHOT DIGEST BATCH_REFS_JSON | inspect-indexed-inventory RECEIPT CONSUMER REQUIRED_LANES_JSON | CONSUMER ACCESS SELECTOR SELECTOR ... | licensed-semantic REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST OBSERVATION CONSUMER QUERY EVIDENCE REPO SHA PATH THREAD | predicate-transport REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | semantic-candidates REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | coordinate-meet REVISION BATCH_REFS_JSON RUN DOC SNAPSHOT DIGEST | numeric-action-roles RUN DOC SNAPSHOT DIGEST MENTION_TOKEN_IDS_JSON | article-actions REVISION BATCH_REFS_JSON MENTION_REFS_JSON | run-pnf-cohort CONSUMER ACCESS VIEWS_JSON AXES_JSON --commit | inspect-query-context-capsule FAMILY QUERY EVIDENCE_JSON | expand-query-context-capsule FAMILY QUERY EVIDENCE_JSON EXPECTED_DIGEST | inspect-licensed-view-cohort FAMILY QUERY EVIDENCE_JSON | licensed-reciprocal FAMILY LEFT RIGHT QUERY EVIDENCE REPO SHA PATH THREAD | reciprocal FAMILY LEFT RIGHT | participant FAMILY FILLER_REF | seed-pnf-pair-scoped CONSUMER LEFT_BATCH LEFT_PRED RIGHT_BATCH RIGHT_PRED AXES_JSON | inspect-mabo-formal-demands OBLIGATION | inspect-investigation FAMILY | inspect-recorded-parity FAMILY | inspect-local-research FAMILY | plan-local-research FAMILY CALIBRATION_JSON_PATH | inspect-research-frontier FAMILY | inspect FAMILY | prepare-revision FAMILY OLD_SELECTOR NEW_SELECTOR | inspect-revision TRANSITION | review-revision TRANSITION COMMAND REVIEWER accept|reject|abstain | publish-revision TRANSITION".into())
     }
 }
