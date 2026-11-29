@@ -1700,6 +1700,204 @@ fn signed_pair_delta(left:Option<SignedViewSupport>,right:Option<SignedViewSuppo
 /// remain eligible; missing pair evidence stays held (even on a connected
 /// proof graph). Never infer a pair licence by transitivity or source identity.
 /// Only the bounded signed answer is compared, not all-language coverage.
+
+/// Consumer-scoped finite review geometry. A reciprocal orbit is a
+/// partition of original directed residual occurrences, not a semantic
+/// equivalence class. Directional/nonmatching residuals stay singleton.
+fn reciprocal_residual_orbits(family:&PersistedRelationalFamily)->Result<Vec<serde_json::Value>,RelationalFamilyError>{
+    use serde_json::{json,Value};
+    let mut cells=BTreeMap::<String,Vec<Value>>::new();
+    let mut count=0usize;
+    for pair in &family.projection.directed_comparisons{
+        for (ordinal,residual) in pair.comparison.residuals.iter().enumerate(){
+            let forward=pair.left_selector_ref<pair.right_selector_ref;
+            let (a,b,l,r)=if forward{(&pair.left_selector_ref,&pair.right_selector_ref,&residual.left_ref,&residual.right_ref)}
+                else{(&pair.right_selector_ref,&pair.left_selector_ref,&residual.right_ref,&residual.left_ref)};
+            // Keep obligation kind and exact role/context discriminator in
+            // the key; never quotient two merely similar missing factors.
+            let key=digest_bytes(&serde_json::to_vec(&(a,b,&residual.kind,l,r,&residual.obligation_ref))?);
+            let residual_ref=format!("residual:relational:{}",digest_bytes(&serde_json::to_vec(&(&pair.comparison.comparison_ref,ordinal,residual))?));
+            let demand=family.projection.acquisition_demands.iter().find(|d|
+                d.obligation.comparison_ref==pair.comparison.comparison_ref&&
+                d.obligation.residual_obligation_ref==residual.obligation_ref&&d.exact_residuals.contains(residual))
+                .ok_or(RelationalFamilyError::ChangedReplay)?;
+            let review=family.residual_review_items.iter().find(|r|r.obligation_ref==demand.obligation.obligation_ref)
+                .ok_or(RelationalFamilyError::ChangedReplay)?;
+            let life=family.acquisition_lifecycles.iter().find(|l|l.obligation_ref==demand.obligation.obligation_ref)
+                .ok_or(RelationalFamilyError::ChangedReplay)?;
+            cells.entry(key).or_default().push(json!({"residual_ref":residual_ref,
+                "comparison_ref":pair.comparison.comparison_ref,"ordinal":ordinal,"forward":forward,
+                "left_selector_ref":pair.left_selector_ref,"right_selector_ref":pair.right_selector_ref,
+                "exact_residual":residual,"obligation":demand.obligation,"research_review":review,
+                "lifecycle":life,"residual_paid":false}));
+            count+=1;
+        }
+    }
+    let mut out=Vec::new();
+    for (key,mut members) in cells{
+        members.sort_by_key(|r|(r["forward"].as_bool().unwrap_or(false),r["ordinal"].as_u64().unwrap_or(0)));
+        // Multiple residual occurrences with the same orientation are not
+        // a bijection. Keep the entire underidentified fibre.
+        let f=members.iter().filter(|r|r["forward"]==true).count();
+        let b=members.len()-f;
+        let status=match(f,b){(1,1)=>"exact_reverse_coordinate_pair",(1,0)|(0,1)=>"directional_singleton",_=>"ambiguous_multiplicity"};
+        let orbit_ref=format!("residual-orbit:{}",digest_bytes(&serde_json::to_vec(&(&family.family_ref,&key))?));
+        out.push(json!({"orbit_ref":orbit_ref,"coordinate_key":key,"members":members,
+            "forward_count":f,"backward_count":b,"coordinate_status":status,
+            "semantic_equivalence_paid":false,"residual_paid":false}));
+    }
+    if out.iter().map(|r|r["members"].as_array().map_or(0,Vec::len)).sum::<usize>()!=count{
+        return Err(RelationalFamilyError::ChangedReplay);
+    }
+    Ok(out)
+}
+/// Reopen exact S29 item and its immutable accepted/rejected history. The
+/// candidate review concerns this finite orbit only, not the truth of a
+/// proposition, a QID admission or permission to omit source material.
+fn orbit_review_item(family:&PersistedRelationalFamily,orbit:&serde_json::Value)->Result<ReviewItem,RelationalFamilyError>{
+    let orbit_ref=orbit["orbit_ref"].as_str().ok_or(RelationalFamilyError::ChangedReplay)?;
+    let members=orbit["members"].as_array().ok_or(RelationalFamilyError::ChangedReplay)?;
+    let mut provenance=vec![family.family_ref.clone(),orbit_ref.into()];
+    let mut source_refs=BTreeSet::new();
+    for m in members{
+        for k in ["residual_ref","comparison_ref"]{
+            provenance.push(m[k].as_str().ok_or(RelationalFamilyError::ChangedReplay)?.into());
+        }
+        let o:AcquisitionObligation=serde_json::from_value(m["obligation"].clone())?;
+        provenance.push(o.obligation_ref);
+        source_refs.extend(o.source_revision_refs);
+    }
+    provenance.sort();provenance.dedup();
+    Ok(ReviewItem{review_item_ref:format!("review-item:{orbit_ref}"),semantic_ref:orbit_ref.into(),
+        item_kind:ReviewItemKind::SourceCorrespondence,
+        reason:"Review the exact residual-coordinate correspondence hypothesis; acceptance is not semantic or identity payment".into(),
+        provenance_refs:provenance,source_refs:source_refs.into_iter().collect(),
+        current_status:ReviewStatus::Pending,available_actions:vec![ReviewAction::Accept,ReviewAction::Reject,ReviewAction::Abstain,ReviewAction::OpenSource],
+        affected_consumer_refs:vec![family.projection.consumer_ref.clone()],candidate_only:true,
+        creates_semantic_authority:false,applicability_promoted:false,claim_truth_promoted:false})
+}
+fn orbit_review_history(tx:&mut impl GenericClient,item:&ReviewItem)->Result<Vec<serde_json::Value>,RelationalFamilyError>{
+    use serde_json::json;
+    let rows=tx.query("SELECT command_ref,reviewer_ref,action_ref,effect_ref,effect_value_ref,semantic_ref,
+        candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted
+        FROM semantic.review_receipt WHERE review_item_ref=$1 ORDER BY command_ref",&[&item.review_item_ref])?;
+    let mut result=Vec::new();
+    for row in rows{
+        if row.get::<_,String>(5)!=item.semantic_ref||!row.get::<_,bool>(6)||
+            row.get::<_,bool>(7)||row.get::<_,bool>(8)||row.get::<_,bool>(9){return Err(RelationalFamilyError::ChangedReplay);}
+        result.push(json!({"command_ref":row.get::<_,String>(0),"reviewer_ref":row.get::<_,String>(1),
+            "action":row.get::<_,String>(2),"effect":row.get::<_,String>(3),
+            "effect_value":row.get::<_,Option<String>>(4)}));
+    }
+    Ok(result)
+}
+/// One endpoint-oriented closure packet over the existing REL, INV, S29,
+/// PNF and authenticated reciprocal query owners. No caller evidence body
+/// or source literal can enter this readback.
+pub fn inspect_family_closure(config:&DatabaseConfig,family_ref:&str,query:&str,
+    requests:&[ViewPairEvidence],prepare_reviews:bool,expected:Option<&str>)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::{json,Value};
+    let mut connection=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=connection.transaction()?;
+    if prepare_reviews{
+        tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='5000ms'")?;
+    }else{
+        tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    }
+    let (family,cohort)=read_view_cohort_snapshot_on_tx(&mut tx,family_ref,query,requests)?;
+    if family.superseded_by.is_some(){return Err(RelationalFamilyError::ChangedReplay);}
+    let manifest=read_manifest(&mut tx,family_ref)?;
+    let orbits=reciprocal_residual_orbits(&family)?;
+    let scope=digest_bytes(&serde_json::to_vec(&(&manifest,query,requests,&orbits,&cohort))?);
+    if prepare_reviews&&expected!=Some(scope.as_str()){return Err(RelationalFamilyError::ChangedReplay);}
+    let mut review_rows=Vec::new();
+    let mut protected=Vec::new();
+    let mut original_sources=Vec::new();
+    // Exact source-region and factor inverse, using the native selector's
+    // parser batch, not guessed factor IDs from a string or numeric chart.
+    let refs=manifest.members.iter().map(|s|s.selector_ref.clone()).collect::<Vec<_>>();
+    let (_,selectors)=load_relational_selection_on_client(&mut tx,&manifest.consumer_ref,&refs)?;
+    for selector in &selectors{
+        let source=family.projection.sources.iter().find(|s|s.selector_ref==selector.selector_ref)
+            .ok_or(RelationalFamilyError::ChangedReplay)?;
+        let obs=&source.observation;
+        let mut factors=Vec::new();
+        let mut source_region=Value::Null;
+        if let Some(batch_ref)=selector.batch_ref.as_deref(){
+            let batch=crate::candidate_pnf_store::load_candidate_pnf_batch_with_client(&mut tx,batch_ref)
+                .map_err(|_|RelationalFamilyError::ChangedReplay)?.ok_or(RelationalFamilyError::ChangedReplay)?;
+            if !batch.candidate_only||batch.semantic_admission_paid||batch.claim_truth_paid||
+                batch.exact_span_ref!=obs.source_span_ref||batch.parser_receipt_ref!=obs.parser_or_producer_ref{
+                return Err(RelationalFamilyError::ChangedReplay);
+            }
+            let (stored,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,&obs.source_revision_ref)
+                .map_err(|_|RelationalFamilyError::ChangedReplay)?;
+            let chars=text.chars().collect::<Vec<_>>();
+            let selected=BTreeSet::from_iter(std::iter::once(obs.predicate_candidate_ref.as_str())
+                .chain(obs.role_bindings.iter().map(|r|r.filler_candidate_ref.as_str())));
+            let mut seen=BTreeSet::new();
+            for f in &batch.factors{
+                let a=f.source_start_char as usize;let b=f.source_end_char as usize;
+                if !f.candidate_only||a>=b||b>chars.len()||chars[a..b].iter().collect::<String>()!=f.surface||
+                    !seen.insert(f.candidate_ref.as_str()){return Err(RelationalFamilyError::ChangedReplay);}
+                factors.push(json!({"factor_ref":f.candidate_ref,"span":[a,b],"literal":f.surface,"lemma":f.lemma,
+                    "original_coarse_role":format!("{:?}",f.role),"dependency":f.dependency_ref,
+                    "selected_head_or_child":selected.contains(f.candidate_ref.as_str())}));
+            }
+            if !selected.is_subset(&seen){return Err(RelationalFamilyError::ChangedReplay);}
+            let parser=obs.parser_or_producer_ref.strip_prefix("db-parser:")
+                .and_then(|p|p.strip_suffix(&format!(":{}",obs.source_span_ref)))
+                .filter(|s|!s.is_empty()).ok_or(RelationalFamilyError::ChangedReplay)?;
+            source_region=json!({"revision":obs.source_revision_ref,"region_ref":obs.source_span_ref,
+                "parser_run_ref":parser,"content_digest_ref":stored.content_digest_ref,
+                "acquisition_receipt_ref":stored.acquisition_receipt_ref,"batch_ref":batch_ref});
+        }
+        let related=orbits.iter().filter(|o|o["members"].as_array().is_some_and(|m|m.iter().any(|r|
+            r["left_selector_ref"]==selector.selector_ref||r["right_selector_ref"]==selector.selector_ref)))
+            .map(|o|o["orbit_ref"].clone()).collect::<Vec<_>>();
+        let formal=cohort["pairs"].as_array().ok_or(RelationalFamilyError::ChangedReplay)?.iter()
+            .filter(|p|!p["authenticated_pair"].is_null()&&
+                (p["left_selector_ref"]==selector.selector_ref||p["right_selector_ref"]==selector.selector_ref))
+            .map(|p|p["authenticated_pair"].clone()).collect::<Vec<_>>();
+        protected.push(json!({"selector_ref":selector.selector_ref,"source_revision_ref":obs.source_revision_ref,
+            "source_span_ref":obs.source_span_ref,"source_region":source_region,"orbit_refs":related,
+            "authenticated_pair_evidence":formal,"formal_protection_joined":!formal.is_empty(),
+            "protect_from_omission":true,"semantic_omission_authorized":false}));
+        original_sources.push(json!({"selector_ref":selector.selector_ref,"observation":obs,"original_batch_factors":factors,
+            "source_region":source_region,"non_pnf_source_inverse_retained":selector.batch_ref.is_none()}));
+    }
+    for orbit in &orbits{
+        let expected_item=orbit_review_item(&family,orbit)?;
+        let item=if prepare_reviews{
+            Some(persist_review_projection_on_tx(&mut tx,&expected_item)?)
+        }else{
+            load_review_item_with_client(&mut tx,&expected_item.review_item_ref)?
+        };
+        let (status,history)=if let Some(item)=item{
+            if !same_review_projection_shape(&canonical_review_item_for_persistence(expected_item.clone()),&item){
+                return Err(RelationalFamilyError::ChangedReplay);
+            }
+            (review_status_tag(item.current_status),orbit_review_history(&mut tx,&item)?)
+        }else{("not_prepared",Vec::new())};
+        review_rows.push(json!({"orbit":orbit,"review_item_ref":expected_item.review_item_ref,
+            "review_status":status,"review_history":history,
+            "identity_paid":false,"semantic_residual_paid":false}));
+    }
+    // All source regions are protected regardless of review status. The
+    // formal join is explicit and only bounded to supplied authenticated pairs.
+    let packet=json!({"schema":"slr.family-closure.v1","family_ref":family_ref,"consumer_ref":manifest.consumer_ref,
+        "query_ref":query,"scope_digest":scope,"residual_occurrence_count":orbits.iter().map(|o|o["members"].as_array().map_or(0,Vec::len)).sum::<usize>(),
+        "orbit_count":orbits.len(),"review_rows":review_rows,"sources":original_sources,
+        "protected_source_regions":protected,"authenticated_cohort":cohort,
+        "all_recorded_residuals_retained":true,"all_source_occurrences_protected_from_omission":true,
+        "semantic_omission_count":0,"candidate_only":true,"identity_paid":false,
+        "formal_consumer_equivalence_paid":false,"world_truth_paid":false,
+        "creates_access_authority":false,"writes_database":prepare_reviews});
+    tx.commit()?;
+    Ok(packet)
+}
+
 pub fn read_authenticated_view_cohort(config:&DatabaseConfig,family_ref:&str,query:&str,
     requests:&[ViewPairEvidence])->Result<serde_json::Value,RelationalFamilyError>{
     read_view_cohort_snapshot(config,family_ref,query,requests).map(|(_,cohort)|cohort)

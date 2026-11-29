@@ -1296,6 +1296,16 @@ pub fn run(args:&[String])->Result<(),String>{
             print_json(&sensiblaw_pg_source_store::pay_authenticated_reciprocal_query(
                 &config,family,left,right,query,evidence,&locator).map_err(|e|e.to_string())?)
         },
+        [mode,family,query,requests_json] if mode=="inspect-family-closure"=>{
+            if requests_json.len()>65536{return Err("bounded evidence coordinates required".into());}
+            let requests:Vec<sensiblaw_pg_source_store::ViewPairEvidence>=serde_json::from_str(requests_json).map_err(|e|e.to_string())?;
+            print_json(&sensiblaw_pg_source_store::inspect_family_closure(&config,family,query,&requests,false,None).map_err(|e|e.to_string())?)
+        },
+        [mode,family,query,requests_json,expected,flag] if mode=="prepare-family-closure-reviews"=>{
+            if flag!="--commit"||requests_json.len()>65536{return Err("explicit commit and bounded evidence required".into());}
+            let requests:Vec<sensiblaw_pg_source_store::ViewPairEvidence>=serde_json::from_str(requests_json).map_err(|e|e.to_string())?;
+            print_json(&sensiblaw_pg_source_store::inspect_family_closure(&config,family,query,&requests,true,Some(expected)).map_err(|e|e.to_string())?)
+        },
         [mode,family,query,requests_json] if mode=="inspect-licensed-view-cohort"=>{
             // Inline exact native selectors and existing referee locators;
             // never accept proof answers or arbitrary local input files.
