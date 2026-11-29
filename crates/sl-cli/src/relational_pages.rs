@@ -146,9 +146,40 @@ fn page_from_manifest(root:&Path,m:&Value,lane:&str,page:usize)->Result<Value,St
     }
     Ok(out)
 }
+/// Compact manifest view with stable lane lengths and source coordinates.
+pub fn inspect_manifest(root:&Path,expected:&str)->Result<Value,String>{
+    let m=manifest(root,expected)?;
+    let lane_counts=m["lanes"].as_object().ok_or("missing lanes")?.iter()
+        .map(|(k,v)|(k.clone(),v["row_count"].clone())).collect::<serde_json::Map<String,Value>>();
+    Ok(json!({"schema":"slr.heterogeneous-overlap-page-index.v1","manifest_sha256":expected,
+        "original_overlap_sha256":m["original_overlap_sha256"],"page_rows":PAGE_ROWS,
+        "summary":m["summary"],"lane_counts":lane_counts,
+        "candidate_only":true,"whole_source_absence_paid":false,"world_truth_paid":false,
+        "writes_database":false}))
+}
 pub fn read_page(root:&Path,expected:&str,lane:&str,page:usize)->Result<Value,String>{
     let m=manifest(root,expected)?;
-    page_from_manifest(root,&m,lane,page)
+    let mut result=page_from_manifest(root,&m,lane,page)?;
+    result["manifest_sha256"]=json!(expected);
+    Ok(result)
+}
+/// Recover exactly one original demand with its native source envelope.
+/// This is an occurrence selection, not a name resolution or provider grant.
+pub fn read_name_demand(root:&Path,expected:&str,index:usize)->Result<Value,String>{
+    let m=manifest(root,expected)?;
+    let page=page_from_manifest(root,&m,"source-name-demands",index/PAGE_ROWS)?;
+    let row=page["rows"].as_array().and_then(|r|r.get(index%PAGE_ROWS)).ok_or("name demand index out of range")?;
+    let base=read_checked(&root.join("base.json"),strv(&m["base_sha256"])?,MAX_BASE)?;
+    let mut demand=base["source_name_demands"].clone();
+    if demand["schema"]!="slr.original-source-name-demands.v1"||demand["candidate_only"]!=true||
+        demand["identity_paid"]!=false||demand["writes_database"]!=false||!demand["demands"].is_null(){
+        return Err("invalid original demand envelope".into());
+    }
+    demand["demands"]=json!([row]);
+    demand["selected_original_demand_index"]=json!(index);
+    demand["all_original_demands_included"]=json!(false);
+    demand["original_overlap_manifest_sha256"]=json!(expected);
+    Ok(demand)
 }
 /// Full reversible readback for explicit audit only. Routine page read does
 /// not open other pages or the large base artifact.

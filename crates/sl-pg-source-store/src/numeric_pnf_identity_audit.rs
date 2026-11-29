@@ -4674,7 +4674,8 @@ fn query_complete_persisted_pnf_relations(
             let pnf=crate::CandidatePnfBatch{exact_span_ref:batch.exact_span_ref,candidates:batch.factors,
                 proposition_support_paid:false,applicability_paid:false,claim_truth_paid:false};
             let (inventory,projected)=project_original_predicate_batch(region,id,parser_run,&pnf)?;
-            for row in projected{
+            for mut row in projected{
+                row["original_factor_batch_index"]=json!(factor_batches.len());
                 let key=row["relation_ref"].as_str().ok_or_else(bad)?.to_owned();
                 if !seen.insert(key){return Err(bad());}
                 answers.push(row);

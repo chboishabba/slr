@@ -557,7 +557,16 @@ pub fn run(args:&[String])->Result<(),String>{
             return print_json(&crate::relational_pages::read_page(std::path::Path::new(root),manifest_sha,lane,page)?);
         }
     }
+    if let [mode,root,manifest_sha,index]=args{
+        if mode=="read-heterogeneous-name-demand"{
+            let index=index.parse::<usize>().map_err(|e|e.to_string())?;
+            return print_json(&crate::relational_pages::read_name_demand(std::path::Path::new(root),manifest_sha,index)?);
+        }
+    }
     if let [mode,root,manifest_sha]=args{
+        if mode=="inspect-heterogeneous-page-manifest"{
+            return print_json(&crate::relational_pages::inspect_manifest(std::path::Path::new(root),manifest_sha)?);
+        }
         if mode=="reopen-heterogeneous-pages"{
             return print_json(&crate::relational_pages::reopen(std::path::Path::new(root),manifest_sha)?);
         }
