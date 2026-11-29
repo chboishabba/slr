@@ -18,6 +18,19 @@ fn estimate(done:usize,baseline:usize,total:Option<usize>,elapsed:f64,idle:f64)-
     };
     (rate,eta)
 }
+/// Campaign estimate uses an immutable workset and actual persisted counts.
+/// The previous checkpoint must show net advancement before projecting an ETA.
+/// This is a wall-clock scope estimate (possibly including other workers),
+/// not a promise of when subsequent semantic or receipt gates will pass.
+pub fn checkpoint_estimate(total:usize,baseline:usize,previous:usize,current:usize,elapsed:f64)
+    ->Option<(Option<f64>,Option<f64>)>{
+    if baseline>previous||previous>current||current>total||!elapsed.is_finite()||elapsed<0.0{
+        return None;
+    }
+    let (rate,eta)=estimate(current,baseline,Some(total),elapsed,0.0);
+    Some((rate,if current==previous&&current<total{None}else{eta}))
+}
+
 fn emit(s:&mut State,status:&str){
     let now=Instant::now();
     let elapsed=now.duration_since(s.phase_started).as_secs_f64();
@@ -106,6 +119,13 @@ mod tests{
     use super::*;
     #[test]fn resumed_rate_and_eta_exclude_prior_work(){
         assert_eq!(estimate(60,50,Some(100),5.0,0.0),(Some(2.0),Some(20.0)));
+    }
+    #[test]fn checkpoint_eta_is_scope_bound_and_suppresses_no_advance(){
+        assert_eq!(checkpoint_estimate(100,20,40,60,20.0),Some((Some(2.0),Some(20.0))));
+        assert_eq!(checkpoint_estimate(100,20,60,60,30.0),Some((Some(40.0/30.0),None)));
+        assert_eq!(checkpoint_estimate(100,20,60,59,30.0),None);
+        assert_eq!(checkpoint_estimate(100,20,60,101,30.0),None);
+        assert_eq!(checkpoint_estimate(100,100,100,100,0.0),Some((None,Some(0.0))));
     }
     #[test]fn no_progress_unknown_scope_and_stale_eta(){
         assert_eq!(estimate(50,50,Some(100),5.0,0.0),(None,None));

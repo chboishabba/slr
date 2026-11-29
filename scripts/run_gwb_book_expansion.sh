@@ -31,22 +31,15 @@ end="$(jq -er .end "$OUT/terminal.json")"
 literal="$(jq -er .literal "$OUT/terminal.json")"
 ready=0
 campaign_started=$SECONDS
-previous_remaining=-1
-previous_elapsed=0
+source "$ROOT/scripts/lib/slr_checkpoint_progress.sh"
+slr_checkpoint_begin
 for ((i=0;i<STEPS;i++));do
  printf '[slr-campaign] checkpoint=%s/%s elapsed=%ss\n' "$((i+1))" "$STEPS" "$((SECONDS-campaign_started))" >&2
  f="$OUT/step-$(printf '%03d' "$i").json"
  invoke "$f" compile-prefix "$rev" "$parser" "$start" 64 --commit
- remaining="$(jq -er .sentence_jobs_remaining "$f")"
- elapsed=$((SECONDS-campaign_started))
  jq -r '"[slr-campaign] committed_slice=\(.sentence_jobs_completed) remaining_registered_jobs=\(.sentence_jobs_remaining) required_scope=\(.required_sentence_refs|length) exact_receipts=\(.exact_parser_sentence_receipts) prior_verified=\(.already_verified_required_refs|length) newly_registered=\(.newly_registered_sentence_refs|length)"' "$f" >&2
- # Registered jobs can increase as bootstrap advances. Do not estimate global
- # ETA from this dynamic queue; only report measured checkpoint contraction.
- if ((previous_remaining>=0 && previous_remaining>remaining && elapsed>previous_elapsed));then
-   printf '[slr-campaign] net_queue_contraction=%s jobs/%ss (not global ETA)\n' "$((previous_remaining-remaining))" "$((elapsed-previous_elapsed))" >&2
- fi
- previous_remaining=$remaining
- previous_elapsed=$elapsed
+ # Telemetry failure must not change the persisted work or gate its receipts.
+ slr_checkpoint_observe "$f" || printf '[slr-campaign] ETA unavailable; inspect exact checkpoint counts\n' >&2
  if jq -e '.sentence_jobs_remaining==0 and .exact_parser_sentence_receipts and
    ([.residuals[]|select(startswith("original_numeric_parser_sentence_bootstrap_pending:"))]|length==0)' "$f" >/dev/null;then ready=1;break;fi
  if jq -e '.sentence_jobs_remaining==0 and (.exact_parser_sentence_receipts|not)' "$f" >/dev/null;then

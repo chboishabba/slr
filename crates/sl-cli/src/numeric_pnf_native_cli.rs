@@ -89,6 +89,19 @@ fn print_json<T:Serialize>(value:&T)->Result<(),String>{
 }
 pub fn run(args:&[String])->Result<(),String>{
     match args {
+        [mode,total,baseline,previous,current,elapsed] if mode=="checkpoint-progress"=>{
+            let parse=|s:&str|s.parse::<usize>().map_err(|e|e.to_string());
+            let (total,baseline,previous,current)=(parse(total)?,parse(baseline)?,parse(previous)?,parse(current)?);
+            let elapsed=elapsed.parse::<f64>().map_err(|e|e.to_string())?;
+            let (rate,eta)=sensiblaw_core::progress::checkpoint_estimate(total,baseline,previous,current,elapsed)
+                .ok_or("inconsistent checkpoint counts or elapsed time")?;
+            print_json(&serde_json::json!({"schema":"slr.checkpoint-progress.v1",
+                "total":total,"baseline":baseline,"previous":previous,"completed":current,
+                "remaining":total-current,"elapsed_seconds":elapsed,"net_scope_rate_per_second":rate,
+                "estimated_remaining_seconds":eta,"no_counter_advance":current==previous,
+                "scope_complete":current==total,"semantic_or_receipt_completion_inferred":false}))
+        }
+
         [mode,revision,parser_run,consumer] if mode=="source-region-reading-view"=>{
             let config=load_database_config(None).map_err(|e|e.to_string())?;
             let panel=inspect_original_source_region_panel(&config,revision,parser_run,consumer)
