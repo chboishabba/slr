@@ -568,6 +568,132 @@ fn dependent_overlap_features(head:&serde_json::Value,
     features.into_iter().collect()
 }
 
+// Original typed-feature retrieval is not event identity. Group numeric rows
+// sharing an exact head occurrence, preserving every relation inverse. A
+// low spectral score cannot delete an event, a residual or a protected witness.
+fn event_coverage_projection(left:&[serde_json::Value],right:&[serde_json::Value],
+    groups:&[serde_json::Value],left_available:bool)->serde_json::Value {
+    use serde_json::{json,Value};
+    use std::collections::{BTreeMap,BTreeSet};
+    let mut heads:BTreeMap<(u64,u64,String),usize>=BTreeMap::new();
+    let mut book:Vec<Vec<usize>>=Vec::new();
+    let mut right_to_event=Vec::new();
+    for (i,row) in right.iter().enumerate(){
+        let head=row["original"]["role_inverse"].as_array().and_then(|a|a.iter()
+            .find(|r|r["original_role"]["role"]=="head")).map(|r|&r["original_atom"]);
+        let key=head.and_then(|h|Some((h["span"][0].as_u64()?,h["span"][1].as_u64()?,
+            h["text"].as_str()?.to_owned()))).filter(|(a,b,t)|a<b&&t.chars().count() as u64==b-a);
+        let e=if let Some(k)=key{
+            *heads.entry(k).or_insert_with(||{book.push(Vec::new());book.len()-1})
+        }else{book.push(Vec::new());book.len()-1};
+        book[e].push(i);right_to_event.push(e);
+    }
+    let mut l_any=vec![false;left.len()];let mut r_any=vec![false;book.len()];
+    let mut l_strong=l_any.clone();let mut r_strong=r_any.clone();
+    let mut l_amb=l_any.clone();let mut r_amb=r_any.clone();
+    for g in groups{
+        let l: BTreeSet<_>=g["left_members"].as_array().into_iter().flatten()
+            .filter_map(|v|v.as_u64().map(|n|n as usize)).collect();
+        let r:BTreeSet<_>=g["right_members"].as_array().into_iter().flatten()
+            .filter_map(|v|v.as_u64().and_then(|n|right_to_event.get(n as usize).copied())).collect();
+        if l.is_empty()||r.is_empty(){continue;}
+        let strong=matches!(g["axis"].as_str(),Some("predicate_dependency_surface"|"predicate_dependency_lemma"));
+        for i in &l{l_any[*i]=true;l_strong[*i]|=strong;l_amb[*i]|=l.len()!=1||r.len()!=1;}
+        for i in &r{r_any[*i]=true;r_strong[*i]|=strong;r_amb[*i]|=l.len()!=1||r.len()!=1;}
+    }
+    let feature_set=|row:&Value|->BTreeSet<String>{
+        row["features"].as_array().into_iter().flatten().map(|x|x.to_string()).collect()
+    };
+    let book_features:Vec<BTreeSet<String>>=book.iter().map(|rs|
+        rs.iter().flat_map(|i|feature_set(&right[*i])).collect()).collect();
+    let status=|available:bool,featured:bool,any:bool,strong:bool,amb:bool|{
+        if !available{"opposite_lane_unavailable"}else if !featured{"feature_unavailable"}
+        else if !any{"no_candidate_in_recorded_scope"}else if amb{"ambiguous_candidate"}
+        else if strong{"dependent_feature_candidate"}else{"weak_feature_candidate"}
+    };
+    let wiki:Vec<_>=left.iter().enumerate().map(|(i,r)|json!({"member_index":i,
+        "member_ref":r["member_ref"],"status":status(true,!feature_set(r).is_empty(),l_any[i],l_strong[i],l_amb[i]),
+        "opposite_lane_available":true,"semantic_absence_paid":false})).collect();
+    let book_rows:Vec<_>=book.iter().enumerate().map(|(i,rs)|json!({"event_index":i,
+        "relation_member_indices":rs,"relation_member_refs":rs.iter().map(|j|&right[*j]["member_ref"]).collect::<Vec<_>>(),
+        "status":status(left_available,!book_features[i].is_empty(),r_any[i],r_strong[i],r_amb[i]),
+        "semantic_absence_paid":false})).collect();
+    let mp=book_mp_candidate_diagnostic(&book_features);
+    json!({"schema":"slr.bidirectional-event-coverage.v1","wiki_occurrences":wiki,
+        "book_head_occurrences":book_rows,"book_relation_count":right.len(),
+        "book_head_count":book.len(),"wiki_occurrence_count":left.len(),
+        "wiki_no_candidate_indices":(0..left.len()).filter(|i|!l_any[*i]&&!feature_set(&left[*i]).is_empty()).collect::<Vec<_>>(),
+        "book_no_candidate_indices":(0..book.len()).filter(|i|left_available&&!r_any[*i]&&!book_features[*i].is_empty()).collect::<Vec<_>>(),
+        "book_mp_diagnostic":mp,"all_original_members_retained":true,
+        "event_identity_paid":false,"whole_source_absence_paid":false,"world_truth_paid":false,
+        "display_reduction":"group relation rows by exact original head; expand through relation_member_indices",
+        "protection":"all event occurrences and unmatched/ambiguous residuals retained; formal/review protection must be joined before any further hiding"})
+}
+
+// Port the finite centered covariance / trace variance / p/(n-1) MP
+// diagnostic from DASHI scripts/pnf_marchenko_pastur_numeric.py. Explicit
+// bounded binary feature panel; no assumption of an IID textual null.
+// Jacobi diagonalization is only a numeric diagnostic; fail closed on
+// nonconvergence, and never hide a row based on its spectral energy.
+fn book_mp_candidate_diagnostic(rows:&[std::collections::BTreeSet<String>])->serde_json::Value{
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    let n=rows.len();
+    let mut df=BTreeMap::<String,usize>::new();
+    for r in rows{for f in r{*df.entry(f.clone()).or_default()+=1;}}
+    let mut cols:Vec<_>=df.into_iter().filter(|(_,c)|*c>0&&*c<n).collect();
+    cols.sort_by(|a,b|b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let eligible=cols.len();cols.truncate(32);
+    let p=cols.len();
+    if n<2||p==0{return json!({"status":"held_degenerate_panel","n":n,"p":p,"candidate_only":true});}
+    let x:Vec<Vec<f64>>=rows.iter().map(|r|cols.iter().map(|(f,c)|
+        (if r.contains(f){1.0}else{0.0})-*c as f64/n as f64).collect()).collect();
+    let mut a=vec![vec![0.0;p];p];let mut v=a.clone();
+    for i in 0..p{v[i][i]=1.0;for j in i..p{
+        let c=x.iter().map(|r|r[i]*r[j]).sum::<f64>()/(n-1) as f64;
+        a[i][j]=c;a[j][i]=c;
+    }}
+    let variance=(0..p).map(|i|a[i][i]).sum::<f64>()/p as f64;
+    let gamma=p as f64/(n-1) as f64;
+    let edge=variance*(1.0+gamma.sqrt()).powi(2);
+    let tol=1e-12*variance.max(1.0);
+    let mut converged=false;
+    for _ in 0..(100*p*p){
+        let(mut i,mut j,mut mx)=(0,0,0.0);
+        for k in 0..p{for l in k+1..p{if a[k][l].abs()>mx{i=k;j=l;mx=a[k][l].abs();}}}
+        if mx<=tol{converged=true;break;}
+        let theta=0.5*(2.0*a[i][j]).atan2(a[j][j]-a[i][i]);
+        let(c,s)=(theta.cos(),theta.sin());
+        let(ai,aj,off)=(a[i][i],a[j][j],a[i][j]);
+        for k in 0..p{if k!=i&&k!=j{
+            let(u,w)=(a[k][i],a[k][j]);
+            a[k][i]=c*u-s*w;a[i][k]=a[k][i];a[k][j]=s*u+c*w;a[j][k]=a[k][j];
+        }}
+        a[i][i]=c*c*ai-2.0*s*c*off+s*s*aj;
+        a[j][j]=s*s*ai+2.0*s*c*off+c*c*aj;
+        a[i][j]=0.0;a[j][i]=0.0;
+        for k in 0..p{let(u,w)=(v[k][i],v[k][j]);v[k][i]=c*u-s*w;v[k][j]=s*u+c*w;}
+    }
+    if !converged||!variance.is_finite()||variance<=0.0||
+        (0..p).any(|i|!a[i][i].is_finite()||a[i][i]<-tol){
+        return json!({"status":"held_numeric_diagonalization","candidate_only":true,"n":n,"p":p});
+    }
+    let eigen:Vec<_>=(0..p).map(|i|a[i][i].max(0.0)).collect();
+    let modes:Vec<_>=(0..p).filter(|i|eigen[*i]>edge+tol).collect();
+    let scores:Vec<_>=x.iter().enumerate().map(|(i,r)|{
+        let total=r.iter().map(|z|z*z).sum::<f64>();
+        let retained=modes.iter().map(|j|(0..p).map(|k|r[k]*v[k][*j]).sum::<f64>().powi(2)).sum::<f64>();
+        json!({"event_index":i,"centered_energy":total,"above_edge_energy":retained,
+            "display_rank_signal_only":true})
+    }).collect();
+    json!({"status":"candidate_only_uncalibrated_iid_baseline","n":n,"p":p,
+        "eligible_variable_features":eligible,"feature_cap":32,"feature_columns":cols,
+        "gamma":gamma,"variance":variance,"mp_upper":edge,"eigenvalues":eigen,
+        "above_edge_modes":modes,"scores":scores,"semantic_authority_paid":false,
+        "source_specific_null_paid":false,"finite_sample_significance_paid":false,
+        "rows_hidden":0,"attribution":"Marchenko–Pastur; DASHI finite numeric/protected reduction donors"})
+}
+
 pub fn inspect_heterogeneous_predicate_overlap(receipt:&serde_json::Value,
     native:&serde_json::Value,consumer:&str)->Result<serde_json::Value,IndexedObservationError>{
     use serde_json::{json,Value};
@@ -687,6 +813,7 @@ pub fn inspect_heterogeneous_predicate_overlap(receipt:&serde_json::Value,
     let digest=|v:&Value| -> Result<String,IndexedObservationError>{
         Ok(format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(v).map_err(|_|bad())?)))
     };
+    let event_coverage=event_coverage_projection(&left,&right,&groups,left_available);
     Ok(json!({"schema":"slr.heterogeneous-predicate-overlap.v1","consumer_ref":consumer,
         "left_receipt_digest":digest(receipt)?,"right_receipt_digest":digest(native)?,
         "left_source":{"revision":left_rev,"sha256":left_sha,"lane_available":left_available,
@@ -697,6 +824,7 @@ pub fn inspect_heterogeneous_predicate_overlap(receipt:&serde_json::Value,
             "snapshot_ref":native["snapshot_ref"],"missing_original_tags":native["missing_original_tags"],
             "prefix_uncovered_nonwhitespace":native["prefix_uncovered_nonwhitespace"]},
         "left_members":left,"right_members":right,"feature_groups":groups,"directional_coverage":coverage,
+        "event_coverage":event_coverage,
         "candidate_relation_encoding":"factorised_by_feature; indices address side member arrays",
         "dependent_feature_policy":"predicate lemma plus normalized original syntactic dependency, optionally dependent surface or lemma; not semantic role alignment",
         "ambiguity_scope":"per feature group; singleton is not a unique global event correspondence",
@@ -979,6 +1107,35 @@ mod heterogeneous_overlap_tests {
             "answer_count":2,"relation_type_inventory":{"predicate":2},
             "answers":[relation("r1","nsubj","Alice"),relation("r2","nsubj","Bob")]});
         (indexed,native)
+    }
+
+    #[test]
+    fn event_projection_preserves_both_directions_and_head_multiplicity(){
+        let (indexed,mut native)=fixture();
+        native["answers"][0]["role_inverse"][0]["original_atom"]["span"]=json!([10,19]);
+        native["answers"][1]["role_inverse"][0]["original_atom"]["span"]=json!([10,19]);
+        let out=inspect_heterogeneous_predicate_overlap(&indexed,&native,"consumer:test").unwrap();
+        let e=&out["event_coverage"];
+        assert_eq!(e["book_head_count"],1);
+        assert_eq!(e["book_head_occurrences"][0]["relation_member_indices"],json!([0,1]));
+        assert_eq!(e["wiki_no_candidate_indices"],json!([3]));
+        assert_eq!(e["all_original_members_retained"],true);
+        assert_eq!(e["whole_source_absence_paid"],false);
+    }
+
+    #[test]
+    fn mp_diagnostic_retains_singletons_and_handles_degenerate_panel(){
+        use std::collections::BTreeSet;
+        let rows:Vec<BTreeSet<String>>=vec![
+            ["a".to_owned()].into_iter().collect(),
+            ["b".to_owned()].into_iter().collect(),
+            ["a".to_owned()].into_iter().collect(),
+            ["rare".to_owned()].into_iter().collect()];
+        let result=book_mp_candidate_diagnostic(&rows);
+        assert_eq!(result["scores"].as_array().unwrap().len(),4);
+        assert_eq!(result["rows_hidden"],0);
+        assert_eq!(result["source_specific_null_paid"],false);
+        assert_eq!(book_mp_candidate_diagnostic(&rows[..1])["status"],"held_degenerate_panel");
     }
 
     #[test]
