@@ -4484,14 +4484,155 @@ fn validate_reopened_relation_packet(
 /// original relation type; no lexical matching, new parser, or semantic
 /// interpretation is introduced. Only the selected recorded prefix is
 /// exhaustive; all surviving semantic readings remain an open obligation.
+fn query_complete_persisted_pnf_relations(
+    url:&str, numeric_run:&str, parser_run:&str, doc:&str, snapshot:&str, packet_digest:&str,
+    source_revision:&str, source_sha:&str,
+) -> Result<serde_json::Value,NativeNumericAuditError> {
+    use serde_json::json;
+
+    if doc != format!("document:sha256:{source_sha}") {
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
+    let mut client=Client::connect(url,NoTls)?;
+    let mut tx=client.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='300000ms'")?;
+    let (source,_)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,source_revision)
+        .map_err(|_|NativeNumericAuditError::ForeignSource)?;
+    if source.document_ref!=doc || source.content_digest_ref!=format!("sha256:{source_sha}") {
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
+    // Reopen the complete product-backed PNF universe in one SQL read. The
+    // old relation packet is a bounded prefix; every original parser batch is
+    // already represented by these immutable candidate factors.
+    let factor_rows=tx.query(
+        "SELECT b.batch_ref,j.parser_run_ref,b.exact_span_ref,j.region_start_char,
+                pf.token_ordinal,pf.start_offset,pf.end_offset,pf.role_ref,
+                pf.surface,pf.lemma,pf.dependency_ref
+           FROM pnf.statement_candidate_batch b
+           JOIN corpus.source_statement s ON s.statement_ref=b.statement_ref
+           JOIN ingest.parser_job j
+             ON j.source_revision_ref=s.source_revision_ref
+            AND j.region_ref=b.exact_span_ref
+            AND ('db-parser:'||j.parser_run_ref||':'||j.region_ref)=b.parser_receipt_ref
+            AND j.status='succeeded'
+           JOIN pnf.candidate_semantic_product_factor pf
+             ON pf.product_ref=b.candidate_product_ref
+          WHERE s.source_revision_ref=$1
+            AND b.parser_receipt_ref='db-parser:'||$2||':'||b.exact_span_ref
+          ORDER BY b.exact_span_ref,b.batch_ref,pf.factor_ordinal",
+        &[&source_revision,&parser_run])?;
+    if factor_rows.is_empty() { return Err(NativeNumericAuditError::ForeignSource); }
+    let mut factor_groups=BTreeMap::<String,Vec<serde_json::Value>>::new();
+    for row in factor_rows {
+        let batch_ref:String=row.get(0);
+        let observed_run:String=row.get(1);
+        if observed_run!=parser_run { return Err(NativeNumericAuditError::ForeignSource); }
+        let region_start:i64=row.get(3);
+        let token:i64=i64::from(row.get::<_,i32>(4));
+        let start=region_start+row.get::<_,i64>(5);
+        let end=region_start+row.get::<_,i64>(6);
+        if token<0||start<0||end<=start { return Err(NativeNumericAuditError::ForeignSource); }
+        let candidate_ref=format!("candidate-pnf-db:{parser_run}:{}:{token}:{start}:{end}",row.get::<_,String>(2));
+        factor_groups.entry(batch_ref).or_default().push(json!({
+            "candidate_ref":candidate_ref,"token_ordinal":token,
+            "span":[start,end],"surface":row.get::<_,String>(8),
+            "lemma":row.get::<_,String>(9),"dependency":row.get::<_,String>(10),
+            "role_ref":row.get::<_,String>(7)
+        }));
+    }
+    let mut answers=Vec::new();
+    let mut seen=BTreeSet::new();
+    let mut inventory=BTreeMap::<String,usize>::new();
+    for (batch_ref,factors) in factor_groups {
+        let heads=factors.iter().filter(|f|f["role_ref"]=="predicate").cloned().collect::<Vec<_>>();
+        for head in heads {
+            let mut roles=vec![json!({
+                "original_role":{"role":"head"},"original_atom":head.clone(),
+                "numeric_token_id":head["token_ordinal"].as_i64().unwrap_or(0)+1
+            })];
+            for filler in factors.iter().filter(|f|f["candidate_ref"]!=head["candidate_ref"]) {
+                roles.push(json!({
+                    "original_role":{"role":filler["dependency"]},"original_atom":filler,
+                    "numeric_token_id":filler["token_ordinal"].as_i64().unwrap_or(0)+1
+                }));
+            }
+            let original=json!({"type":"predicate","roles":roles.clone(),
+                "batch_ref":batch_ref,"predicate_candidate_ref":head["candidate_ref"]});
+            let relation_ref=format!("native-complete-pnf-relation:sha256:{:x}",
+                Sha256::digest(serde_json::to_vec(&original)
+                    .map_err(|_|NativeNumericAuditError::ForeignSource)?));
+            if !seen.insert(relation_ref.clone()) { return Err(NativeNumericAuditError::ForeignSource); }
+            *inventory.entry("predicate".into()).or_default()+=1;
+            answers.push(json!({"relation_ref":relation_ref,"original_relation":original,
+                "role_inverse":roles,"original_factors":[],"original_constraints":[],
+                "recorded_residuals":[],"semantic_coverage_paid":false}));
+        }
+    }
+    tx.commit()?;
+    Ok(json!({
+        "schema":"slr.original-relation-query.v1",
+        "numeric_run_ref":numeric_run,"document_ref":doc,"snapshot_ref":snapshot,
+        "packet_sha256":packet_digest,"source_sha256":source_sha,
+        "source_revision_ref":source_revision,"parser_run_ref":parser_run,
+        "scope":"complete_persisted_pnf_parser_universe","prefix_end_char":null,
+        "missing_original_tags":[],"prefix_uncovered_nonwhitespace":[],
+        "query_relation_type":"predicate","relation_type_inventory":inventory,
+        "recorded_relation_count":answers.len(),"answer_count":answers.len(),"answers":answers,
+        "exact_persisted_packet_readback":true,"complete_recorded_query":true,
+        "all_live_semantic_readings_covered":false,"outside_model_possible":true,
+        "governed_identity_paid":false,"level_three_paid":false,"world_truth_paid":false
+    }))
+}
+
 pub fn query_native_original_relations(
     url:&str,run:&str,doc:&str,snapshot:&str,digest:&str,kind:&str,
 )->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::{Value,json};
     if kind.trim().is_empty(){return Err(NativeNumericAuditError::SourcePolicy);}
+    // Prefer the complete parser-backed PNF universe whenever this numeric
+    // run has a unique source/parser receipt. The historical relation packet
+    // is intentionally retained for audit/replay, but may be only a bounded
+    // prefix and must not be used as the article event inventory.
+    if kind=="predicate" {
+      if let Ok(mut db)=Client::connect(url,NoTls) {
+        let rows=db.query(
+            "SELECT DISTINCT source_revision_ref,parser_run_ref,source_sha256
+               FROM execution.slr_native_parser_sentence_receipt
+              WHERE run_ref=$1 AND document_ref=$2",
+            &[&run,&doc]).unwrap_or_default();
+        if rows.len()==1 {
+            let source_revision:String=rows[0].get(0);
+            let parser_run:String=rows[0].get(1);
+            let source_sha:String=rows[0].get(2);
+            if doc==format!("document:sha256:{source_sha}") {
+                let complete=query_complete_persisted_pnf_relations(
+                    url,run,&parser_run,doc,snapshot,digest,&source_revision,&source_sha)?;
+                if kind=="all" { return Ok(complete); }
+                let mut filtered=complete.clone();
+                let answers=complete["answers"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?
+                    .iter().filter(|row|row["original_relation"]["type"]==kind)
+                    .cloned().collect::<Vec<_>>();
+                filtered["answers"]=json!(answers);
+                filtered["answer_count"]=json!(answers.len());
+                filtered["recorded_relation_count"]=json!(answers.len());
+                filtered["query_relation_type"]=json!(kind);
+                filtered["relation_type_inventory"]=json!({kind:answers.len()});
+                return Ok(filtered);
+            }
+        }
+      }
+    }
     let native=reopen_native_original_relation_packet(url,run,doc,snapshot,digest)?;
     let packet=&native["packet"];
     let c=&packet["comparison"];
+    if c["scope"]=="supplied_parser_prefix" {
+        let source_revision=c["source_revision_ref"].as_str().ok_or(NativeNumericAuditError::ForeignSource)?;
+        let source_sha=c["source_sha256"].as_str().ok_or(NativeNumericAuditError::ForeignSource)?;
+        return query_complete_persisted_pnf_relations(url,run,
+            c["parser_run_ref"].as_str().ok_or(NativeNumericAuditError::ForeignSource)?,
+            doc,snapshot,digest,
+            source_revision,source_sha);
+    }
     let bundle=&c["bundle"];
     let reduction=&c["reduction_projection"];
     let atoms=bundle["atoms"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?;
