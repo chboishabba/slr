@@ -117,6 +117,30 @@ CREATE TABLE IF NOT EXISTS ingest.parser_entity (
 CREATE INDEX IF NOT EXISTS parser_entity_span_idx
 ON ingest.parser_entity(compilation_key, start_char, end_char, label_ref);
 
+-- One source-local binding per reused job, not another parser payload.
+-- Root rows remain the original parser_token/parser_entity authority.
+ALTER TABLE ingest.parser_job ADD COLUMN IF NOT EXISTS payload_owner_compilation_key TEXT NULL
+    REFERENCES ingest.parser_job(compilation_key) ON DELETE RESTRICT;
+CREATE INDEX IF NOT EXISTS parser_job_payload_owner_idx
+ON ingest.parser_job(payload_owner_compilation_key) WHERE payload_owner_compilation_key IS NOT NULL;
+
+CREATE OR REPLACE VIEW ingest.parser_token_effective AS
+SELECT j.compilation_key,t.token_ordinal,
+       t.start_char-o.region_start_char+j.region_start_char AS start_char,
+       t.end_char-o.region_start_char+j.region_start_char AS end_char,
+       t.surface,t.lemma,t.pos,t.morph_json,t.head_ordinal,t.dependency_ref,t.original_tag
+FROM ingest.parser_job j
+JOIN ingest.parser_job o ON o.compilation_key=COALESCE(j.payload_owner_compilation_key,j.compilation_key)
+JOIN ingest.parser_token t ON t.compilation_key=o.compilation_key;
+CREATE OR REPLACE VIEW ingest.parser_entity_effective AS
+SELECT j.compilation_key,e.entity_ordinal,
+       e.start_char-o.region_start_char+j.region_start_char AS start_char,
+       e.end_char-o.region_start_char+j.region_start_char AS end_char,
+       e.surface,e.label_ref
+FROM ingest.parser_job j
+JOIN ingest.parser_job o ON o.compilation_key=COALESCE(j.payload_owner_compilation_key,j.compilation_key)
+JOIN ingest.parser_entity e ON e.compilation_key=o.compilation_key;
+
 CREATE TABLE IF NOT EXISTS ingest.parser_artifact (
     compilation_key TEXT PRIMARY KEY REFERENCES ingest.parser_job(compilation_key) ON DELETE CASCADE,
     format_ref TEXT NOT NULL,
@@ -453,6 +477,74 @@ fn region_text<'a>(
         .collect())
 }
 
+/// Select the same effective observation relation on both old read-only
+/// databases and upgraded databases. Raw tables remain physical owners.
+pub(crate) fn parser_observation_relations(db:&mut impl GenericClient)
+    ->Result<(&'static str,&'static str),postgres::Error>{
+    let row=db.query_one("SELECT to_regclass('ingest.parser_token_effective') IS NOT NULL,
+        to_regclass('ingest.parser_entity_effective') IS NOT NULL",&[])?;
+    let t:bool=row.get(0);let e:bool=row.get(1);
+    if t&&e{Ok(("ingest.parser_token_effective","ingest.parser_entity_effective"))}
+    else{Ok(("ingest.parser_token","ingest.parser_entity"))}
+}
+
+/// Existing product identity is not payload equality. Check the root and
+/// every succeeded sibling in relative coordinates before creating a new
+/// binding. This also checks legacy physically expanded siblings.
+fn checked_shared_payload_root(tx:&mut postgres::Transaction<'_>,prior:&str,product:&str,
+    literal:&str,run:&ParserRunReceipt)->Result<String,DbNativeParserError>{
+    let bad=||DbNativeParserError::ParserProductIdentityConflict;
+    let root=tx.query_one("SELECT COALESCE(payload_owner_compilation_key,compilation_key)
+        FROM ingest.parser_job WHERE compilation_key=$1",&[&prior])?.get::<_,String>(0);
+    let row=tx.query_one("SELECT j.source_revision_ref,j.region_ref,j.region_start_char,j.region_end_char,
+        j.status,j.parser_product_key,j.payload_owner_compilation_key,
+        j.candidate_only,j.creates_semantic_authority,j.applicability_promoted,j.claim_truth_promoted,
+        r.parser_family,r.parser_version,r.model_ref,r.config_digest_ref
+        FROM ingest.parser_job j JOIN ingest.parser_run r USING(parser_run_ref)
+        WHERE j.compilation_key=$1 FOR SHARE OF j",&[&root])?;
+    let revision:String=row.get(0);let region:String=row.get(1);
+    let a=i64::try_from(row.get::<_,i64>(2)).map_err(|_|bad())?;
+    let b=row.get::<_,i64>(3);
+    if a<0||b<=a||row.get::<_,String>(4)!="succeeded"||row.get::<_,Option<String>>(5).as_deref()!=Some(product)
+        ||row.get::<_,Option<String>>(6).is_some()||!row.get::<_,bool>(7)||row.get::<_,bool>(8)||row.get::<_,bool>(9)||row.get::<_,bool>(10)
+        ||row.get::<_,String>(11)!=run.parser_family||row.get::<_,String>(12)!=run.parser_version
+        ||row.get::<_,String>(13)!=run.model_ref||row.get::<_,String>(14)!=run.config_digest_ref{return Err(bad());}
+    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(tx,&revision).map_err(|_|bad())?;
+    if source.content_digest_ref!=sha256_content_ref(text.as_bytes()){return Err(bad());}
+    let old=region_text(&text,&ParserRegionJobSpec{region_ref:region,start_char:a as u64,end_char:b as u64})?;
+    if old!=literal||parser_product_key(&old,&run.parser_family,&run.parser_version,&run.model_ref,&run.config_digest_ref)!=product{return Err(bad());}
+    let chars=old.chars().collect::<Vec<_>>();
+    // Validate raw root tokens/entities against the exact original literal,
+    // including Unicode codepoint offsets. Original annotation values remain
+    // untouched; no normalized-symbol substitution.
+    for table in ["ingest.parser_token","ingest.parser_entity"]{
+        let sql=format!("SELECT start_char,end_char,surface FROM {table} WHERE compilation_key=$1 ORDER BY start_char,end_char");
+        for r in tx.query(&sql,&[&root])?{
+            let x=r.get::<_,i64>(0).checked_sub(a).and_then(|x|usize::try_from(x).ok()).ok_or_else(bad)?;
+            let y=r.get::<_,i64>(1).checked_sub(a).and_then(|x|usize::try_from(x).ok()).ok_or_else(bad)?;
+            if x>=y||y>chars.len()||chars[x..y].iter().collect::<String>()!=r.get::<_,String>(2){return Err(bad());}
+        }
+    }
+    // Compare exact relative payload arrays across all succeeded jobs, not
+    // their product keys, counts, normalized forms or hashes.
+    let equal:bool=tx.query_one("WITH siblings AS (
+        SELECT * FROM ingest.parser_job WHERE parser_product_key=$1 AND status='succeeded'
+      ), payloads AS (
+        SELECT j.compilation_key,
+          j.candidate_only AND NOT j.creates_semantic_authority AND NOT j.applicability_promoted AND NOT j.claim_truth_promoted AS ok,
+          jsonb_build_array(j.region_end_char-j.region_start_char,
+           COALESCE((SELECT jsonb_agg(jsonb_build_array(t.token_ordinal,t.start_char-j.region_start_char,t.end_char-j.region_start_char,
+             t.surface,t.lemma,t.pos,t.morph_json,t.head_ordinal,t.dependency_ref,t.original_tag) ORDER BY t.token_ordinal)
+             FROM ingest.parser_token_effective t WHERE t.compilation_key=j.compilation_key),'[]'::jsonb),
+           COALESCE((SELECT jsonb_agg(jsonb_build_array(e.entity_ordinal,e.start_char-j.region_start_char,e.end_char-j.region_start_char,
+             e.surface,e.label_ref) ORDER BY e.entity_ordinal)
+             FROM ingest.parser_entity_effective e WHERE e.compilation_key=j.compilation_key),'[]'::jsonb)) AS body
+        FROM siblings j
+      ) SELECT count(*)>0 AND count(DISTINCT body)=1 AND bool_and(ok) FROM payloads",&[&product])?.get(0);
+    if !equal{return Err(bad());}
+    Ok(root)
+}
+
 pub fn install_db_native_parser_schema(
     config: &DatabaseConfig,
 ) -> Result<(), DbNativeParserError> {
@@ -592,6 +684,7 @@ pub fn enqueue_parser_regions_with_content_reuse(
     let mut queued_new_job_count = 0usize;
     let mut same_revision_reused_job_count = 0usize;
     let mut cross_revision_reused_job_count = 0usize;
+    let mut checked_roots=BTreeMap::<String,String>::new();
 
     for region in regions {
         require(&region.region_ref)?;
@@ -686,6 +779,15 @@ pub fn enqueue_parser_regions_with_content_reuse(
                 return Err(DbNativeParserError::ParserProductIdentityConflict);
             }
 
+            let payload_owner=if prior_status=="succeeded"{
+                // Serialize sharing for this product across source revisions.
+                tx.query_one("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",&[&product_key])?;
+                let root=if let Some(root)=checked_roots.get(&product_key){root.clone()}else{
+                    let root=checked_shared_payload_root(&mut tx,&prior_key,&product_key,&text,run)?;
+                    checked_roots.insert(product_key.clone(),root.clone());root
+                };
+                Some(root)
+            }else{None};
             tx.execute(
                 r#"
                 INSERT INTO ingest.parser_job (
@@ -694,10 +796,10 @@ pub fn enqueue_parser_regions_with_content_reuse(
                     lease_owner, lease_expires_at, attempt_count, error_ref,
                     completed_at, candidate_only, creates_semantic_authority,
                     applicability_promoted, claim_truth_promoted,
-                    parser_product_key, product_reused, reused_from_compilation_key
+                    parser_product_key, product_reused, reused_from_compilation_key,payload_owner_compilation_key
                 ) VALUES (
                     $1,$2,$3,$4,$5,$6,$7,
-                    NULL,NULL,0,$8,NOW(),TRUE,FALSE,FALSE,FALSE,$9,TRUE,$10
+                    NULL,NULL,0,$8,NOW(),TRUE,FALSE,FALSE,FALSE,$9,TRUE,$10,$11
                 )
                 "#,
                 &[
@@ -711,55 +813,14 @@ pub fn enqueue_parser_regions_with_content_reuse(
                     &prior_error_ref,
                     &product_key,
                     &prior_key,
+                    &payload_owner,
                 ],
             )?;
 
-            if prior_status == "succeeded" {
-                tx.execute(
-                    r#"
-                    INSERT INTO ingest.parser_token (
-                        compilation_key, token_ordinal, start_char, end_char,
-                        surface, lemma, pos, morph_json, head_ordinal, dependency_ref, original_tag
-                    )
-                    SELECT $1, token_ordinal,
-                           start_char - $2 + $3,
-                           end_char - $2 + $3,
-                           surface, lemma, pos, morph_json, head_ordinal, dependency_ref, original_tag
-                    FROM ingest.parser_token
-                    WHERE compilation_key=$4
-                    ORDER BY token_ordinal
-                    "#,
-                    &[
-                        &key,
-                        &prior_start,
-                        &(region.start_char as i64),
-                        &prior_key,
-                    ],
-                )?;
-
-                tx.execute(
-                    r#"
-                    INSERT INTO ingest.parser_entity (
-                        compilation_key, entity_ordinal, start_char, end_char,
-                        surface, label_ref
-                    )
-                    SELECT $1, entity_ordinal,
-                           start_char - $2 + $3,
-                           end_char - $2 + $3,
-                           surface, label_ref
-                    FROM ingest.parser_entity
-                    WHERE compilation_key=$4
-                    ORDER BY entity_ordinal
-                    "#,
-                    &[
-                        &key,
-                        &prior_start,
-                        &(region.start_char as i64),
-                        &prior_key,
-                    ],
-                )?;
-            }
-
+            // No copied token/entity rows. The effective views translate
+            // the root coordinates for the new immutable source-local job.
+            // Source-specific artifacts retain their existing behaviour:
+            // no claim that a root artifact is a new job's original artifact.
             cross_revision_reused_job_count += 1;
         } else {
             tx.execute(
@@ -1468,7 +1529,7 @@ impl DbNativeParserSnapshot {
             let token_rows = client.query(
                 "SELECT token_ordinal, start_char, end_char, surface, lemma,
                         pos, dependency_ref
-                 FROM ingest.parser_token
+                 FROM ingest.parser_token_effective
                  WHERE compilation_key = $1
                  ORDER BY token_ordinal",
                 &[&key],
@@ -1741,11 +1802,12 @@ pub(crate) fn load_parser_evidence_region_on_client(
     if region_start < 0 || region_end <= region_start
         || region_start > u32::MAX as i64 || region_end > u32::MAX as i64
     { return Err(DbNativeParserError::InvalidRegionSpan); }
-    let token_rows = client.query(
-        "SELECT token_ordinal, start_char, end_char, surface, lemma, pos,
+    let (token_relation,entity_relation)=parser_observation_relations(client)?;
+    let token_sql=format!("SELECT token_ordinal, start_char, end_char, surface, lemma, pos,
                 morph_json, head_ordinal, dependency_ref
-         FROM ingest.parser_token WHERE compilation_key = $1
-         ORDER BY token_ordinal",
+         FROM {token_relation} WHERE compilation_key = $1 ORDER BY token_ordinal");
+    let token_rows = client.query(
+        &token_sql,
         &[&compilation_key],
     )?;
     let mut tokens = Vec::with_capacity(token_rows.len());
@@ -1772,10 +1834,10 @@ pub(crate) fn load_parser_evidence_region_on_client(
             dependency_ref: row.get(8),
         });
     }
+    let entity_sql=format!("SELECT entity_ordinal, start_char, end_char, surface, label_ref
+         FROM {entity_relation} WHERE compilation_key = $1 ORDER BY entity_ordinal");
     let entity_rows = client.query(
-        "SELECT entity_ordinal, start_char, end_char, surface, label_ref
-         FROM ingest.parser_entity WHERE compilation_key = $1
-         ORDER BY entity_ordinal",
+        &entity_sql,
         &[&compilation_key],
     )?;
     let mut entities = Vec::with_capacity(entity_rows.len());

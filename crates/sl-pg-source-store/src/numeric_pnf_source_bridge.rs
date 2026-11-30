@@ -214,11 +214,12 @@ pub(crate) fn load_exact_native_numeric_evidence_on_client(
     let tag_column:bool=db.query_one("SELECT EXISTS(SELECT 1 FROM pg_attribute
         WHERE attrelid='ingest.parser_token'::regclass AND attname='original_tag' AND NOT attisdropped)",&[])?.get(0);
     let tag=if tag_column{"token.original_tag"}else{"NULL::text"};
+    let (token_relation,entity_relation)=crate::db_native_parser::parser_observation_relations(db)?;
     let token_sql=format!("SELECT token.token_ordinal,token.start_char,token.end_char,
                 token.surface,token.lemma,token.pos,token.morph_json,
                 token.head_ordinal,token.dependency_ref,
                 token.compilation_key,{tag}
-         FROM ingest.parser_token AS token
+         FROM {token_relation} AS token
          JOIN ingest.parser_job AS job
            ON job.compilation_key=token.compilation_key
          WHERE job.parser_run_ref=$1 AND ($2::bigint IS NULL OR job.region_start_char<=$2)
@@ -230,16 +231,15 @@ pub(crate) fn load_exact_native_numeric_evidence_on_client(
         let key:String=row.get(9);
         token_rows_by_job.entry(key).or_default().push(row);
     }
-    let all_entity_rows=db.query(
-        "SELECT entity.entity_ordinal,entity.start_char,entity.end_char,
+    let entity_sql=format!("SELECT entity.entity_ordinal,entity.start_char,entity.end_char,
                 entity.surface,entity.label_ref,entity.compilation_key
-         FROM ingest.parser_entity AS entity
+         FROM {entity_relation} AS entity
          JOIN ingest.parser_job AS job
            ON job.compilation_key=entity.compilation_key
          WHERE job.parser_run_ref=$1 AND ($2::bigint IS NULL OR job.region_start_char<=$2)
            AND ($3::text[] IS NULL OR job.compilation_key=ANY($3::text[]))
-         ORDER BY entity.compilation_key,entity.entity_ordinal",
-        &[&parser_run_ref,&focus,&selected_keys])?;
+         ORDER BY entity.compilation_key,entity.entity_ordinal");
+    let all_entity_rows=db.query(&entity_sql,&[&parser_run_ref,&focus,&selected_keys])?;
     let mut entity_rows_by_job=BTreeMap::<String,Vec<postgres::Row>>::new();
     for row in all_entity_rows{
         let key:String=row.get(5);
@@ -525,10 +525,12 @@ pub fn prepare_native_prefix_recovery(
         return Err("original parser run contains pending work outside the prefix scope".into());
     }
     let mut token_covered=vec![false;stop];
-    let token_rows=db.query("SELECT t.start_char,t.end_char,t.surface FROM ingest.parser_token t
+    let (token_relation,_)=crate::db_native_parser::parser_observation_relations(&mut db).map_err(|e|e.to_string())?;
+    let sql=format!("SELECT t.start_char,t.end_char,t.surface FROM {token_relation} t
         JOIN ingest.parser_job j ON j.compilation_key=t.compilation_key
         WHERE j.parser_run_ref=$1 AND j.status='succeeded' AND t.start_char<$2
-        ORDER BY t.start_char,t.end_char,t.token_ordinal",&[&parser_run,&focus_i64]).map_err(|e|e.to_string())?;
+        ORDER BY t.start_char,t.end_char,t.token_ordinal");
+    let token_rows=db.query(&sql,&[&parser_run,&focus_i64]).map_err(|e|e.to_string())?;
     for t in token_rows{
         let a=usize::try_from(t.get::<_,i64>(0)).map_err(|e|e.to_string())?;
         let b=usize::try_from(t.get::<_,i64>(1)).map_err(|e|e.to_string())?;

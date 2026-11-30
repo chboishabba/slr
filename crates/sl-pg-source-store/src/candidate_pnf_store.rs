@@ -509,13 +509,11 @@ fn persist_candidate_semantic_product_in_scope<C: GenericClient>(
         });
     }
 
+    let (token_relation,_)=crate::db_native_parser::parser_observation_relations(client)?;
+    let sql=format!("SELECT token_ordinal,start_char,end_char FROM {token_relation}
+        WHERE compilation_key=$1 ORDER BY token_ordinal");
     let token_rows = client.query(
-        r#"
-        SELECT token_ordinal, start_char, end_char
-        FROM ingest.parser_token
-        WHERE compilation_key=$1
-        ORDER BY token_ordinal
-        "#,
+        &sql,
         &[&context.compilation_key],
     )?;
     if token_rows.len() != candidate.pnf.candidates.len() {

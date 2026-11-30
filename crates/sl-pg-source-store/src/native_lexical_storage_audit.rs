@@ -74,8 +74,9 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
     let tag:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_attribute
         WHERE attrelid='ingest.parser_token'::regclass AND attname='original_tag' AND NOT attisdropped)",&[]).map_err(pg)?.get(0);
     let tag_expr=if tag{"t.original_tag"}else{"NULL::text"};
+    let (token_relation,entity_relation)=crate::db_native_parser::parser_observation_relations(&mut tx).map_err(pg)?;
     let sql=format!("SELECT v.role,v.kind,v.literal,count(*)::bigint
-        FROM ingest.parser_token t JOIN ingest.parser_job j USING(compilation_key)
+        FROM {token_relation} t JOIN ingest.parser_job j USING(compilation_key)
         CROSS JOIN LATERAL (VALUES ('surface',1::smallint,t.surface),('lemma',2::smallint,t.lemma),
             ('pos',3::smallint,t.pos),('tag',4::smallint,{tag_expr}),
             ('dependency',5::smallint,t.dependency_ref),('raw_morphology_json',0::smallint,t.morph_json)) v(role,kind,literal)
@@ -87,9 +88,10 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
         let count=u64::try_from(r.get::<_,i64>(3)).map_err(|_|"invalid lexical count")?;
         roles.entry(role).or_default().add(kind,raw,count);
     }
-    for r in tx.query("SELECT e.label_ref,count(*)::bigint FROM ingest.parser_entity e
+    let label_sql=format!("SELECT e.label_ref,count(*)::bigint FROM {entity_relation} e
         JOIN ingest.parser_job j USING(compilation_key) WHERE j.parser_run_ref=$1 AND j.status='succeeded'
-        GROUP BY e.label_ref ORDER BY e.label_ref",&[&parser_run]).map_err(pg)?{
+        GROUP BY e.label_ref ORDER BY e.label_ref");
+    for r in tx.query(&label_sql,&[&parser_run]).map_err(pg)?{
         roles.entry("entity_label".into()).or_default().add(8,Some(r.get(0)),u64::try_from(r.get::<_,i64>(1)).map_err(|_|"invalid label count")?);
     }
     let lexical=roles.iter().map(|(k,v)|(k.clone(),v.finish())).collect::<BTreeMap<_,_>>();
@@ -114,10 +116,10 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
           jsonb_build_array(j.region_end_char-j.region_start_char,
             COALESCE((SELECT jsonb_agg(jsonb_build_array(t.token_ordinal,t.start_char-j.region_start_char,t.end_char-j.region_start_char,
                 t.surface,t.lemma,t.pos,t.morph_json,t.head_ordinal,t.dependency_ref,{tag_expr}) ORDER BY t.token_ordinal)
-                FROM ingest.parser_token t WHERE t.compilation_key=j.compilation_key),'[]'::jsonb),
+                FROM {token_relation} t WHERE t.compilation_key=j.compilation_key),'[]'::jsonb),
             COALESCE((SELECT jsonb_agg(jsonb_build_array(e.entity_ordinal,e.start_char-j.region_start_char,e.end_char-j.region_start_char,
                 e.surface,e.label_ref) ORDER BY e.entity_ordinal)
-                FROM ingest.parser_entity e WHERE e.compilation_key=j.compilation_key),'[]'::jsonb)) AS payload
+                FROM {entity_relation} e WHERE e.compilation_key=j.compilation_key),'[]'::jsonb)) AS payload
         FROM siblings j
       ), groups AS (
         SELECT parser_product_key,count(*)::bigint AS jobs,count(DISTINCT payload)::bigint AS variants,
