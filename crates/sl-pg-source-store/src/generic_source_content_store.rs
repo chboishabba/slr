@@ -218,11 +218,11 @@ pub fn persist_generic_opened_text_source(config:&DatabaseConfig,envelope:&Sourc
 }
 
 pub fn load_generic_source_opening(config:&DatabaseConfig,revision:&str)
-    ->Result<serde_json::Value,GenericSourceContentStoreError>{
+    ->Result<(serde_json::Value,String),GenericSourceContentStoreError>{
     let mut client=Client::connect(config.database_url(),NoTls)?;
     let mut tx=client.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
-    let (source,_)=load_generic_text_source_on_client(&mut tx,revision)?;
+    let (source,canonical)=load_generic_text_source_on_client(&mut tx,revision)?;
     let row=tx.query_one("SELECT opening_digest,opening_receipt FROM ingest.generic_source_opening
         WHERE source_revision_ref=$1",&[&revision])?;
     let digest:String=row.get(0);let receipt:serde_json::Value=row.get(1);
@@ -232,7 +232,7 @@ pub fn load_generic_source_opening(config:&DatabaseConfig,revision:&str)
         return Err(GenericSourceContentStoreError::OpeningBinding);
     }
     tx.commit()?;
-    Ok(receipt)
+    Ok((receipt,canonical))
 }
 
 fn persist_generic_text_source_inner(
@@ -529,6 +529,16 @@ pub fn load_generic_source_envelope(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_identity_preserves_raw_and_acquisition_distinctions(){
+        let a=serde_json::json!({"raw_sha256":"a","canonical_sha256":"same","format":"text"});
+        let b=serde_json::json!({"raw_sha256":"b","canonical_sha256":"same","format":"xml"});
+        let rev=|r:&serde_json::Value,acq:&str|canonical_opened_source_revision_ref("s","p",acq,r).unwrap();
+        assert_eq!(rev(&a,"x"),rev(&a,"x"));
+        assert_ne!(rev(&a,"x"),rev(&b,"x"));
+        assert_ne!(rev(&a,"x"),rev(&a,"y"));
+    }
 
     #[test]
     fn family_and_role_are_orthogonal_persistence_coordinates() {

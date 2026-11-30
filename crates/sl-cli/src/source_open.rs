@@ -12,9 +12,8 @@ pub fn run(args:&[String])->Result<(),String>{
         }
         [mode,revision,root] if mode=="reopen"=>{
             let db=sensiblaw_pg_source_store::load_database_config(None).map_err(|e|e.to_string())?;
-            let receipt=sensiblaw_pg_source_store::load_generic_source_opening(&db,revision).map_err(|e|e.to_string())?;
+            let (receipt,canonical)=sensiblaw_pg_source_store::load_generic_source_opening(&db,revision).map_err(|e|e.to_string())?;
             let source=reopen_archived_source(Path::new(root),&receipt)?;
-            let (_,canonical)=sensiblaw_pg_source_store::load_generic_text_source(&db,revision).map_err(|e|e.to_string())?;
             if source.canonical_text!=canonical{return Err("canonical source replay mismatch".into());}
             json!({"opening":source.receipt,"source_revision_ref":revision,"raw_and_canonical_reopened":true,
                 "writes_database":false,"candidate_only":true})

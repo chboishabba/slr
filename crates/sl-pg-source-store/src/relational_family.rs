@@ -204,16 +204,18 @@ fn observed_coordinates(o:&RelationalObservation)->BTreeSet<ObservedCoordinate>{
 /// This is the finite source-observer specialization of
 /// ConsumerDescentMinimalObserverExact, not a live semantic enumerator.
 pub fn observed_family_meet(sources:&[SelectedRelationalSource])->Vec<ObservedCoordinateFibre>{
-    let universe=sources.iter().map(|s|s.selector_ref.clone()).collect::<BTreeSet<_>>();
-    let mut incidence=BTreeMap::<ObservedCoordinate,BTreeSet<String>>::new();
+    // The public historical helper accepted repeated selector labels as
+    // set union. Preserve that ABI while the production family constructor
+    // independently refuses duplicate selectors.
+    let mut rows=BTreeMap::<String,BTreeSet<ObservedCoordinate>>::new();
     for s in sources{
-        for coordinate in observed_coordinates(&s.observation){
-            incidence.entry(coordinate).or_default().insert(s.selector_ref.clone());
-        }
+        rows.entry(s.selector_ref.clone()).or_default().extend(observed_coordinates(&s.observation));
     }
-    incidence.into_iter().map(|(coordinate,owners)|ObservedCoordinateFibre{
-        coordinate,present_in:owners.iter().cloned().collect(),
-        not_recorded_in:universe.difference(&owners).cloned().collect(),
+    let incidence=sensiblaw_core::shared_incidence::SharedIncidence::from_rows(rows)
+        .expect("BTreeMap guarantees unique owner keys");
+    incidence.coordinates().iter().map(|(coordinate,owners)|ObservedCoordinateFibre{
+        coordinate:coordinate.clone(),present_in:owners.iter().cloned().collect(),
+        not_recorded_in:incidence.owners().difference(owners).cloned().collect(),
     }).collect()
 }
 

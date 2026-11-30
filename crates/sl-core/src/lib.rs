@@ -10,6 +10,7 @@ pub mod event_discovery;
 pub mod operational_state;
 pub mod review_workstation;
 pub mod source_ingest;
+pub mod shared_incidence;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

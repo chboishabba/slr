@@ -160,6 +160,31 @@ pub fn open_source_bytes(raw: &[u8], format: &str) -> Result<OpenedSource,String
 mod tests {
     use super::*;
     #[test]
+    fn archive_reuses_raw_bytes_and_rejects_corruption(){
+        use std::sync::atomic::{AtomicU64,Ordering};
+        static NEXT:AtomicU64=AtomicU64::new(0);
+        let root=std::env::temp_dir().join(format!("slr-source-opening-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(root.clone());
+        let input=root.join("input.xml");
+        std::fs::write(&input,b"<p>Same</p>").unwrap();
+        let a=archive_and_open_source(&input,"xml",&root).unwrap();
+        let b=archive_and_open_source(&input,"xml",&root).unwrap();
+        assert_eq!(a.receipt,b.receipt);
+        let reopened=reopen_archived_source(&root,&a.receipt).unwrap();
+        assert_eq!(reopened.canonical_text,"Same");
+        let mut forged=a.receipt.clone();
+        forged["detail"]["projection"]=json!("changed");
+        assert!(reopen_archived_source(&root,&forged).is_err());
+        let key=a.receipt["archive_key"].as_str().unwrap();
+        std::fs::write(root.join(key),b"wrong").unwrap();
+        assert!(reopen_archived_source(&root,&a.receipt).is_err());
+        assert!(archive_and_open_source(&input,"xml",&root).is_err());
+    }
+
+    #[test]
     fn plain_text_and_xml_share_canonical_text_not_raw_identity() {
         let a=open_source_bytes("é & 猫".as_bytes(),"text").unwrap();
         let b=open_source_bytes("<p>é &amp; 猫</p>".as_bytes(),"xml").unwrap();
