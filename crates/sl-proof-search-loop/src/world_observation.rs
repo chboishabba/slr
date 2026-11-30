@@ -892,7 +892,10 @@ fn verify_factored_report_capsule<'a>(capsule:&'a serde_json::Value,expected:&st
             serde_json::to_writer(self,v).map_err(|_|IndexedObservationError::InvalidReceipt)
         }
     }
-    if capsule.as_object().map(|o|o.len())!=Some(9)
+    const HEADER_FIELDS:[&str;10]=["schema","original_input_sha256","original_input_json_bytes",
+        "factored_body_json_bytes","role_atom_reference_count","factored_input",
+        "semantic_omission_count","candidate_only","world_truth_paid","current_database_revision_verified"];
+    if !capsule.as_object().is_some_and(|o|o.len()==HEADER_FIELDS.len()&&HEADER_FIELDS.iter().all(|k|o.contains_key(*k)))
         ||capsule["schema"]!="slr.native-source-report-capsule.v1"
         ||capsule["original_input_sha256"]!=expected
         ||capsule["semantic_omission_count"]!=0||capsule["candidate_only"]!=true

@@ -21,6 +21,26 @@ impl<Owner:Ord+Clone,Coordinate:Ord+Clone> SharedIncidence<Owner,Coordinate>{
     }
     pub fn owners(&self)->&BTreeSet<Owner>{&self.owners}
     pub fn coordinates(&self)->&BTreeMap<Coordinate,BTreeSet<Owner>>{&self.coordinates}
+    /// Direct posting-list query; unknown coordinate has no recorded owners.
+    /// This is exact only for this constructed finite incidence universe.
+    pub fn owners_for(&self,coordinate:&Coordinate)->Option<&BTreeSet<Owner>>{
+        self.coordinates.get(coordinate)
+    }
+    /// Conjunctive restriction: an empty demand retains the full owner
+    /// universe (including empty rows), missing coordinate returns empty.
+    pub fn owners_matching_all<'a>(&self,coordinates:impl IntoIterator<Item=&'a Coordinate>)->BTreeSet<Owner>
+        where Coordinate:'a{
+        let mut selected:Option<BTreeSet<Owner>>=None;
+        for c in coordinates{
+            let Some(posting)=self.owners_for(c) else{return BTreeSet::new();};
+            selected=Some(match selected{
+                None=>posting.clone(),
+                Some(old)=>old.intersection(posting).cloned().collect(),
+            });
+            if selected.as_ref().is_some_and(BTreeSet::is_empty){break;}
+        }
+        selected.unwrap_or_else(||self.owners.clone())
+    }
     pub fn row(&self,owner:&Owner)->Option<BTreeSet<Coordinate>>{
         if !self.owners.contains(owner){return None;}
         Some(self.coordinates.iter().filter(|(_,os)|os.contains(owner))
@@ -49,6 +69,10 @@ mod tests{
         let rows=[("a",a.clone()),("b",b.clone()),("empty",empty.clone())];
         let i=SharedIncidence::from_rows(rows.clone()).unwrap();
         assert_eq!(i.coordinates().len(),3);
+        assert_eq!(i.owners_matching_all([&("role",1)]),BTreeSet::from(["a","b"]));
+        assert_eq!(i.owners_matching_all([&("role",1),&("negative",0)]),BTreeSet::from(["b"]));
+        assert!(i.owners_matching_all([&("unknown",0)]).is_empty());
+        assert_eq!(i.owners_matching_all(std::iter::empty()),i.owners().clone());
         assert_eq!(i.row(&"a"),Some(a.clone()));
         assert_eq!(i.row(&"b"),Some(b));
         assert_eq!(i.row(&"empty"),Some(empty.clone()));
