@@ -75,6 +75,7 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
     let progress=Progress::new("source-report-manifest-index","windows",Some(windows.len()));
     let mut name_rows=Vec::new();let mut predicate_rows=Vec::new();let mut region_rows=Vec::new();
     let mut feature_rows=Vec::new();let mut feature_regions=Vec::new();
+    let mut exact_ref_rows=Vec::new();
     let mut unique_regions=BTreeSet::new();let mut unique_keys=BTreeSet::new();
     let mut unique_relations=BTreeSet::new();let mut unique_names=BTreeSet::new();
     let mut unique_batches=BTreeSet::new();
@@ -106,8 +107,14 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
             feature_rows.push((feature_regions.len(),features));
             feature_regions.push(str_field(batch,"region_ref")?.to_owned());
         }
+        let mut exact_refs=regions.clone();
+        for batch in batches{
+            exact_refs.insert(str_field(batch,"batch_ref")?.to_owned());
+            for (key,_) in batch["atoms"].as_object().ok_or("missing atoms")?{exact_refs.insert(key.clone());}
+        }
         let mut predicates=BTreeSet::new();
         for row in arr(rel,"answers")?{
+            exact_refs.insert(str_field(row,"relation_ref")?.to_owned());
             if !unique_relations.insert(str_field(row,"relation_ref")?.to_owned()){return Err("duplicate relation".into());}
             let batch=batches.get(num(row,"original_factor_batch_index")?).ok_or("foreign batch index")?;
             let head=arr(row,"role_inverse")?.first().ok_or("empty role inverse")?;
@@ -118,8 +125,10 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
         for name in arr(names,"demands")?{
             if !unique_names.insert(str_field(name,"demand_ref")?.to_owned()){return Err("duplicate name demand".into());}
             literals.insert(str_field(name,"candidate_search_literal")?.to_lowercase());
+            exact_refs.insert(str_field(name,"demand_ref")?.to_owned());
         }
         name_rows.push((i,literals));predicate_rows.push((i,predicates));region_rows.push((i,regions));
+        exact_ref_rows.push((i,exact_refs));
         totals.push(report["report"]["counts"].clone());
         progress.update(i+1,"verified shard and routing coordinates");
     }
@@ -133,6 +142,7 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
         "recorded_relation_count":unique_relations.len(),"recorded_name_alternative_count":unique_names.len(),
         "window_counts":totals,"name_postings":posting_json(name_rows)?,
         "predicate_postings":posting_json(predicate_rows)?,"region_postings":posting_json(region_rows)?,
+        "exact_reference_postings":posting_json(exact_ref_rows)?,
         "global_mp":{"diagnostic":mp,"feature_row_region_refs":feature_regions,
             "scope":"all_exported_checked_factor_batches","integer_binary_moments":true,"omission_authorized":false},
         "ordering":"window_job_order_then_original_local_order",
@@ -155,16 +165,12 @@ fn postings(index:&Value,axis:&str,key:&str,n:usize)->Result<BTreeSet<usize>,Str
     Ok(set)
 }
 
-/// The trusted index pins completeness of routing over the historical
-/// manifest, not live DB truth. Reverify each opened shard against manifest.
-/// Name and relation pages have independent offsets even though the public
-/// query uses one common requested offset.
-pub fn query_source_report_manifest(path:&Path,expected_manifest:&str,index_path:&Path,expected_index:&str,
-    kind:&str,needle:&str,offset:usize,limit:usize)->Result<Value,String>{
+fn verified_index(path:&Path,expected_manifest:&str,index_path:&Path,expected_index:&str)
+    ->Result<(Value,Value),String>{
     let m=manifest(path,expected_manifest)?;
     let envelope=json_file(index_path,128*1024*1024)?;
     let index=&envelope["index"];
-    let windows=arr(&m,"windows")?;let n=windows.len();
+    let n=arr(&m,"windows")?.len();
     if envelope["index_sha256"]!=expected_index||digest(index)?!=expected_index
         ||index["schema"]!="slr.source-report-manifest-index.v1"
         ||index["manifest_sha256"]!=expected_manifest||num(index,"window_count")?!=n
@@ -175,6 +181,74 @@ pub fn query_source_report_manifest(path:&Path,expected_manifest:&str,index_path
     for k in ["source_revision_ref","source_sha256","parser_run_ref","consumer_ref","total_parser_job_regions"]{
         if m[k]!=index[k]{return Err("foreign index binding".into());}
     }
+    Ok((m,envelope))
+}
+
+/// Route existing native reference sets without textual matching. Preserve
+/// missing refs and multi-window ambiguity; no claim of formal payment.
+fn route_exact_refs(index:&Value,refs:&BTreeSet<String>,n:usize)->Result<Value,String>{
+    let mut routed=Vec::new();let mut held=Vec::new();let mut all=BTreeSet::new();
+    if !index["exact_reference_postings"].is_object(){return Err("rebuild index for exact-reference routing".into());}
+    for r in refs{
+        let s=postings(index,"exact_reference_postings",r,n)?;
+        if s.is_empty(){held.push(r.clone());}
+        else{
+            all.extend(s.iter().copied());
+            routed.push(json!({"reference":r,"window_ordinals":s,"ambiguous_window_support":s.len()>1}));
+        }
+    }
+    Ok(json!({"matched_references":routed,"unresolved_references":held,
+        "retain_window_ordinals":all,"reference_join_only":true}))
+}
+
+/// Join a live-read review packet to an immutable historical index. Neither
+/// historical source freshness nor cross-source identity follows. The
+/// packet must be supplied by the native review owner; the digest records
+/// the observation, not an external authentication claim.
+pub fn route_source_report_review_frontier(path:&Path,manifest_digest:&str,index_path:&Path,index_digest:&str,
+    review:&Value)->Result<Value,String>{
+    let (m,envelope)=verified_index(path,manifest_digest,index_path,index_digest)?;
+    let index=&envelope["index"];let n=arr(&m,"windows")?.len();
+    if review["schema"]!="slr.source-report-review-frontier.v1"
+        ||review["source_revision_ref"]!=m["source_revision_ref"]||review["consumer_ref"]!=m["consumer_ref"]
+        ||review["single_read_only_transaction"]!=true||review["semantic_omission_authorized"]!=false
+        ||review["world_truth_paid"]!=false{return Err("foreign review frontier".into());}
+    let mut out=Vec::new();let mut retain=BTreeSet::<usize>::new();let mut ids=BTreeSet::new();
+    for item in arr(review,"items")?{
+        let id=str_field(item,"review_item_ref")?;
+        if !ids.insert(id)||item["candidate_only"]!=true||item["creates_semantic_authority"]!=false
+            ||item["claim_truth_promoted"]!=false{return Err("invalid review item".into());}
+        let mut refs=BTreeSet::from([str_field(item,"semantic_ref")?.to_owned()]);
+        for k in ["source_refs","provenance_refs"]{
+            for r in arr(item,k)?{refs.insert(r.as_str().ok_or("invalid review reference")?.to_owned());}
+        }
+        let route=route_exact_refs(index,&refs,n)?;
+        for i in arr(&route,"retain_window_ordinals")?{
+            retain.insert(i.as_u64().and_then(|x|usize::try_from(x).ok()).ok_or("invalid window ordinal")?);
+        }
+        // Source-revision-wide references or unlocated evidence remain
+        // explicitly unresolved rather than being projected to every atom.
+        out.push(json!({"review_item":item,"route":route,
+            "native_review_coordinate_resolved":false,"formal_premise_established":false}));
+    }
+    Ok(json!({"schema":"slr.source-report-protected-review-route.v1",
+        "manifest_sha256":manifest_digest,"index_sha256":index_digest,"review_frontier_sha256":digest(review)?,
+        "source_revision_ref":m["source_revision_ref"],"consumer_ref":m["consumer_ref"],
+        "review_store_present":review["review_store_present"],"items":out,
+        "retain_window_ordinals":retain,"all_original_windows_retained":true,
+        "formal_protection_inventory_complete":false,"protected_omission_licence_paid":false,
+        "current_database_revision_verified":false,"semantic_omission_authorized":false,"world_truth_paid":false}))
+}
+
+/// The trusted index pins completeness of routing over the historical
+/// manifest, not live DB truth. Reverify each opened shard against manifest.
+/// Name and relation pages have independent offsets even though the public
+/// query uses one common requested offset.
+pub fn query_source_report_manifest(path:&Path,expected_manifest:&str,index_path:&Path,expected_index:&str,
+    kind:&str,needle:&str,offset:usize,limit:usize)->Result<Value,String>{
+    let (m,envelope)=verified_index(path,expected_manifest,index_path,expected_index)?;
+    let index=&envelope["index"];
+    let windows=arr(&m,"windows")?;let n=windows.len();
     if !(1..=100).contains(&limit)||(kind=="overview"&&!needle.is_empty())||(kind!="overview"&&needle.trim().is_empty()){
         return Err("invalid query".into());
     }
@@ -259,6 +333,16 @@ pub fn query_source_report_manifest(path:&Path,expected_manifest:&str,index_path
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn exact_reference_routing_preserves_ambiguity_and_missing_coordinates(){
+        let index=json!({"exact_reference_postings":{"r":[1],"shared":[0,2]}});
+        let refs=BTreeSet::from(["r".to_owned(),"shared".to_owned(),"unlocated".to_owned()]);
+        let route=route_exact_refs(&index,&refs,3).unwrap();
+        assert_eq!(route["retain_window_ordinals"],json!([0,1,2]));
+        assert_eq!(route["unresolved_references"],json!(["unlocated"]));
+        assert_eq!(route["matched_references"][1]["ambiguous_window_support"],true);
+        assert!(route_exact_refs(&json!({}),&refs,3).is_err());
+    }
     #[test]
     fn posting_union_keeps_independent_name_pages(){
         let p=json!({"name_postings":{"a":[0,2],"b":[1,2]}});

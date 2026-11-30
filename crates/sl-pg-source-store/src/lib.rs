@@ -352,6 +352,7 @@ pub use native_antecedent_review::{
 pub use review_workstation_store::{
     apply_persisted_review_command, install_review_workstation_schema,
     load_review_queue, load_review_item, persist_review_item, persist_review_receipt,
+    inspect_source_report_review_frontier,
     ReviewWorkstationStoreError,
 };
 pub use sensiblaw_core::review_workstation::{

@@ -539,6 +539,54 @@ pub fn load_review_queue(
         .collect()
 }
 
+/// Read actual S29 review items for a consumer, or explicitly naming
+/// the requested source revision. Retain all statuses, including adverse
+/// and superseded decisions. A matching consumer alone is not source binding.
+pub fn inspect_source_report_review_frontier(config:&DatabaseConfig,revision:&str,consumer:&str)
+    ->Result<serde_json::Value,ReviewWorkstationStoreError>{
+    use serde_json::json;
+    if revision.trim().is_empty()||consumer.trim().is_empty(){return Err(ReviewWorkstationStoreError::InvalidDomainObject);}
+    let mut db=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let exists:bool=tx.query_one("SELECT to_regclass('semantic.review_item') IS NOT NULL",&[])?.get(0);
+    let mut rows=Vec::new();
+    if exists{
+        let ids=tx.query("SELECT i.review_item_ref FROM semantic.review_item i
+            WHERE EXISTS(SELECT 1 FROM semantic.review_item_consumer c WHERE c.review_item_ref=i.review_item_ref AND c.consumer_ref=$2)
+            OR EXISTS(SELECT 1 FROM semantic.review_item_source s WHERE s.review_item_ref=i.review_item_ref AND s.source_ref=$1)
+            ORDER BY i.review_item_ref",&[&revision,&consumer])?;
+        for id in ids{
+            let id:String=id.get(0);
+            let item=load_review_item_with_client(&mut tx,&id)?.ok_or(ReviewWorkstationStoreError::ExistingRowConflict)?;
+            item.validate().map_err(|_|ReviewWorkstationStoreError::InvalidDomainObject)?;
+            let receipts=tx.query("SELECT command_ref,semantic_ref,reviewer_ref,action_ref,effect_ref,effect_value_ref,
+                candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted
+                FROM semantic.review_receipt WHERE review_item_ref=$1 ORDER BY command_ref",&[&id])?;
+            let mut history=Vec::new();
+            for r in receipts{
+                if r.get::<_,String>(1)!=item.semantic_ref||!r.get::<_,bool>(6)||r.get::<_,bool>(7)
+                    ||r.get::<_,bool>(8)||r.get::<_,bool>(9){return Err(ReviewWorkstationStoreError::ExistingRowConflict);}
+                let action:String=r.get(3);action_from_db(&action)?;
+                history.push(json!({"command_ref":r.get::<_,String>(0),"semantic_ref":r.get::<_,String>(1),
+                    "reviewer_ref":r.get::<_,String>(2),"action_ref":action,"effect_ref":r.get::<_,String>(4),
+                    "effect_value_ref":r.get::<_,Option<String>>(5)}));
+            }
+            rows.push(json!({"review_item_ref":id,"semantic_ref":item.semantic_ref,
+                "item_kind":kind_db(item.item_kind),"current_status":status_db(item.current_status),
+                "reason":item.reason,"source_refs":item.source_refs,"provenance_refs":item.provenance_refs,
+                "affected_consumer_refs":item.affected_consumer_refs,"review_history":history,
+                "candidate_only":true,"creates_semantic_authority":false,"claim_truth_promoted":false}));
+        }
+    }
+    tx.commit()?;
+    Ok(json!({"schema":"slr.source-report-review-frontier.v1","source_revision_ref":revision,
+        "consumer_ref":consumer,"review_store_present":exists,"items":rows,
+        "scope":"consumer_or_explicit_source_revision_review_items",
+        "single_read_only_transaction":true,"formal_protection_inventory_complete":false,
+        "semantic_omission_authorized":false,"world_truth_paid":false}))
+}
+
 fn persist_refs(
     client: &mut impl GenericClient,
     table: &str,
