@@ -865,6 +865,112 @@ pub fn expand_native_source_report_inputs(capsule: &serde_json::Value, expected:
     Ok(input)
 }
 
+
+/// Stream the original canonical JSON digest from the shared core. Only a
+/// single answer row is expanded transiently; the complete expanded input
+/// is never allocated. Object iteration follows serde_json's own map order.
+fn verify_factored_report_capsule<'a>(capsule:&'a serde_json::Value,expected:&str)
+    ->Result<&'a serde_json::Value,IndexedObservationError>{
+    use serde_json::Value;
+    use sha2::{Digest,Sha256};
+    use std::io::{self,Write};
+    let bad=||IndexedObservationError::InvalidReceipt;
+    struct Sink{hash:Sha256,bytes:usize}
+    impl Write for Sink{
+        fn write(&mut self,buf:&[u8])->io::Result<usize>{
+            self.bytes=self.bytes.checked_add(buf.len()).ok_or_else(||io::Error::new(io::ErrorKind::InvalidData,"byte count overflow"))?;
+            self.hash.update(buf);Ok(buf.len())
+        }
+        fn flush(&mut self)->io::Result<()>{Ok(())}
+    }
+    impl Sink{
+        fn new()->Self{Self{hash:Sha256::new(),bytes:0}}
+        fn raw(&mut self,b:&[u8])->Result<(),IndexedObservationError>{
+            self.write_all(b).map_err(|_|IndexedObservationError::InvalidReceipt)
+        }
+        fn json<T:serde::Serialize+?Sized>(&mut self,v:&T)->Result<(),IndexedObservationError>{
+            serde_json::to_writer(self,v).map_err(|_|IndexedObservationError::InvalidReceipt)
+        }
+    }
+    if capsule.as_object().map(|o|o.len())!=Some(9)
+        ||capsule["schema"]!="slr.native-source-report-capsule.v1"
+        ||capsule["original_input_sha256"]!=expected
+        ||capsule["semantic_omission_count"]!=0||capsule["candidate_only"]!=true
+        ||capsule["world_truth_paid"]!=false||capsule["current_database_revision_verified"]!=false{
+        return Err(bad());
+    }
+    let core=&capsule["factored_input"];
+    if core["schema"]!="slr.native-source-report-inputs.v1"||core["shared_transaction_snapshot"]!=true
+        ||core["candidate_only"]!=true||core["world_truth_paid"]!=false{return Err(bad());}
+    let rel=&core["relations"];
+    let batches=rel["original_factor_batches"].as_array().ok_or_else(bad)?;
+    let mut sink=Sink::new();let mut count=0usize;
+    sink.raw(b"{")?;
+    for (i,(k,v)) in core.as_object().ok_or_else(bad)?.iter().enumerate(){
+        if i>0{sink.raw(b",")?;}sink.json(k)?;sink.raw(b":")?;
+        if k!="relations"{sink.json(v)?;continue;}
+        sink.raw(b"{")?;
+        for (j,(rk,rv)) in rel.as_object().ok_or_else(bad)?.iter().enumerate(){
+            if j>0{sink.raw(b",")?;}sink.json(rk)?;sink.raw(b":")?;
+            if rk!="answers"{sink.json(rv)?;continue;}
+            sink.raw(b"[")?;
+            for (n,row) in rv.as_array().ok_or_else(bad)?.iter().enumerate(){
+                if n>0{sink.raw(b",")?;}
+                let index=row["original_factor_batch_index"].as_u64().and_then(|x|usize::try_from(x).ok()).ok_or_else(bad)?;
+                let batch=batches.get(index).ok_or_else(bad)?;
+                if row["original_factor_batch_ref"]!=batch["batch_ref"]{return Err(bad());}
+                let mut original=row.clone();
+                for role in original["role_inverse"].as_array_mut().ok_or_else(bad)?{
+                    crate::exact_shared_core::expand_field(role,"original_atom","original_atom_ref",|key|{
+                        let atom=batch["atoms"].get(key.as_str()?)?;
+                        (atom["candidate_ref"]==*key).then_some(atom)
+                    }).map_err(|_|bad())?;
+                    count=count.checked_add(1).ok_or_else(bad)?;
+                }
+                sink.json(&original)?;
+            }
+            sink.raw(b"]")?;
+        }
+        sink.raw(b"}")?;
+    }
+    sink.raw(b"}")?;
+    let mut factored=Sink::new();factored.json(core)?;
+    if capsule["original_input_json_bytes"].as_u64()!=Some(sink.bytes as u64)
+        ||capsule["factored_body_json_bytes"].as_u64()!=Some(factored.bytes as u64)
+        ||capsule["role_atom_reference_count"].as_u64()!=Some(count as u64)
+        ||format!("sha256:{:x}",sink.hash.finalize())!=expected{
+        return Err(bad());
+    }
+    Ok(core)
+}
+
+/// Read directly from the verified shared atom core. The existing report
+/// semantics and original digest remain unchanged. This avoids full inverse
+/// allocation, not the full inventory verification/MP scan.
+pub fn query_native_source_report_capsule(capsule:&serde_json::Value,expected:&str,
+    kind:&str,needle:&str,offset:usize,limit:usize)
+    ->Result<serde_json::Value,IndexedObservationError>{
+    let core=verify_factored_report_capsule(capsule,expected)?;
+    native_source_world_report_inner(core,kind,needle,offset,limit,Some(expected))
+}
+
+fn report_role_atom<'a>(batch:&'a serde_json::Value,role:&'a serde_json::Value,factored:bool)
+    ->Result<&'a serde_json::Value,IndexedObservationError>{
+    let bad=||IndexedObservationError::InvalidReceipt;
+    if factored{
+        if role.get("original_atom").is_some(){return Err(bad());}
+        let key=role["original_atom_ref"].as_str().ok_or_else(bad)?;
+        let atom=batch["atoms"].get(key).ok_or_else(bad)?;
+        if atom["candidate_ref"]!=key{return Err(bad());}
+        Ok(atom)
+    }else{
+        let atom=&role["original_atom"];
+        let key=atom["candidate_ref"].as_str().ok_or_else(bad)?;
+        if batch["atoms"].get(key)!=Some(atom){return Err(bad());}
+        Ok(atom)
+    }
+}
+
 /// Agent-facing report over the existing checked predicate and name owners.
 // This is a read projection, not a second semantic graph. A page returns
 // recorded direct-child incidence; exact full-name alternatives remain
@@ -874,6 +980,11 @@ pub use native_source_world_report as native_source_book_report;
 
 pub fn native_source_world_report(input:&serde_json::Value,kind:&str,needle:&str,offset:usize,limit:usize)
     ->Result<serde_json::Value,IndexedObservationError>{
+    native_source_world_report_inner(input,kind,needle,offset,limit,None)
+}
+
+fn native_source_world_report_inner(input:&serde_json::Value,kind:&str,needle:&str,offset:usize,limit:usize,
+    verified_original_digest:Option<&str>)->Result<serde_json::Value,IndexedObservationError>{
     use serde_json::{json,Value};
     use std::collections::{BTreeMap,BTreeSet};
     use sha2::{Digest,Sha256};
@@ -957,7 +1068,7 @@ pub fn native_source_world_report(input:&serde_json::Value,kind:&str,needle:&str
         if !relation_ids.insert(relation)||row["original_factor_batch_ref"]!=batch["batch_ref"]||
             row["semantic_coverage_paid"]!=false{return Err(bad());}
         let roles=row["role_inverse"].as_array().filter(|x|!x.is_empty()).ok_or_else(bad)?;
-        let head=&roles[0]["original_atom"];
+        let head=report_role_atom(batch,&roles[0],verified_original_digest.is_some())?;
         let lemma=head["lemma"].as_str().ok_or_else(bad)?;
         if roles[0]["original_role"]["role"]!="head"{return Err(bad());}
         *predicates.entry(lemma).or_default()+=1;
@@ -965,11 +1076,17 @@ pub fn native_source_world_report(input:&serde_json::Value,kind:&str,needle:&str
         let mentions=by_region.get(r).map(Vec::as_slice).unwrap_or(&[]);
         let region_matches=mentions.iter().copied().filter(|i|matches!(kind,"name"|"pair")&&
             ds[*i]["candidate_search_literal"].as_str().is_some_and(&matches_name)).collect::<BTreeSet<_>>();
+        let pair_present=|indices:&BTreeSet<usize>|pair.as_ref().is_some_and(|p|p.iter().all(|q|
+            indices.iter().any(|&i|ds[i]["candidate_search_literal"].as_str().is_some_and(|s|s.to_lowercase()==*q))));
+        let matched=match kind{
+            "overview"=>true,"name"=>!region_matches.is_empty(),"pair"=>pair_present(&region_matches),
+            "predicate"=>lemma.to_lowercase()==query,"region"=>r==needle,_=>false};
+        let on_page=matched&&match_count>=offset&&selected.len()<limit;
         let mut incidence=Vec::new();
         let mut direct=BTreeSet::new();
         let mut direct_factors=BTreeMap::<usize,BTreeSet<&str>>::new();
         for role in roles{
-            let atom=&role["original_atom"];
+            let atom=report_role_atom(batch,role,verified_original_digest.is_some())?;
             let rf=role["original_role"]["role"].as_str().ok_or_else(bad)?;
             let factor=atom["candidate_ref"].as_str().ok_or_else(bad)?;
             if batch["atoms"].get(factor)!=Some(atom){return Err(bad());}
@@ -984,7 +1101,7 @@ pub fn native_source_world_report(input:&serde_json::Value,kind:&str,needle:&str
                     if x<=a&&b<=y{
                         let full=c["literal"].as_str().ok_or_else(bad)?;
                         if full.chars().skip((a-x) as usize).take((b-a) as usize).collect::<String>()!=literal{return Err(bad());}
-                        containing.push(json!([c["literal"],x,y]));
+                        if on_page{containing.push(json!([c["literal"],x,y]));}
                         if region_matches.contains(&i){
                             direct.insert(i);direct_factors.entry(i).or_default().insert(factor);
                         }
@@ -993,13 +1110,8 @@ pub fn native_source_world_report(input:&serde_json::Value,kind:&str,needle:&str
             }
             // Local token ordinal and exact spans are inverse locators.
             // Do not inline duplicated full factor IDs or original text.
-            incidence.push(json!([rf,role["original_role"]["occurrence"],atom["token_ordinal"],a,b,literal,pos,containing]));
+            if on_page{incidence.push(json!([rf,role["original_role"]["occurrence"],atom["token_ordinal"],a,b,literal,pos,containing]));}
         }
-        let pair_present=|indices:&BTreeSet<usize>|pair.as_ref().is_some_and(|p|p.iter().all(|q|
-            indices.iter().any(|&i|ds[i]["candidate_search_literal"].as_str().is_some_and(|s|s.to_lowercase()==*q))));
-        let matched=match kind{
-            "overview"=>true,"name"=>!region_matches.is_empty(),"pair"=>pair_present(&region_matches),
-            "predicate"=>lemma.to_lowercase()==query,"region"=>r==needle,_=>false};
         if !matched{continue;}
         // Distinct factors and disjoint original name spans are required
         // even for a *recorded* two-role hit. Overlapping aliases must not
@@ -1019,7 +1131,7 @@ pub fn native_source_world_report(input:&serde_json::Value,kind:&str,needle:&str
             }
         }
         if if kind=="pair"{distinct_pair}else{!direct.is_empty()}{direct_matches+=1;}
-        if match_count>=offset&&selected.len()<limit{
+        if on_page{
             let contextual=region_matches.iter().map(|i|{
                 let c=&ds[*i]["original_coordinate"];json!([c["literal"],c["span"]])
             }).collect::<Vec<_>>();
@@ -1048,7 +1160,10 @@ pub fn native_source_world_report(input:&serde_json::Value,kind:&str,needle:&str
     }
     // Bounded first view. Full original graph is replayable from its source
     // owner; zero matches is a scoped recorded result, never world absence.
-    let input_digest=format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(input).map_err(|_|bad())?));
+    let input_digest=match verified_original_digest{
+        Some(d)=>d.to_owned(),
+        None=>format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(input).map_err(|_|bad())?))
+    };
     let body=json!({"schema":"slr.native-source-book-report.v1",
         "source_inventory_digest":input_digest,
         "source_revision_ref":rel["source_revision_ref"],"source_sha256":rel["source_sha256"],
@@ -2027,7 +2142,7 @@ mod native_book_report_tests {
     }
     #[test]
     fn shared_atom_core_roundtrip_and_all_report_queries() {
-        use super::{compact_native_source_report_inputs,expand_native_source_report_inputs};
+        use super::{compact_native_source_report_inputs,expand_native_source_report_inputs,query_native_source_report_capsule};
         let input=fixture();
         let cap=compact_native_source_report_inputs(&input).unwrap();
         let digest=cap["original_input_sha256"].as_str().unwrap();
@@ -2036,16 +2151,25 @@ mod native_book_report_tests {
         assert_eq!(cap["role_atom_reference_count"],3);
         for (kind,needle) in [("overview",""),("name","Alice"),("pair",r#"["Alice","Bob"]"#),
             ("predicate","meet"),("region","region"),("name","unrecorded")] {
-            assert_eq!(native_source_world_report(&input,kind,needle,0,1).unwrap(),
-                       native_source_world_report(&reopened,kind,needle,0,1).unwrap());
+            for offset in [0,1,2]{
+                let original=native_source_world_report(&input,kind,needle,offset,1).unwrap();
+                assert_eq!(original,native_source_world_report(&reopened,kind,needle,offset,1).unwrap());
+                assert_eq!(original,query_native_source_report_capsule(&cap,digest,kind,needle,offset,1).unwrap());
+            }
         }
         assert!(expand_native_source_report_inputs(&cap,"wrong").is_err());
+        assert!(query_native_source_report_capsule(&cap,"wrong","overview","",0,1).is_err());
         let mut corrupted=cap.clone();
         corrupted["factored_input"]["relations"]["answers"][0]["role_inverse"][1]["original_atom_ref"]=json!("b");
         assert!(expand_native_source_report_inputs(&corrupted,digest).is_err());
+        assert!(query_native_source_report_capsule(&corrupted,digest,"overview","",0,1).is_err());
         let mut omitted=cap.clone();
         omitted["factored_input"]["relations"]["answers"][0]["role_inverse"].as_array_mut().unwrap().pop();
         assert!(expand_native_source_report_inputs(&omitted,digest).is_err());
+        assert!(query_native_source_report_capsule(&omitted,digest,"overview","",0,1).is_err());
+        let mut forged=cap.clone();
+        forged["original_input_json_bytes"]=json!(0);
+        assert!(query_native_source_report_capsule(&forged,digest,"overview","",0,1).is_err());
         let mut inconsistent=input.clone();
         inconsistent["relations"]["answers"][0]["role_inverse"][1]["original_atom"]["surface"]=json!("other");
         assert!(compact_native_source_report_inputs(&inconsistent).is_err());

@@ -136,11 +136,9 @@ pub fn run(args:&[String])->Result<(),String>{
             file.take(128*1024*1024+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
             if raw.len()>128*1024*1024{return Err("source report capsule too large".into());}
             let capsule:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
-            let input=sensiblaw_proof_search_loop::world_observation::expand_native_source_report_inputs(&capsule,expected)
-                .map_err(|e|format!("{e:?}"))?;
             let offset=offset.parse::<usize>().map_err(|_|"invalid report offset")?;
             let limit=limit.parse::<usize>().map_err(|_|"invalid report limit")?;
-            let report=sensiblaw_proof_search_loop::world_observation::native_source_world_report(&input,kind,needle,offset,limit)
+            let report=sensiblaw_proof_search_loop::world_observation::query_native_source_report_capsule(&capsule,expected,kind,needle,offset,limit)
                 .map_err(|e|format!("{e:?}"))?;
             print_json(&serde_json::json!({"historical_report":report,
                 "current_database_revision_verified":false,"semantic_omission_authorized":false}))
