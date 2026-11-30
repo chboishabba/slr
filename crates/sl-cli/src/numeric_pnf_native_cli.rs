@@ -129,6 +129,32 @@ pub fn run(args:&[String])->Result<(),String>{
                 .map_err(|e|format!("{e:?}"))?;
             print_json(&cap)
         }
+        [mode,path,expected,requests] if mode=="query-source-report-capsule-batch"=>{
+            use std::io::Read;
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Request{kind:String,literal:String,offset:usize,limit:usize}
+            let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
+            let mut raw=Vec::new();
+            file.take(128*1024*1024+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+            if raw.len()>128*1024*1024{return Err("source report capsule too large".into());}
+            let capsule:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+            let requests:Vec<Request>=serde_json::from_str(requests).map_err(|e|e.to_string())?;
+            if !(1..=32).contains(&requests.len()){return Err("expected 1..=32 report requests".into());}
+            let prepared=sensiblaw_proof_search_loop::world_observation::PreparedNativeSourceReport::from_capsule(&capsule,expected)
+                .map_err(|e|format!("{e:?}"))?;
+            let progress=sensiblaw_core::progress::Progress::new("prepared-source-report","queries",Some(requests.len()));
+            let mut reports=Vec::with_capacity(requests.len());
+            for (i,q) in requests.iter().enumerate(){
+                reports.push(prepared.query(&q.kind,&q.literal,q.offset,q.limit).map_err(|e|format!("{e:?}"))?);
+                progress.update(i+1,"historical report query");
+            }
+            progress.finish("complete","prepared inventory reused");
+            print_json(&serde_json::json!({"schema":"slr.prepared-source-report-batch.v1",
+                "historical_reports":reports,"source_inventory_digest":expected,
+                "inventory_preparations":1,"current_database_revision_verified":false,
+                "semantic_omission_authorized":false}))
+        }
         [mode,path,expected,kind,needle,offset,limit] if mode=="query-source-report-capsule"=>{
             use std::io::Read;
             let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
@@ -690,7 +716,7 @@ pub fn run(args:&[String])->Result<(),String>{
             print_json(&receipt)
         }
         _=>Err(
-            "numeric-pnf-native usage: source-report-capsule SOURCE_REV PARSER_RUN CONSUMER | query-source-report-capsule FILE EXPECTED_INVENTORY_DIGEST overview|name|pair|predicate|region LITERAL OFFSET LIMIT | source-world-report (alias source-book-report) SOURCE_REV PARSER_RUN CONSUMER overview|name|pair|predicate|region LITERAL OFFSET LIMIT [EXPECTED_INVENTORY_DIGEST] | corpus-storage-budget | source-region-reading-view SOURCE_REV PARSER_RUN CONSUMER | source-name-demands SOURCE_REV PARSER_RUN CONSUMER | last-source-token SOURCE_REV PARSER_RUN | compile-prefix SOURCE_REV PARSER_RUN FOCUS_START MAX_SENTENCES --commit | publish-relation-prefix SOURCE_REV PARSER_RUN START END LITERAL --commit | relation-reopen RUN DOCUMENT SNAPSHOT PACKET_SHA256 [FOCUS_START FOCUS_END] | relation-compare REOPENED_PACKET_JSON INDEPENDENT_REFERENCE_JSON | direct-inspect SOURCE_REV PARSER_RUN FIRST_SENTENCE MAX_SENTENCES | direct-stage SOURCE_REV PARSER_RUN FIRST_SENTENCE MAX_SENTENCES --commit | prefix-prepare REVIEW PARSER_RUN --inspect|--commit | prefix-repair REVIEW PARSER_RUN --commit | endpoint REVIEW PARSER_RUN --commit | inspect SOURCE_REV PARSER_RUN | plan SOURCE_REV PARSER_RUN | audit S29_REVIEW_ITEM_REF PARSER_RUN | reuse-original S29_REVIEW_ITEM_REF PARSER_RUN | bind S29_REVIEW_ITEM_REF PARSER_RUN MAX_CANDIDATES --commit | bind-campaign S29_REVIEW_ITEM_REF PARSER_RUN MAX_CANDIDATES --commit | retract S29_REVIEW_ITEM_REF PARSER_RUN WITNESS_ID --rollback-probe|--commit | compile SOURCE_REV PARSER_RUN MAX_SENTENCES --commit [--allow-partial-source] (numeric DB URL required for audit/compile, durable source root for compile)".into()
+            "numeric-pnf-native usage: source-report-capsule SOURCE_REV PARSER_RUN CONSUMER | query-source-report-capsule-batch FILE EXPECTED_INVENTORY_DIGEST REQUESTS_JSON | query-source-report-capsule FILE EXPECTED_INVENTORY_DIGEST overview|name|pair|predicate|region LITERAL OFFSET LIMIT | source-world-report (alias source-book-report) SOURCE_REV PARSER_RUN CONSUMER overview|name|pair|predicate|region LITERAL OFFSET LIMIT [EXPECTED_INVENTORY_DIGEST] | corpus-storage-budget | source-region-reading-view SOURCE_REV PARSER_RUN CONSUMER | source-name-demands SOURCE_REV PARSER_RUN CONSUMER | last-source-token SOURCE_REV PARSER_RUN | compile-prefix SOURCE_REV PARSER_RUN FOCUS_START MAX_SENTENCES --commit | publish-relation-prefix SOURCE_REV PARSER_RUN START END LITERAL --commit | relation-reopen RUN DOCUMENT SNAPSHOT PACKET_SHA256 [FOCUS_START FOCUS_END] | relation-compare REOPENED_PACKET_JSON INDEPENDENT_REFERENCE_JSON | direct-inspect SOURCE_REV PARSER_RUN FIRST_SENTENCE MAX_SENTENCES | direct-stage SOURCE_REV PARSER_RUN FIRST_SENTENCE MAX_SENTENCES --commit | prefix-prepare REVIEW PARSER_RUN --inspect|--commit | prefix-repair REVIEW PARSER_RUN --commit | endpoint REVIEW PARSER_RUN --commit | inspect SOURCE_REV PARSER_RUN | plan SOURCE_REV PARSER_RUN | audit S29_REVIEW_ITEM_REF PARSER_RUN | reuse-original S29_REVIEW_ITEM_REF PARSER_RUN | bind S29_REVIEW_ITEM_REF PARSER_RUN MAX_CANDIDATES --commit | bind-campaign S29_REVIEW_ITEM_REF PARSER_RUN MAX_CANDIDATES --commit | retract S29_REVIEW_ITEM_REF PARSER_RUN WITNESS_ID --rollback-probe|--commit | compile SOURCE_REV PARSER_RUN MAX_SENTENCES --commit [--allow-partial-source] (numeric DB URL required for audit/compile, durable source root for compile)".into()
         )
     }
 }
