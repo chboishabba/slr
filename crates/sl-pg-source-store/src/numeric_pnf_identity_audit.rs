@@ -686,7 +686,11 @@ fn read_focus_owner_binding(url:&str,run:&str,answer:&NativeSourceLocalAnswer)
     original_receipt_policy(answer)?;
     let mut db=Client::connect(url,NoTls)?;
     let mut tx=db.transaction()?;
-    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    // Full native book preparation reopens the complete checked PNF and name
+    // inventories in one repeatable-read snapshot. Keep it bounded, but allow
+    // the complete 6,730-region source to finish before PostgreSQL aborts the
+    // read-only transaction.
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='300000ms'")?;
     let audit=audit_original_numeric_identity_tx(&mut tx,run,answer)?;
     let installed:bool=tx.query_one("SELECT to_regprocedure('slr_native_replay.current_stamp()') IS NOT NULL",&[])?.get(0);
     let stamp:Option<String>=if installed{tx.query_one("SELECT slr_native_replay.current_stamp()",&[])?.get(0)}else{None};

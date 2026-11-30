@@ -14,6 +14,10 @@ pub use oalc_range_index::*;
 pub mod oalc_source_contract;
 pub use oalc_source_contract::*;
 pub mod oalc_legislation_contract;
+// Re-export the existing bounded DOCX canonicalisation owner for the native
+// source-opening path.  This keeps DOCX handling in Rust and avoids a second
+// parser implementation in the proof-search crate.
+pub mod docx_text;
 
 use std::collections::BTreeMap;
 use std::thread;

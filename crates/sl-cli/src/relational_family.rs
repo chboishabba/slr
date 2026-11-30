@@ -1528,7 +1528,7 @@ pub fn run(args:&[String])->Result<(),String>{
             if flag!="--commit"||requests_json.len()>65536{return Err("explicit commit and bounded evidence required".into());}
             let evidence:Vec<sensiblaw_pg_source_store::ViewPairEvidence>=serde_json::from_str(requests_json).map_err(|e|e.to_string())?;
             let closure=sensiblaw_pg_source_store::inspect_family_closure(&config,family,query,&evidence,false,None).map_err(|e|e.to_string())?;
-            if closure["scope_digest"]!=expected{return Err("stale orbit review scope".into());}
+            if closure["scope_digest"]!=serde_json::Value::String(expected.clone()){return Err("stale orbit review scope".into());}
             let mut rows=closure["review_rows"].as_array().ok_or("missing original orbits")?.iter().filter(|r|r["orbit"]["orbit_ref"]==orbit.as_str());
             let row=rows.next().ok_or("missing original orbit")?;
             if rows.next().is_some()||row["review_status"]=="not_prepared"{return Err("prepare exact S29 orbit first".into());}
