@@ -9,7 +9,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 from python.slr_pg_leech_grammar_export import (
-    SOURCE_SQL,JOB_SQL,TOKEN_SQL,
+    SOURCE_SQL,JOB_SQL,TOKEN_SQL,LEGACY_TOKEN_SQL,OBSERVATION_CAPABILITY_SQL,
+    observation_token_sql,
     project_native_pg_document,validate_manifest,export_native_pg_manifest)
 
 
@@ -186,7 +187,9 @@ class TestNativePgLeechBoundary(unittest.TestCase):
             def __exit__(self,*args):return False
             def execute(self,sql,params):
                 self.trace.append(("execute",sql,params))
-                if sql==SOURCE_SQL:
+                if sql==OBSERVATION_CAPABILITY_SQL:
+                    rows=[dict(effective_view=True,bound_layout=True,symbol_layout=True)]
+                elif sql==SOURCE_SQL:
                     rows=[pairs[params[0]][1]]
                 elif sql==JOB_SQL:
                     rows=pairs[params[0]][2]
@@ -222,6 +225,22 @@ class TestNativePgLeechBoundary(unittest.TestCase):
             self.assertFalse(result["F5_source_read"])
             self.assertFalse(any("CREATE " in event[1] for event in fake.trace
                                  if event[0]=="execute"))
+
+    def test_observation_relation_selection_never_reads_compact_raw_tables(self):
+        from unittest.mock import patch
+        for flags,expected in [
+            (dict(effective_view=True,bound_layout=True,symbol_layout=True),TOKEN_SQL),
+            (dict(effective_view=False,bound_layout=False,symbol_layout=False),LEGACY_TOKEN_SQL),
+        ]:
+            with patch("python.slr_pg_leech_grammar_export._read",return_value=[flags]):
+                self.assertEqual(observation_token_sql(None),expected)
+        for flags in [
+            dict(effective_view=False,bound_layout=True,symbol_layout=False),
+            dict(effective_view=False,bound_layout=False,symbol_layout=True),
+        ]:
+            with patch("python.slr_pg_leech_grammar_export._read",return_value=[flags]):
+                with self.assertRaisesRegex(ValueError,"missing effective view"):
+                    observation_token_sql(None)
 
     def test_native_PG_SQL_uses_existing_corpus_and_parser_tables(self):
         self.assertIn("corpus.canonical_content",SOURCE_SQL)

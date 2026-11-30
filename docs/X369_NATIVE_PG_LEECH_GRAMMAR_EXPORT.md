@@ -134,3 +134,7 @@ fixture testing does NOT prove such source data exists. The user's host reports
 the previous SLR source tests passed **8/8** after diagnostic repairs, now
 committed on this PR branch; a fresh HEAD test run should be recorded for this
 new roadmap revision before an original data-quality claim.
+
+
+## Native shared parser layout compatibility
+SLR #80 now owns parser product root/local bindings and optional exact annotation symbol residuals. This exporter is an existing I/O-only compatibility adapter, not a new parser or semantic runtime. In the same repeatable-read snapshot, select ingest.parser_token_effective when present; original raw table is allowed only on the legacy schema without either compact binding or symbol columns. Missing view on a compact database fails closed. Original occurrence coordinates and grammar observation digest logic remain unchanged. Tests source-written; live PG readback against shared/compact rows still required, no CI.

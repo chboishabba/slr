@@ -51,10 +51,33 @@ SELECT t.compilation_key, t.token_ordinal, t.start_char, t.end_char,
        t.surface, t.lemma, t.pos, t.morph_json, t.head_ordinal,
        t.dependency_ref
 FROM ingest.parser_job j
-JOIN ingest.parser_token t ON t.compilation_key = j.compilation_key
+JOIN ingest.parser_token_effective t ON t.compilation_key = j.compilation_key
 WHERE j.parser_run_ref = %s
 ORDER BY t.start_char, t.end_char, t.compilation_key, t.token_ordinal
 """
+
+
+# Compatibility only: SQL view ownership and inverse remain in SLR Rust/PG.
+# Never silently select raw tables on a database with a compact layout.
+LEGACY_TOKEN_SQL=TOKEN_SQL.replace("ingest.parser_token_effective","ingest.parser_token")
+OBSERVATION_CAPABILITY_SQL="""
+SELECT to_regclass('ingest.parser_token_effective') IS NOT NULL AS effective_view,
+       EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='ingest.parser_job'::regclass
+              AND attname='payload_owner_compilation_key' AND NOT attisdropped) AS bound_layout,
+       EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='ingest.parser_token'::regclass
+              AND attname='surface_symbol_id' AND NOT attisdropped) AS symbol_layout
+"""
+
+def observation_token_sql(conn):
+    rows=_read(conn,OBSERVATION_CAPABILITY_SQL,())
+    if len(rows)!=1:
+        raise ValueError("ambiguous native observation layout")
+    row=rows[0]
+    if row["effective_view"]:
+        return TOKEN_SQL
+    if row["bound_layout"] or row["symbol_layout"]:
+        raise ValueError("native compact parser layout missing effective view")
+    return LEGACY_TOKEN_SQL
 
 
 def _sha(b):
@@ -263,6 +286,7 @@ def export_native_pg_manifest(manifest,output,connect):
     try:
         conn.set_session(isolation_level="REPEATABLE READ",readonly=True,
                          autocommit=False)
+        token_sql=observation_token_sql(conn)
         records=[];content_splits={}
         active_parser_contract=None
         for spec in specs:
@@ -271,7 +295,7 @@ def export_native_pg_manifest(manifest,output,connect):
             if len(source)!=1:
                 raise ValueError("ambiguous native SLR source revision/PG parser")
             jobs=_read(conn,JOB_SQL,(spec["parser_run_ref"],))
-            tokens=_read(conn,TOKEN_SQL,(spec["parser_run_ref"],))
+            tokens=_read(conn,token_sql,(spec["parser_run_ref"],))
             doc=project_native_pg_document(spec,source[0],jobs,tokens)
             if active_parser_contract is None:
                 active_parser_contract=doc["parser_contract_sha256"]
