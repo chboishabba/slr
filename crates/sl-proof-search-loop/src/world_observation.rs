@@ -1073,8 +1073,10 @@ impl<'a> PreparedNativeSourceReport<'a>{
         if input["schema"]!="slr.native-source-report-inputs.v1"||input["shared_transaction_snapshot"]!=true||
             input["candidate_only"]!=true||input["world_truth_paid"]!=false{return Err(bad());}
         let rel=&input["relations"];let names=&input["names"];
-        if rel["schema"]!="slr.original-relation-query.v1"||rel["scope"]!="complete_recorded_checked_pnf_batches"||
-            rel["complete_recorded_query"]!=true||rel["world_truth_paid"]!=false||
+        let windowed=rel["scope"]=="bounded_recorded_checked_pnf_batches";
+        if rel["schema"]!="slr.original-relation-query.v1"
+            ||(!windowed&&rel["scope"]!="complete_recorded_checked_pnf_batches")
+            ||rel["complete_recorded_query"]!=!windowed||rel["world_truth_paid"]!=false||
             names["schema"]!="slr.original-source-name-demands.v1"||names["identity_paid"]!=false||
             names["candidate_only"]!=true{return Err(bad());}
         for key in ["source_revision_ref","source_sha256","parser_run_ref"]{
@@ -1084,6 +1086,33 @@ impl<'a> PreparedNativeSourceReport<'a>{
         let rows=rel["answers"].as_array().ok_or_else(bad)?;
         let ds=names["demands"].as_array().ok_or_else(bad)?;
         if rel["answer_count"].as_u64()!=Some(rows.len() as u64){return Err(bad());}
+        if windowed{
+            let s=&rel["window_scope"];
+            let coords=s["selected_region_coordinates"].as_array().ok_or_else(bad)?;
+            let first=s["first_region"].as_u64().ok_or_else(bad)?;
+            let n=s["selected_regions"].as_u64().ok_or_else(bad)?;
+            let total=s["total_parser_job_regions"].as_u64().ok_or_else(bad)?;
+            let requested=s["requested_regions"].as_u64().ok_or_else(bad)?;
+            let end=first.checked_add(n).ok_or_else(bad)?;
+            if s!=&names["window_scope"]||s["schema"]!="slr.source-report-window.v1"
+                ||s["global_query_complete"]!=false||s["global_mp_paid"]!=false
+                ||rel["full_document_parser_coverage"]!=false||names["full_document_parser_coverage"]!=false
+                ||rel["complete_recorded_parser_region_batch_coverage"]!=false
+                ||!(1..=64).contains(&requested)||first>=total||n!=requested.min(total-first)||n!=coords.len() as u64
+                ||rel["original_region_count"].as_u64()!=Some(n)
+                ||names["original_region_count"].as_u64()!=Some(n)
+                ||s["next_first_region"]!=if end<total{json!(end)}else{Value::Null}{return Err(bad());}
+            let mut ids=ReportSet::new();
+            for coord in coords{
+                let r=coord["region_ref"].as_str().ok_or_else(bad)?;
+                report_span(coord)?;
+                if !ids.insert(r)||coord["compilation_key"].as_str().is_none(){return Err(bad());}
+            }
+            if batches.iter().any(|b|b["region_ref"].as_str().map_or(true,|r|!ids.contains(r)))
+                ||ds.iter().any(|d|d["original_coordinate"]["original_region_ref"].as_str().map_or(true,|r|!ids.contains(r))){
+                return Err(bad());
+            }
+        }else if rel.get("window_scope").is_some()||names.get("window_scope").is_some(){return Err(bad());}
         let mut by_region=ReportMap::<&str,Vec<usize>>::new();
         let mut name_counts=ReportMap::<&str,usize>::new();
         let mut ids=ReportSet::new();
@@ -1179,7 +1208,7 @@ impl<'a> PreparedNativeSourceReport<'a>{
             None=>format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(input).map_err(|_|bad())?))
         };
         input["source_utf8_bytes"].as_u64().ok_or_else(bad)?;
-        let base=json!({"schema":"slr.native-source-book-report.v1",
+        let mut base=json!({"schema":"slr.native-source-book-report.v1",
             "source_inventory_digest":input_digest,
             "source_revision_ref":rel["source_revision_ref"],"source_sha256":rel["source_sha256"],
             "parser_run_ref":rel["parser_run_ref"],"consumer_ref":names["consumer_ref"],
@@ -1200,6 +1229,11 @@ impl<'a> PreparedNativeSourceReport<'a>{
             "same_region_is_not_interaction":true,"all_live_semantic_readings_covered":false,
             "canonical_source_retained":true,"semantic_omission_authorized":false,
             "candidate_only":true,"identity_paid":false,"world_truth_paid":false,"writes_database":false});
+        if windowed{
+            base["window_scope"]=rel["window_scope"].clone();
+            base["query_scope"]="selected_parser_job_window_only".into();
+            base["mp_review"]["scope"]="selected_parser_job_window_only".into();
+        }
         Ok(Self{base,demands:ds,rows:prepared,relation_index,name_index})
     }
 

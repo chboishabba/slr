@@ -2155,7 +2155,6 @@ pub fn inspect_original_source_name_demands(config:&crate::DatabaseConfig,
 /// Same original numeric/parser owner, usable within a family transaction.
 pub(crate) fn inspect_original_source_name_demands_on_client(db:&mut impl postgres::GenericClient,
     revision:&str,parser_run:&str,consumer:&str)->Result<serde_json::Value,NativeNumericAuditError>{
-    use serde_json::{json,Value};
     if consumer.trim().is_empty(){return Err(NativeNumericAuditError::SourcePolicy);}
     let (evidence,_)=crate::numeric_pnf_source_bridge::load_exact_native_numeric_evidence_on_client(db,revision,parser_run,"slr-strict-numeric-pnf-v1",None,None)
         .map_err(|_|NativeNumericAuditError::ForeignSource)?;
@@ -2165,6 +2164,14 @@ pub(crate) fn inspect_original_source_name_demands_on_client(db:&mut impl postgr
     if source.content_digest_ref!=format!("sha256:{sha}")||hex(&Sha256::digest(text.as_bytes()))!=*sha{
         return Err(NativeNumericAuditError::ForeignSource);
     }
+    project_original_source_name_demands(&evidence,&text,revision,parser_run,consumer)
+}
+
+fn project_original_source_name_demands(evidence:&crate::OriginalNativeNumericEvidence,text:&str,
+    revision:&str,parser_run:&str,consumer:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::{json,Value};
+    if consumer.trim().is_empty(){return Err(NativeNumericAuditError::SourcePolicy);}
+    let sha=&evidence.manifest.canonical_content_sha256;
     let chars:Vec<char>=text.chars().collect();
     let mut demands=Vec::new();
     let mut coordinates=BTreeSet::new();
@@ -4753,20 +4760,30 @@ fn query_complete_persisted_pnf_relations(
 fn complete_recorded_source_predicates_on_tx(tx:&mut postgres::Transaction<'_>,
     source_revision:&str,parser_run:&str,doc:&str,source_sha:&str,text:&str,
     historical:Option<(&str,&str,&str)>)->Result<serde_json::Value,NativeNumericAuditError>{
-    use serde_json::json;
-    let progress=sensiblaw_core::progress::Progress::new("complete-persisted-pnf-source-read","regions",None);
     let bad=||NativeNumericAuditError::ForeignSource;
     let (evidence,_)=crate::numeric_pnf_source_bridge::load_exact_native_numeric_evidence_on_client(
         &mut *tx,source_revision,parser_run,"slr-strict-numeric-pnf-v1",None,None).map_err(|_|bad())?;
+    project_recorded_source_predicates_on_tx(tx,source_revision,parser_run,doc,source_sha,text,historical,&evidence,false)
+}
+
+fn project_recorded_source_predicates_on_tx(tx:&mut postgres::Transaction<'_>,
+    source_revision:&str,parser_run:&str,doc:&str,source_sha:&str,text:&str,
+    historical:Option<(&str,&str,&str)>,evidence:&crate::OriginalNativeNumericEvidence,
+    windowed:bool)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let progress=sensiblaw_core::progress::Progress::new("persisted-pnf-source-read","regions",None);
+    let bad=||NativeNumericAuditError::ForeignSource;
     if evidence.manifest.canonical_content_sha256!=source_sha{return Err(bad());}
     let regions=evidence.parser_regions.iter().map(|r|(r.region_ref.as_str(),r)).collect::<BTreeMap<_,_>>();
     if regions.len()!=evidence.parser_regions.len(){return Err(bad());}
+    let selected:Option<Vec<String>>=windowed.then(||regions.keys().map(|r|(*r).to_owned()).collect());
     let rows=tx.query("SELECT b.batch_ref,b.exact_span_ref,s.literal_text,s.document_ref,
             s.exact_span_ref,s.candidate_only,s.creates_semantic_authority,
             s.applicability_promoted,s.claim_truth_promoted
         FROM pnf.statement_candidate_batch b JOIN corpus.source_statement s ON s.statement_ref=b.statement_ref
         WHERE s.source_revision_ref=$1 AND b.parser_receipt_ref='db-parser:'||$2||':'||b.exact_span_ref
-        ORDER BY b.batch_ref",&[&source_revision,&parser_run])?;
+          AND ($3::text[] IS NULL OR b.exact_span_ref=ANY($3::text[]))
+        ORDER BY b.batch_ref",&[&source_revision,&parser_run,&selected])?;
     // Empty recorded batch universe is an explicit coverage hold, not absence.
     let mut bounds=text.char_indices().map(|(i,_)|i).collect::<Vec<_>>();bounds.push(text.len());
     let mut refs=Vec::new();let mut region_for_batch=BTreeMap::new();let mut represented=BTreeSet::new();
@@ -4816,19 +4833,19 @@ fn complete_recorded_source_predicates_on_tx(tx:&mut postgres::Transaction<'_>,
     Ok(json!({"schema":"slr.original-relation-query.v1","numeric_run_ref":numeric_run,
         "document_ref":doc,"snapshot_ref":snapshot,"packet_sha256":packet_digest,
         "source_sha256":source_sha,"source_revision_ref":source_revision,"parser_run_ref":parser_run,
-        "scope":"complete_recorded_checked_pnf_batches","prefix_end_char":null,
+        "scope":if windowed{"bounded_recorded_checked_pnf_batches"}else{"complete_recorded_checked_pnf_batches"},"prefix_end_char":null,
         "historical_packet_anchor_reopened":historical.is_some(),"full_inventory_is_historical_packet":false,
         "recorded_inventory_sha256":inventory_digest,"original_factor_batches":factor_batches,
         "original_factor_count":factor_count,"original_region_count":regions.len(),
         "represented_region_count":represented.len(),"unrepresented_region_refs":unrepresented,
-        "full_document_parser_coverage":evidence.full_document_coverage_paid,
-        "complete_recorded_parser_region_batch_coverage":unrepresented.is_empty(),
+        "full_document_parser_coverage":!windowed&&evidence.full_document_coverage_paid,
+        "complete_recorded_parser_region_batch_coverage":!windowed&&unrepresented.is_empty(),
         "coverage_residuals":evidence.residuals,"missing_original_tag_count":missing_tags,
         "missing_original_tags":null,"prefix_uncovered_nonwhitespace":null,
         "legacy_coarse_predicate_count":old_head_count,"checked_predicate_count":answers.len(),
         "query_relation_type":"predicate","relation_type_inventory":{"predicate":answers.len()},
         "recorded_relation_count":answers.len(),"answer_count":answers.len(),"answers":answers,
-        "exact_persisted_packet_readback":historical.is_some(),"complete_recorded_query":true,
+        "exact_persisted_packet_readback":historical.is_some(),"complete_recorded_query":!windowed,
         "all_live_semantic_readings_covered":false,"outside_model_possible":true,
         "numeric_token_inverse_paid":false,"governed_identity_paid":false,"level_three_paid":false,"world_truth_paid":false}))
 }
@@ -4935,14 +4952,99 @@ pub fn inspect_native_source_report_inputs(config:&crate::DatabaseConfig,revisio
     let sha=hex(&Sha256::digest(text.as_bytes()));
     if source.content_digest_ref!=format!("sha256:{sha}")||
         source.document_ref!=format!("document:sha256:{sha}"){return Err(bad());}
-    let relations=complete_recorded_source_predicates_on_tx(&mut tx,revision,parser_run,
-        &source.document_ref,&sha,&text,None)?;
-    let names=inspect_original_source_name_demands_on_client(&mut tx,revision,parser_run,consumer)?;
+    let (evidence,_)=crate::numeric_pnf_source_bridge::load_exact_native_numeric_evidence_on_client(
+        &mut tx,revision,parser_run,"slr-strict-numeric-pnf-v1",None,None).map_err(|_|bad())?;
+    let relations=project_recorded_source_predicates_on_tx(&mut tx,revision,parser_run,
+        &source.document_ref,&sha,&text,None,&evidence,false)?;
+    let names=project_original_source_name_demands(&evidence,&text,revision,parser_run,consumer)?;
     let report=serde_json::json!({"schema":"slr.native-source-report-inputs.v1",
         "relations":relations,"names":names,"source_utf8_bytes":text.len(),
         "shared_transaction_snapshot":true,"candidate_only":true,"world_truth_paid":false});
     tx.commit()?;
     Ok(report)
+}
+
+/// Same original source and checked PNF owners, but a bounded parser job
+/// window. All names and factors use the same borrowed evidence and the
+/// same read-only transaction. No global coverage or absence is paid.
+fn native_source_report_window_on_tx(tx:&mut postgres::Transaction<'_>,revision:&str,
+    parser_run:&str,consumer:&str,doc:&str,sha:&str,text:&str,first:usize,count:usize)
+    ->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let bad=||NativeNumericAuditError::ForeignSource;
+    if !(1..=64).contains(&count){return Err(NativeNumericAuditError::SourcePolicy);}
+    let (evidence,inventory)=crate::numeric_pnf_source_bridge::load_exact_native_numeric_evidence_on_client(
+        tx,revision,parser_run,"slr-strict-numeric-pnf-v1",None,Some((first,count))).map_err(|_|bad())?;
+    let total=inventory.len();
+    if first>=total||evidence.parser_regions.len()!=count.min(total-first){return Err(bad());}
+    let selected=evidence.parser_regions.iter().map(|r|json!({
+        "region_ref":r.region_ref,"compilation_key":r.compilation_key,"span":[r.start_char,r.end_char]
+    })).collect::<Vec<_>>();
+    let mut relations=project_recorded_source_predicates_on_tx(tx,revision,parser_run,doc,sha,text,None,&evidence,true)?;
+    let mut names=project_original_source_name_demands(&evidence,text,revision,parser_run,consumer)?;
+    names["full_document_parser_coverage"]=json!(false);
+    let window=json!({"schema":"slr.source-report-window.v1","first_region":first,
+        "requested_regions":count,"selected_regions":selected.len(),"total_parser_job_regions":total,
+        "next_first_region":if first+selected.len()<total{Some(first+selected.len())}else{None},
+        "selected_region_coordinates":selected,
+        "global_query_complete":false,"global_mp_paid":false});
+    relations["window_scope"]=window.clone();
+    names["window_scope"]=window;
+    Ok(json!({"schema":"slr.native-source-report-inputs.v1","relations":relations,"names":names,
+        "source_utf8_bytes":text.len(),"shared_transaction_snapshot":true,"candidate_only":true,"world_truth_paid":false}))
+}
+
+pub fn inspect_native_source_report_window(config:&crate::DatabaseConfig,revision:&str,
+    parser_run:&str,consumer:&str,first:usize,count:usize)->Result<serde_json::Value,NativeNumericAuditError>{
+    let bad=||NativeNumericAuditError::ForeignSource;
+    let mut db=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,revision).map_err(|_|bad())?;
+    let sha=hex(&Sha256::digest(text.as_bytes()));
+    if source.content_digest_ref!=format!("sha256:{sha}")||source.document_ref!=format!("document:sha256:{sha}"){return Err(bad());}
+    let result=native_source_report_window_on_tx(&mut tx,revision,parser_run,consumer,&source.document_ref,&sha,&text,first,count)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+/// Stream a complete job inventory in one repeatable-read snapshot. The
+/// caller must only publish its completion manifest after this returns Ok.
+/// No all-book JSON or vector of windows is retained here. On failure,
+/// previous output windows are incomplete campaign artifacts, not a global receipt.
+pub fn visit_native_source_report_windows(config:&crate::DatabaseConfig,revision:&str,
+    parser_run:&str,consumer:&str,count:usize,
+    mut visit:impl FnMut(usize,serde_json::Value)->Result<(),String>)->Result<usize,String>{
+    if !(1..=64).contains(&count){return Err("window size must be 1..=64".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+    let mut tx=db.transaction().map_err(|e|e.to_string())?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(|e|e.to_string())?;
+    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,revision).map_err(|e|e.to_string())?;
+    let sha=hex(&Sha256::digest(text.as_bytes()));
+    if source.content_digest_ref!=format!("sha256:{sha}")||source.document_ref!=format!("document:sha256:{sha}"){
+        return Err("original source digest mismatch".into());
+    }
+    let mut first=0usize;let mut expected_total=None;
+    let progress=sensiblaw_core::progress::Progress::new("source-report-window-export","regions",None);
+    loop{
+        let input=native_source_report_window_on_tx(&mut tx,revision,parser_run,consumer,&source.document_ref,&sha,&text,first,count)
+            .map_err(|e|e.to_string())?;
+        let scope=&input["relations"]["window_scope"];
+        let total=scope["total_parser_job_regions"].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("missing total")?;
+        let n=scope["selected_regions"].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("missing selected count")?;
+        if expected_total.is_some_and(|t|t!=total)||n==0||first.checked_add(n).filter(|end|*end<=total).is_none(){
+            return Err("window partition mismatch".into());
+        }
+        if expected_total.is_none(){progress.phase("source-report-window-export","regions",Some(total),0,"one read-only snapshot");}
+        expected_total=Some(total);
+        visit(first,input)?;
+        first+=n;
+        progress.update(first,"window emitted");
+        if first==total{break;}
+    }
+    tx.commit().map_err(|e|e.to_string())?;
+    progress.finish("complete","all parser job windows emitted; no global semantic coverage claimed");
+    Ok(first)
 }
 
 pub fn query_native_original_relations(
