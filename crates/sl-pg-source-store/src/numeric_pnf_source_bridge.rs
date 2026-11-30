@@ -140,9 +140,34 @@ pub(crate) fn load_exact_native_numeric_evidence_on_client(
     db:&mut impl postgres::GenericClient,source_revision_ref:&str,parser_run_ref:&str,
     rule_set_revision:&str,focus:Option<i64>,window:Option<(usize,usize)>,
 )->Result<(OriginalNativeNumericEvidence,Vec<(i64,i64)>),NativeNumericSourceError>{
-    let progress=sensiblaw_core::progress::Progress::new("original-parser-source-read","regions",None);
-    if source_revision_ref.is_empty()||parser_run_ref.is_empty()||rule_set_revision.is_empty()
-        ||window.is_some_and(|(_,count)|!(1..=64).contains(&count)){
+    let snapshot=PreparedOriginalParserSnapshot::load(db,source_revision_ref,parser_run_ref,rule_set_revision)?;
+    let evidence=snapshot.restrict(db,focus,window)?;
+    Ok((evidence,snapshot.inventory))
+}
+
+/// One source/run/job-coordinate universe. Construct and restrict only in
+/// the same read-only transaction; crate-private, never serialized or used
+/// as cross-transaction authority. Legacy one-shot entry delegates here.
+pub(crate) struct PreparedOriginalParserSnapshot{
+    pub(crate) manifest:NativeManifest,
+    pub(crate) text:String,
+    pub(crate) bounds:Vec<usize>,
+    pub(crate) inventory:Vec<(i64,i64)>,
+    original_source_ref:String,
+    parser_family:String,parser_version:String,model_ref:String,config_digest:String,
+    jobs:Vec<postgres::Row>,gap_coverage:bool,tag_column:bool,
+    token_relation:&'static str,entity_relation:&'static str,
+}
+fn selected_job_range(total:usize,window:Option<(usize,usize)>)->Result<(usize,usize),NativeNumericSourceError>{
+    if let Some((first,count))=window{
+        if first>total||!(1..=64).contains(&count){return Err(NativeNumericSourceError::JobScope);}
+        Ok((first,first.saturating_add(count).min(total)))
+    }else{Ok((0,total))}
+}
+impl PreparedOriginalParserSnapshot{
+pub(crate) fn load(db:&mut impl postgres::GenericClient,source_revision_ref:&str,
+    parser_run_ref:&str,rule_set_revision:&str)->Result<Self,NativeNumericSourceError>{
+    if source_revision_ref.is_empty()||parser_run_ref.is_empty()||rule_set_revision.is_empty(){
         return Err(NativeNumericSourceError::SourceManifest);
     }
     let rows=db.query(
@@ -202,19 +227,41 @@ pub(crate) fn load_exact_native_numeric_evidence_on_client(
          ORDER BY region_start_char,region_end_char,compilation_key",
         &[&parser_run_ref])?;
     if jobs.is_empty(){return Err(NativeNumericSourceError::JobScope);}
-    let selected_keys=if let Some((first,count))=window{
-        if first>jobs.len(){return Err(NativeNumericSourceError::JobScope);}
-        Some(jobs.iter().skip(first).take(count).map(|row|row.get::<_,String>(0)).collect::<Vec<_>>())
-    }else{None};
-    // One indexed source-run fetch per observation family, NOT 2N remote
-    // round trips for N source/parser regions. The original per-region
-    // source/coordinate checks below are unchanged.
-    // Older read-only databases need no DDL. A missing column is an
-    // explicit absent capability, never a fabricated POS-as-TAG claim.
+    let mut inventory=Vec::with_capacity(jobs.len());
+    let mut last_end=0i64;
+    let mut gap_coverage=true;
+    for job in &jobs{
+        let start:i64=job.get(2);let end:i64=job.get(3);
+        if start<last_end||start<0||end>len||end<=start
+            ||job.get::<_,String>(4)!="succeeded"||job.get::<_,String>(5)!=source_revision_ref
+            ||job.get::<_,Option<String>>(6).as_deref().unwrap_or("").is_empty()
+            ||!job.get::<_,bool>(7)||job.get::<_,bool>(8)||job.get::<_,bool>(9)||job.get::<_,bool>(10){
+            return Err(NativeNumericSourceError::JobScope);
+        }
+        if text[bounds[last_end as usize]..bounds[start as usize]].chars().any(|c|!c.is_whitespace()){gap_coverage=false;}
+        last_end=end;inventory.push((start,end));
+    }
+    if text[bounds[last_end as usize]..].chars().any(|c|!c.is_whitespace()){gap_coverage=false;}
     let tag_column:bool=db.query_one("SELECT EXISTS(SELECT 1 FROM pg_attribute
         WHERE attrelid='ingest.parser_token'::regclass AND attname='original_tag' AND NOT attisdropped)",&[])?.get(0);
-    let tag=if tag_column{"token.original_tag"}else{"NULL::text"};
     let (token_relation,entity_relation)=crate::db_native_parser::parser_observation_relations(db)?;
+    Ok(Self{manifest,original_source_ref,text:text.to_owned(),bounds,
+        parser_family:r.get(6),parser_version:r.get(7),model_ref:r.get(8),config_digest:r.get(9),
+        jobs,inventory,gap_coverage,tag_column,token_relation,entity_relation})
+}
+
+pub(crate) fn restrict(&self,db:&mut impl postgres::GenericClient,focus:Option<i64>,
+    window:Option<(usize,usize)>)->Result<OriginalNativeNumericEvidence,NativeNumericSourceError>{
+    let progress=sensiblaw_core::progress::Progress::new("original-parser-source-read","regions",None);
+    let source_revision_ref=self.manifest.source_revision_ref.as_str();
+    let parser_run_ref=self.manifest.parser_run_ref.as_str();
+    let text=self.text.as_str();let bounds=&self.bounds;
+    let jobs=&self.jobs;
+    let (first,stop)=selected_job_range(jobs.len(),window)?;
+    let selected_jobs=&jobs[first..stop];
+    let selected_keys=window.map(|_|selected_jobs.iter().map(|row|row.get::<_,String>(0)).collect::<Vec<_>>());
+    let tag=if self.tag_column{"token.original_tag"}else{"NULL::text"};
+    let token_relation=self.token_relation;let entity_relation=self.entity_relation;
     let token_sql=format!("SELECT token.token_ordinal,token.start_char,token.end_char,
                 token.surface,token.lemma,token.pos,token.morph_json,
                 token.head_ordinal,token.dependency_ref,
@@ -246,37 +293,21 @@ pub(crate) fn load_exact_native_numeric_evidence_on_client(
         entity_rows_by_job.entry(key).or_default().push(row);
     }
     let mut fibres=Vec::new();
-    let mut inventory=Vec::with_capacity(jobs.len());
-    let mut last_end=0i64;
-    let mut full_document=true;
-    progress.phase("original-parser-region-validation","regions",Some(jobs.len()),0,"exact original parser rows; not numeric publication");
-    for (job_index,job) in jobs.into_iter().enumerate(){
+    let mut full_document=self.gap_coverage&&first==0&&stop==jobs.len();
+    progress.phase("original-parser-region-validation","regions",Some(selected_jobs.len()),0,"restricted original parser rows; checked source/job universe retained");
+    for (job_index,job) in selected_jobs.iter().enumerate(){
         progress.update(job_index,"validating original region and token/entity inverses");
         let compilation_key:String=job.get(0);
         let region_ref:String=job.get(1);
         let start:i64=job.get(2);
         let end:i64=job.get(3);
-        if start<last_end ||start<0||end>len||end<=start
-            ||job.get::<_,String>(4)!="succeeded"
-            ||job.get::<_,String>(5)!=source_revision_ref
-            ||job.get::<_,Option<String>>(6).as_deref().unwrap_or("").is_empty()
-            ||!job.get::<_,bool>(7)||job.get::<_,bool>(8)
-            ||job.get::<_,bool>(9)||job.get::<_,bool>(10){
-            return Err(NativeNumericSourceError::JobScope);
-        }
-        if text[bounds[last_end as usize]..bounds[start as usize]].chars().any(|c|!c.is_whitespace()){
-            full_document=false;
-        }
-        last_end=end;
-        inventory.push((start,end));
-        if focus.is_some_and(|f|start>f)||window.is_some_and(|(first,count)|
-            job_index<first||job_index-first>=count){full_document=false;continue;}
+        if focus.is_some_and(|f|start>f){full_document=false;continue;}
         if window.is_some(){
             // Direct path requires the existing exact parser product
             // identity, not merely a nonempty legacy product locator.
             let literal=&text[bounds[start as usize]..bounds[end as usize]];
             let expected=crate::db_native_parser::parser_product_key(literal,
-                &r.get::<_,String>(6),&r.get::<_,String>(7),&r.get::<_,String>(8),&r.get::<_,String>(9));
+                &self.parser_family,&self.parser_version,&self.model_ref,&self.config_digest);
             if job.get::<_,Option<String>>(6).as_deref()!=Some(expected.as_str()){
                 return Err(NativeNumericSourceError::JobScope);
             }
@@ -357,11 +388,10 @@ pub(crate) fn load_exact_native_numeric_evidence_on_client(
             tokens,entities,full_numeric_tag_capability_available,
         });
     }
-    if text[bounds[last_end as usize]..].chars().any(|c|!c.is_whitespace()){full_document=false;}
-    if !token_rows_by_job.is_empty()||!entity_rows_by_job.is_empty(){
+     if !token_rows_by_job.is_empty()||!entity_rows_by_job.is_empty(){
         return Err(NativeNumericSourceError::JobScope);
     }
-    progress.update(inventory.len(),"original inventory scanned");
+    progress.update(selected_jobs.len(),"selected observations scanned");
     progress.finish("complete",&format!("selected_regions={} full_document_parser_coverage={full_document}",fibres.len()));
     let original_token_count=fibres.iter().map(|f|f.tokens.len()).sum();
     let mut residuals=vec![
@@ -375,17 +405,18 @@ pub(crate) fn load_exact_native_numeric_evidence_on_client(
     if !full_document{
         residuals.push("parser_run_does_not_cover_entire_canonical_document".into());
     }
-    Ok((OriginalNativeNumericEvidence{
+    Ok(OriginalNativeNumericEvidence{
         schema:"slr-exact-source-native-numeric-evidence-v1",
-        manifest,original_source_ref,
-        source_parser_family:r.get(6),
-        source_parser_version:r.get(7),
-        source_model_ref:r.get(8),
+        manifest:self.manifest.clone(),original_source_ref:self.original_source_ref.clone(),
+        source_parser_family:self.parser_family.clone(),
+        source_parser_version:self.parser_version.clone(),
+        source_model_ref:self.model_ref.clone(),
         original_region_count:fibres.len(),
         original_token_count,parser_regions:fibres,
         full_document_coverage_paid:full_document,
         residuals,typed_identity_paid:false,external_qid_paid:false,
-    },inventory))
+    })
+}
 }
 
 

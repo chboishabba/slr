@@ -4984,16 +4984,13 @@ pub fn inspect_native_source_report_inputs(config:&crate::DatabaseConfig,revisio
     let mut client=Client::connect(config.database_url(),NoTls)?;
     let mut tx=client.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
-    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,revision)
-        .map_err(|_|bad())?;
-    let sha=hex(&Sha256::digest(text.as_bytes()));
-    if source.content_digest_ref!=format!("sha256:{sha}")||
-        source.document_ref!=format!("document:sha256:{sha}"){return Err(bad());}
-    let (evidence,_)=crate::numeric_pnf_source_bridge::load_exact_native_numeric_evidence_on_client(
-        &mut tx,revision,parser_run,"slr-strict-numeric-pnf-v1",None,None).map_err(|_|bad())?;
+    let snapshot=crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot::load(
+        &mut tx,revision,parser_run,"slr-strict-numeric-pnf-v1").map_err(|_|bad())?;
+    let evidence=snapshot.restrict(&mut tx,None,None).map_err(|_|bad())?;
+    let text=&snapshot.text;let sha=&snapshot.manifest.canonical_content_sha256;
     let relations=project_recorded_source_predicates_on_tx(&mut tx,revision,parser_run,
-        &source.document_ref,&sha,&text,None,&evidence,false)?;
-    let names=project_original_source_name_demands(&evidence,&text,revision,parser_run,consumer)?;
+        &snapshot.manifest.document_ref,sha,text,None,&evidence,false)?;
+    let names=project_original_source_name_demands(&evidence,text,revision,parser_run,consumer)?;
     let report=serde_json::json!({"schema":"slr.native-source-report-inputs.v1",
         "relations":relations,"names":names,"source_utf8_bytes":text.len(),
         "shared_transaction_snapshot":true,"candidate_only":true,"world_truth_paid":false});
@@ -5005,14 +5002,14 @@ pub fn inspect_native_source_report_inputs(config:&crate::DatabaseConfig,revisio
 /// window. All names and factors use the same borrowed evidence and the
 /// same read-only transaction. No global coverage or absence is paid.
 fn native_source_report_window_on_tx(tx:&mut postgres::Transaction<'_>,revision:&str,
-    parser_run:&str,consumer:&str,doc:&str,sha:&str,text:&str,first:usize,count:usize)
+    parser_run:&str,consumer:&str,snapshot:&crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot,first:usize,count:usize)
     ->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::json;
     let bad=||NativeNumericAuditError::ForeignSource;
     if !(1..=64).contains(&count){return Err(NativeNumericAuditError::SourcePolicy);}
-    let (evidence,inventory)=crate::numeric_pnf_source_bridge::load_exact_native_numeric_evidence_on_client(
-        tx,revision,parser_run,"slr-strict-numeric-pnf-v1",None,Some((first,count))).map_err(|_|bad())?;
-    let total=inventory.len();
+    let evidence=snapshot.restrict(tx,None,Some((first,count))).map_err(|_|bad())?;
+    let total=snapshot.inventory.len();
+    let doc=&snapshot.manifest.document_ref;let sha=&snapshot.manifest.canonical_content_sha256;let text=&snapshot.text;
     if first>=total||evidence.parser_regions.len()!=count.min(total-first){return Err(bad());}
     let selected=evidence.parser_regions.iter().map(|r|json!({
         "region_ref":r.region_ref,"compilation_key":r.compilation_key,"span":[r.start_char,r.end_char]
@@ -5037,10 +5034,9 @@ pub fn inspect_native_source_report_window(config:&crate::DatabaseConfig,revisio
     let mut db=Client::connect(config.database_url(),NoTls)?;
     let mut tx=db.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
-    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,revision).map_err(|_|bad())?;
-    let sha=hex(&Sha256::digest(text.as_bytes()));
-    if source.content_digest_ref!=format!("sha256:{sha}")||source.document_ref!=format!("document:sha256:{sha}"){return Err(bad());}
-    let result=native_source_report_window_on_tx(&mut tx,revision,parser_run,consumer,&source.document_ref,&sha,&text,first,count)?;
+    let snapshot=crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot::load(
+        &mut tx,revision,parser_run,"slr-strict-numeric-pnf-v1").map_err(|_|bad())?;
+    let result=native_source_report_window_on_tx(&mut tx,revision,parser_run,consumer,&snapshot,first,count)?;
     tx.commit()?;
     Ok(result)
 }
@@ -5056,14 +5052,11 @@ pub fn with_native_source_report_window_reader<T>(config:&crate::DatabaseConfig,
     let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
     let mut tx=db.transaction().map_err(|e|e.to_string())?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(|e|e.to_string())?;
-    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,revision).map_err(|e|e.to_string())?;
-    let sha=hex(&Sha256::digest(text.as_bytes()));
-    if source.content_digest_ref!=format!("sha256:{sha}")||source.document_ref!=format!("document:sha256:{sha}"){
-        return Err("original source digest mismatch".into());
-    }
+    let snapshot=crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot::load(
+        &mut tx,revision,parser_run,"slr-strict-numeric-pnf-v1").map_err(|e|e.to_string())?;
     let result={
         let mut reader=|first,count|native_source_report_window_on_tx(&mut tx,revision,parser_run,consumer,
-            &source.document_ref,&sha,&text,first,count).map_err(|e|e.to_string());
+            &snapshot,first,count).map_err(|e|e.to_string());
         consume(&mut reader)?
     };
     tx.commit().map_err(|e|e.to_string())?;
@@ -5081,15 +5074,12 @@ pub fn visit_native_source_report_windows(config:&crate::DatabaseConfig,revision
     let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
     let mut tx=db.transaction().map_err(|e|e.to_string())?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(|e|e.to_string())?;
-    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,revision).map_err(|e|e.to_string())?;
-    let sha=hex(&Sha256::digest(text.as_bytes()));
-    if source.content_digest_ref!=format!("sha256:{sha}")||source.document_ref!=format!("document:sha256:{sha}"){
-        return Err("original source digest mismatch".into());
-    }
+    let snapshot=crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot::load(
+        &mut tx,revision,parser_run,"slr-strict-numeric-pnf-v1").map_err(|e|e.to_string())?;
     let mut first=0usize;let mut expected_total=None;
     let progress=sensiblaw_core::progress::Progress::new("source-report-window-export","regions",None);
     loop{
-        let input=native_source_report_window_on_tx(&mut tx,revision,parser_run,consumer,&source.document_ref,&sha,&text,first,count)
+        let input=native_source_report_window_on_tx(&mut tx,revision,parser_run,consumer,&snapshot,first,count)
             .map_err(|e|e.to_string())?;
         let scope=&input["relations"]["window_scope"];
         let total=scope["total_parser_job_regions"].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("missing total")?;
