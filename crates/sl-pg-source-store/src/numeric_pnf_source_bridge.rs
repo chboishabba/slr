@@ -158,6 +158,22 @@ pub(crate) struct PreparedOriginalParserSnapshot{
     jobs:Vec<postgres::Row>,gap_coverage:bool,tag_column:bool,
     token_relation:&'static str,entity_relation:&'static str,
 }
+#[cfg(test)]
+#[test]
+fn prepared_snapshot_range_partition_and_bounds(){
+    for total in [1,63,64,65,6730]{
+        let mut covered=Vec::new();
+        for first in (0..total).step_by(64){
+            let (a,b)=selected_job_range(total,Some((first,64))).unwrap();
+            covered.extend(a..b);
+        }
+        assert_eq!(covered,(0..total).collect::<Vec<_>>());
+    }
+    assert!(selected_job_range(3,Some((4,1))).is_err());
+    assert!(selected_job_range(3,Some((0,0))).is_err());
+    assert!(selected_job_range(3,Some((0,65))).is_err());
+    assert_eq!(selected_job_range(3,None).unwrap(),(0,3));
+}
 fn selected_job_range(total:usize,window:Option<(usize,usize)>)->Result<(usize,usize),NativeNumericSourceError>{
     if let Some((first,count))=window{
         if first>total||!(1..=64).contains(&count){return Err(NativeNumericSourceError::JobScope);}

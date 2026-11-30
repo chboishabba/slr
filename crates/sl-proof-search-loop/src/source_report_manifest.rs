@@ -403,7 +403,18 @@ pub fn query_source_report_manifest_native(path:&Path,expected_manifest:&str,ind
         return Err("native reader source/consumer mismatch".into());
     }
     let mut result=query_source_report_manifest_with_loader(path,expected_manifest,index_path,expected_index,
-        kind,needle,offset,limit,|m,w|{
+        kind,needle,offset,limit,|m,w|native_window_capsule(m,w,reader))?;
+    result["retrieval_owner"]=json!("native_postgresql_selected_windows");
+    result["selected_windows_original_digest_verified"]=json!(true);
+    result["selected_window_check_nonvacuous"]=json!(num(&result,"windows_opened")?>0);
+    result["capsule_files_required"]=json!(false);
+    // Historical global counts/index still require independently checked
+    // current inventory if a consumer requests current completeness.
+    result["current_database_revision_verified"]=json!(false);
+    Ok(result)
+}
+
+fn native_window_capsule(m:&Value,w:&Value,reader:&mut dyn FnMut(usize,usize)->Result<Value,String>)->Result<Value,String>{
             // Last window may have fewer selected jobs than the requested
             // size (64 in the original book export). Recover the original
             // requested size from the first full window, not its short tail.
@@ -426,15 +437,7 @@ pub fn query_source_report_manifest_native(path:&Path,expected_manifest:&str,ind
                 return Err("native reopened original digest mismatch".into());
             }
             Ok(cap)
-        })?;
-    result["retrieval_owner"]=json!("native_postgresql_selected_windows");
-    result["selected_windows_original_digest_verified"]=json!(true);
-    result["selected_window_check_nonvacuous"]=json!(num(&result,"windows_opened")?>0);
-    result["capsule_files_required"]=json!(false);
-    // Historical global counts/index still require independently checked
-    // current inventory if a consumer requests current completeness.
-    result["current_database_revision_verified"]=json!(false);
-    Ok(result)
+
 }
 
 fn query_source_report_manifest_with_loader(path:&Path,expected_manifest:&str,index_path:&Path,expected_index:&str,
@@ -448,42 +451,61 @@ fn query_source_report_manifest_with_loader(path:&Path,expected_manifest:&str,in
 /// preparation is still per query (separate measured remaining cost).
 pub fn query_source_report_manifest_batch(path:&Path,expected_manifest:&str,index_path:&Path,expected_index:&str,
     requests:&Value)->Result<Value,String>{
+    let root=path.parent().unwrap_or(Path::new("."));
+    query_manifest_batch_with_loader(path,expected_manifest,index_path,expected_index,requests,None,|m,w|shard(root,m,w))
+}
+
+pub fn query_source_report_manifest_native_batch(path:&Path,expected_manifest:&str,index_path:&Path,expected_index:&str,
+    revision:&str,parser_run:&str,consumer:&str,requests:&Value,
+    reader:&mut dyn FnMut(usize,usize)->Result<Value,String>)->Result<Value,String>{
+    query_manifest_batch_with_loader(path,expected_manifest,index_path,expected_index,requests,
+        Some((revision,parser_run,consumer)),|m,w|native_window_capsule(m,w,reader))
+}
+
+fn query_manifest_batch_with_loader(path:&Path,expected_manifest:&str,index_path:&Path,expected_index:&str,
+    requests:&Value,native_scope:Option<(&str,&str,&str)>,mut load:impl FnMut(&Value,&Value)->Result<Value,String>)
+    ->Result<Value,String>{
     let requests=requests.as_array().filter(|r|!r.is_empty()&&r.len()<=32).ok_or("expected 1..32 query requests")?;
     let t=std::time::Instant::now();
     let (m,envelope)=verified_index(path,expected_manifest,index_path,expected_index)?;
+    if let Some((revision,parser_run,consumer))=native_scope{
+        if m["source_revision_ref"]!=revision||m["parser_run_ref"]!=parser_run||m["consumer_ref"]!=consumer{
+            return Err("native reader source/consumer mismatch".into());
+        }
+    }
     let index_verify_ms=t.elapsed().as_secs_f64()*1000.0;
-    let root=path.parent().unwrap_or(Path::new("."));
-    let mut results=Vec::with_capacity(requests.len());
-    let mut windows_opened=0usize;
-    for request in requests{
-        let kind=str_field(request,"kind")?;
-        let literal=str_field(request,"literal")?;
-        let offset=num(request,"offset")?;
-        let limit=num(request,"limit")?;
-        let start=std::time::Instant::now();
-        let answer=query_verified_manifest(&m,&envelope,expected_manifest,expected_index,
-            kind,literal,offset,limit,&mut |m,w|shard(root,m,w))?;
-        windows_opened=windows_opened.checked_add(num(&answer,"windows_opened")?).ok_or("window count overflow")?;
-        results.push(json!({"answer":answer,"query_wall_ms":start.elapsed().as_secs_f64()*1000.0}));
+    let index=&envelope["index"];let n=arr(&m,"windows")?.len();
+    let states=requests.iter().map(|r|RoutedQuery::new(index,n,str_field(r,"kind")?,str_field(r,"literal")?,
+        num(r,"offset")?,num(r,"limit")?)).collect::<Result<Vec<_>,String>>()?;
+    let (answers,physical,timing)=fold_routed_queries(&m,&envelope,expected_manifest,expected_index,states,&mut load)?;
+    let mut logical=0usize;let mut results=Vec::new();
+    for (mut answer,local_ms) in answers.into_iter().zip(timing){
+        let opened=num(&answer,"windows_opened")?;
+        logical=logical.checked_add(opened).ok_or("window count overflow")?;
+        if native_scope.is_some(){
+            answer["retrieval_owner"]=json!("native_postgresql_selected_windows");
+            answer["selected_windows_original_digest_verified"]=json!(true);
+            answer["selected_window_check_nonvacuous"]=json!(opened>0);
+            answer["capsule_files_required"]=json!(false);
+        }
+        results.push(json!({"answer":answer,"query_local_consumer_wall_ms":local_ms}));
     }
     Ok(json!({"schema":"slr.source-report-manifest-query-batch.v1","manifest_sha256":expected_manifest,
         "index_sha256":expected_index,"results":results,"request_count":requests.len(),
         "manifest_index_verifications":1,"index_verify_wall_ms":index_verify_ms,
-        "windows_opened":windows_opened,"global_mp_recomputations":0,"local_mp_recomputations":0,
+        "windows_opened":physical,"logical_consumer_window_visits":logical,"shared_window_preparations":physical,
+        "global_mp_recomputations":0,"local_mp_recomputations":0,
         "total_wall_ms":t.elapsed().as_secs_f64()*1000.0,
-        "historical_routing_only":true,"current_database_revision_verified":false,
-        "semantic_omission_authorized":false,"world_truth_paid":false}))
+        "query_local_timing_excludes_shared_window_load_and_preparation":true,
+        "native_postgresql_reader":native_scope.is_some(),"historical_routing_only":true,
+        "current_database_revision_verified":false,"semantic_omission_authorized":false,"world_truth_paid":false}))
 }
 
-fn query_verified_manifest(m:&Value,envelope:&Value,expected_manifest:&str,expected_index:&str,
-    kind:&str,needle:&str,offset:usize,limit:usize,load:&mut impl FnMut(&Value,&Value)->Result<Value,String>)
-    ->Result<Value,String>{
-    let index=&envelope["index"];
-    let windows=arr(m,"windows")?;let n=windows.len();
+fn selected_query_windows(index:&Value,n:usize,kind:&str,needle:&str,limit:usize)->Result<BTreeSet<usize>,String>{
     if !(1..=100).contains(&limit)||(kind=="overview"&&!needle.is_empty())||(kind!="overview"&&needle.trim().is_empty()){
         return Err("invalid query".into());
     }
-    let selected=match kind{
+    Ok(match kind{
         "overview"=>(0..n).collect(),
         "predicate"=>postings(index,"predicate_postings",&needle.to_lowercase(),n)?,
         "region"=>postings(index,"region_postings",needle,n)?,
@@ -498,66 +520,117 @@ fn query_verified_manifest(m:&Value,envelope:&Value,expected_manifest:&str,expec
             a.extend(postings(index,"name_postings",&p[1],n)?);a
         },
         _=>return Err("invalid query kind".into())
-    };
-    let progress=Progress::new("source-report-manifest-query","windows",Some(selected.len()));
-    let mut relation_count=0usize;let mut name_count=0usize;let mut direct_count=0usize;
-    let mut relations=Vec::new();let mut names=Vec::new();let mut opened=0usize;
-    let counts=arr(index,"window_counts")?;
-    if counts.len()!=n{return Err("window count index mismatch".into());}
-    for (done,i) in selected.iter().copied().enumerate(){
-        // Trusted overview counts are already in the verified index.
-        // Reopen only windows intersecting the requested page.
-        if kind=="overview"{
-            let rc=num(&counts[i],"predicates")?;
-            let ro=offset.saturating_sub(relation_count);
-            if ro>=rc||relations.len()==limit{
-                relation_count=relation_count.checked_add(rc).ok_or("relation count overflow")?;
-                progress.update(done+1,"overview count reused; no shard reopened");
-                continue;
+    })
+}
+
+struct RoutedQuery<'a>{
+    kind:&'a str,needle:&'a str,offset:usize,limit:usize,
+    selected:BTreeSet<usize>,relation_count:usize,name_count:usize,direct_count:usize,
+    relations:Vec<Value>,names:Vec<Value>,opened:usize,
+}
+impl<'a> RoutedQuery<'a>{
+    fn new(index:&Value,n:usize,kind:&'a str,needle:&'a str,offset:usize,limit:usize)->Result<Self,String>{
+        Ok(Self{kind,needle,offset,limit,selected:selected_query_windows(index,n,kind,needle,limit)?,
+            relation_count:0,name_count:0,direct_count:0,relations:Vec::new(),names:Vec::new(),opened:0})
+    }
+    fn needs_window(&mut self,counts:&Value)->Result<bool,String>{
+        if self.kind=="overview"{
+            let rc=num(counts,"predicates")?;
+            if self.offset.saturating_sub(self.relation_count)>=rc||self.relations.len()==self.limit{
+                self.relation_count=self.relation_count.checked_add(rc).ok_or("relation count overflow")?;
+                return Ok(false);
             }
         }
-        let cap=load(m,&windows[i])?;
-        opened+=1;
-        let prepared=PreparedNativeSourceReport::from_manifest_capsule(&cap,str_field(&windows[i],"original_input_sha256")?)
-            .map_err(|e|format!("{e:?}"))?;
-        let first=prepared.query(kind,needle,0,1).map_err(|e|format!("{e:?}"))?;
+        Ok(true)
+    }
+    fn consume(&mut self,prepared:&PreparedNativeSourceReport<'_>,window:&Value,counts:&Value)->Result<(),String>{
+        self.opened+=1;
+        let first=prepared.query(self.kind,self.needle,0,1).map_err(|e|format!("{e:?}"))?;
         let q=&first["report"]["query"];
         let rc=num(q,"match_count")?;let nc=num(q,"matching_name_occurrence_count")?;
-        if kind=="overview"&&rc!=num(&counts[i],"predicates")?{return Err("overview count mismatch".into());}
-        if let Some(v)=q["direct_name_match_count"].as_u64(){direct_count=direct_count.checked_add(usize::try_from(v).map_err(|_|"direct count overflow")?).ok_or("direct count overflow")?;}
-        let ro=offset.saturating_sub(relation_count);
-        let no=offset.saturating_sub(name_count);
-        if ro<rc&&relations.len()<limit{
-            let r=prepared.query(kind,needle,ro,limit-relations.len()).map_err(|e|format!("{e:?}"))?;
+        if self.kind=="overview"&&rc!=num(counts,"predicates")?{return Err("overview count mismatch".into());}
+        if let Some(v)=q["direct_name_match_count"].as_u64(){
+            self.direct_count=self.direct_count.checked_add(usize::try_from(v).map_err(|_|"direct count overflow")?).ok_or("direct count overflow")?;
+        }
+        let ro=self.offset.saturating_sub(self.relation_count);
+        let no=self.offset.saturating_sub(self.name_count);
+        if ro<rc&&self.relations.len()<self.limit{
+            let r=prepared.query(self.kind,self.needle,ro,self.limit-self.relations.len()).map_err(|e|format!("{e:?}"))?;
             for row in arr(&r["report"],"relations")?{
-                relations.push(json!({"window_first_region":windows[i]["first_region"],"relation":row}));
+                self.relations.push(json!({"window_first_region":window["first_region"],"relation":row}));
             }
         }
-        if no<nc&&names.len()<limit{
-            let r=prepared.query(kind,needle,no,limit-names.len()).map_err(|e|format!("{e:?}"))?;
+        if no<nc&&self.names.len()<self.limit{
+            let r=prepared.query(self.kind,self.needle,no,self.limit-self.names.len()).map_err(|e|format!("{e:?}"))?;
             for row in arr(&r["report"]["query"],"matching_name_occurrence_page")?{
-                names.push(json!({"window_first_region":windows[i]["first_region"],"name_occurrence":row}));
+                self.names.push(json!({"window_first_region":window["first_region"],"name_occurrence":row}));
             }
         }
-        relation_count=relation_count.checked_add(rc).ok_or("relation count overflow")?;
-        name_count=name_count.checked_add(nc).ok_or("name count overflow")?;
-        progress.update(done+1,"selected shard verified and queried");
+        self.relation_count=self.relation_count.checked_add(rc).ok_or("relation count overflow")?;
+        self.name_count=self.name_count.checked_add(nc).ok_or("name count overflow")?;
+        Ok(())
     }
-    progress.finish("complete","historical routed query");
-    Ok(json!({"schema":"slr.source-report-manifest-query.v1","manifest_sha256":expected_manifest,
+    fn finish(self,m:&Value,index:&Value,expected_manifest:&str,expected_index:&str,n:usize)->Value{
+        json!({"schema":"slr.source-report-manifest-query.v1","manifest_sha256":expected_manifest,
         "index_sha256":expected_index,"source_revision_ref":m["source_revision_ref"],"source_sha256":m["source_sha256"],
         "parser_run_ref":m["parser_run_ref"],"consumer_ref":m["consumer_ref"],
         "scope":"complete_exported_recorded_job_windows","ordering":index["ordering"],
-        "query":{"kind":kind,"literal":needle,"offset":offset,"limit":limit,
-            "match_count":relation_count,"direct_name_match_count":if matches!(kind,"name"|"pair"){Some(direct_count)}else{None},
-            "matching_name_occurrence_count":name_count,
-            "next_offset":if offset.saturating_add(relations.len())<relation_count{Some(offset+relations.len())}else{None},
-            "name_occurrence_next_offset":if offset.saturating_add(names.len())<name_count{Some(offset+names.len())}else{None}},
-        "relations":relations,"matching_name_occurrences":names,
-        "windows_opened":opened,"windows_routed":selected.len(),"total_windows":n,
+        "query":{"kind":self.kind,"literal":self.needle,"offset":self.offset,"limit":self.limit,
+            "match_count":self.relation_count,"direct_name_match_count":if matches!(self.kind,"name"|"pair"){Some(self.direct_count)}else{None},
+            "matching_name_occurrence_count":self.name_count,
+            "next_offset":if self.offset.saturating_add(self.relations.len())<self.relation_count{Some(self.offset+self.relations.len())}else{None},
+            "name_occurrence_next_offset":if self.offset.saturating_add(self.names.len())<self.name_count{Some(self.offset+self.names.len())}else{None}},
+        "relations":self.relations,"matching_name_occurrences":self.names,
+        "windows_opened":self.opened,"windows_routed":self.selected.len(),"total_windows":n,
         "global_mp_recomputations":0,"local_mp_recomputations":0,
         "global_recorded_routing_complete_for_pinned_index":true,"current_database_revision_verified":false,
-        "semantic_omission_authorized":false,"world_absence_paid":false,"world_truth_paid":false}))
+        "semantic_omission_authorized":false,"world_absence_paid":false,"world_truth_paid":false})
+    }
+}
+
+/// Transpose consumer -> window incidence and restrict one window at a time.
+/// No retained whole-book payload; independent query page order is unchanged.
+fn fold_routed_queries(m:&Value,envelope:&Value,expected_manifest:&str,expected_index:&str,
+    mut states:Vec<RoutedQuery<'_>>,load:&mut impl FnMut(&Value,&Value)->Result<Value,String>)
+    ->Result<(Vec<Value>,usize,Vec<f64>),String>{
+    let index=&envelope["index"];let windows=arr(m,"windows")?;let n=windows.len();
+    let counts=arr(index,"window_counts")?;
+    if counts.len()!=n{return Err("window count index mismatch".into());}
+    let incidence=SharedIncidence::from_rows(states.iter().enumerate().map(|(i,q)|(i,q.selected.clone())))
+        .ok_or("invalid query window incidence")?;
+    let progress=Progress::new("source-report-manifest-query","windows",Some(incidence.coordinates().len()));
+    let mut physical=0usize;let mut timing=vec![0.0;states.len()];
+    for (done,(i,consumers)) in incidence.coordinates().iter().enumerate(){
+        let window=windows.get(*i).ok_or("foreign window")?;let count=&counts[*i];
+        let mut active=Vec::new();
+        for q in consumers{
+            let t=std::time::Instant::now();
+            if states[*q].needs_window(count)?{active.push(*q);}
+            timing[*q]+=t.elapsed().as_secs_f64()*1000.0;
+        }
+        if !active.is_empty(){
+            let cap=load(m,window)?;
+            let prepared=PreparedNativeSourceReport::from_manifest_capsule(&cap,str_field(window,"original_input_sha256")?)
+                .map_err(|e|format!("{e:?}"))?;
+            physical+=1;
+            for q in active{
+                let t=std::time::Instant::now();
+                states[q].consume(&prepared,window,count)?;
+                timing[q]+=t.elapsed().as_secs_f64()*1000.0;
+            }
+        }
+        progress.update(done+1,"one checked window; all active consumers");
+    }
+    progress.finish("complete","historical routed query incidence");
+    Ok((states.into_iter().map(|q|q.finish(m,index,expected_manifest,expected_index,n)).collect(),physical,timing))
+}
+
+fn query_verified_manifest(m:&Value,envelope:&Value,expected_manifest:&str,expected_index:&str,
+    kind:&str,needle:&str,offset:usize,limit:usize,load:&mut impl FnMut(&Value,&Value)->Result<Value,String>)
+    ->Result<Value,String>{
+    let q=RoutedQuery::new(&envelope["index"],arr(m,"windows")?.len(),kind,needle,offset,limit)?;
+    let (mut answers,_,_)=fold_routed_queries(m,envelope,expected_manifest,expected_index,vec![q],load)?;
+    answers.pop().ok_or_else(||"missing single answer".into())
 }
 
 #[cfg(test)]
@@ -643,6 +716,9 @@ mod tests{
         ]);
         let batched=query_source_report_manifest_batch(&path,&md,&ip,&id,&requests).unwrap();
         assert_eq!(batched["manifest_index_verifications"],1);
+        assert_eq!(batched["windows_opened"],2);
+        assert_eq!(batched["shared_window_preparations"],2);
+        assert_eq!(batched["logical_consumer_window_visits"],3);
         for (i,r) in requests.as_array().unwrap().iter().enumerate(){
             let single=query_source_report_manifest(&path,&md,&ip,&id,r["kind"].as_str().unwrap(),
                 r["literal"].as_str().unwrap(),0,r["limit"].as_u64().unwrap() as usize).unwrap();

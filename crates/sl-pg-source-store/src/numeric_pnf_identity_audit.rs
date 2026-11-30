@@ -2206,10 +2206,16 @@ pub(crate) fn inspect_original_region_name_demands_on_client(db:&mut impl postgr
 
 fn project_original_source_name_demands(evidence:&crate::OriginalNativeNumericEvidence,text:&str,
     revision:&str,parser_run:&str,consumer:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    let bounds=crate::numeric_pnf_source_bridge::byte_boundaries(text);
+    project_original_source_name_demands_indexed(evidence,text,&bounds,revision,parser_run,consumer)
+}
+
+fn project_original_source_name_demands_indexed(evidence:&crate::OriginalNativeNumericEvidence,text:&str,
+    bounds:&[usize],revision:&str,parser_run:&str,consumer:&str)->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::{json,Value};
     if consumer.trim().is_empty(){return Err(NativeNumericAuditError::SourcePolicy);}
     let sha=&evidence.manifest.canonical_content_sha256;
-    let chars:Vec<char>=text.chars().collect();
+    if bounds.first()!=Some(&0)||bounds.last()!=Some(&text.len()){return Err(NativeNumericAuditError::ForeignSource);}
     let mut demands=Vec::new();
     let mut coordinates=BTreeSet::new();
     let progress=sensiblaw_core::progress::Progress::new("original-name-demand-inventory","regions",Some(evidence.parser_regions.len()));
@@ -2237,11 +2243,11 @@ fn project_original_source_name_demands(evidence:&crate::OriginalNativeNumericEv
         for ((start,end),witnesses) in spans{
             let a=usize::try_from(start).map_err(|_|NativeNumericAuditError::ForeignSource)?;
             let b=usize::try_from(end).map_err(|_|NativeNumericAuditError::ForeignSource)?;
-            if a>=b||b>chars.len()||start<r.start_char||end>r.end_char||
+            if a>=b||b>=bounds.len()||start<r.start_char||end>r.end_char||
                 !coordinates.insert((r.region_ref.clone(),start,end)){
                 return Err(NativeNumericAuditError::ForeignSource);
             }
-            let literal=chars[a..b].iter().collect::<String>();
+            let literal=text.get(bounds[a]..bounds[b]).ok_or(NativeNumericAuditError::ForeignSource)?.to_owned();
             if witnesses.iter().any(|w|w["kind"]=="original_parser_entity"&&w["original_surface"]!=literal){
                 return Err(NativeNumericAuditError::ForeignSource);
             }
@@ -4807,6 +4813,13 @@ fn project_recorded_source_predicates_on_tx(tx:&mut postgres::Transaction<'_>,
     source_revision:&str,parser_run:&str,doc:&str,source_sha:&str,text:&str,
     historical:Option<(&str,&str,&str)>,evidence:&crate::OriginalNativeNumericEvidence,
     windowed:bool)->Result<serde_json::Value,NativeNumericAuditError>{
+    let bounds=crate::numeric_pnf_source_bridge::byte_boundaries(text);
+    project_recorded_source_predicates_indexed_on_tx(tx,source_revision,parser_run,doc,source_sha,text,&bounds,historical,evidence,windowed)
+}
+fn project_recorded_source_predicates_indexed_on_tx(tx:&mut postgres::Transaction<'_>,
+    source_revision:&str,parser_run:&str,doc:&str,source_sha:&str,text:&str,bounds:&[usize],
+    historical:Option<(&str,&str,&str)>,evidence:&crate::OriginalNativeNumericEvidence,
+    windowed:bool)->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::json;
     let progress=sensiblaw_core::progress::Progress::new("persisted-pnf-source-read","regions",None);
     let bad=||NativeNumericAuditError::ForeignSource;
@@ -4822,7 +4835,7 @@ fn project_recorded_source_predicates_on_tx(tx:&mut postgres::Transaction<'_>,
           AND ($3::text[] IS NULL OR b.exact_span_ref=ANY($3::text[]))
         ORDER BY b.batch_ref",&[&source_revision,&parser_run,&selected])?;
     // Empty recorded batch universe is an explicit coverage hold, not absence.
-    let mut bounds=text.char_indices().map(|(i,_)|i).collect::<Vec<_>>();bounds.push(text.len());
+    if bounds.first()!=Some(&0)||bounds.last()!=Some(&text.len()){return Err(bad());}
     let mut refs=Vec::new();let mut region_for_batch=BTreeMap::new();let mut represented=BTreeSet::new();
     for row in rows{
         let batch:String=row.get(0);let region:String=row.get(1);
@@ -4988,9 +5001,9 @@ pub fn inspect_native_source_report_inputs(config:&crate::DatabaseConfig,revisio
         &mut tx,revision,parser_run,"slr-strict-numeric-pnf-v1").map_err(|_|bad())?;
     let evidence=snapshot.restrict(&mut tx,None,None).map_err(|_|bad())?;
     let text=&snapshot.text;let sha=&snapshot.manifest.canonical_content_sha256;
-    let relations=project_recorded_source_predicates_on_tx(&mut tx,revision,parser_run,
-        &snapshot.manifest.document_ref,sha,text,None,&evidence,false)?;
-    let names=project_original_source_name_demands(&evidence,text,revision,parser_run,consumer)?;
+    let relations=project_recorded_source_predicates_indexed_on_tx(&mut tx,revision,parser_run,
+        &snapshot.manifest.document_ref,sha,text,&snapshot.bounds,None,&evidence,false)?;
+    let names=project_original_source_name_demands_indexed(&evidence,text,&snapshot.bounds,revision,parser_run,consumer)?;
     let report=serde_json::json!({"schema":"slr.native-source-report-inputs.v1",
         "relations":relations,"names":names,"source_utf8_bytes":text.len(),
         "shared_transaction_snapshot":true,"candidate_only":true,"world_truth_paid":false});
@@ -5014,8 +5027,8 @@ fn native_source_report_window_on_tx(tx:&mut postgres::Transaction<'_>,revision:
     let selected=evidence.parser_regions.iter().map(|r|json!({
         "region_ref":r.region_ref,"compilation_key":r.compilation_key,"span":[r.start_char,r.end_char]
     })).collect::<Vec<_>>();
-    let mut relations=project_recorded_source_predicates_on_tx(tx,revision,parser_run,doc,sha,text,None,&evidence,true)?;
-    let mut names=project_original_source_name_demands(&evidence,text,revision,parser_run,consumer)?;
+    let mut relations=project_recorded_source_predicates_indexed_on_tx(tx,revision,parser_run,doc,sha,text,&snapshot.bounds,None,&evidence,true)?;
+    let mut names=project_original_source_name_demands_indexed(&evidence,text,&snapshot.bounds,revision,parser_run,consumer)?;
     names["full_document_parser_coverage"]=json!(false);
     let window=json!({"schema":"slr.source-report-window.v1","first_region":first,
         "requested_regions":count,"selected_regions":selected.len(),"total_parser_job_regions":total,
