@@ -407,7 +407,8 @@ pub fn query_source_report_manifest_native(path:&Path,expected_manifest:&str,ind
             // Last window may have fewer selected jobs than the requested
             // size (64 in the original book export). Recover the original
             // requested size from the first full window, not its short tail.
-            let requested=num(arr(m,"windows")?.first().ok_or("missing windows")?,"selected_regions")?;
+            let requested=if m.get("requested_window_regions").is_some(){num(m,"requested_window_regions")?}
+                else{num(arr(m,"windows")?.first().ok_or("missing windows")?,"selected_regions")?};
             let count=num(w,"selected_regions")?;
             let first=num(w,"first_region")?;
             let input=reader(first,requested.max(count))?;
@@ -428,6 +429,7 @@ pub fn query_source_report_manifest_native(path:&Path,expected_manifest:&str,ind
         })?;
     result["retrieval_owner"]=json!("native_postgresql_selected_windows");
     result["selected_windows_original_digest_verified"]=json!(true);
+    result["selected_window_check_nonvacuous"]=json!(num(&result,"windows_opened")?>0);
     result["capsule_files_required"]=json!(false);
     // Historical global counts/index still require independently checked
     // current inventory if a consumer requests current completeness.
@@ -645,6 +647,23 @@ mod tests{
                 }
             }
         }
+        // Native path uses original producer inputs and no capsule file.
+        // Temporarily remove both file payloads; manifest/index are enough
+        // to route, but not enough to authorize a changed native window.
+        for i in 0..2{std::fs::remove_file(dir.0.join(format!("window-{i:012}.json"))).unwrap();}
+        let mut opened=Vec::new();
+        let mut reader=|first:usize,count:usize|{
+            opened.push((first,count));inputs.get(first).cloned().ok_or_else(||"missing fixture".into())
+        };
+        let native=query_source_report_manifest_native(&path,&md,&ip,&id,"rev","parser","consumer","region","region-1",0,1,&mut reader).unwrap();
+        assert_eq!(native["windows_opened"],1);
+        assert_eq!(native["relations"][0]["relation"]["relation_ref"],"r-1");
+        assert_eq!(native["capsule_files_required"],false);
+        assert_eq!(opened,vec![(1,1)]);
+        let mut bad=|first:usize,_:usize|{
+            let mut v=inputs[first].clone();v["source_utf8_bytes"]=json!(999);Ok(v)
+        };
+        assert!(query_source_report_manifest_native(&path,&md,&ip,&id,"rev","parser","consumer","region","region-1",0,1,&mut bad).is_err());
         let review=json!({"schema":"slr.source-report-review-frontier.v1","source_revision_ref":"rev","consumer_ref":"consumer",
             "single_read_only_transaction":true,"semantic_omission_authorized":false,"world_truth_paid":false,"review_store_present":true,
             "items":[{"review_item_ref":"review:1","semantic_ref":"r-1","candidate_only":true,"creates_semantic_authority":false,

@@ -52,6 +52,8 @@ mod numeric_pnf_owner;
 mod numeric_pnf_sql;
 mod numeric_pnf_parser_plan;
 mod numeric_pnf_parser_store;
+mod native_lexical_storage_audit;
+pub use native_lexical_storage_audit::inspect_native_lexical_storage;
 mod numeric_pnf_pipeline;
 mod numeric_pnf_identity_audit;
 mod numeric_pnf_endpoint_replay;
