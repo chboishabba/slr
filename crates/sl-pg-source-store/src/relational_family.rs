@@ -2302,8 +2302,9 @@ fn verify_selected_name_demand_on_tx(tx:&mut postgres::Transaction<'_>,closure:&
     let revision=region["revision"].as_str().ok_or_else(bad)?;
     let parser=region["parser_run_ref"].as_str().ok_or_else(bad)?;
     let consumer=closure["consumer_ref"].as_str().ok_or_else(bad)?;
-    let names=crate::numeric_pnf_identity_audit::inspect_original_source_name_demands_on_client(
-        tx,revision,parser,consumer).map_err(|_|bad())?;
+    let region_ref=region["region_ref"].as_str().ok_or_else(bad)?;
+    let names=crate::numeric_pnf_identity_audit::inspect_original_region_name_demands_on_client(
+        tx,revision,parser,consumer,region_ref).map_err(|_|bad())?;
     let sha=names["source_sha256"].as_str().ok_or_else(bad)?;
     if names["schema"]!="slr.original-source-name-demands.v1" ||
         names["candidate_only"]!=true || names["source_revision_ref"]!=revision ||

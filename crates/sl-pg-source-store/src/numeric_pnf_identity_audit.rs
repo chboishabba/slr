@@ -2167,6 +2167,43 @@ pub(crate) fn inspect_original_source_name_demands_on_client(db:&mut impl postgr
     project_original_source_name_demands(&evidence,&text,revision,parser_run,consumer)
 }
 
+/// Reopen only the original selected parser region, retaining the exact
+/// name demand identity and producer witnesses of the full inventory.
+pub fn inspect_original_region_name_demands(config:&crate::DatabaseConfig,
+    revision:&str,parser_run:&str,consumer:&str,region:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let packet=inspect_original_region_name_demands_on_client(&mut tx,revision,parser_run,consumer,region)?;
+    tx.commit()?;
+    Ok(packet)
+}
+
+pub(crate) fn inspect_original_region_name_demands_on_client(db:&mut impl postgres::GenericClient,
+    revision:&str,parser_run:&str,consumer:&str,region:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let bad=||NativeNumericAuditError::ForeignSource;
+    if consumer.trim().is_empty()||region.trim().is_empty(){return Err(bad());}
+    let row=db.query_opt("SELECT ordinal FROM (
+      SELECT region_ref,source_revision_ref,row_number() OVER(ORDER BY region_start_char,region_end_char,compilation_key)-1 AS ordinal
+      FROM ingest.parser_job WHERE parser_run_ref=$1
+      ) j WHERE region_ref=$2 AND source_revision_ref=$3",&[&parser_run,&region,&revision])?.ok_or_else(bad)?;
+    let first=usize::try_from(row.get::<_,i64>(0)).map_err(|_|bad())?;
+    let (evidence,inventory)=crate::numeric_pnf_source_bridge::load_exact_native_numeric_evidence_on_client(
+        db,revision,parser_run,"slr-strict-numeric-pnf-v1",None,Some((first,1))).map_err(|_|bad())?;
+    if evidence.parser_regions.len()!=1||evidence.parser_regions[0].region_ref!=region{return Err(bad());}
+    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(db,revision).map_err(|_|bad())?;
+    let sha=&evidence.manifest.canonical_content_sha256;
+    if source.content_digest_ref!=format!("sha256:{sha}")||hex(&Sha256::digest(text.as_bytes()))!=*sha{return Err(bad());}
+    let mut packet=project_original_source_name_demands(&evidence,&text,revision,parser_run,consumer)?;
+    packet["selected_original_region_ref"]=json!(region);
+    packet["selected_parser_job_ordinal"]=json!(first);
+    packet["total_parser_job_regions"]=json!(inventory.len());
+    packet["all_original_demands_included"]=json!(false);
+    packet["global_name_inventory_complete"]=json!(false);
+    Ok(packet)
+}
+
 fn project_original_source_name_demands(evidence:&crate::OriginalNativeNumericEvidence,text:&str,
     revision:&str,parser_run:&str,consumer:&str)->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::{json,Value};

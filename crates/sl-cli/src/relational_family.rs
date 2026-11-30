@@ -1002,8 +1002,9 @@ fn family_name_route_plan(config:&sensiblaw_pg_source_store::DatabaseConfig,fami
             }
         }
         if targets.is_empty(){progress.update(i+1,"no source-local participant residual");continue;}
-        let names=sensiblaw_pg_source_store::inspect_original_source_name_demands(config,
-            &strv(&region["revision"])?,&strv(&region["parser_run_ref"])?,consumer).map_err(|e|e.to_string())?;
+        let names=sensiblaw_pg_source_store::inspect_original_region_name_demands(config,
+            &strv(&region["revision"])?,&strv(&region["parser_run_ref"])?,consumer,
+            &strv(&region["region_ref"])?).map_err(|e|e.to_string())?;
         if names["schema"]!="slr.original-source-name-demands.v1"||names["candidate_only"]!=true||
             names["source_revision_ref"]!=region["revision"]||names["parser_run_ref"]!=region["parser_run_ref"]||
             region["content_digest_ref"]!=format!("sha256:{}",strv(&names["source_sha256"])?)||
@@ -1032,6 +1033,10 @@ fn family_name_route_plan(config:&sensiblaw_pg_source_store::DatabaseConfig,fami
     }
     let mut route_rows=Vec::new();
     let mut route_refs=BTreeMap::new();
+    // One candidate retrieval fibre per exact provider search literal and
+    // access scope. Language, endpoint policy, revision/freshness and grant
+    // still require an explicit provider request before any reuse is licensed.
+    let mut retrieval_groups=BTreeMap::<(String,String),Vec<(String,String,String)>>::new();
     for (key,(demand,envelope,witnesses)) in alternatives{
         let binding=json!({"family_ref":family_ref,"consumer_ref":consumer,
             "obligation_ref":key.0,"selector_ref":key.2,"demand_ref":key.1,
@@ -1046,6 +1051,15 @@ fn family_name_route_plan(config:&sensiblaw_pg_source_store::DatabaseConfig,fami
             information_gain:0,dependency_closure_impact:0,residual_coverage:0,provenance_novelty:0,acquisition_cost:1,
             axis_estimation_receipt_ref:format!("unestimated-gwb-lookup:sha256:{hash}"),
             candidate_only:true,creates_acquisition_authority:false};
+        let mut scopes=witnesses.iter().map(|w|{
+            let rr=strv(&w["residual_ref"])?;
+            let r=residuals.get(&rr).ok_or("missing original residual")?;
+            strv(&r["obligation"]["authority_or_access_constraint_ref"])
+        }).collect::<Result<std::collections::BTreeSet<_>,String>>()?;
+        if scopes.len()!=1{return Err("incompatible retrieval access scopes".into());}
+        let access=scopes.pop_first().ok_or("missing retrieval access scope")?;
+        let exact_literal=strv(&demand["candidate_search_literal"])?;
+        retrieval_groups.entry((access,exact_literal)).or_default().push((route.route_ref.clone(),key.0.clone(),key.1.clone()));
         route_refs.insert(key,route.route_ref.clone());
         route_rows.push(json!({"binding":binding,"route":route,"name_demand_envelope":envelope,
             "route_axis_estimates_paid":false,"requires_external_access_review":true}));
@@ -1064,11 +1078,18 @@ fn family_name_route_plan(config:&sensiblaw_pg_source_store::DatabaseConfig,fami
     // and exact proof/readback state did not change while deriving routes.
     let after=sensiblaw_pg_source_store::inspect_family_closure(config,family_ref,query,evidence,false,None).map_err(|e|e.to_string())?;
     if after!=closure{return Err("family closure changed during original name replay".into());}
+    let retrieval_fibres=retrieval_groups.into_iter().map(|((access,literal),members)|json!({
+        "candidate_provider":"wikidata","exact_search_literal":literal,"declared_access_scope":access,
+        "route_obligation_demand_columns":["route_ref","obligation_ref","demand_ref"],
+        "members":members,"provider_language_and_request_policy_paid":false,
+        "provider_retrieval_reuse_authorized":false,"access_authority_verified":false,"identity_paid":false
+    })).collect::<Vec<_>>();
     let mut plan=json!({"schema":"slr.family-name-route-plan.v1","family_ref":family_ref,"consumer_ref":consumer,"query_ref":query,
         "closure_scope_digest":closure["scope_digest"],
         "closure_packet_digest":format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(&closure).map_err(|e|e.to_string())?)),
         "residual_dispositions":disposition_rows,
-        "candidate_routes":route_rows,"all_recorded_residuals_retained":true,"atomic_snapshot":false,
+        "candidate_routes":route_rows,"candidate_retrieval_fibres":retrieval_fibres,
+        "all_recorded_residuals_retained":true,"atomic_snapshot":false,
         "semantic_absence_paid":false,"identity_paid":false,"world_truth_paid":false,
         "provider_acquisition_executed":false,"candidate_only":true,"writes_database":false});
     let hash=format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(&plan).map_err(|e|e.to_string())?));

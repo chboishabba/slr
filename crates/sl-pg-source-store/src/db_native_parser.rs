@@ -184,7 +184,7 @@ BEGIN
     END IF;
   END IF;
   RETURN NEW;
-END
+END;
 $guard$;
 CREATE OR REPLACE FUNCTION ingest.guard_shared_parser_observation() RETURNS trigger
 LANGUAGE plpgsql AS $guard$
@@ -200,7 +200,7 @@ BEGIN
     RAISE EXCEPTION 'shared parser payload observation immutable';
   END IF;
   IF TG_OP='DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
-END
+END;
 $guard$;
 DO $guard$
 BEGIN
@@ -218,7 +218,7 @@ BEGIN
     CREATE TRIGGER guard_shared_parser_observation BEFORE INSERT OR UPDATE OR DELETE ON ingest.parser_entity
       FOR EACH ROW EXECUTE FUNCTION ingest.guard_shared_parser_observation();
   END IF;
-END
+END;
 $guard$;
 
 CREATE TABLE IF NOT EXISTS ingest.parser_artifact (
@@ -764,7 +764,7 @@ pub fn enqueue_parser_regions_with_content_reuse(
     let mut queued_new_job_count = 0usize;
     let mut same_revision_reused_job_count = 0usize;
     let mut cross_revision_reused_job_count = 0usize;
-    let mut checked_roots=BTreeMap::<String,String>::new();
+    let mut checked_roots=BTreeMap::<String,(String,String)>::new();
 
     for region in regions {
         require(&region.region_ref)?;
@@ -862,9 +862,12 @@ pub fn enqueue_parser_regions_with_content_reuse(
             let payload_owner=if prior_status=="succeeded"{
                 // Serialize sharing for this product across source revisions.
                 tx.query_one("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",&[&product_key])?;
-                let root=if let Some(root)=checked_roots.get(&product_key){root.clone()}else{
+                let root=if let Some((literal,root))=checked_roots.get(&product_key){
+                    if literal!=&text{return Err(DbNativeParserError::ParserProductIdentityConflict);}
+                    root.clone()
+                }else{
                     let root=checked_shared_payload_root(&mut tx,&prior_key,&product_key,&text,run)?;
-                    checked_roots.insert(product_key.clone(),root.clone());root
+                    checked_roots.insert(product_key.clone(),(text.clone(),root.clone()));root
                 };
                 Some(root)
             }else{None};
