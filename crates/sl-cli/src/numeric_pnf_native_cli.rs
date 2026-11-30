@@ -145,13 +145,15 @@ pub fn run(args:&[String])->Result<(),String>{
                 .map_err(|e|format!("{e:?}"))?;
             let progress=sensiblaw_core::progress::Progress::new("prepared-source-report","queries",Some(requests.len()));
             let mut reports=Vec::with_capacity(requests.len());
+            let mut query_work=Vec::with_capacity(requests.len());
             for (i,q) in requests.iter().enumerate(){
-                reports.push(prepared.query(&q.kind,&q.literal,q.offset,q.limit).map_err(|e|format!("{e:?}"))?);
+                let (report,work)=prepared.query_with_work(&q.kind,&q.literal,q.offset,q.limit).map_err(|e|format!("{e:?}"))?;
+                reports.push(report);query_work.push(work);
                 progress.update(i+1,"historical report query");
             }
             progress.finish("complete","prepared inventory reused");
             print_json(&serde_json::json!({"schema":"slr.prepared-source-report-batch.v1",
-                "historical_reports":reports,"source_inventory_digest":expected,
+                "historical_reports":reports,"query_work":query_work,"source_inventory_digest":expected,
                 "inventory_preparations":1,"current_database_revision_verified":false,
                 "semantic_omission_authorized":false}))
         }

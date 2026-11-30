@@ -1027,6 +1027,23 @@ pub struct PreparedNativeSourceReport<'a>{
     name_index:SharedIncidence<usize,String>,
 }
 
+/// Logical work counters, not a latency estimate or semantic coverage proof.
+/// Posting traversal and page materialisation are reported separately.
+#[derive(Debug,Clone,PartialEq,Eq,serde::Serialize)]
+pub struct PreparedReportQueryWork{
+    pub inventory_relation_count:usize,
+    pub inventory_name_alternative_count:usize,
+    pub matched_relation_count:usize,
+    pub matched_name_alternative_count:usize,
+    pub relation_rows_visited:usize,
+    pub role_rows_visited:usize,
+    pub containing_mention_refs_visited:usize,
+    pub relation_rows_emitted:usize,
+    pub name_alternatives_emitted:usize,
+    pub global_inventory_preparations_during_query:usize,
+    pub mp_recomputations_during_query:usize,
+}
+
 fn report_span(v:&ReportValue)->Result<(u64,u64),IndexedObservationError>{
     let bad=||IndexedObservationError::InvalidReceipt;
     let a=v["span"][0].as_u64().ok_or_else(bad)?;
@@ -1191,6 +1208,11 @@ impl<'a> PreparedNativeSourceReport<'a>{
     /// same distinct-factor/disjoint-span witness for a direct recorded hit.
     pub fn query(&self,kind:&str,needle:&str,offset:usize,limit:usize)
         ->Result<ReportValue,IndexedObservationError>{
+        self.query_with_work(kind,needle,offset,limit).map(|(report,_)|report)
+    }
+
+    pub fn query_with_work(&self,kind:&str,needle:&str,offset:usize,limit:usize)
+        ->Result<(ReportValue,PreparedReportQueryWork),IndexedObservationError>{
         use serde_json::json;
         use sha2::{Digest,Sha256};
         let bad=||IndexedObservationError::InvalidReceipt;
@@ -1244,6 +1266,13 @@ impl<'a> PreparedNativeSourceReport<'a>{
             json!([nc["literal"],nc["original_region_ref"],nc["span"],d["demand_ref"]])
         }).collect::<Vec<_>>();
         let match_count=matched.len();
+        let mut work=PreparedReportQueryWork{
+            inventory_relation_count:self.rows.len(),inventory_name_alternative_count:self.demands.len(),
+            matched_relation_count:match_count,matched_name_alternative_count:name_occurrence_count,
+            relation_rows_visited:0,role_rows_visited:0,containing_mention_refs_visited:0,
+            relation_rows_emitted:0,name_alternatives_emitted:name_page.len(),
+            global_inventory_preparations_during_query:0,mp_recomputations_during_query:0,
+        };
         let mut direct_matches=0usize;
         let mut selected=Vec::new();
         let empty=ReportSet::new();
@@ -1258,16 +1287,24 @@ impl<'a> PreparedNativeSourceReport<'a>{
             Box::new(matched.iter().enumerate().skip(offset).take(limit))
         };
         for (position,&i) in iterator{
+            work.relation_rows_visited+=1;
             let row=self.rows.get(i).ok_or_else(bad)?;
             let region_matches=by_region.get(row.region).unwrap_or(&empty);
             let on_page=position>=offset&&position<page_end;
             let mut direct=ReportMap::<usize,ReportSet<&str>>::new();
             let mut incidence=Vec::new();
             for role in &row.roles{
-                for &j in &role.containing_mentions{
-                    if region_matches.contains(&j){direct.entry(j).or_default().insert(role.factor);}
+                work.role_rows_visited+=1;
+                // Only name queries need direct-role matching. Other modes
+                // materialise containment references solely for the page.
+                if name_query{
+                    for &j in &role.containing_mentions{
+                        work.containing_mention_refs_visited+=1;
+                        if region_matches.contains(&j){direct.entry(j).or_default().insert(role.factor);}
+                    }
                 }
                 if on_page{
+                    work.containing_mention_refs_visited+=role.containing_mentions.len();
                     let containing=role.containing_mentions.iter().map(|&j|{
                         let nc=&self.demands[j]["original_coordinate"];
                         json!([nc["literal"],nc["span"][0],nc["span"][1]])
@@ -1308,14 +1345,15 @@ impl<'a> PreparedNativeSourceReport<'a>{
             "name_occurrence_next_offset":if offset.saturating_add(name_page.len())<name_occurrence_count{Some(offset+name_page.len())}else{None},
             "next_offset":if offset.saturating_add(selected.len())<match_count{Some(offset+selected.len())}else{None},
             "recorded_relation_match_empty":match_count==0,"world_absence_paid":false});
+        work.relation_rows_emitted=selected.len();
         body["relations"]=json!(selected);
         let raw=serde_json::to_vec(&body).map_err(|_|bad())?;
         let bytes=raw.len();
         let original=self.base["source_utf8_bytes"].as_u64().ok_or_else(bad)?;
-        Ok(json!({"report":body,"report_body_sha256":format!("sha256:{:x}",Sha256::digest(&raw)),
+        Ok((json!({"report":body,"report_body_sha256":format!("sha256:{:x}",Sha256::digest(&raw)),
             "report_body_json_bytes":bytes,"source_utf8_bytes":original,
             "report_body_smaller_than_original":(bytes as u64)<original,
-            "measurement":"compact JSON view, excludes DB and envelope; not semantic sufficiency or physical compression"}))
+            "measurement":"compact JSON view, excludes DB and envelope; not semantic sufficiency or physical compression"}),work))
     }
 }
 
@@ -2545,6 +2583,18 @@ mod native_book_report_tests {
                 }
             }
         }
+        let (_,overview_work)=prepared.query_with_work("overview","",0,1).unwrap();
+        assert_eq!(overview_work.inventory_relation_count,2);
+        assert_eq!(overview_work.matched_relation_count,2);
+        assert_eq!(overview_work.relation_rows_visited,1);
+        assert_eq!(overview_work.role_rows_visited,3);
+        let (_,name_work)=prepared.query_with_work("name","Alice",0,1).unwrap();
+        assert_eq!(name_work.matched_name_alternative_count,2);
+        assert_eq!(name_work.relation_rows_visited,1);
+        let (_,missing_work)=prepared.query_with_work("name","missing",0,1).unwrap();
+        assert_eq!(missing_work.relation_rows_visited,0);
+        assert_eq!(missing_work.role_rows_visited,0);
+        assert_eq!(missing_work.mp_recomputations_during_query,0);
         assert!(prepared.query("pair",r#"["Alice","alice"]"#,0,1).is_err());
         assert!(prepared.query("overview","",0,0).is_err());
     }
