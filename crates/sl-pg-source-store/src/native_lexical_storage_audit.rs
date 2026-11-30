@@ -178,7 +178,8 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
         FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE (n.nspname,c.relname) IN (
          ('corpus','canonical_content'),('ingest','parser_job'),('ingest','parser_token'),('ingest','parser_entity'),
-         ('ingest','parser_artifact'),('pnf','candidate_semantic_product'),('pnf','candidate_semantic_product_factor'),
+         ('ingest','parser_artifact'),('ingest','source_report_route_scope'),('ingest','source_report_route_window'),
+         ('ingest','source_report_route_support'),('ingest','source_report_route_block'),('pnf','candidate_semantic_product'),('pnf','candidate_semantic_product_factor'),
          ('pnf','statement_candidate_batch'),('pnf','statement_candidate_factor'),('pnf','direct_numeric_candidate_product'),
          ('execution','semantic_symbol'),('execution','semantic_morph_set'),('execution','semantic_morph_set_member'),
          ('execution','semantic_parser_token'),('execution','slr_native_parser_sentence_receipt'))

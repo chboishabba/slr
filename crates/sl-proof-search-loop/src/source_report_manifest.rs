@@ -69,24 +69,20 @@ fn posting_json(rows:Vec<(usize,BTreeSet<String>)>)->Result<Postings,String>{
 /// Build only the routing metadata, global feature incidence and counts.
 /// Role atoms stay in their original immutable shard. The returned digest
 /// must be pinned by the caller before subsequent selective queries.
-pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Value,String>{
-    let m=manifest(path,expected)?;
-    let root=path.parent().unwrap_or(Path::new("."));
-    let windows=arr(&m,"windows")?;
-    let progress=Progress::new("source-report-manifest-index","windows",Some(windows.len()));
-    let mut name_rows=Vec::new();let mut predicate_rows=Vec::new();let mut region_rows=Vec::new();
-    let mut feature_rows=Vec::new();let mut feature_regions=Vec::new();
-    let mut exact_ref_rows=Vec::new();
-    let mut mention_fibres=MentionFibreBuilder::default();
-    let mut global_region_ordinal=0usize;
-    let mut unique_regions=BTreeSet::new();let mut unique_keys=BTreeSet::new();
-    let mut unique_relations=BTreeSet::new();let mut unique_names=BTreeSet::new();
-    let mut unique_batches=BTreeSet::new();
-    let mut end=0usize;let mut totals=Vec::new();
-    for (i,w) in windows.iter().enumerate(){
-        let cap=shard(root,&m,w)?;
+#[derive(Default)]
+struct ReportIndexAccumulator{
+    name_rows:Vec<(usize,BTreeSet<String>)>,predicate_rows:Vec<(usize,BTreeSet<String>)>,
+    region_rows:Vec<(usize,BTreeSet<String>)>,feature_rows:Vec<(usize,BTreeSet<String>)>,
+    feature_regions:Vec<String>,exact_ref_rows:Vec<(usize,BTreeSet<String>)>,
+    mention_fibres:MentionFibreBuilder,global_region_ordinal:usize,
+    unique_regions:BTreeSet<String>,unique_keys:BTreeSet<String>,unique_relations:BTreeSet<String>,
+    unique_names:BTreeSet<String>,unique_batches:BTreeSet<String>,end:usize,totals:Vec<Value>,
+}
+impl ReportIndexAccumulator{
+    fn push(&mut self,i:usize,w:&Value,cap:&Value)->Result<(),String>{
+        if i!=self.totals.len(){return Err("noncontiguous index window".into());}
         let input=&cap["factored_input"];let rel=&input["relations"];let names=&input["names"];
-        let prepared=PreparedNativeSourceReport::from_manifest_capsule(&cap,str_field(w,"original_input_sha256")?)
+        let prepared=PreparedNativeSourceReport::from_manifest_capsule(cap,str_field(w,"original_input_sha256")?)
             .map_err(|e|format!("{e:?}"))?;
         let report=prepared.query("overview","",0,1).map_err(|e|format!("{e:?}"))?;
         let role_incidence=prepared.mention_role_incidence().map_err(|e|format!("{e:?}"))?;
@@ -96,21 +92,18 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
             let key=str_field(coord,"compilation_key")?;
             let a=coord["span"][0].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("invalid span")?;
             let b=coord["span"][1].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("invalid span")?;
-            if a<end||a>=b||!unique_regions.insert(r.to_owned())||!unique_keys.insert(key.to_owned()){
+            if a<self.end||a>=b||!self.unique_regions.insert(r.to_owned())||!self.unique_keys.insert(key.to_owned()){
                 return Err("cross-window region overlap or duplicate".into());
             }
-            end=b;regions.insert(r.to_owned());
-            region_coords.insert(r.to_owned(),(global_region_ordinal,a as u64));global_region_ordinal+=1;
+            self.end=b;regions.insert(r.to_owned());
+            region_coords.insert(r.to_owned(),(self.global_region_ordinal,a as u64));self.global_region_ordinal+=1;
         }
         let batches=arr(rel,"original_factor_batches")?;
         for batch in batches{
-            if !unique_batches.insert(str_field(batch,"batch_ref")?.to_owned()){return Err("duplicate batch".into());}
-            let mut features=BTreeSet::new();
-            for atom in batch["atoms"].as_object().ok_or("missing atoms")?.values(){
-                features.insert(serde_json::to_string(&(&atom["pos"],&atom["dependency"],&atom["lemma"])).map_err(|e|e.to_string())?);
-            }
-            feature_rows.push((feature_regions.len(),features));
-            feature_regions.push(str_field(batch,"region_ref")?.to_owned());
+            if !self.unique_batches.insert(str_field(batch,"batch_ref")?.to_owned()){return Err("duplicate batch".into());}
+            let features=crate::world_observation::source_report_batch_feature_row(batch).ok_or("invalid feature row")?;
+            self.feature_rows.push((self.feature_regions.len(),features));
+            self.feature_regions.push(str_field(batch,"region_ref")?.to_owned());
         }
         let mut exact_refs=regions.clone();
         for batch in batches{
@@ -120,7 +113,7 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
         let mut predicates=BTreeSet::new();
         for row in arr(rel,"answers")?{
             exact_refs.insert(str_field(row,"relation_ref")?.to_owned());
-            if !unique_relations.insert(str_field(row,"relation_ref")?.to_owned()){return Err("duplicate relation".into());}
+            if !self.unique_relations.insert(str_field(row,"relation_ref")?.to_owned()){return Err("duplicate relation".into());}
             let batch=batches.get(num(row,"original_factor_batch_index")?).ok_or("foreign batch index")?;
             let head=arr(row,"role_inverse")?.first().ok_or("empty role inverse")?;
             let atom=batch["atoms"].get(str_field(head,"original_atom_ref")?).ok_or("unresolved atom")?;
@@ -131,17 +124,22 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
             let region=str_field(&name["original_coordinate"],"original_region_ref")?;
             let &(region_ordinal,region_start)=region_coords.get(region).ok_or("foreign mention region")?;
             let support=role_incidence.owners_for(&ordinal).map(|s|s.iter().copied().collect()).unwrap_or_default();
-            mention_fibres.observe(i,ordinal,region_ordinal,region_start,name,support)?;
-            if !unique_names.insert(str_field(name,"demand_ref")?.to_owned()){return Err("duplicate name demand".into());}
+            self.mention_fibres.observe(i,ordinal,region_ordinal,region_start,name,support)?;
+            if !self.unique_names.insert(str_field(name,"demand_ref")?.to_owned()){return Err("duplicate name demand".into());}
             literals.insert(str_field(name,"candidate_search_literal")?.to_lowercase());
             exact_refs.insert(str_field(name,"demand_ref")?.to_owned());
         }
-        name_rows.push((i,literals));predicate_rows.push((i,predicates));region_rows.push((i,regions));
-        exact_ref_rows.push((i,exact_refs));
-        totals.push(report["report"]["counts"].clone());
-        progress.update(i+1,"verified shard and routing coordinates");
+        self.name_rows.push((i,literals));self.predicate_rows.push((i,predicates));self.region_rows.push((i,regions));
+        self.exact_ref_rows.push((i,exact_refs));
+        self.totals.push(report["report"]["counts"].clone());
+        Ok(())
     }
-    if unique_regions.len()!=num(&m,"total_parser_job_regions")?{return Err("region inventory incomplete".into());}
+    fn finish(self,m:&Value,expected:&str,exported:bool)->Result<Value,String>{
+        let windows=arr(m,"windows")?;
+        let Self{name_rows,predicate_rows,region_rows,feature_rows,feature_regions,exact_ref_rows,
+            mention_fibres,unique_regions,unique_relations,unique_names,totals,..}=self;
+        if totals.len()!=windows.len(){return Err("index window count mismatch".into());}
+    if unique_regions.len()!=num(m,"total_parser_job_regions")?{return Err("region inventory incomplete".into());}
     let features=SharedIncidence::from_rows(feature_rows).ok_or("duplicate feature row")?;
     let mp=source_mp_incidence_diagnostic(&features);
     let axes=BTreeMap::from([
@@ -157,7 +155,7 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
     let posting_core=json!({"supports":compressed.supports,"axes":compressed.axes});
     let compressed_posting_bytes=serde_json::to_vec(&posting_core).map_err(|e|e.to_string())?.len();
     let mention_fibres=mention_fibres.finish()?;
-    let body=json!({"schema":"slr.source-report-manifest-index.v2","manifest_sha256":expected,
+    let mut body=json!({"schema":"slr.source-report-manifest-index.v2","manifest_sha256":expected,
         "source_revision_ref":m["source_revision_ref"],"source_sha256":m["source_sha256"],
         "parser_run_ref":m["parser_run_ref"],"consumer_ref":m["consumer_ref"],
         "window_count":windows.len(),"total_parser_job_regions":unique_regions.len(),
@@ -169,15 +167,92 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
         "global_mp":{"diagnostic":mp,"feature_row_region_refs":feature_regions,
             "scope":"all_exported_checked_factor_batches","integer_binary_moments":true,"omission_authorized":false},
         "ordering":"window_job_order_then_original_local_order",
-        "all_exported_shards_verified":true,"current_database_revision_verified":false,
+        "all_exported_shards_verified":exported,"current_database_revision_verified":false,
         "semantic_omission_authorized":false,"world_truth_paid":false});
+    if !exported{
+        body["all_native_window_inputs_verified"]=json!(true);
+        body["capsule_files_written"]=json!(false);
+    }
     // Hash the parse/encode normal form that later readers verify. This keeps
     // the full index authenticated while avoiding writer-side map-order drift.
     let body_bytes=serde_json::to_vec(&body).map_err(|e|e.to_string())?;
     let canonical_body:Value=serde_json::from_slice(&body_bytes).map_err(|e|e.to_string())?;
     let result=json!({"index_sha256":digest(&canonical_body)?,"index":canonical_body});
+        Ok(result)
+    }
+}
+
+pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Value,String>{
+    let m=manifest(path,expected)?;
+    let root=path.parent().unwrap_or(Path::new("."));
+    let windows=arr(&m,"windows")?;
+    let progress=Progress::new("source-report-manifest-index","windows",Some(windows.len()));
+    let mut accumulator=ReportIndexAccumulator::default();
+    for (i,w) in windows.iter().enumerate(){
+        let cap=shard(root,&m,w)?;
+        accumulator.push(i,w,&cap)?;
+        progress.update(i+1,"verified shard and routing coordinates");
+    }
+    let result=accumulator.finish(&m,expected,true)?;
     progress.finish("complete","manifest index and global candidate MP");
     Ok(result)
+}
+
+/// Direct bounded native producer. The operator's caller must feed all
+/// windows from one successful original read-only transaction, then finish.
+/// No capsule file, no new source or semantic owner; only routing metadata
+/// and exact shared feature/mention incidence survive each push.
+pub struct NativeReportRoutingBuilder{
+    revision:String,parser:String,consumer:String,expected_source_sha:String,count:usize,
+    entries:Vec<Value>,next:usize,total:Option<usize>,accumulator:ReportIndexAccumulator,
+}
+impl NativeReportRoutingBuilder{
+    pub fn new(revision:&str,parser:&str,consumer:&str,expected_source_sha:&str,count:usize)->Result<Self,String>{
+        if revision.is_empty()||parser.is_empty()||consumer.is_empty()||!(1..=64).contains(&count)
+            ||expected_source_sha.len()!=64||!expected_source_sha.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()){
+            return Err("invalid native routing source scope".into());
+        }
+        Ok(Self{revision:revision.into(),parser:parser.into(),consumer:consumer.into(),
+            expected_source_sha:expected_source_sha.into(),count,entries:Vec::new(),next:0,total:None,
+            accumulator:ReportIndexAccumulator::default()})
+    }
+    pub fn push(&mut self,first:usize,input:&Value)->Result<(),String>{
+        let rel=&input["relations"];let names=&input["names"];let scope=&rel["window_scope"];
+        let total=num(scope,"total_parser_job_regions")?;let n=num(scope,"selected_regions")?;
+        if first!=self.next||num(scope,"first_region")?!=first||num(scope,"requested_regions")?!=self.count
+            ||self.total.is_some_and(|old|old!=total)||first>=total||n!=self.count.min(total-first)
+            ||rel["source_revision_ref"]!=self.revision||rel["source_sha256"]!=self.expected_source_sha
+            ||rel["parser_run_ref"]!=self.parser||names["consumer_ref"]!=self.consumer
+            ||input["shared_transaction_snapshot"]!=true||scope["global_query_complete"]!=false||scope["global_mp_paid"]!=false{
+            return Err("foreign native window input".into());
+        }
+        let cap=crate::world_observation::compact_native_source_report_inputs(input).map_err(|e|format!("{e:?}"))?;
+        let entry=json!({"first_region":first,"selected_regions":n,
+            "original_input_sha256":str_field(&cap,"original_input_sha256")?});
+        self.accumulator.push(self.entries.len(),&entry,&cap)?;
+        self.entries.push(entry);self.total=Some(total);self.next=first+n;
+        Ok(())
+    }
+    pub fn finish(self,completed_total:usize)->Result<Value,String>{
+        if completed_total==0||self.total!=Some(completed_total)||self.next!=completed_total{return Err("incomplete native routing fold".into());}
+        let m=json!({"schema":"slr.source-report-native-window-snapshot.v1",
+            "source_revision_ref":self.revision,"source_sha256":self.expected_source_sha,
+            "parser_run_ref":self.parser,"consumer_ref":self.consumer,
+            "total_parser_job_regions":completed_total,"requested_window_regions":self.count,"windows":self.entries,
+            "all_job_windows_projected":true,"capsule_files_written":false,"single_read_only_transaction":true,
+            "global_query_complete":false,"global_mp_paid":false,"semantic_omission_authorized":false});
+        let md=digest(&m)?;
+        let e=self.accumulator.finish(&m,&md,false)?;
+        let id=str_field(&e,"index_sha256")?;
+        let packet=routing_projection_from_verified(&m,&e,&md,id)?;
+        Ok(json!({"schema":"slr.native-report-routing-build.v1","routing":packet,
+            "window_count":e["index"]["window_count"],"recorded_relation_count":e["index"]["recorded_relation_count"],
+            "recorded_name_alternative_count":e["index"]["recorded_name_alternative_count"],
+            "mention_metrics":e["index"]["mention_fibres"]["metrics"],
+            "posting_codec_receipt":e["index"]["posting_codec_receipt"],
+            "global_mp":e["index"]["global_mp"],"capsule_files_written":false,
+            "semantic_omission_authorized":false,"world_truth_paid":false}))
+    }
 }
 
 fn postings(index:&Value,axis:&str,key:&str,n:usize)->Result<BTreeSet<usize>,String>{
@@ -540,6 +615,9 @@ pub fn source_report_routing_keys(requests:&Value)->Result<BTreeSet<(String,Stri
 /// mention, MP, role, source or proof payload enters this projection.
 pub fn prepare_native_report_routing_projection(path:&Path,manifest_digest:&str,index_path:&Path,index_digest:&str)->Result<Value,String>{
     let (m,e)=verified_index(path,manifest_digest,index_path,index_digest)?;
+    routing_projection_from_verified(&m,&e,manifest_digest,index_digest)
+}
+fn routing_projection_from_verified(m:&Value,e:&Value,manifest_digest:&str,index_digest:&str)->Result<Value,String>{
     let index=&e["index"];if index["schema"]!="slr.source-report-manifest-index.v2"{return Err("native routing requires v2 index".into());}
     let windows=arr(&m,"windows")?;let counts=arr(index,"window_counts")?;
     if counts.len()!=windows.len(){return Err("window counts mismatch".into());}
@@ -811,6 +889,46 @@ mod tests{
         assert!(query_source_report_manifest_batch(&path,&md,&ip,&id,&json!([])).is_err());
         assert_eq!(index["index"]["schema"],"slr.source-report-manifest-index.v2");
         assert_eq!(index["index"]["posting_codec_receipt"]["exact_posting_inverse_verified"],true);
+        let exported=prepare_native_report_routing_projection(&path,&md,&ip,&id).unwrap();
+        let mut native_builder=NativeReportRoutingBuilder::new("rev","parser","consumer",&"a".repeat(64),1).unwrap();
+        // A changed source digest must be rejected, not repinned.
+        assert!(native_builder.push(0,&inputs[0]).is_err());
+        // The fixture's synthetic digest is not a real 64-hex pin.
+        // Test direct fold with original synthetic source digest by using
+        // private builder state; public constructor remains strict.
+        native_builder.expected_source_sha="sha".into();
+        for (i,input) in inputs.iter().enumerate(){native_builder.push(i,input).unwrap();}
+        let native=native_builder.finish(2).unwrap();
+        for key in ["windows","supports","axes"]{
+            assert_eq!(native["routing"]["projection"][key],exported["projection"][key]);
+        }
+        assert_eq!(native["capsule_files_written"],false);
+        assert_eq!(native["global_mp"],index["index"]["global_mp"]);
+        let keys=source_report_routing_keys(&requests).unwrap();
+        let core=&exported["projection"];
+        let codec=SharedPostingCodec{supports:serde_json::from_value(core["supports"].clone()).unwrap(),
+            axes:serde_json::from_value(core["axes"].clone()).unwrap()};
+        let full=codec.decode(2).unwrap();
+        let mut maps=full.keys().map(|a|(a.clone(),BTreeMap::<String,Vec<usize>>::new())).collect::<BTreeMap<_,_>>();
+        for (axis,key) in &keys{
+            if let Some(v)=full[axis].get(key){maps.get_mut(axis).unwrap().insert(key.clone(),v.clone());}
+        }
+        let rid=exported["routing_sha256"].as_str().unwrap();
+        let packet=json!({"schema":"slr.native-report-routing-restriction.v1","routing_sha256":rid,
+            "header":core["header"],"windows":core["windows"],"requested_keys":keys,"postings":maps,
+            "restart_block_reads":2,"shared_support_reads":1,"sealed_projection_restricted":true});
+        let mut opened=Vec::new();
+        let mut reader=|first:usize,_:usize|{opened.push(first);Ok(inputs[first].clone())};
+        let q=query_native_report_from_persisted_routing(&packet,rid,&requests,&mut reader).unwrap();
+        assert_eq!(opened,vec![0,1]);assert_eq!(q["windows_opened"],2);
+        assert_eq!(q["logical_consumer_window_visits"],3);
+        for (i,answer) in q["results"].as_array().unwrap().iter().enumerate(){
+            let mut actual=answer["answer"].clone();
+            for k in ["retrieval_owner","selected_windows_original_digest_verified","selected_window_check_nonvacuous","capsule_files_required"]{
+                actual.as_object_mut().unwrap().remove(k);
+            }
+            assert_eq!(actual,batched["results"][i]["answer"]);
+        }
         assert_eq!(index["index"]["mention_fibres"]["metrics"]["occurrences"],5);
         let fibre=query_source_report_mention_fibre(&path,&md,&ip,&id,"ALICE",0,10).unwrap();
         assert_eq!(fibre["occurrence_count"],2);

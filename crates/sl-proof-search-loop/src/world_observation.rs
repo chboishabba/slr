@@ -1173,10 +1173,7 @@ impl<'a> PreparedNativeSourceReport<'a>{
         for batch in batches{
             let r=batch["region_ref"].as_str().ok_or_else(bad)?;
             if !compute_mp{continue;}
-            let mut fs=ReportSet::new();
-            for atom in batch["atoms"].as_object().ok_or_else(bad)?.values(){
-                fs.insert(serde_json::to_string(&(&atom["pos"],&atom["dependency"],&atom["lemma"])).map_err(|_|bad())?);
-            }
+            let fs=source_report_batch_feature_row(batch).ok_or_else(bad)?;
             feature_rows.push(fs);regions.push(r);
         }
         let mut prepared=Vec::with_capacity(rows.len());
@@ -1427,6 +1424,12 @@ impl<'a> PreparedNativeSourceReport<'a>{
     }
 }
 
+/// Common exact binary feature chart for both prepared and cross-window
+/// candidate MP. No semantic promotion or feature selection occurs here.
+pub(crate) fn source_report_batch_feature_row(batch:&serde_json::Value)->Option<std::collections::BTreeSet<String>>{
+    batch["atoms"].as_object()?.values().map(|atom|
+        serde_json::to_string(&(&atom["pos"],&atom["dependency"],&atom["lemma"])).ok()).collect()
+}
 pub fn source_mp_candidate_diagnostic(rows:&[std::collections::BTreeSet<String>])->serde_json::Value{
     use serde_json::json;
     use std::collections::BTreeMap;
