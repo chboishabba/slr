@@ -786,6 +786,92 @@ pub fn expand_source_region_reading_capsule(cap:&serde_json::Value,expected:&str
 }
 
 
+
+/// Exact coarse/fine factorisation of the existing report input. The batch
+/// atom inventory is the shared core; each ordered role remains a residual
+/// occurrence pointing into that same batch. Never merge role occurrences or
+/// infer semantic equivalence across batches, sources or parser revisions.
+pub fn compact_native_source_report_inputs(input: &serde_json::Value)
+    -> Result<serde_json::Value, IndexedObservationError> {
+    use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
+    let bad = || IndexedObservationError::InvalidReceipt;
+    if input["schema"] != "slr.native-source-report-inputs.v1"
+        || input["shared_transaction_snapshot"] != true
+        || input["candidate_only"] != true || input["world_truth_paid"] != false {
+        return Err(bad());
+    }
+    let batches = input["relations"]["original_factor_batches"].as_array().ok_or_else(bad)?;
+    let original = input["relations"]["answers"].as_array().ok_or_else(bad)?;
+    let mut core = input.clone();
+    let mut count = 0usize;
+    for (row, residual) in original.iter().zip(
+        core["relations"]["answers"].as_array_mut().ok_or_else(bad)?.iter_mut()
+    ) {
+        let index = row["original_factor_batch_index"].as_u64()
+            .and_then(|x| usize::try_from(x).ok()).ok_or_else(bad)?;
+        let batch = batches.get(index).ok_or_else(bad)?;
+        if row["original_factor_batch_ref"] != batch["batch_ref"] { return Err(bad()); }
+        for (role, out) in row["role_inverse"].as_array().ok_or_else(bad)?.iter().zip(
+            residual["role_inverse"].as_array_mut().ok_or_else(bad)?.iter_mut()
+        ) {
+            let atom = &role["original_atom"];
+            let key = atom["candidate_ref"].as_str().ok_or_else(bad)?;
+            if batch["atoms"].get(key) != Some(atom) { return Err(bad()); }
+            let obj = out.as_object_mut().ok_or_else(bad)?;
+            if obj.contains_key("original_atom_ref") { return Err(bad()); }
+            obj.remove("original_atom").ok_or_else(bad)?;
+            obj.insert("original_atom_ref".into(), Value::String(key.to_owned()));
+            count = count.checked_add(1).ok_or_else(bad)?;
+        }
+    }
+    let raw = serde_json::to_vec(input).map_err(|_| bad())?;
+    let compact = serde_json::to_vec(&core).map_err(|_| bad())?;
+    Ok(json!({"schema":"slr.native-source-report-capsule.v1",
+        "original_input_sha256":format!("sha256:{:x}",Sha256::digest(&raw)),
+        "original_input_json_bytes":raw.len(),"factored_body_json_bytes":compact.len(),
+        "role_atom_reference_count":count,"factored_input":core,
+        "semantic_omission_count":0,"candidate_only":true,"world_truth_paid":false,
+        "current_database_revision_verified":false}))
+}
+
+/// The expected digest must come from a trusted prior input/report, not from
+/// the capsule itself. Reopening is historical exact readback, not a live
+/// database or independently authenticated semantic receipt.
+pub fn expand_native_source_report_inputs(capsule: &serde_json::Value, expected: &str)
+    -> Result<serde_json::Value, IndexedObservationError> {
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+    let bad = || IndexedObservationError::InvalidReceipt;
+    if capsule["schema"] != "slr.native-source-report-capsule.v1"
+        || capsule["original_input_sha256"] != expected
+        || capsule["semantic_omission_count"] != 0
+        || capsule["candidate_only"] != true || capsule["world_truth_paid"] != false
+        || capsule["current_database_revision_verified"] != false {
+        return Err(bad());
+    }
+    let factored = &capsule["factored_input"];
+    let batches = factored["relations"]["original_factor_batches"].as_array().ok_or_else(bad)?;
+    let mut input = factored.clone();
+    for row in input["relations"]["answers"].as_array_mut().ok_or_else(bad)? {
+        let index = row["original_factor_batch_index"].as_u64()
+            .and_then(|x| usize::try_from(x).ok()).ok_or_else(bad)?;
+        let batch = batches.get(index).ok_or_else(bad)?;
+        if row["original_factor_batch_ref"] != batch["batch_ref"] { return Err(bad()); }
+        for role in row["role_inverse"].as_array_mut().ok_or_else(bad)? {
+            let obj = role.as_object_mut().ok_or_else(bad)?;
+            if obj.contains_key("original_atom") { return Err(bad()); }
+            let key = obj.remove("original_atom_ref").ok_or_else(bad)?;
+            let atom = batch["atoms"].get(key.as_str().ok_or_else(bad)?).ok_or_else(bad)?;
+            obj.insert("original_atom".into(), atom.clone());
+        }
+    }
+    let raw = serde_json::to_vec(&input).map_err(|_| bad())?;
+    if format!("sha256:{:x}", Sha256::digest(&raw)) != expected
+        || compact_native_source_report_inputs(&input)? != *capsule { return Err(bad()); }
+    Ok(input)
+}
+
 /// Agent-facing report over the existing checked predicate and name owners.
 // This is a read projection, not a second semantic graph. A page returns
 // recorded direct-child incidence; exact full-name alternatives remain
@@ -1942,6 +2028,31 @@ mod native_book_report_tests {
             "names":{"schema":"slr.original-source-name-demands.v1","candidate_only":true,"identity_paid":false,
                 "source_revision_ref":"rev","source_sha256":"sha","parser_run_ref":"parser","consumer_ref":"consumer",
                 "demands":[name("n1","Alice",0,5),name("n2","Bob",10,13),name("n3","Alice met",0,9)]}})
+    }
+    #[test]
+    fn shared_atom_core_roundtrip_and_all_report_queries() {
+        use super::{compact_native_source_report_inputs,expand_native_source_report_inputs};
+        let input=fixture();
+        let cap=compact_native_source_report_inputs(&input).unwrap();
+        let digest=cap["original_input_sha256"].as_str().unwrap();
+        let reopened=expand_native_source_report_inputs(&cap,digest).unwrap();
+        assert_eq!(reopened,input);
+        assert_eq!(cap["role_atom_reference_count"],3);
+        for (kind,needle) in [("overview",""),("name","Alice"),("pair",r#"["Alice","Bob"]"#),
+            ("predicate","meet"),("region","region"),("name","unrecorded")] {
+            assert_eq!(native_source_book_report(&input,kind,needle,0,1).unwrap(),
+                       native_source_book_report(&reopened,kind,needle,0,1).unwrap());
+        }
+        assert!(expand_native_source_report_inputs(&cap,"wrong").is_err());
+        let mut corrupted=cap.clone();
+        corrupted["factored_input"]["relations"]["answers"][0]["role_inverse"][1]["original_atom_ref"]=json!("b");
+        assert!(expand_native_source_report_inputs(&corrupted,digest).is_err());
+        let mut omitted=cap.clone();
+        omitted["factored_input"]["relations"]["answers"][0]["role_inverse"].as_array_mut().unwrap().pop();
+        assert!(expand_native_source_report_inputs(&omitted,digest).is_err());
+        let mut inconsistent=input.clone();
+        inconsistent["relations"]["answers"][0]["role_inverse"][1]["original_atom"]["surface"]=json!("other");
+        assert!(compact_native_source_report_inputs(&inconsistent).is_err());
     }
     #[test]
     fn two_distinct_roles_not_identity_or_world_interaction(){

@@ -4770,11 +4770,47 @@ pub fn inspect_native_corpus_storage_budget(config:&crate::DatabaseConfig)
     let parse=|s:&str|s.parse::<u128>().map_err(|_|NativeNumericAuditError::SourcePolicy);
     let denominator=parse(&canonical)?;
     let logical=parse(&logical)?;let stored=parse(&stored)?;
+    // Reuse the actual v2 token/symbol dictionary. These are logical
+    // reference/UTF-8 counters, not a prediction of physical savings.
+    // Each role is counted separately; a symbol may appear in multiple roles.
+    let numeric_tables:bool=tx.query_one(
+        "SELECT to_regclass('execution.semantic_parser_token') IS NOT NULL
+         AND to_regclass('execution.semantic_symbol') IS NOT NULL",&[])?.get(0);
+    let lexical=if numeric_tables {
+        let rows=tx.query(
+            "WITH usage AS (
+              SELECT v.role,v.symbol_id,count(*)::bigint AS occurrences
+              FROM execution.semantic_parser_token t
+              CROSS JOIN LATERAL (VALUES ('orthography',t.orth_symbol_id),
+                  ('lemma',t.lemma_symbol_id),('pos',t.pos_symbol_id),
+                  ('dependency',t.dependency_symbol_id)) v(role,symbol_id)
+              WHERE t.representation_version=2 GROUP BY v.role,v.symbol_id
+            )
+            SELECT u.role,COALESCE(sum(u.occurrences),0)::text,
+                count(s.symbol_id)::bigint,
+                COALESCE(sum(u.occurrences) FILTER (WHERE s.symbol_id IS NULL),0)::text,
+                COALESCE(sum(octet_length(s.symbol_text)::numeric*u.occurrences),0)::text,
+                COALESCE(sum(octet_length(s.symbol_text)),0)::text
+            FROM usage u LEFT JOIN execution.semantic_symbol s ON s.symbol_id=u.symbol_id
+            GROUP BY u.role ORDER BY u.role",&[])?;
+        let roles=rows.iter().map(|r|json!({
+            "role":r.get::<_,String>(0),"occurrences":r.get::<_,String>(1),
+            "distinct_resolved_symbol_ids":r.get::<_,i64>(2),
+            "unresolved_or_null_occurrences":r.get::<_,String>(3),
+            "expanded_symbol_utf8_bytes":r.get::<_,String>(4),
+            "distinct_symbol_utf8_bytes_within_role":r.get::<_,String>(5)
+        })).collect::<Vec<_>>();
+        json!({"status":"observed_v2_numeric_symbol_references","roles":roles,
+            "scope":"all v2 parser token rows across runs and documents; not deduplicated source occurrences",
+            "counts_are_logical_not_physical":true,
+            "morphology_and_gap_encoding_measured":false})
+    }else{json!({"status":"numeric_tables_not_present","roles":[]})};
     let result=json!({"schema":"slr.native-corpus-storage-budget.v1",
         "scope":"all non-system local ordinary tables and materialized views in connected database",
         "canonical_unique_payload_count":unique,"canonical_uncompressed_bytes":canonical,
         "canonical_payload_logical_bytes":logical.to_string(),"canonical_payload_pg_column_size_bytes":stored.to_string(),
         "physical_relation_total_bytes":total,"physical_bytes_by_schema":schema_totals,"tables":tables,
+        "numeric_lexical_dictionary":lexical,
         "physical_smaller_than_unique_canonical_text":if denominator==0{None}else{Some((total as u128)<denominator)},
         "raw_producing_document_bytes":null,"raw_archive_and_external_storage_included":false,
         "full_corpus_compression_target_paid":false,"measurement":"pg relation allocation at observation time; includes indexes and TOAST; not MVCC-atomic physical sizes; no external archive/WAL",
