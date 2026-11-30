@@ -386,6 +386,57 @@ pub fn route_source_report_review_frontier(path:&Path,manifest_digest:&str,index
 /// query uses one common requested offset.
 pub fn query_source_report_manifest(path:&Path,expected_manifest:&str,index_path:&Path,expected_index:&str,
     kind:&str,needle:&str,offset:usize,limit:usize)->Result<Value,String>{
+    let root=path.parent().unwrap_or(Path::new("."));
+    query_source_report_manifest_with_loader(path,expected_manifest,index_path,expected_index,
+        kind,needle,offset,limit,|m,w|shard(root,m,w))
+}
+
+/// Reopen the selected original window directly from a native read owner.
+/// The original input digest is checked by the same prepared capsule owner.
+/// The manifest and index are historical routing metadata; unselected
+/// regions are not reverified against the current database.
+pub fn query_source_report_manifest_native(path:&Path,expected_manifest:&str,index_path:&Path,expected_index:&str,
+    revision:&str,parser_run:&str,consumer:&str,kind:&str,needle:&str,offset:usize,limit:usize,
+    reader:&mut dyn FnMut(usize,usize)->Result<Value,String>)->Result<Value,String>{
+    let m=manifest(path,expected_manifest)?;
+    if m["source_revision_ref"]!=revision||m["parser_run_ref"]!=parser_run||m["consumer_ref"]!=consumer{
+        return Err("native reader source/consumer mismatch".into());
+    }
+    let mut result=query_source_report_manifest_with_loader(path,expected_manifest,index_path,expected_index,
+        kind,needle,offset,limit,|m,w|{
+            // Last window may have fewer selected jobs than the requested
+            // size (64 in the original book export). Recover the original
+            // requested size from the first full window, not its short tail.
+            let requested=num(arr(m,"windows")?.first().ok_or("missing windows")?,"selected_regions")?;
+            let count=num(w,"selected_regions")?;
+            let first=num(w,"first_region")?;
+            let input=reader(first,requested.max(count))?;
+            if input["relations"]["source_revision_ref"]!=m["source_revision_ref"]
+                ||input["relations"]["source_sha256"]!=m["source_sha256"]
+                ||input["relations"]["parser_run_ref"]!=m["parser_run_ref"]
+                ||input["names"]["consumer_ref"]!=m["consumer_ref"]
+                ||input["relations"]["window_scope"]["first_region"]!=w["first_region"]
+                ||input["relations"]["window_scope"]["selected_regions"]!=w["selected_regions"]
+                ||input["relations"]["window_scope"]["total_parser_job_regions"]!=m["total_parser_job_regions"]{
+                return Err("native reopened scope mismatch".into());
+            }
+            let cap=crate::world_observation::compact_native_source_report_inputs(&input).map_err(|e|format!("{e:?}"))?;
+            if cap["original_input_sha256"]!=w["original_input_sha256"]{
+                return Err("native reopened original digest mismatch".into());
+            }
+            Ok(cap)
+        })?;
+    result["retrieval_owner"]=json!("native_postgresql_selected_windows");
+    result["selected_windows_original_digest_verified"]=json!(true);
+    result["capsule_files_required"]=json!(false);
+    // Historical global counts/index still require independently checked
+    // current inventory if a consumer requests current completeness.
+    result["current_database_revision_verified"]=json!(false);
+    Ok(result)
+}
+
+fn query_source_report_manifest_with_loader(path:&Path,expected_manifest:&str,index_path:&Path,expected_index:&str,
+    kind:&str,needle:&str,offset:usize,limit:usize,mut load:impl FnMut(&Value,&Value)->Result<Value,String>)->Result<Value,String>{
     let (m,envelope)=verified_index(path,expected_manifest,index_path,expected_index)?;
     let index=&envelope["index"];
     let windows=arr(&m,"windows")?;let n=windows.len();
@@ -408,7 +459,6 @@ pub fn query_source_report_manifest(path:&Path,expected_manifest:&str,index_path
         },
         _=>return Err("invalid query kind".into())
     };
-    let root=path.parent().unwrap_or(Path::new("."));
     let progress=Progress::new("source-report-manifest-query","windows",Some(selected.len()));
     let mut relation_count=0usize;let mut name_count=0usize;let mut direct_count=0usize;
     let mut relations=Vec::new();let mut names=Vec::new();let mut opened=0usize;
@@ -426,7 +476,7 @@ pub fn query_source_report_manifest(path:&Path,expected_manifest:&str,index_path
                 continue;
             }
         }
-        let cap=shard(root,&m,&windows[i])?;
+        let cap=load(&m,&windows[i])?;
         opened+=1;
         let prepared=PreparedNativeSourceReport::from_manifest_capsule(&cap,str_field(&windows[i],"original_input_sha256")?)
             .map_err(|e|format!("{e:?}"))?;

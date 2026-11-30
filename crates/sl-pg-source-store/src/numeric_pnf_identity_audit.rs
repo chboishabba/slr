@@ -5008,6 +5008,31 @@ pub fn inspect_native_source_report_window(config:&crate::DatabaseConfig,revisio
     Ok(result)
 }
 
+/// Run a native consumer against one source-bound repeatable-read snapshot.
+/// The caller controls which bounded windows to reopen. The reader cannot
+/// escape the transaction; no capsule files or second semantic store needed.
+pub fn with_native_source_report_window_reader<T>(config:&crate::DatabaseConfig,revision:&str,
+    parser_run:&str,consumer:&str,
+    consume:impl FnOnce(&mut dyn FnMut(usize,usize)->Result<serde_json::Value,String>)->Result<T,String>)
+    ->Result<T,String>{
+    if consumer.trim().is_empty(){return Err("empty consumer".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+    let mut tx=db.transaction().map_err(|e|e.to_string())?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(|e|e.to_string())?;
+    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,revision).map_err(|e|e.to_string())?;
+    let sha=hex(&Sha256::digest(text.as_bytes()));
+    if source.content_digest_ref!=format!("sha256:{sha}")||source.document_ref!=format!("document:sha256:{sha}"){
+        return Err("original source digest mismatch".into());
+    }
+    let result={
+        let mut reader=|first,count|native_source_report_window_on_tx(&mut tx,revision,parser_run,consumer,
+            &source.document_ref,&sha,&text,first,count).map_err(|e|e.to_string());
+        consume(&mut reader)?
+    };
+    tx.commit().map_err(|e|e.to_string())?;
+    Ok(result)
+}
+
 /// Stream a complete job inventory in one repeatable-read snapshot. The
 /// caller must only publish its completion manifest after this returns Ok.
 /// No all-book JSON or vector of windows is retained here. On failure,
