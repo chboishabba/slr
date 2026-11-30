@@ -19,6 +19,27 @@ fn shared_prefix(a:&str,b:&str)->usize{
     n
 }
 
+/// Shared bounded inverse used by typed and borrowed serialized readers.
+/// Outer None is malformed; inner None means no coordinate in this block.
+pub fn lookup_restart<'a>(first:&str,first_id:usize,
+    entries:impl IntoIterator<Item=Option<(usize,&'a str,usize)>>,key:&str)->Option<Option<usize>>{
+    let mut current=first.to_owned();
+    if current==key{return Some(Some(first_id));}
+    for (i,entry) in entries.into_iter().enumerate(){
+        if i+1>=RESTART{return None;}
+        let (prefix,suffix,id)=entry?;
+        let next=format!("{}{}",current.get(..prefix)?,suffix);
+        if next<=current{return None;}
+        current=next;
+        match current.as_str().cmp(key){
+            std::cmp::Ordering::Equal=>return Some(Some(id)),
+            std::cmp::Ordering::Greater=>break,
+            _=>{}
+        }
+    }
+    Some(None)
+}
+
 impl SharedPostingCodec{
     pub fn encode(axes:BTreeMap<String,BTreeMap<String,Posting>>,owner_count:usize)->Option<Self>{
         let mut supports=Vec::new();let mut support_ids=BTreeMap::new();
@@ -86,19 +107,10 @@ impl SharedPostingCodec{
         if pos==0{return Some(Vec::new());}
         let (first,id,entries)=&blocks[pos-1];
         if entries.len()>=RESTART{return None;}
-        let mut current=first.clone();
-        if current==key{return Some(self.checked_support(*id,owner_count)?.to_vec());}
-        for (n,suffix,id) in entries{
-            let next=format!("{}{}",current.get(..*n)?,suffix);
-            if next<=current{return None;}
-            current=next;
-            match current.as_str().cmp(key){
-                std::cmp::Ordering::Equal=>return Some(self.checked_support(*id,owner_count)?.to_vec()),
-                std::cmp::Ordering::Greater=>break,
-                _=>{}
-            }
+        match lookup_restart(first,*id,entries.iter().map(|(n,s,id)|Some((*n,s.as_str(),*id))),key)?{
+            Some(id)=>Some(self.checked_support(id,owner_count)?.to_vec()),
+            None=>Some(Vec::new()),
         }
-        Some(Vec::new())
     }
 }
 

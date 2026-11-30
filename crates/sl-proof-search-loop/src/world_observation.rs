@@ -1065,6 +1065,17 @@ impl<'a> PreparedNativeSourceReport<'a>{
         Self::prepare(input,None,true)
     }
 
+    /// Exact transpose of the already validated direct-child containment
+    /// relation. Owner keys are ordered local relation and role occurrences,
+    /// not semantic actor IDs. No new mention or dependency inference.
+    pub(crate) fn mention_role_incidence(&self)
+        ->Result<SharedIncidence<(usize,usize),usize>,IndexedObservationError>{
+        SharedIncidence::from_rows(self.rows.iter().enumerate().flat_map(|(i,r)|
+            r.roles.iter().enumerate().map(move |(j,role)|
+                ((i,j),role.containing_mentions.iter().copied().collect::<ReportSet<_>>())))
+            .ok_or(IndexedObservationError::InvalidReceipt)
+    }
+
     /// Internal manifest consumer: global MP is supplied by the verified
     /// manifest index. Do not compute or advertise a local spectral result.
     pub(crate) fn from_manifest_capsule(capsule:&'a ReportValue,expected:&str)

@@ -89,6 +89,7 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
         let prepared=PreparedNativeSourceReport::from_manifest_capsule(&cap,str_field(w,"original_input_sha256")?)
             .map_err(|e|format!("{e:?}"))?;
         let report=prepared.query("overview","",0,1).map_err(|e|format!("{e:?}"))?;
+        let role_incidence=prepared.mention_role_incidence().map_err(|e|format!("{e:?}"))?;
         let mut regions=BTreeSet::new();let mut region_coords=BTreeMap::new();
         for coord in arr(&rel["window_scope"],"selected_region_coordinates")?{
             let r=str_field(coord,"region_ref")?;
@@ -129,7 +130,8 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
         for (ordinal,name) in arr(names,"demands")?.iter().enumerate(){
             let region=str_field(&name["original_coordinate"],"original_region_ref")?;
             let &(region_ordinal,region_start)=region_coords.get(region).ok_or("foreign mention region")?;
-            mention_fibres.observe(i,ordinal,region_ordinal,region_start,name)?;
+            let support=role_incidence.owners_for(&ordinal).map(|s|s.iter().copied().collect()).unwrap_or_default();
+            mention_fibres.observe(i,ordinal,region_ordinal,region_start,name,support)?;
             if !unique_names.insert(str_field(name,"demand_ref")?.to_owned()){return Err("duplicate name demand".into());}
             literals.insert(str_field(name,"candidate_search_literal")?.to_lowercase());
             exact_refs.insert(str_field(name,"demand_ref")?.to_owned());
@@ -187,22 +189,15 @@ fn postings(index:&Value,axis:&str,key:&str,n:usize)->Result<BTreeSet<usize>,Str
         let pos=blocks.partition_point(|b|b[0].as_str().is_some_and(|s|s<=key));
         if pos==0{return Ok(BTreeSet::new());}
         let block=&blocks[pos-1];
-        let mut current=block[0].as_str().ok_or("invalid restart key")?.to_owned();
-        let mut support=if current==key{Some(block[1].as_u64().ok_or("invalid support")?)}else{None};
+        let first=block[0].as_str().ok_or("invalid restart key")?;
+        let integer=|v:&Value|v.as_u64().and_then(|x|usize::try_from(x).ok());
+        let first_id=integer(&block[1]).ok_or("invalid support")?;
         let entries=block[2].as_array().ok_or("invalid restart block")?;
         if entries.len()>=sensiblaw_core::shared_posting_codec::RESTART{return Err("oversized restart block".into());}
-        if support.is_none(){
-            for e in entries{
-                let prefix=e[0].as_u64().and_then(|x|usize::try_from(x).ok()).ok_or("invalid prefix")?;
-                let next=format!("{}{}",current.get(..prefix).ok_or("invalid UTF8 prefix")?,e[1].as_str().ok_or("invalid suffix")?);
-                if next<=current{return Err("nonmonotone key".into());}
-                current=next;
-                if current==key{support=Some(e[2].as_u64().ok_or("invalid support")?);break;}
-                if current.as_str()>key{break;}
-            }
-        }
-        let Some(id)=support else{return Ok(BTreeSet::new());};
-        let id=usize::try_from(id).map_err(|_|"invalid support id")?;
+        let id=sensiblaw_core::shared_posting_codec::lookup_restart(first,first_id,
+            entries.iter().map(|e|Some((integer(&e[0])?,e[1].as_str()?,integer(&e[2])?))),key)
+            .ok_or("malformed restart block")?;
+        let Some(id)=id else{return Ok(BTreeSet::new());};
         let a=core["supports"].as_array().and_then(|s|s.get(id)).and_then(Value::as_array).ok_or("unresolved support")?;
         let mut set=BTreeSet::new();
         for i in a{
@@ -277,11 +272,13 @@ pub fn query_source_report_mention_fibre(path:&Path,manifest_digest:&str,index_p
         selected.entry(window).or_default().push((id,ordinal));
     }
     let mut out=BTreeMap::new();
+    let mut support_out=BTreeMap::new();
     for (window,occurrences) in &selected{
         let w=windows.get(*window).ok_or("foreign window")?;
         let cap=shard(root,&m,w)?;
-        let _prepared=PreparedNativeSourceReport::from_manifest_capsule(&cap,str_field(w,"original_input_sha256")?)
+        let prepared=PreparedNativeSourceReport::from_manifest_capsule(&cap,str_field(w,"original_input_sha256")?)
             .map_err(|e|format!("{e:?}"))?;
+        let role_incidence=prepared.mention_role_incidence().map_err(|e|format!("{e:?}"))?;
         let input=&cap["factored_input"];
         let demands=arr(&input["names"],"demands")?;
         let coords=arr(&input["relations"]["window_scope"],"selected_region_coordinates")?;
@@ -297,13 +294,32 @@ pub fn query_source_report_mention_fibre(path:&Path,manifest_digest:&str,index_p
             if coord["literal"]!=symbol(&r[0])?||coord["literal"].as_str().ok_or("invalid literal")?.to_lowercase()!=key
                 ||coord["original_region_ref"]!=region["region_ref"]||coord["span"]!=json!([start,end])
                 ||demand["page_search_candidate"]!=r[7]{return Err("mention occurrence inverse mismatch".into());}
+            let (observed_labels,nominal,_)=crate::source_mention_fibre::observed_mention_labels(demand)?;
+            let label_sig=r[6].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("invalid label signature")?;
+            let encoded=arr(f,"label_signatures")?.get(label_sig).and_then(Value::as_array).ok_or("missing label signature")?;
+            let labels=encoded.iter().map(|v|symbol(v).map(str::to_owned)).collect::<Result<BTreeSet<_>,_>>()?;
+            if labels!=observed_labels||r[8].as_bool()!=Some(nominal){return Err("mention label inverse mismatch".into());}
+            let support=role_incidence.owners_for(&ordinal).map(|s|s.iter().copied().collect::<Vec<_>>()).unwrap_or_default();
+            let support_id=r[9].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("invalid role signature")?;
+            let encoded=arr(f,"local_relation_role_support_signatures")?.get(support_id).ok_or("missing role signature")?;
+            if *encoded!=json!(support){return Err("mention role incidence inverse mismatch".into());}
+            let mut exact=Vec::new();
+            for (relation,role) in support{
+                let relation=arr(&input["relations"],"answers")?.get(relation).ok_or("missing relation")?;
+                let occurrence=arr(relation,"role_inverse")?.get(role).ok_or("missing role")?;
+                exact.push(json!({"relation_ref":relation["relation_ref"],"local_role_ordinal":role,
+                    "original_role":occurrence["original_role"],"original_atom_ref":occurrence["original_atom_ref"]}));
+            }
+            support_out.insert(id,json!({"demand_ref":demand["demand_ref"],"recorded_role_containment":exact,
+                "semantic_actor_identity_paid":false}));
             out.insert(id,demand.clone());
         }
     }
     Ok(json!({"schema":"slr.source-report-mention-fibre-query.v1","manifest_sha256":manifest_digest,
         "index_sha256":index_digest,"normalized_literal":key,"occurrence_count":ids.len(),
         "offset":offset,"limit":limit,"next_offset":if offset.saturating_add(out.len())<ids.len(){Some(offset+out.len())}else{None},
-        "original_demands":out.into_values().collect::<Vec<_>>(),"windows_opened":selected.len(),
+        "original_demands":out.into_values().collect::<Vec<_>>(),
+        "recorded_role_support":support_out.into_values().collect::<Vec<_>>(),"windows_opened":selected.len(),
         "lexical_equivalence_only":true,"identity_paid":false,"world_absence_paid":false,
         "current_database_revision_verified":false,"semantic_omission_authorized":false}))
 }
@@ -530,6 +546,21 @@ mod tests{
         let index=build_source_report_manifest_index(&path,&md).unwrap();
         let id=index["index_sha256"].as_str().unwrap().to_owned();
         let ip=dir.0.join("index.json");std::fs::write(&ip,serde_json::to_vec(&index).unwrap()).unwrap();
+        assert_eq!(index["index"]["schema"],"slr.source-report-manifest-index.v2");
+        assert_eq!(index["index"]["posting_codec_receipt"]["exact_posting_inverse_verified"],true);
+        assert_eq!(index["index"]["mention_fibres"]["metrics"]["occurrences"],5);
+        let fibre=query_source_report_mention_fibre(&path,&md,&ip,&id,"ALICE",0,10).unwrap();
+        assert_eq!(fibre["occurrence_count"],2);
+        assert_eq!(fibre["original_demands"][0],inputs[0]["names"]["demands"][0]);
+        assert_eq!(fibre["original_demands"][1],inputs[1]["names"]["demands"][0]);
+        assert_eq!(fibre["recorded_role_support"][0]["recorded_role_containment"][0]["relation_ref"],"r-0");
+        assert_eq!(fibre["identity_paid"],false);
+        let empty=query_source_report_mention_fibre(&path,&md,&ip,&id,"unrecorded",0,1).unwrap();
+        assert_eq!(empty["windows_opened"],0);
+        assert_eq!(empty["occurrence_count"],0);
+        let page=query_source_report_mention_fibre(&path,&md,&ip,&id,"Alice",1,1).unwrap();
+        assert_eq!(page["windows_opened"],1);
+        assert_eq!(page["original_demands"][0],inputs[1]["names"]["demands"][0]);
         let mut full=inputs[0].clone();
         full["relations"].as_object_mut().unwrap().remove("window_scope");
         full["names"].as_object_mut().unwrap().remove("window_scope");
