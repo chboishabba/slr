@@ -1,6 +1,6 @@
 //! Historical source report manifest: bounded shard read, exact routing and
 //! global binary spectral panel. No DB freshness or semantic authority.
-use crate::world_observation::{PreparedNativeSourceReport,verify_factored_report_capsule,source_mp_incidence_diagnostic};
+use crate::world_observation::{PreparedNativeSourceReport,source_mp_incidence_diagnostic};
 use sensiblaw_core::{progress::Progress,shared_incidence::SharedIncidence};
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
@@ -45,7 +45,9 @@ fn shard(root:&Path,m:&Value,w:&Value)->Result<Value,String>{
         return Err("shard file hash mismatch".into());
     }
     let cap:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
-    let input=verify_factored_report_capsule(&cap,str_field(w,"original_input_sha256")?).map_err(|e|format!("{e:?}"))?;
+    // File identity is pinned by the manifest. Exact original digest and
+    // report validation follow once in from_manifest_capsule, before use.
+    let input=&cap["factored_input"];
     let rel=&input["relations"];let names=&input["names"];let scope=&rel["window_scope"];
     for k in ["source_revision_ref","source_sha256","parser_run_ref"]{
         if rel[k]!=m[k]||names[k]!=m[k]{return Err("foreign source shard".into());}
@@ -80,7 +82,7 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
     for (i,w) in windows.iter().enumerate(){
         let cap=shard(root,&m,w)?;
         let input=&cap["factored_input"];let rel=&input["relations"];let names=&input["names"];
-        let prepared=PreparedNativeSourceReport::from_capsule(&cap,str_field(w,"original_input_sha256")?)
+        let prepared=PreparedNativeSourceReport::from_manifest_capsule(&cap,str_field(w,"original_input_sha256")?)
             .map_err(|e|format!("{e:?}"))?;
         let report=prepared.query("overview","",0,1).map_err(|e|format!("{e:?}"))?;
         let mut regions=BTreeSet::new();
@@ -195,14 +197,29 @@ pub fn query_source_report_manifest(path:&Path,expected_manifest:&str,index_path
     let root=path.parent().unwrap_or(Path::new("."));
     let progress=Progress::new("source-report-manifest-query","windows",Some(selected.len()));
     let mut relation_count=0usize;let mut name_count=0usize;let mut direct_count=0usize;
-    let mut relations=Vec::new();let mut names=Vec::new();
+    let mut relations=Vec::new();let mut names=Vec::new();let mut opened=0usize;
+    let counts=arr(index,"window_counts")?;
+    if counts.len()!=n{return Err("window count index mismatch".into());}
     for (done,i) in selected.iter().copied().enumerate(){
+        // Trusted overview counts are already in the verified index.
+        // Reopen only windows intersecting the requested page.
+        if kind=="overview"{
+            let rc=num(&counts[i],"predicates")?;
+            let ro=offset.saturating_sub(relation_count);
+            if ro>=rc||relations.len()==limit{
+                relation_count=relation_count.checked_add(rc).ok_or("relation count overflow")?;
+                progress.update(done+1,"overview count reused; no shard reopened");
+                continue;
+            }
+        }
         let cap=shard(root,&m,&windows[i])?;
-        let prepared=PreparedNativeSourceReport::from_capsule(&cap,str_field(&windows[i],"original_input_sha256")?)
+        opened+=1;
+        let prepared=PreparedNativeSourceReport::from_manifest_capsule(&cap,str_field(&windows[i],"original_input_sha256")?)
             .map_err(|e|format!("{e:?}"))?;
         let first=prepared.query(kind,needle,0,1).map_err(|e|format!("{e:?}"))?;
         let q=&first["report"]["query"];
         let rc=num(q,"match_count")?;let nc=num(q,"matching_name_occurrence_count")?;
+        if kind=="overview"&&rc!=num(&counts[i],"predicates")?{return Err("overview count mismatch".into());}
         if let Some(v)=q["direct_name_match_count"].as_u64(){direct_count=direct_count.checked_add(usize::try_from(v).map_err(|_|"direct count overflow")?).ok_or("direct count overflow")?;}
         let ro=offset.saturating_sub(relation_count);
         let no=offset.saturating_sub(name_count);
@@ -233,7 +250,8 @@ pub fn query_source_report_manifest(path:&Path,expected_manifest:&str,index_path
             "next_offset":if offset.saturating_add(relations.len())<relation_count{Some(offset+relations.len())}else{None},
             "name_occurrence_next_offset":if offset.saturating_add(names.len())<name_count{Some(offset+names.len())}else{None}},
         "relations":relations,"matching_name_occurrences":names,
-        "windows_opened":selected.len(),"total_windows":n,"global_mp_recomputations":0,
+        "windows_opened":opened,"windows_routed":selected.len(),"total_windows":n,
+        "global_mp_recomputations":0,"local_mp_recomputations":0,
         "global_recorded_routing_complete_for_pinned_index":true,"current_database_revision_verified":false,
         "semantic_omission_authorized":false,"world_absence_paid":false,"world_truth_paid":false}))
 }

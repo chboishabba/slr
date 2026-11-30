@@ -988,7 +988,7 @@ pub fn native_source_world_report(input:&serde_json::Value,kind:&str,needle:&str
 
 fn native_source_world_report_inner(input:&serde_json::Value,kind:&str,needle:&str,offset:usize,limit:usize,
     verified_original_digest:Option<&str>)->Result<serde_json::Value,IndexedObservationError>{
-    PreparedNativeSourceReport::prepare(input,verified_original_digest)?.query(kind,needle,offset,limit)
+    PreparedNativeSourceReport::prepare(input,verified_original_digest,true)?.query(kind,needle,offset,limit)
 }
 
 use sensiblaw_core::shared_incidence::SharedIncidence;
@@ -1058,14 +1058,22 @@ impl<'a> PreparedNativeSourceReport<'a>{
     pub fn from_capsule(capsule:&'a ReportValue,expected:&str)
         ->Result<Self,IndexedObservationError>{
         let input=verify_factored_report_capsule(capsule,expected)?;
-        Self::prepare(input,Some(expected))
+        Self::prepare(input,Some(expected),true)
     }
 
     pub fn from_original(input:&'a ReportValue)->Result<Self,IndexedObservationError>{
-        Self::prepare(input,None)
+        Self::prepare(input,None,true)
     }
 
-    fn prepare(input:&'a ReportValue,verified_original_digest:Option<&str>)
+    /// Internal manifest consumer: global MP is supplied by the verified
+    /// manifest index. Do not compute or advertise a local spectral result.
+    pub(crate) fn from_manifest_capsule(capsule:&'a ReportValue,expected:&str)
+        ->Result<Self,IndexedObservationError>{
+        let input=verify_factored_report_capsule(capsule,expected)?;
+        Self::prepare(input,Some(expected),false)
+    }
+
+    fn prepare(input:&'a ReportValue,verified_original_digest:Option<&str>,compute_mp:bool)
         ->Result<Self,IndexedObservationError>{
         use serde_json::{json,Value};
         use sha2::{Digest,Sha256};
@@ -1153,6 +1161,7 @@ impl<'a> PreparedNativeSourceReport<'a>{
         let mut regions=Vec::<&str>::new();
         for batch in batches{
             let r=batch["region_ref"].as_str().ok_or_else(bad)?;
+            if !compute_mp{continue;}
             let mut fs=ReportSet::new();
             for atom in batch["atoms"].as_object().ok_or_else(bad)?.values(){
                 fs.insert(serde_json::to_string(&(&atom["pos"],&atom["dependency"],&atom["lemma"])).map_err(|_|bad())?);
@@ -1209,7 +1218,8 @@ impl<'a> PreparedNativeSourceReport<'a>{
         top_names.sort_by(|a,b|b.1.cmp(&a.1).then(a.0.cmp(b.0)));
         let mut top_pred=predicates.into_iter().collect::<Vec<_>>();
         top_pred.sort_by(|a,b|b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        let mut mp_summary=source_mp_candidate_diagnostic(&feature_rows);
+        let mut mp_summary=if compute_mp{source_mp_candidate_diagnostic(&feature_rows)}
+            else{json!({"status":"held_local_mp_not_requested_by_manifest_consumer","candidate_only":true})};
         let scores=mp_summary.as_object_mut().and_then(|m|m.remove("scores"));
         let mut review=Vec::new();
         if let Some(Value::Array(scores))=scores{
