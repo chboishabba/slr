@@ -148,7 +148,11 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
         "ordering":"window_job_order_then_original_local_order",
         "all_exported_shards_verified":true,"current_database_revision_verified":false,
         "semantic_omission_authorized":false,"world_truth_paid":false});
-    let result=json!({"index_sha256":digest(&body)?,"index":body});
+    // Hash the parse/encode normal form that later readers verify. This keeps
+    // the full index authenticated while avoiding writer-side map-order drift.
+    let body_bytes=serde_json::to_vec(&body).map_err(|e|e.to_string())?;
+    let canonical_body:Value=serde_json::from_slice(&body_bytes).map_err(|e|e.to_string())?;
+    let result=json!({"index_sha256":digest(&canonical_body)?,"index":canonical_body});
     progress.finish("complete","manifest index and global candidate MP");
     Ok(result)
 }
