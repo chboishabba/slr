@@ -52,6 +52,8 @@ pub enum GenericSourceContentStoreError {
     StoredPromotionBoundary,
     #[error("source revision ref already exists with different immutable identity")]
     SourceRevisionIdentityConflict,
+    #[error("original-format opening receipt or immutable binding invalid")]
+    OpeningBinding,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,6 +167,79 @@ pub fn persist_generic_text_source(
     config: &DatabaseConfig,
     envelope: &SourceIngestEnvelope,
     canonical_text: &str,
+) -> Result<PersistedGenericSourceContent, GenericSourceContentStoreError> {
+    persist_generic_text_source_inner(config,envelope,canonical_text,None)
+}
+
+/// Versioned opening metadata only: raw bytes stay in the operator's
+/// content-addressed archive, canonical bytes in the existing corpus store.
+const OPENING_SCHEMA_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS ingest.generic_source_opening (
+    source_revision_ref TEXT PRIMARY KEY REFERENCES ingest.generic_source_revision(source_revision_ref),
+    opening_digest TEXT NOT NULL,
+    opening_receipt JSONB NOT NULL
+);
+"#;
+
+pub fn generic_opening_digest(receipt:&serde_json::Value)->Result<String,GenericSourceContentStoreError>{
+    let bytes=serde_json::to_vec(receipt).map_err(|_|GenericSourceContentStoreError::OpeningBinding)?;
+    Ok(format!("sha256:{}",hex(&sha256_bytes(&bytes))))
+}
+
+/// Opening identity includes raw format and projection, not only canonical text.
+/// The actual acquisition reference is retained unchanged.
+pub fn canonical_opened_source_revision_ref(source:&str,provider:&str,acquisition:&str,
+    receipt:&serde_json::Value)->Result<String,GenericSourceContentStoreError>{
+    let binding=generic_opening_digest(receipt)?;
+    let mut h=Sha256::new();
+    for part in ["generic-opened-source-revision:v1",source,provider,acquisition,binding.as_str()]{
+        h.update((part.len() as u64).to_be_bytes());h.update(part.as_bytes());
+    }
+    Ok(format!("source-revision:sha256:{:x}",h.finalize()))
+}
+
+pub fn persist_generic_opened_text_source(config:&DatabaseConfig,envelope:&SourceIngestEnvelope,
+    canonical_text:&str,receipt:&serde_json::Value)
+    ->Result<PersistedGenericSourceContent,GenericSourceContentStoreError>{
+    let raw=receipt["raw_sha256"].as_str().ok_or(GenericSourceContentStoreError::OpeningBinding)?;
+    let key=raw.strip_prefix("sha256:").ok_or(GenericSourceContentStoreError::OpeningBinding)?;
+    if key.len()!=64||!key.bytes().all(|c|c.is_ascii_digit()||(b'a'..=b'f').contains(&c))
+        ||receipt["archive_key"]!=key||receipt["schema"]!="slr.opened-source.v1"
+        ||receipt["canonical_sha256"]!=envelope.content_digest_ref
+        ||receipt["canonical_utf8_bytes"].as_u64()!=Some(canonical_text.len() as u64)
+        ||receipt["candidate_only"]!=true||receipt["semantic_authority_paid"]!=false
+        ||receipt["raw_archive_persistence_verified"]!=true
+        ||receipt.get("raw_locator").is_some()
+        ||canonical_opened_source_revision_ref(&envelope.source_ref,&envelope.provider_ref,
+            &envelope.acquisition_receipt_ref,receipt)?!=envelope.source_revision_ref{
+        return Err(GenericSourceContentStoreError::OpeningBinding);
+    }
+    persist_generic_text_source_inner(config,envelope,canonical_text,Some(receipt))
+}
+
+pub fn load_generic_source_opening(config:&DatabaseConfig,revision:&str)
+    ->Result<serde_json::Value,GenericSourceContentStoreError>{
+    let mut client=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=client.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let (source,_)=load_generic_text_source_on_client(&mut tx,revision)?;
+    let row=tx.query_one("SELECT opening_digest,opening_receipt FROM ingest.generic_source_opening
+        WHERE source_revision_ref=$1",&[&revision])?;
+    let digest:String=row.get(0);let receipt:serde_json::Value=row.get(1);
+    if generic_opening_digest(&receipt)?!=digest||receipt["canonical_sha256"]!=source.content_digest_ref
+        ||canonical_opened_source_revision_ref(&source.source_ref,&source.provider_ref,
+            &source.acquisition_receipt_ref,&receipt)?!=revision{
+        return Err(GenericSourceContentStoreError::OpeningBinding);
+    }
+    tx.commit()?;
+    Ok(receipt)
+}
+
+fn persist_generic_text_source_inner(
+    config: &DatabaseConfig,
+    envelope: &SourceIngestEnvelope,
+    canonical_text: &str,
+    opening:Option<&serde_json::Value>,
 ) -> Result<PersistedGenericSourceContent, GenericSourceContentStoreError> {
     envelope
         .validate()
@@ -282,6 +357,18 @@ pub fn persist_generic_text_source(
         return Err(GenericSourceContentStoreError::SourceRevisionIdentityConflict);
     }
 
+    if let Some(receipt)=opening{
+        tx.batch_execute(OPENING_SCHEMA_SQL)?;
+        let digest=generic_opening_digest(receipt)?;
+        tx.execute("INSERT INTO ingest.generic_source_opening(source_revision_ref,opening_digest,opening_receipt)
+            VALUES ($1,$2,$3) ON CONFLICT (source_revision_ref) DO NOTHING",
+            &[&envelope.source_revision_ref,&digest,&receipt])?;
+        let row=tx.query_one("SELECT opening_digest,opening_receipt FROM ingest.generic_source_opening
+            WHERE source_revision_ref=$1",&[&envelope.source_revision_ref])?;
+        if row.get::<_,String>(0)!=digest||row.get::<_,serde_json::Value>(1)!=*receipt{
+            return Err(GenericSourceContentStoreError::OpeningBinding);
+        }
+    }
     tx.commit()?;
 
     Ok(PersistedGenericSourceContent {

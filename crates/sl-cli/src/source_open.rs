@@ -1,7 +1,7 @@
 use std::path::Path;
 use serde_json::json;
 use sensiblaw_core::source_ingest::SourceFamily;
-use sensiblaw_proof_search_loop::source_open::open_local_source;
+use sensiblaw_proof_search_loop::source_open::{open_local_source,archive_and_open_source,reopen_archived_source};
 
 pub fn run(args:&[String])->Result<(),String>{
     let out=match args{
@@ -9,6 +9,35 @@ pub fn run(args:&[String])->Result<(),String>{
             let source=open_local_source(Path::new(path),format)?;
             json!({"opening":source.receipt,"canonical_text":source.canonical_text,
                 "writes_database":false})
+        }
+        [mode,revision,root] if mode=="reopen"=>{
+            let db=sensiblaw_pg_source_store::load_database_config(None).map_err(|e|e.to_string())?;
+            let receipt=sensiblaw_pg_source_store::load_generic_source_opening(&db,revision).map_err(|e|e.to_string())?;
+            let source=reopen_archived_source(Path::new(root),&receipt)?;
+            let (_,canonical)=sensiblaw_pg_source_store::load_generic_text_source(&db,revision).map_err(|e|e.to_string())?;
+            if source.canonical_text!=canonical{return Err("canonical source replay mismatch".into());}
+            json!({"opening":source.receipt,"source_revision_ref":revision,"raw_and_canonical_reopened":true,
+                "writes_database":false,"candidate_only":true})
+        }
+        [mode,format,path,root,source_ref,provider,acquisition,family,parser,version,model,config,flag]
+            if mode=="prepare-archived"&&flag=="--commit"=>{
+            let family=source_family(family)?;
+            let source=archive_and_open_source(Path::new(path),format,Path::new(root))?;
+            let revision=sensiblaw_pg_source_store::canonical_opened_source_revision_ref(
+                source_ref,provider,acquisition,&source.receipt).map_err(|e|e.to_string())?;
+            let (document,_)=sensiblaw_pg_source_store::build_plain_text_long_source_with_family(
+                source_ref,&revision,provider,acquisition,family,None,None,&source.canonical_text)
+                .map_err(|e|e.to_string())?;
+            let db=sensiblaw_pg_source_store::load_database_config(None).map_err(|e|e.to_string())?;
+            sensiblaw_pg_source_store::persist_generic_opened_text_source(
+                &db,&document.ingest,&source.canonical_text,&source.receipt).map_err(|e|e.to_string())?;
+            let prepared=sensiblaw_pg_source_store::prepare_db_native_long_source(
+                &db,source_ref,&revision,provider,acquisition,family,None,None,&source.canonical_text,
+                parser,version,model,config).map_err(|e|e.to_string())?;
+            json!({"opening":source.receipt,"source_revision_ref":prepared.source.source_revision_ref,
+                "parser_run_ref":prepared.parser_run.parser_run_ref,"semantic_region_count":prepared.semantic_region_count,
+                "newly_enqueued_job_count":prepared.newly_enqueued_job_count,
+                "candidate_only":true,"semantic_authority_paid":false,"writes_database":true})
         }
         [mode,format,path,source_ref,provider,acquisition,family,parser,version,model,config,flag]
             if mode=="prepare"&&flag=="--commit"=>{
@@ -19,13 +48,7 @@ pub fn run(args:&[String])->Result<(),String>{
             if source.receipt["identity_byte_projection"]!=true{
                 return Err("nonidentity opening requires original-format provenance persistence; inspect only".into());
             }
-            let family=match family.as_str(){
-                "document"=>SourceFamily::Document,"web"=>SourceFamily::Web,
-                "wiki"=>SourceFamily::Wiki,"transcript"=>SourceFamily::Transcript,
-                "image_ocr"=>SourceFamily::ImageOcr,"legal_authority"=>SourceFamily::LegalAuthority,
-                "note_research"=>SourceFamily::NoteResearch,
-                _=>return Err("unsupported generic text source family".into())
-            };
+            let family=source_family(family)?;
             let digest=source.receipt["canonical_sha256"].as_str().ok_or("missing digest")?;
             let revision=sensiblaw_pg_source_store::canonical_generic_source_revision_ref(
                 source_ref,provider,acquisition,digest,"text/plain");
@@ -38,8 +61,18 @@ pub fn run(args:&[String])->Result<(),String>{
                 "newly_enqueued_job_count":prepared.newly_enqueued_job_count,
                 "candidate_only":true,"semantic_authority_paid":false,"writes_database":true})
         }
-        _=>return Err("source-open inspect FORMAT FILE | source-open prepare FORMAT FILE SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit".into())
+        _=>return Err("source-open inspect FORMAT FILE | source-open prepare FORMAT FILE SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit | source-open prepare-archived FORMAT FILE ARCHIVE_ROOT SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit | source-open reopen SOURCE_REV ARCHIVE_ROOT".into())
     };
     println!("{}",serde_json::to_string(&out).map_err(|e|e.to_string())?);
     Ok(())
+}
+
+fn source_family(s:&str)->Result<SourceFamily,String>{
+    Ok(match s{
+        "document"=>SourceFamily::Document,"web"=>SourceFamily::Web,
+        "wiki"=>SourceFamily::Wiki,"transcript"=>SourceFamily::Transcript,
+        "image_ocr"=>SourceFamily::ImageOcr,"legal_authority"=>SourceFamily::LegalAuthority,
+        "note_research"=>SourceFamily::NoteResearch,
+        _=>return Err("unsupported generic text source family".into())
+    })
 }

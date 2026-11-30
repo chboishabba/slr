@@ -458,6 +458,7 @@ pub use generic_source_content_store::{
     canonical_generic_source_revision_ref, install_generic_source_revision_schema,
     load_generic_source_envelope,
     load_generic_text_source, persist_generic_text_source,
+    canonical_opened_source_revision_ref, persist_generic_opened_text_source, load_generic_source_opening, generic_opening_digest,
     GenericSourceContentStoreError,
     PersistedGenericSourceContent, GENERIC_SOURCE_REVISION_SCHEMA_SQL,
 };

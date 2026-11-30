@@ -2,7 +2,7 @@
 //! parser, source family inference or authority promotion lives here.
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use xml::reader::{EventReader, XmlEvent};
 
@@ -15,12 +15,83 @@ pub struct OpenedSource {
     pub receipt: Value,
 }
 
-pub fn open_local_source(path: &Path, format: &str) -> Result<OpenedSource,String> {
+fn read_bounded(path:&Path)->Result<Vec<u8>,String>{
     let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
     let mut raw=Vec::new();
     file.take(MAX_BYTES as u64+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+    if raw.len()>MAX_BYTES{return Err("raw source exceeds opening budget".into());}
+    Ok(raw)
+}
+
+pub fn open_local_source(path: &Path, format: &str) -> Result<OpenedSource,String> {
+    let raw=read_bounded(path)?;
     let mut opened=open_source_bytes(&raw,format)?;
     opened.receipt["raw_locator"]=json!(path.to_string_lossy());
+    Ok(opened)
+}
+
+/// Explicit operator-managed archive. Content bytes are shared by SHA-256;
+/// each opening retains its own projection metadata. No overwrite, no
+/// directory traversal from untrusted receipt keys. The archive root must
+/// be a trusted local directory, not a hostile concurrently mutable mount.
+pub fn archive_and_open_source(path:&Path,format:&str,root:&Path)->Result<OpenedSource,String>{
+    let raw=read_bounded(path)?;
+    let mut opened=open_source_bytes(&raw,format)?;
+    let digest=sha(&raw);
+    let key=digest.strip_prefix("sha256:").ok_or("invalid digest")?;
+    let target=root.join(key);
+    if !root.is_dir(){return Err("archive root must already exist".into());}
+    // Temporary file in same directory, hard-link publication is no-clobber.
+    // If another writer wins, verify its complete original bytes.
+    if !target.exists(){
+        let mut staged=None;
+        for i in 0..1024{
+            let temp=root.join(format!(".opening-{}-{i}",std::process::id()));
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&temp){
+                Ok(f)=>{staged=Some((temp,f));break;}
+                Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,
+                Err(e)=>return Err(e.to_string()),
+            }
+        }
+        let (temp,mut file)=staged.ok_or("archive staging slots exhausted")?;
+        let result=(||->Result<(),String>{
+            file.write_all(&raw).map_err(|e|e.to_string())?;
+            file.sync_all().map_err(|e|e.to_string())?;
+            match std::fs::hard_link(&temp,&target){
+                Ok(())=>Ok(()),
+                Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>Ok(()),
+                Err(e)=>Err(e.to_string()),
+            }
+        })();
+        drop(file);
+        let cleanup=std::fs::remove_file(&temp);
+        result?;cleanup.map_err(|e|e.to_string())?;
+    }
+    if std::fs::symlink_metadata(&target).map_err(|e|e.to_string())?.file_type().is_symlink()
+        ||read_bounded(&target)?!=raw{return Err("archive content mismatch".into());}
+    // Linux/local filesystem durability boundary, not a backup guarantee.
+    std::fs::File::open(root).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+    opened.receipt["archive_key"]=json!(key);
+    opened.receipt["raw_archive_persistence_verified"]=json!(true);
+    Ok(opened)
+}
+
+pub fn reopen_archived_source(root:&Path,receipt:&Value)->Result<OpenedSource,String>{
+    let key=receipt["archive_key"].as_str().ok_or("missing archive key")?;
+    if key.len()!=64||!key.bytes().all(|c|c.is_ascii_digit()||(b'a'..=b'f').contains(&c)){
+        return Err("invalid archive key".into());
+    }
+    let path=root.join(key);
+    if std::fs::symlink_metadata(&path).map_err(|e|e.to_string())?.file_type().is_symlink(){
+        return Err("archive key resolves to symlink".into());
+    }
+    let raw=read_bounded(&path)?;
+    if sha(&raw)!=format!("sha256:{key}"){return Err("archive digest mismatch".into());}
+    let format=receipt["format"].as_str().ok_or("missing format")?;
+    let mut opened=open_source_bytes(&raw,format)?;
+    opened.receipt["archive_key"]=json!(key);
+    opened.receipt["raw_archive_persistence_verified"]=json!(true);
+    if opened.receipt!=*receipt{return Err("opening replay mismatch".into());}
     Ok(opened)
 }
 
