@@ -869,7 +869,7 @@ pub fn expand_native_source_report_inputs(capsule: &serde_json::Value, expected:
 /// Stream the original canonical JSON digest from the shared core. Only a
 /// single answer row is expanded transiently; the complete expanded input
 /// is never allocated. Object iteration follows serde_json's own map order.
-fn verify_factored_report_capsule<'a>(capsule:&'a serde_json::Value,expected:&str)
+pub(crate) fn verify_factored_report_capsule<'a>(capsule:&'a serde_json::Value,expected:&str)
     ->Result<&'a serde_json::Value,IndexedObservationError>{
     use serde_json::Value;
     use sha2::{Digest,Sha256};
@@ -1424,6 +1424,41 @@ pub fn source_mp_candidate_diagnostic(rows:&[std::collections::BTreeSet<String>]
         let c=x.iter().map(|r|r[i]*r[j]).sum::<f64>()/(n-1) as f64;
         a[i][j]=c;a[j][i]=c;
     }}
+    finish_source_mp(n,eligible,cols,x,a,v)
+}
+
+/// Global binary incidence fold: first moments determine feature selection,
+/// intersection cardinalities give exact integer second moments. Centering
+/// and diagonalization occur once on the global panel, never per-shard means.
+pub fn source_mp_incidence_diagnostic(incidence:&sensiblaw_core::shared_incidence::SharedIncidence<usize,String>)
+    ->serde_json::Value{
+    use serde_json::json;
+    let n=incidence.owners().len();
+    let mut cols=incidence.coordinates().iter().filter(|(_,s)|!s.is_empty()&&s.len()<n)
+        .map(|(f,s)|(f.clone(),s.len())).collect::<Vec<_>>();
+    cols.sort_by(|a,b|b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let eligible=cols.len();cols.truncate(32);
+    let p=cols.len();
+    if n<2||p==0{return json!({"status":"held_degenerate_panel","n":n,"p":p,"candidate_only":true});}
+    let postings=cols.iter().map(|(f,_)|&incidence.coordinates()[f]).collect::<Vec<_>>();
+    let x=incidence.owners().iter().map(|i|cols.iter().zip(&postings).map(|((_,c),s)|
+        (if s.contains(i){1.0}else{0.0})-*c as f64/n as f64).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let mut a=vec![vec![0.0;p];p];let mut v=a.clone();
+    for i in 0..p{
+        v[i][i]=1.0;
+        for j in i..p{
+            let both=postings[i].intersection(postings[j]).count();
+            let c=(both as f64-cols[i].1 as f64*cols[j].1 as f64/n as f64)/(n-1) as f64;
+            a[i][j]=c;a[j][i]=c;
+        }
+    }
+    finish_source_mp(n,eligible,cols,x,a,v)
+}
+
+fn finish_source_mp(n:usize,eligible:usize,cols:Vec<(String,usize)>,x:Vec<Vec<f64>>,
+    mut a:Vec<Vec<f64>>,mut v:Vec<Vec<f64>>)->serde_json::Value{
+    use serde_json::json;
+    let p=cols.len();
     let variance=(0..p).map(|i|a[i][i]).sum::<f64>()/p as f64;
     let gamma=p as f64/(n-1) as f64;
     let edge=variance*(1.0+gamma.sqrt()).powi(2);
