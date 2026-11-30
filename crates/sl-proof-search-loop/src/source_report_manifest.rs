@@ -333,6 +333,127 @@ pub fn query_source_report_manifest(path:&Path,expected_manifest:&str,index_path
 #[cfg(test)]
 mod tests{
     use super::*;
+    /// Two physically separate immutable windows, including a name-only
+    /// alternative in a window that does not satisfy the pair. Compare
+    /// global counts and pages against the in-memory complete owner.
+    #[test]
+    fn manifest_end_to_end_matches_complete_report_and_holds_tampering(){
+        use crate::world_observation::{native_book_report_tests::fixture,compact_native_source_report_inputs,native_source_world_report};
+        use std::sync::atomic::{AtomicU64,Ordering};
+        static NEXT:AtomicU64=AtomicU64::new(0);
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let dir=Temp(std::env::temp_dir().join(format!("slr-manifest-test-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed))));
+        std::fs::create_dir(&dir.0).unwrap();
+        let mut inputs=Vec::new();let mut entries=Vec::new();
+        for i in 0..2usize{
+            let mut input=fixture();
+            let start=(i*20) as u64;
+            let region=format!("region-{i}");
+            let batch=format!("batch-{i}");
+            input["source_utf8_bytes"]=json!(33);
+            let b=&mut input["relations"]["original_factor_batches"][0];
+            b["region_ref"]=json!(region);b["batch_ref"]=json!(batch);
+            let original_atoms=b["atoms"].as_object().unwrap().clone();
+            let mut atoms=serde_json::Map::new();
+            for (k,mut a) in original_atoms{
+                let key=format!("{k}-{i}");
+                a["candidate_ref"]=json!(key);
+                a["span"]=json!([a["span"][0].as_u64().unwrap()+start,a["span"][1].as_u64().unwrap()+start]);
+                atoms.insert(key,a);
+            }
+            b["atoms"]=Value::Object(atoms.clone());
+            let row=&mut input["relations"]["answers"][0];
+            row["relation_ref"]=json!(format!("r-{i}"));row["original_factor_batch_ref"]=json!(batch);
+            for role in row["role_inverse"].as_array_mut().unwrap(){
+                let key=format!("{}-{i}",role["original_atom"]["candidate_ref"].as_str().unwrap());
+                role["original_atom"]=atoms[&key].clone();
+            }
+            let demands=input["names"]["demands"].as_array_mut().unwrap();
+            if i==1{demands.retain(|d|d["candidate_search_literal"]!="Bob");}
+            for demand in demands{
+                demand["demand_ref"]=json!(format!("{}-{i}",demand["demand_ref"].as_str().unwrap()));
+                let c=&mut demand["original_coordinate"];
+                c["original_region_ref"]=json!(region);
+                c["span"]=json!([c["span"][0].as_u64().unwrap()+start,c["span"][1].as_u64().unwrap()+start]);
+            }
+            let scope=json!({"schema":"slr.source-report-window.v1","first_region":i,
+                "requested_regions":1,"selected_regions":1,"total_parser_job_regions":2,
+                "next_first_region":if i==0{Some(1)}else{None},
+                "selected_region_coordinates":[{"region_ref":region,"compilation_key":format!("key-{i}"),"span":[start,start+13]}],
+                "global_query_complete":false,"global_mp_paid":false});
+            input["relations"]["scope"]=json!("bounded_recorded_checked_pnf_batches");
+            input["relations"]["complete_recorded_query"]=json!(false);
+            input["relations"]["complete_recorded_parser_region_batch_coverage"]=json!(false);
+            input["relations"]["full_document_parser_coverage"]=json!(false);
+            input["names"]["full_document_parser_coverage"]=json!(false);
+            input["names"]["original_region_count"]=json!(1);
+            input["relations"]["window_scope"]=scope.clone();input["names"]["window_scope"]=scope;
+            let cap=compact_native_source_report_inputs(&input).unwrap();
+            let bytes=serde_json::to_vec(&cap).unwrap();
+            let file=format!("window-{i:012}.json");
+            std::fs::write(dir.0.join(&file),&bytes).unwrap();
+            entries.push(json!({"file":file,"first_region":i,"selected_regions":1,
+                "original_input_sha256":cap["original_input_sha256"],"capsule_file_sha256":sha(&bytes),"capsule_bytes":bytes.len()}));
+            inputs.push(input);
+        }
+        let body=json!({"schema":"slr.source-report-window-export.v1","source_revision_ref":"rev","source_sha256":"sha",
+            "parser_run_ref":"parser","consumer_ref":"consumer","total_parser_job_regions":2,"windows":entries,
+            "all_job_windows_exported":true,"single_read_only_transaction":true,"global_query_complete":false,
+            "global_mp_paid":false,"semantic_omission_authorized":false});
+        let md=digest(&body).unwrap();let path=dir.0.join("manifest.json");
+        std::fs::write(&path,serde_json::to_vec(&json!({"manifest":body,"manifest_sha256":md})).unwrap()).unwrap();
+        let index=build_source_report_manifest_index(&path,&md).unwrap();
+        let id=index["index_sha256"].as_str().unwrap().to_owned();
+        let ip=dir.0.join("index.json");std::fs::write(&ip,serde_json::to_vec(&index).unwrap()).unwrap();
+        let mut full=inputs[0].clone();
+        full["relations"].as_object_mut().unwrap().remove("window_scope");
+        full["names"].as_object_mut().unwrap().remove("window_scope");
+        full["relations"]["scope"]=json!("complete_recorded_checked_pnf_batches");
+        full["relations"]["complete_recorded_query"]=json!(true);
+        full["relations"]["original_factor_batches"].as_array_mut().unwrap().push(inputs[1]["relations"]["original_factor_batches"][0].clone());
+        let mut second=inputs[1]["relations"]["answers"][0].clone();second["original_factor_batch_index"]=json!(1);
+        full["relations"]["answers"].as_array_mut().unwrap().push(second);
+        full["relations"]["answer_count"]=json!(2);
+        full["relations"]["original_region_count"]=json!(2);
+        full["relations"]["represented_region_count"]=json!(2);
+        full["relations"]["original_factor_count"]=json!(6);
+        full["names"]["original_region_count"]=json!(2);
+        full["names"]["demands"].as_array_mut().unwrap().extend(inputs[1]["names"]["demands"].as_array().unwrap().iter().cloned());
+        for (kind,needle) in [("overview",""),("name","Alice"),("name","missing"),("predicate","MEET"),
+            ("region","region-1"),("pair",r#"["Alice","Bob"]"#),("pair",r#"["Alice","Alice met"]"#)]{
+            for offset in [0,1,2,4,usize::MAX]{
+                for limit in [1,2]{
+                    let q=query_source_report_manifest(&path,&md,&ip,&id,kind,needle,offset,limit).unwrap();
+                    let expected=native_source_world_report(&full,kind,needle,offset,limit).unwrap();
+                    let r=&expected["report"];
+                    for k in ["match_count","direct_name_match_count","matching_name_occurrence_count","next_offset","name_occurrence_next_offset"]{
+                        assert_eq!(q["query"][k],r["query"][k],"{kind} {needle} {offset} {limit} {k}");
+                    }
+                    let rows=q["relations"].as_array().unwrap().iter().map(|r|r["relation"].clone()).collect::<Vec<_>>();
+                    let names=q["matching_name_occurrences"].as_array().unwrap().iter().map(|r|r["name_occurrence"].clone()).collect::<Vec<_>>();
+                    assert_eq!(json!(rows),r["relations"]);
+                    assert_eq!(json!(names),r["query"]["matching_name_occurrence_page"]);
+                    assert_eq!(q["local_mp_recomputations"],0);
+                    if kind=="overview"&&offset==0&&limit==1{assert_eq!(q["windows_opened"],1);}
+                    if needle=="missing"{assert_eq!(q["windows_opened"],0);}
+                }
+            }
+        }
+        let review=json!({"schema":"slr.source-report-review-frontier.v1","source_revision_ref":"rev","consumer_ref":"consumer",
+            "single_read_only_transaction":true,"semantic_omission_authorized":false,"world_truth_paid":false,"review_store_present":true,
+            "items":[{"review_item_ref":"review:1","semantic_ref":"r-1","candidate_only":true,"creates_semantic_authority":false,
+                "claim_truth_promoted":false,"source_refs":["rev"],"provenance_refs":["missing-proof"],"current_status":"rejected","review_history":[]}]});
+        let route=route_source_report_review_frontier(&path,&md,&ip,&id,&review).unwrap();
+        assert_eq!(route["retain_window_ordinals"],json!([1]));
+        assert_eq!(route["items"][0]["route"]["unresolved_references"],json!(["missing-proof","rev"]));
+        assert_eq!(route["items"][0]["review_item"]["current_status"],"rejected");
+        assert_eq!(route["protected_omission_licence_paid"],false);
+        assert!(query_source_report_manifest(&path,&md,&ip,"wrong","overview","",0,1).is_err());
+        std::fs::write(dir.0.join("window-000000000001.json"),b"tampered").unwrap();
+        assert!(query_source_report_manifest(&path,&md,&ip,&id,"region","region-1",0,1).is_err());
+        assert!(build_source_report_manifest_index(&path,&md).is_err());
+    }
     #[test]
     fn exact_reference_routing_preserves_ambiguity_and_missing_coordinates(){
         let index=json!({"exact_reference_postings":{"r":[1],"shared":[0,2]}});

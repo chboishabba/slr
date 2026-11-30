@@ -2583,10 +2583,10 @@ fn pre_index_report_oracle(input:&serde_json::Value,kind:&str,needle:&str,offset
 }
 
 #[cfg(test)]
-mod native_book_report_tests {
+pub(crate) mod native_book_report_tests {
     use super::native_source_world_report;
     use serde_json::{json,Value};
-    fn fixture()->Value{
+    pub(crate) fn fixture()->Value{
         let actor=json!({"candidate_ref":"a","span":[0,5],"surface":"Alice","lemma":"Alice","pos":"PROPN","dependency":"nsubj","token_ordinal":0});
         let head=json!({"candidate_ref":"h","span":[6,9],"surface":"met","lemma":"meet","pos":"VERB","dependency":"ROOT","token_ordinal":1});
         let patient=json!({"candidate_ref":"b","span":[10,13],"surface":"Bob","lemma":"Bob","pos":"PROPN","dependency":"obj","token_ordinal":2});
