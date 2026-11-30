@@ -1,0 +1,127 @@
+//! Generic restart-block front coding of ordered UTF-8 coordinates and
+//! interned support sets. No source-specific interpretation, no lossy hashes.
+use std::collections::{BTreeMap,BTreeSet};
+
+pub const RESTART:usize=32;
+pub type Posting=Vec<usize>;
+pub type Entry=(usize,String,usize);
+pub type Block=(String,usize,Vec<Entry>);
+
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct SharedPostingCodec{
+    pub supports:Vec<Posting>,
+    pub axes:BTreeMap<String,Vec<Block>>,
+}
+
+fn shared_prefix(a:&str,b:&str)->usize{
+    let mut n=a.as_bytes().iter().zip(b.as_bytes()).take_while(|(x,y)|x==y).count();
+    while !a.is_char_boundary(n)||!b.is_char_boundary(n){n-=1;}
+    n
+}
+
+impl SharedPostingCodec{
+    pub fn encode(axes:BTreeMap<String,BTreeMap<String,Posting>>,owner_count:usize)->Option<Self>{
+        let mut supports=Vec::new();let mut support_ids=BTreeMap::new();
+        let mut encoded=BTreeMap::new();
+        for (axis,map) in axes{
+            let mut blocks:Vec<Block>=Vec::new();
+            let mut prior=String::new();
+            for (key,posting) in map{
+                if posting.is_empty()||posting.iter().any(|i|*i>=owner_count)
+                    ||posting.windows(2).any(|p|p[0]>=p[1]){return None;}
+                let id=if let Some(&id)=support_ids.get(&posting){id}else{
+                    let id=supports.len();supports.push(posting.clone());support_ids.insert(posting,id);id
+                };
+                if blocks.last().map_or(true,|b|b.2.len()+1>=RESTART){
+                    blocks.push((key.clone(),id,Vec::new()));
+                }else{
+                    let n=shared_prefix(&prior,&key);
+                    blocks.last_mut()?.2.push((n,key[n..].to_owned(),id));
+                }
+                prior=key;
+            }
+            encoded.insert(axis,blocks);
+        }
+        Some(Self{supports,axes:encoded})
+    }
+
+    fn checked_support(&self,id:usize,owner_count:usize)->Option<&[usize]>{
+        let s=self.supports.get(id)?;
+        if s.is_empty()||s.iter().any(|i|*i>=owner_count)||s.windows(2).any(|p|p[0]>=p[1]){return None;}
+        Some(s)
+    }
+
+    /// Validate the entire inverse when accepting an untrusted codec.
+    /// Empty axes are legal; empty coordinate supports are not.
+    pub fn decode(&self,owner_count:usize)->Option<BTreeMap<String,BTreeMap<String,Posting>>>{
+        let mut out=BTreeMap::new();let mut used=BTreeSet::new();
+        for (axis,blocks) in &self.axes{
+            let mut map=BTreeMap::new();let mut prior:Option<String>=None;
+            for (start,id,entries) in blocks{
+                if entries.len()>=RESTART||prior.as_ref().is_some_and(|p|p>=start){return None;}
+                let mut key=start.clone();used.insert(*id);
+                map.insert(key.clone(),self.checked_support(*id,owner_count)?.to_vec());
+                for (n,suffix,id) in entries{
+                    let next=format!("{}{}",key.get(..*n)?,suffix);
+                    if next<=key{return None;}
+                    key=next;used.insert(*id);
+                    map.insert(key.clone(),self.checked_support(*id,owner_count)?.to_vec());
+                }
+                prior=Some(key);
+            }
+            out.insert(axis.clone(),map);
+        }
+        if used.len()!=self.supports.len(){return None;}
+        // Canonical inverse also rejects noncanonical restart positions,
+        // duplicate supports, or a nonmaximal shared prefix.
+        if Self::encode(out.clone(),owner_count)?.ne(self){return None;}
+        Some(out)
+    }
+
+    /// For an already digest-pinned canonical table, reopen at most one
+    /// restart block. None indicates malformed table, not unknown key.
+    pub fn lookup(&self,axis:&str,key:&str,owner_count:usize)->Option<Vec<usize>>{
+        let blocks=self.axes.get(axis)?;
+        let pos=blocks.partition_point(|b|b.0.as_str()<=key);
+        if pos==0{return Some(Vec::new());}
+        let (first,id,entries)=&blocks[pos-1];
+        if entries.len()>=RESTART{return None;}
+        let mut current=first.clone();
+        if current==key{return Some(self.checked_support(*id,owner_count)?.to_vec());}
+        for (n,suffix,id) in entries{
+            let next=format!("{}{}",current.get(..*n)?,suffix);
+            if next<=current{return None;}
+            current=next;
+            match current.as_str().cmp(key){
+                std::cmp::Ordering::Equal=>return Some(self.checked_support(*id,owner_count)?.to_vec()),
+                std::cmp::Ordering::Greater=>break,
+                _=>{}
+            }
+        }
+        Some(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn restart_inverse_unicode_and_shared_supports(){
+        let map=(0..100).map(|i|(format!("source:長い共通接頭辞:{i:04}"),vec![i%3])).collect::<BTreeMap<_,_>>();
+        let axes=BTreeMap::from([("a".to_owned(),map.clone()),("b".to_owned(),map.clone()),
+            ("empty".to_owned(),BTreeMap::new())]);
+        let codec=SharedPostingCodec::encode(axes.clone(),3).unwrap();
+        assert_eq!(codec.supports.len(),3);
+        assert_eq!(codec.decode(3),Some(axes));
+        for (k,v) in map{assert_eq!(codec.lookup("a",&k,3),Some(v));}
+        assert_eq!(codec.lookup("a","absent",3),Some(vec![]));
+        assert_eq!(codec.lookup("empty","x",3),Some(vec![]));
+        assert!(codec.lookup("wrong","x",3).is_none());
+        let mut bad=codec.clone();bad.axes.get_mut("a").unwrap()[0].2[0].0=usize::MAX;
+        assert!(bad.decode(3).is_none());
+        let mut bad=codec.clone();bad.supports[0]=vec![3];assert!(bad.decode(3).is_none());
+        let unicode=BTreeMap::from([("é".into(),vec![0]),("ê".into(),vec![0])]);
+        let c=SharedPostingCodec::encode(BTreeMap::from([("u".into(),unicode.clone())]),1).unwrap();
+        assert_eq!(c.decode(1).unwrap()["u"],unicode);
+    }
+}

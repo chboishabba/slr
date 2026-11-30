@@ -50,6 +50,7 @@ pub mod world_identity_lineage;
 pub mod world_known_identity_payment;
 pub mod world_observation;
 pub mod source_report_manifest;
+mod source_mention_fibre;
 pub mod exact_shared_core;
 pub mod source_open;
 pub mod world_observation_adapters;

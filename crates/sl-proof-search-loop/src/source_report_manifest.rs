@@ -1,7 +1,8 @@
 //! Historical source report manifest: bounded shard read, exact routing and
 //! global binary spectral panel. No DB freshness or semantic authority.
 use crate::world_observation::{PreparedNativeSourceReport,source_mp_incidence_diagnostic};
-use sensiblaw_core::{progress::Progress,shared_incidence::SharedIncidence};
+use sensiblaw_core::{progress::Progress,shared_incidence::SharedIncidence,shared_posting_codec::SharedPostingCodec};
+use crate::source_mention_fibre::MentionFibreBuilder;
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},io::Read,path::Path};
@@ -76,6 +77,8 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
     let mut name_rows=Vec::new();let mut predicate_rows=Vec::new();let mut region_rows=Vec::new();
     let mut feature_rows=Vec::new();let mut feature_regions=Vec::new();
     let mut exact_ref_rows=Vec::new();
+    let mut mention_fibres=MentionFibreBuilder::default();
+    let mut global_region_ordinal=0usize;
     let mut unique_regions=BTreeSet::new();let mut unique_keys=BTreeSet::new();
     let mut unique_relations=BTreeSet::new();let mut unique_names=BTreeSet::new();
     let mut unique_batches=BTreeSet::new();
@@ -86,7 +89,7 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
         let prepared=PreparedNativeSourceReport::from_manifest_capsule(&cap,str_field(w,"original_input_sha256")?)
             .map_err(|e|format!("{e:?}"))?;
         let report=prepared.query("overview","",0,1).map_err(|e|format!("{e:?}"))?;
-        let mut regions=BTreeSet::new();
+        let mut regions=BTreeSet::new();let mut region_coords=BTreeMap::new();
         for coord in arr(&rel["window_scope"],"selected_region_coordinates")?{
             let r=str_field(coord,"region_ref")?;
             let key=str_field(coord,"compilation_key")?;
@@ -96,6 +99,7 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
                 return Err("cross-window region overlap or duplicate".into());
             }
             end=b;regions.insert(r.to_owned());
+            region_coords.insert(r.to_owned(),(global_region_ordinal,a as u64));global_region_ordinal+=1;
         }
         let batches=arr(rel,"original_factor_batches")?;
         for batch in batches{
@@ -122,7 +126,10 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
             predicates.insert(str_field(atom,"lemma")?.to_lowercase());
         }
         let mut literals=BTreeSet::new();
-        for name in arr(names,"demands")?{
+        for (ordinal,name) in arr(names,"demands")?.iter().enumerate(){
+            let region=str_field(&name["original_coordinate"],"original_region_ref")?;
+            let &(region_ordinal,region_start)=region_coords.get(region).ok_or("foreign mention region")?;
+            mention_fibres.observe(i,ordinal,region_ordinal,region_start,name)?;
             if !unique_names.insert(str_field(name,"demand_ref")?.to_owned()){return Err("duplicate name demand".into());}
             literals.insert(str_field(name,"candidate_search_literal")?.to_lowercase());
             exact_refs.insert(str_field(name,"demand_ref")?.to_owned());
@@ -135,14 +142,28 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
     if unique_regions.len()!=num(&m,"total_parser_job_regions")?{return Err("region inventory incomplete".into());}
     let features=SharedIncidence::from_rows(feature_rows).ok_or("duplicate feature row")?;
     let mp=source_mp_incidence_diagnostic(&features);
-    let body=json!({"schema":"slr.source-report-manifest-index.v1","manifest_sha256":expected,
+    let axes=BTreeMap::from([
+        ("name_postings".to_owned(),posting_json(name_rows)?),
+        ("predicate_postings".to_owned(),posting_json(predicate_rows)?),
+        ("region_postings".to_owned(),posting_json(region_rows)?),
+        ("exact_reference_postings".to_owned(),posting_json(exact_ref_rows)?),
+    ]);
+    let legacy_posting_bytes=serde_json::to_vec(&axes).map_err(|e|e.to_string())?.len();
+    let compressed=SharedPostingCodec::encode(axes.clone(),windows.len()).ok_or("posting codec encode failed")?;
+    if compressed.decode(windows.len()).as_ref()!=Some(&axes){return Err("posting inverse mismatch".into());}
+    drop(axes);
+    let posting_core=json!({"supports":compressed.supports,"axes":compressed.axes});
+    let compressed_posting_bytes=serde_json::to_vec(&posting_core).map_err(|e|e.to_string())?.len();
+    let mention_fibres=mention_fibres.finish()?;
+    let body=json!({"schema":"slr.source-report-manifest-index.v2","manifest_sha256":expected,
         "source_revision_ref":m["source_revision_ref"],"source_sha256":m["source_sha256"],
         "parser_run_ref":m["parser_run_ref"],"consumer_ref":m["consumer_ref"],
         "window_count":windows.len(),"total_parser_job_regions":unique_regions.len(),
         "recorded_relation_count":unique_relations.len(),"recorded_name_alternative_count":unique_names.len(),
-        "window_counts":totals,"name_postings":posting_json(name_rows)?,
-        "predicate_postings":posting_json(predicate_rows)?,"region_postings":posting_json(region_rows)?,
-        "exact_reference_postings":posting_json(exact_ref_rows)?,
+        "window_counts":totals,"posting_core":posting_core,"mention_fibres":mention_fibres,
+        "posting_codec_receipt":{"legacy_posting_map_compact_json_bytes":legacy_posting_bytes,
+            "shared_posting_core_compact_json_bytes":compressed_posting_bytes,
+            "exact_posting_inverse_verified":true,"physical_storage_budget_paid":false},
         "global_mp":{"diagnostic":mp,"feature_row_region_refs":feature_regions,
             "scope":"all_exported_checked_factor_batches","integer_binary_moments":true,"omission_authorized":false},
         "ordering":"window_job_order_then_original_local_order",
@@ -158,6 +179,39 @@ pub fn build_source_report_manifest_index(path:&Path,expected:&str)->Result<Valu
 }
 
 fn postings(index:&Value,axis:&str,key:&str,n:usize)->Result<BTreeSet<usize>,String>{
+    if index["schema"]=="slr.source-report-manifest-index.v2"{
+        // Digest-pinned canonical table: decode just the selected restart
+        // block, not every original long reference or support set.
+        let core=&index["posting_core"];
+        let blocks=core["axes"][axis].as_array().ok_or("missing compressed axis")?;
+        let pos=blocks.partition_point(|b|b[0].as_str().is_some_and(|s|s<=key));
+        if pos==0{return Ok(BTreeSet::new());}
+        let block=&blocks[pos-1];
+        let mut current=block[0].as_str().ok_or("invalid restart key")?.to_owned();
+        let mut support=if current==key{Some(block[1].as_u64().ok_or("invalid support")?)}else{None};
+        let entries=block[2].as_array().ok_or("invalid restart block")?;
+        if entries.len()>=sensiblaw_core::shared_posting_codec::RESTART{return Err("oversized restart block".into());}
+        if support.is_none(){
+            for e in entries{
+                let prefix=e[0].as_u64().and_then(|x|usize::try_from(x).ok()).ok_or("invalid prefix")?;
+                let next=format!("{}{}",current.get(..prefix).ok_or("invalid UTF8 prefix")?,e[1].as_str().ok_or("invalid suffix")?);
+                if next<=current{return Err("nonmonotone key".into());}
+                current=next;
+                if current==key{support=Some(e[2].as_u64().ok_or("invalid support")?);break;}
+                if current.as_str()>key{break;}
+            }
+        }
+        let Some(id)=support else{return Ok(BTreeSet::new());};
+        let id=usize::try_from(id).map_err(|_|"invalid support id")?;
+        let a=core["supports"].as_array().and_then(|s|s.get(id)).and_then(Value::as_array).ok_or("unresolved support")?;
+        let mut set=BTreeSet::new();
+        for i in a{
+            let i=i.as_u64().and_then(|x|usize::try_from(x).ok()).ok_or("invalid posting ordinal")?;
+            if i>=n||!set.insert(i){return Err("invalid duplicate/outside posting".into());}
+        }
+        if set.is_empty(){return Err("empty encoded support".into());}
+        return Ok(set);
+    }
     let map=index[axis].as_object().ok_or("missing posting map")?;
     let Some(v)=map.get(key)else{return Ok(BTreeSet::new());};
     let a=v.as_array().ok_or("invalid posting list")?;
@@ -176,7 +230,7 @@ fn verified_index(path:&Path,expected_manifest:&str,index_path:&Path,expected_in
     let index=&envelope["index"];
     let n=arr(&m,"windows")?.len();
     if envelope["index_sha256"]!=expected_index||digest(index)?!=expected_index
-        ||index["schema"]!="slr.source-report-manifest-index.v1"
+        ||!matches!(index["schema"].as_str(),Some("slr.source-report-manifest-index.v1"|"slr.source-report-manifest-index.v2"))
         ||index["manifest_sha256"]!=expected_manifest||num(index,"window_count")?!=n
         ||index["all_exported_shards_verified"]!=true||index["semantic_omission_authorized"]!=false
         ||index["current_database_revision_verified"]!=false||index["world_truth_paid"]!=false{
@@ -188,11 +242,77 @@ fn verified_index(path:&Path,expected_manifest:&str,index_path:&Path,expected_in
     Ok((m,envelope))
 }
 
+/// Reopen one normalized literal fibre, retaining its original source
+/// witness per occurrence. The index only stores compact routing geometry.
+pub fn query_source_report_mention_fibre(path:&Path,manifest_digest:&str,index_path:&Path,index_digest:&str,
+    literal:&str,offset:usize,limit:usize)->Result<Value,String>{
+    if literal.trim().is_empty()||!(1..=100).contains(&limit){return Err("invalid mention fibre query".into());}
+    let (m,envelope)=verified_index(path,manifest_digest,index_path,index_digest)?;
+    let f=&envelope["index"]["mention_fibres"];
+    if f["schema"]!="slr.shared-source-mention-fibre.v1"{return Err("rebuild shared mention index".into());}
+    let symbols=arr(f,"symbols")?;let groups=arr(f,"normalized_groups")?;
+    let key=literal.to_lowercase();
+    let symbol=|v:&Value|->Result<&str,String>{
+        let id=v.as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("invalid symbol id")?;
+        symbols.get(id).and_then(Value::as_str).ok_or_else(||"unknown symbol".into())
+    };
+    let mut lo=0;let mut hi=groups.len();
+    while lo<hi{
+        let mid=lo+(hi-lo)/2;
+        if symbol(&groups[mid][0])?<key.as_str(){lo=mid+1;}else{hi=mid;}
+    }
+    let empty=Vec::new();
+    let ids=if lo<groups.len()&&symbol(&groups[lo][0])?==key{
+        groups[lo][1].as_array().ok_or("invalid occurrence support")?
+    }else{&empty};
+    let rows=arr(f,"occurrences")?;
+    let windows=arr(&m,"windows")?;
+    let root=path.parent().unwrap_or(Path::new("."));
+    let mut selected=BTreeMap::<usize,Vec<(usize,usize)>>::new();
+    for id in ids.iter().skip(offset).take(limit){
+        let id=id.as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("invalid occurrence id")?;
+        let r=rows.get(id).ok_or("missing occurrence")?;
+        let window=r[1].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("invalid window")?;
+        let ordinal=r[2].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("invalid local demand")?;
+        selected.entry(window).or_default().push((id,ordinal));
+    }
+    let mut out=BTreeMap::new();
+    for (window,occurrences) in &selected{
+        let w=windows.get(*window).ok_or("foreign window")?;
+        let cap=shard(root,&m,w)?;
+        let _prepared=PreparedNativeSourceReport::from_manifest_capsule(&cap,str_field(w,"original_input_sha256")?)
+            .map_err(|e|format!("{e:?}"))?;
+        let input=&cap["factored_input"];
+        let demands=arr(&input["names"],"demands")?;
+        let coords=arr(&input["relations"]["window_scope"],"selected_region_coordinates")?;
+        for &(id,ordinal) in occurrences{
+            let r=&rows[id];let demand=demands.get(ordinal).ok_or("missing original demand")?;
+            let coord=&demand["original_coordinate"];
+            let global_region=r[3].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("invalid region id")?;
+            let local=global_region.checked_sub(num(w,"first_region")?).ok_or("foreign region")?;
+            let region=coords.get(local).ok_or("missing region")?;
+            let base=region["span"][0].as_u64().ok_or("invalid region base")?;
+            let start=base.checked_add(r[4].as_u64().ok_or("invalid relative start")?).ok_or("span overflow")?;
+            let end=base.checked_add(r[5].as_u64().ok_or("invalid relative end")?).ok_or("span overflow")?;
+            if coord["literal"]!=symbol(&r[0])?||coord["literal"].as_str().ok_or("invalid literal")?.to_lowercase()!=key
+                ||coord["original_region_ref"]!=region["region_ref"]||coord["span"]!=json!([start,end])
+                ||demand["page_search_candidate"]!=r[7]{return Err("mention occurrence inverse mismatch".into());}
+            out.insert(id,demand.clone());
+        }
+    }
+    Ok(json!({"schema":"slr.source-report-mention-fibre-query.v1","manifest_sha256":manifest_digest,
+        "index_sha256":index_digest,"normalized_literal":key,"occurrence_count":ids.len(),
+        "offset":offset,"limit":limit,"next_offset":if offset.saturating_add(out.len())<ids.len(){Some(offset+out.len())}else{None},
+        "original_demands":out.into_values().collect::<Vec<_>>(),"windows_opened":selected.len(),
+        "lexical_equivalence_only":true,"identity_paid":false,"world_absence_paid":false,
+        "current_database_revision_verified":false,"semantic_omission_authorized":false}))
+}
+
 /// Route existing native reference sets without textual matching. Preserve
 /// missing refs and multi-window ambiguity; no claim of formal payment.
 fn route_exact_refs(index:&Value,refs:&BTreeSet<String>,n:usize)->Result<Value,String>{
     let mut routed=Vec::new();let mut held=Vec::new();let mut all=BTreeSet::new();
-    if !index["exact_reference_postings"].is_object(){return Err("rebuild index for exact-reference routing".into());}
+    if !index["exact_reference_postings"].is_object()&&!index["posting_core"]["axes"]["exact_reference_postings"].is_array(){return Err("rebuild index for exact-reference routing".into());}
     for r in refs{
         let s=postings(index,"exact_reference_postings",r,n)?;
         if s.is_empty(){held.push(r.clone());}
