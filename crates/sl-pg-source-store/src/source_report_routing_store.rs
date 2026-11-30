@@ -6,7 +6,7 @@ use crate::{DatabaseConfig,numeric_pnf_source_bridge::PreparedOriginalParserSnap
 use postgres::{Client,NoTls,Transaction};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use sensiblaw_core::shared_posting_codec::{SharedPostingCodec,Block,lookup_restart,RESTART};
+use sensiblaw_core::shared_posting_codec::{SharedPostingCodec,Block,decode_restart,RESTART};
 use std::collections::{BTreeMap,BTreeSet};
 
 const AXES:[&str;4]=["exact_reference_postings","name_postings","predicate_postings","region_postings"];
@@ -222,21 +222,33 @@ fn restrict_report_routing_on_tx(tx:&mut Transaction<'_>,expected:&str,revision:
     let literals=keys.iter().map(|(_,k)|k.clone()).collect::<Vec<_>>();
     let mut matches=BTreeMap::<(String,String),Option<usize>>::new();
     let mut support_ids=BTreeSet::new();
-    let rows=tx.query("WITH q AS (SELECT * FROM unnest($2::text[],$3::text[]) AS k(axis,key))
-      SELECT q.axis,q.key,b.first_key,b.first_support_id,b.prefixes,b.suffixes,b.support_ids FROM q
-      LEFT JOIN LATERAL (SELECT first_key,first_support_id,prefixes,suffixes,support_ids
-        FROM ingest.source_report_route_block b WHERE b.routing_digest=$1 AND b.axis=q.axis AND b.first_key<=q.key COLLATE \"C\"
-        ORDER BY b.first_key DESC LIMIT 1) b ON true",&[&expected,&axes,&literals]).map_err(pg)?;
+    // First locate predecessor coordinates, then transpose request incidence
+    // into distinct physical blocks. Payloads cross the DB boundary once.
+    let rows=tx.query("WITH q AS (SELECT * FROM unnest($2::text[],$3::text[]) AS k(axis,key)),
+      located AS (SELECT q.axis,q.key,b.first_key FROM q
+        LEFT JOIN LATERAL (SELECT first_key FROM ingest.source_report_route_block b
+          WHERE b.routing_digest=$1 AND b.axis=q.axis AND b.first_key<=q.key COLLATE \"C\"
+          ORDER BY b.first_key DESC LIMIT 1) b ON true),
+      grouped AS (SELECT axis,first_key,array_agg(key ORDER BY key COLLATE \"C\") AS keys
+        FROM located GROUP BY axis,first_key)
+      SELECT g.axis,g.keys,g.first_key,b.first_support_id,b.prefixes,b.suffixes,b.support_ids
+      FROM grouped g LEFT JOIN ingest.source_report_route_block b
+        ON b.routing_digest=$1 AND b.axis=g.axis AND b.first_key=g.first_key",
+      &[&expected,&axes,&literals]).map_err(pg)?;
     let mut blocks_read=0usize;
     for r in rows{
-        let axis:String=r.get(0);let key:String=r.get(1);
-        let id=if let Some(first)=r.get::<_,Option<String>>(2){
+        let axis:String=r.get(0);let requested:Vec<String>=r.get(1);
+        let decoded=if let Some(first)=r.get::<_,Option<String>>(2){
             blocks_read+=1;
-            let b=decode_block(first,r.get(3),r.get(4),r.get(5),r.get(6))?;
-            lookup_restart(&b.0,b.1,b.2.iter().map(|(p,s,i)|Some((*p,s.as_str(),*i))),&key).ok_or("invalid restart inverse")?
+            let id=r.get::<_,Option<i32>>(3).ok_or("missing routed restart block")?;
+            let b=decode_block(first,id,r.get(4),r.get(5),r.get(6))?;
+            Some(decode_restart(&b.0,b.1,&b.2).ok_or("invalid restart inverse")?)
         }else{None};
-        if let Some(id)=id{support_ids.insert(id);}
-        if matches.insert((axis,key),id).is_some(){return Err("duplicate routing key".into());}
+        for key in requested{
+            let id=decoded.as_ref().and_then(|block|block.get(&key)).copied();
+            if let Some(id)=id{support_ids.insert(id);}
+            if matches.insert((axis.clone(),key),id).is_some(){return Err("duplicate routing key".into());}
+        }
     }
     if matches.keys().cloned().collect::<BTreeSet<_>>()!=*keys{return Err("incomplete routing restriction".into());}
     let ids=support_ids.iter().map(|i|i32v(*i)).collect::<Result<Vec<_>,_>>()?;
@@ -254,7 +266,7 @@ fn restrict_report_routing_on_tx(tx:&mut Transaction<'_>,expected:&str,revision:
         if let Some(id)=id{posting_maps.get_mut(&axis).ok_or("foreign axis")?.insert(key,supports.get(&id).ok_or("missing support")?.clone());}
     }
     Ok(json!({"schema":"slr.native-report-routing-restriction.v1","routing_sha256":expected,"header":h,"windows":windows,
-        "requested_keys":keys,"postings":posting_maps,"restart_block_reads":blocks_read,"shared_support_reads":supports.len(),
+        "requested_keys":keys,"postings":posting_maps,"restart_block_reads":blocks_read,"routing_key_lookups":keys.len(),"shared_support_reads":supports.len(),
         "sealed_projection_restricted":true}))
 }
 

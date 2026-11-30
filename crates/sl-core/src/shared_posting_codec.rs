@@ -40,6 +40,21 @@ pub fn lookup_restart<'a>(first:&str,first_id:usize,
     Some(None)
 }
 
+/// Reopen a whole bounded restart fibre once for several consumers. The
+/// ordered exact inverse is shared; no support payload is duplicated here.
+pub fn decode_restart(first:&str,first_id:usize,entries:&[Entry])->Option<BTreeMap<String,usize>>{
+    if entries.len()>=RESTART{return None;}
+    let mut current=first.to_owned();
+    let mut out=BTreeMap::from([(current.clone(),first_id)]);
+    for (prefix,suffix,id) in entries{
+        let next=format!("{}{}",current.get(..*prefix)?,suffix);
+        if next<=current{return None;}
+        out.insert(next.clone(),*id);
+        current=next;
+    }
+    Some(out)
+}
+
 impl SharedPostingCodec{
     pub fn encode(axes:BTreeMap<String,BTreeMap<String,Posting>>,owner_count:usize)->Option<Self>{
         let mut supports=Vec::new();let mut support_ids=BTreeMap::new();
@@ -80,15 +95,12 @@ impl SharedPostingCodec{
             let mut map=BTreeMap::new();let mut prior:Option<String>=None;
             for (start,id,entries) in blocks{
                 if entries.len()>=RESTART||prior.as_ref().is_some_and(|p|p>=start){return None;}
-                let mut key=start.clone();used.insert(*id);
-                map.insert(key.clone(),self.checked_support(*id,owner_count)?.to_vec());
-                for (n,suffix,id) in entries{
-                    let next=format!("{}{}",key.get(..*n)?,suffix);
-                    if next<=key{return None;}
-                    key=next;used.insert(*id);
-                    map.insert(key.clone(),self.checked_support(*id,owner_count)?.to_vec());
+                let block=decode_restart(start,*id,entries)?;
+                prior=block.last_key_value().map(|(k,_)|k.clone());
+                for (key,id) in block{
+                    used.insert(id);
+                    map.insert(key,self.checked_support(id,owner_count)?.to_vec());
                 }
-                prior=Some(key);
             }
             out.insert(axis.clone(),map);
         }
@@ -124,6 +136,14 @@ mod tests{
             ("empty".to_owned(),BTreeMap::new())]);
         let codec=SharedPostingCodec::encode(axes.clone(),3).unwrap();
         assert_eq!(codec.supports.len(),3);
+        for (first,id,entries) in &codec.axes["a"]{
+            let decoded=decode_restart(first,*id,entries).unwrap();
+            for (key,support) in decoded{
+                assert_eq!(lookup_restart(first,*id,entries.iter().map(|(n,s,i)|Some((*n,s.as_str(),*i))),&key),Some(Some(support)));
+            }
+        }
+        assert!(decode_restart("é",0,&[(1,"x".into(),1)]).is_none());
+        assert!(decode_restart("z",0,&[(0,"a".into(),1)]).is_none());
         assert_eq!(codec.decode(3),Some(axes));
         for (k,v) in map{assert_eq!(codec.lookup("a",&k,3),Some(v));}
         assert_eq!(codec.lookup("a","absent",3),Some(vec![]));
