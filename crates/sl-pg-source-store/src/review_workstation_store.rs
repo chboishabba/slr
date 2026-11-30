@@ -544,11 +544,18 @@ pub fn load_review_queue(
 /// and superseded decisions. A matching consumer alone is not source binding.
 pub fn inspect_source_report_review_frontier(config:&DatabaseConfig,revision:&str,consumer:&str)
     ->Result<serde_json::Value,ReviewWorkstationStoreError>{
-    use serde_json::json;
-    if revision.trim().is_empty()||consumer.trim().is_empty(){return Err(ReviewWorkstationStoreError::InvalidDomainObject);}
     let mut db=Client::connect(config.database_url(),NoTls)?;
     let mut tx=db.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let result=inspect_source_report_review_frontier_on_tx(&mut tx,revision,consumer)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn inspect_source_report_review_frontier_on_tx(tx:&mut postgres::Transaction<'_>,revision:&str,consumer:&str)
+    ->Result<serde_json::Value,ReviewWorkstationStoreError>{
+    use serde_json::json;
+    if revision.trim().is_empty()||consumer.trim().is_empty(){return Err(ReviewWorkstationStoreError::InvalidDomainObject);}
     let exists:bool=tx.query_one("SELECT to_regclass('semantic.review_item') IS NOT NULL",&[])?.get(0);
     let mut rows=Vec::new();
     if exists{
@@ -558,7 +565,7 @@ pub fn inspect_source_report_review_frontier(config:&DatabaseConfig,revision:&st
             ORDER BY i.review_item_ref",&[&revision,&consumer])?;
         for id in ids{
             let id:String=id.get(0);
-            let item=load_review_item_with_client(&mut tx,&id)?.ok_or(ReviewWorkstationStoreError::ExistingRowConflict)?;
+            let item=load_review_item_with_client(tx,&id)?.ok_or(ReviewWorkstationStoreError::ExistingRowConflict)?;
             item.validate().map_err(|_|ReviewWorkstationStoreError::InvalidDomainObject)?;
             let receipts=tx.query("SELECT command_ref,semantic_ref,reviewer_ref,action_ref,effect_ref,effect_value_ref,
                 candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted
@@ -579,7 +586,6 @@ pub fn inspect_source_report_review_frontier(config:&DatabaseConfig,revision:&st
                 "candidate_only":true,"creates_semantic_authority":false,"claim_truth_promoted":false}));
         }
     }
-    tx.commit()?;
     Ok(json!({"schema":"slr.source-report-review-frontier.v1","source_revision_ref":revision,
         "consumer_ref":consumer,"review_store_present":exists,"items":rows,
         "scope":"consumer_or_explicit_source_revision_review_items",

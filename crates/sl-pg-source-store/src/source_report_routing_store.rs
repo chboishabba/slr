@@ -212,15 +212,12 @@ pub fn persist_native_report_routing(config:&DatabaseConfig,packet:&Value,expect
 
 /// Same read-only snapshot for sealed route restriction and original evidence.
 /// Only requested restart blocks/supports are read, no full index or report.
-pub fn with_persisted_report_routing_reader<T>(config:&DatabaseConfig,expected:&str,revision:&str,parser:&str,consumer:&str,
-    keys:&BTreeSet<(String,String)>,
-    consume:impl FnOnce(&Value,&mut dyn FnMut(usize,usize)->Result<Value,String>)->Result<T,String>)->Result<T,String>{
-    if keys.len()>64||keys.iter().any(|(a,_)|!AXES.contains(&a.as_str())){return Err("invalid routing keys".into());}
-    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;let mut tx=db.transaction().map_err(pg)?;
-    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(pg)?;
-    let (h,sealed)=read_header(&mut tx,expected)?;
+fn restrict_report_routing_on_tx(tx:&mut Transaction<'_>,expected:&str,revision:&str,parser:&str,consumer:&str,
+    keys:&BTreeSet<(String,String)>)->Result<Value,String>{
+    if keys.len()>4096||keys.iter().any(|(a,_)|!AXES.contains(&a.as_str())){return Err("invalid or over-budget routing keys".into());}
+    let (h,sealed)=read_header(tx,expected)?;
     if !sealed||h["source_revision_ref"]!=revision||h["parser_run_ref"]!=parser||h["consumer_ref"]!=consumer{return Err("foreign or unsealed route".into());}
-    let n=number(&h,"window_count")?;let windows=read_windows(&mut tx,expected,n)?;
+    let n=number(&h,"window_count")?;let windows=read_windows(tx,expected,n)?;
     let axes=keys.iter().map(|(a,_)|a.clone()).collect::<Vec<_>>();
     let literals=keys.iter().map(|(_,k)|k.clone()).collect::<Vec<_>>();
     let mut matches=BTreeMap::<(String,String),Option<usize>>::new();
@@ -256,15 +253,42 @@ pub fn with_persisted_report_routing_reader<T>(config:&DatabaseConfig,expected:&
     for ((axis,key),id) in matches{
         if let Some(id)=id{posting_maps.get_mut(&axis).ok_or("foreign axis")?.insert(key,supports.get(&id).ok_or("missing support")?.clone());}
     }
-    let packet=json!({"schema":"slr.native-report-routing-restriction.v1","routing_sha256":expected,"header":h,"windows":windows,
+    Ok(json!({"schema":"slr.native-report-routing-restriction.v1","routing_sha256":expected,"header":h,"windows":windows,
         "requested_keys":keys,"postings":posting_maps,"restart_block_reads":blocks_read,"shared_support_reads":supports.len(),
-        "sealed_projection_restricted":true});
+        "sealed_projection_restricted":true}))
+}
+
+pub fn with_persisted_report_routing_reader<T>(config:&DatabaseConfig,expected:&str,revision:&str,parser:&str,consumer:&str,
+    keys:&BTreeSet<(String,String)>,
+    consume:impl FnOnce(&Value,&mut dyn FnMut(usize,usize)->Result<Value,String>)->Result<T,String>)->Result<T,String>{
+    if keys.len()>64{return Err("invalid routing keys".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;let mut tx=db.transaction().map_err(pg)?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(pg)?;
+    let packet=restrict_report_routing_on_tx(&mut tx,expected,revision,parser,consumer,keys)?;
+    let h=&packet["header"];
     let snapshot=PreparedOriginalParserSnapshot::load(&mut tx,revision,parser,"slr-strict-numeric-pnf-v1").map_err(|e|e.to_string())?;
-    if snapshot.manifest.canonical_content_sha256!=field(&h,"source_sha256")?||snapshot.inventory.len()!=number(&h,"total_parser_job_regions")?{
+    if snapshot.manifest.canonical_content_sha256!=field(h,"source_sha256")?||snapshot.inventory.len()!=number(h,"total_parser_job_regions")?{
         return Err("native source/job universe mismatch".into());}
     let result={
         let mut reader=|first,count|native_source_report_window_on_tx(&mut tx,revision,parser,consumer,&snapshot,first,count).map_err(|e|e.to_string());
         consume(&packet,&mut reader)?
     };
     tx.commit().map_err(pg)?;Ok(result)
+}
+
+/// Review and pinned historical coordinate restriction share one read-only
+/// snapshot. No original source payload is needed for reference-only routing.
+pub fn with_persisted_report_review_routing<T>(config:&DatabaseConfig,expected:&str,revision:&str,parser:&str,consumer:&str,
+    keys_for:impl FnOnce(&Value)->Result<BTreeSet<(String,String)>,String>,
+    consume:impl FnOnce(&Value,&Value)->Result<T,String>)->Result<T,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;let mut tx=db.transaction().map_err(pg)?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(pg)?;
+    let review=crate::review_workstation_store::inspect_source_report_review_frontier_on_tx(&mut tx,revision,consumer)
+        .map_err(|e|e.to_string())?;
+    let keys=keys_for(&review)?;
+    if keys.iter().any(|(axis,_)|axis!="exact_reference_postings"){return Err("foreign review routing axis".into());}
+    let packet=restrict_report_routing_on_tx(&mut tx,expected,revision,parser,consumer,&keys)?;
+    let result=consume(&packet,&review)?;
+    tx.commit().map_err(pg)?;
+    Ok(result)
 }

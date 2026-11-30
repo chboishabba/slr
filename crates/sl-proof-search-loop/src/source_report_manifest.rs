@@ -378,15 +378,7 @@ pub fn query_source_report_mention_fibre(path:&Path,manifest_digest:&str,index_p
             let support_id=r[9].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or("invalid role signature")?;
             let encoded=arr(f,"local_relation_role_support_signatures")?.get(support_id).ok_or("missing role signature")?;
             if *encoded!=json!(support){return Err("mention role incidence inverse mismatch".into());}
-            let mut exact=Vec::new();
-            for (relation,role) in support{
-                let relation=arr(&input["relations"],"answers")?.get(relation).ok_or("missing relation")?;
-                let occurrence=arr(relation,"role_inverse")?.get(role).ok_or("missing role")?;
-                exact.push(json!({"relation_ref":relation["relation_ref"],"local_role_ordinal":role,
-                    "original_role":occurrence["original_role"],"original_atom_ref":occurrence["original_atom_ref"]}));
-            }
-            support_out.insert(id,json!({"demand_ref":demand["demand_ref"],"recorded_role_containment":exact,
-                "semantic_actor_identity_paid":false}));
+            support_out.insert(id,mention_role_records(input,demand,support)?);
             out.insert(id,demand.clone());
         }
     }
@@ -397,6 +389,18 @@ pub fn query_source_report_mention_fibre(path:&Path,manifest_digest:&str,index_p
         "recorded_role_support":support_out.into_values().collect::<Vec<_>>(),"windows_opened":selected.len(),
         "lexical_equivalence_only":true,"identity_paid":false,"world_absence_paid":false,
         "current_database_revision_verified":false,"semantic_omission_authorized":false}))
+}
+
+fn mention_role_records(input:&Value,demand:&Value,support:Vec<(usize,usize)>)->Result<Value,String>{
+    let mut exact=Vec::new();
+    for (relation,role) in support{
+        let relation=arr(&input["relations"],"answers")?.get(relation).ok_or("missing relation")?;
+        let occurrence=arr(relation,"role_inverse")?.get(role).ok_or("missing role")?;
+        exact.push(json!({"relation_ref":relation["relation_ref"],"local_role_ordinal":role,
+            "original_role":occurrence["original_role"],"original_atom_ref":occurrence["original_atom_ref"]}));
+    }
+    Ok(json!({"demand_ref":demand["demand_ref"],"recorded_role_containment":exact,
+        "semantic_actor_identity_paid":false}))
 }
 
 /// Route existing native reference sets without textual matching. Preserve
@@ -423,7 +427,28 @@ fn route_exact_refs(index:&Value,refs:&BTreeSet<String>,n:usize)->Result<Value,S
 pub fn route_source_report_review_frontier(path:&Path,manifest_digest:&str,index_path:&Path,index_digest:&str,
     review:&Value)->Result<Value,String>{
     let (m,envelope)=verified_index(path,manifest_digest,index_path,index_digest)?;
-    let index=&envelope["index"];let n=arr(&m,"windows")?.len();
+    route_review_on_index(&m,&envelope["index"],manifest_digest,index_digest,review)
+}
+
+fn review_item_refs(item:&Value)->Result<BTreeSet<String>,String>{
+    let mut refs=BTreeSet::from([str_field(item,"semantic_ref")?.to_owned()]);
+    for k in ["source_refs","provenance_refs"]{
+        for r in arr(item,k)?{refs.insert(r.as_str().ok_or("invalid review reference")?.to_owned());}
+    }
+    Ok(refs)
+}
+
+/// Exact union of required references, not an inferred textual match.
+pub fn source_report_review_routing_keys(review:&Value)->Result<BTreeSet<(String,String)>,String>{
+    let mut keys=BTreeSet::new();
+    for item in arr(review,"items")?{
+        keys.extend(review_item_refs(item)?.into_iter().map(|r|("exact_reference_postings".to_owned(),r)));
+    }
+    Ok(keys)
+}
+
+fn route_review_on_index(m:&Value,index:&Value,manifest_digest:&str,index_digest:&str,review:&Value)->Result<Value,String>{
+    let n=arr(m,"windows")?.len();
     if review["schema"]!="slr.source-report-review-frontier.v1"
         ||review["source_revision_ref"]!=m["source_revision_ref"]||review["consumer_ref"]!=m["consumer_ref"]
         ||review["single_read_only_transaction"]!=true||review["semantic_omission_authorized"]!=false
@@ -433,11 +458,7 @@ pub fn route_source_report_review_frontier(path:&Path,manifest_digest:&str,index
         let id=str_field(item,"review_item_ref")?;
         if !ids.insert(id)||item["candidate_only"]!=true||item["creates_semantic_authority"]!=false
             ||item["claim_truth_promoted"]!=false{return Err("invalid review item".into());}
-        let mut refs=BTreeSet::from([str_field(item,"semantic_ref")?.to_owned()]);
-        for k in ["source_refs","provenance_refs"]{
-            for r in arr(item,k)?{refs.insert(r.as_str().ok_or("invalid review reference")?.to_owned());}
-        }
-        let route=route_exact_refs(index,&refs,n)?;
+        let route=route_exact_refs(index,&review_item_refs(item)?,n)?;
         for i in arr(&route,"retain_window_ordinals")?{
             retain.insert(i.as_u64().and_then(|x|usize::try_from(x).ok()).ok_or("invalid window ordinal")?);
         }
@@ -642,15 +663,90 @@ fn routing_projection_from_verified(m:&Value,e:&Value,manifest_digest:&str,index
     Ok(json!({"routing_sha256":digest(&body)?,"projection":body}))
 }
 
+fn checked_native_route<'a>(packet:&'a Value,expected:&str,keys:&BTreeSet<(String,String)>)->Result<&'a Value,String>{
+    if packet["schema"]!="slr.native-report-routing-restriction.v1"||packet["routing_sha256"]!=expected
+        ||packet["sealed_projection_restricted"]!=true||packet["requested_keys"]!=json!(keys){return Err("foreign routing restriction".into());}
+    let h=&packet["header"];
+    if arr(packet,"windows")?.len()!=num(h,"window_count")?{return Err("foreign window universe".into());}
+    Ok(h)
+}
+
+pub fn source_report_mention_routing_keys(literal:&str)->Result<BTreeSet<(String,String)>,String>{
+    if literal.trim().is_empty(){return Err("invalid mention fibre query".into());}
+    Ok(BTreeSet::from([("name_postings".to_owned(),literal.to_lowercase())]))
+}
+
+/// Reopen the original mention fibre directly through native literal incidence.
+/// All matching windows are checked to obtain an exact total; only the page
+/// receives role inverse construction. No occurrence payload is persisted twice.
+pub fn query_native_report_mention_fibre(packet:&Value,expected:&str,literal:&str,offset:usize,limit:usize,
+    reader:&mut dyn FnMut(usize,usize)->Result<Value,String>)->Result<Value,String>{
+    if !(1..=100).contains(&limit){return Err("invalid mention fibre query".into());}
+    let keys=source_report_mention_routing_keys(literal)?;
+    let h=checked_native_route(packet,expected,&keys)?;
+    let key=literal.to_lowercase();
+    let windows=arr(packet,"windows")?;
+    let selected=postings(&packet["postings"],"name_postings",&key,windows.len())?;
+    let mut m=h.clone();m["windows"]=packet["windows"].clone();
+    let mut count=0usize;let mut demands_out=Vec::new();let mut supports_out=Vec::new();
+    let mut page_windows=0usize;
+    for i in &selected{
+        let w=windows.get(*i).ok_or("foreign mention window")?;
+        let cap=native_window_capsule(&m,w,reader)?;
+        let prepared=PreparedNativeSourceReport::from_manifest_capsule(&cap,str_field(w,"original_input_sha256")?)
+            .map_err(|e|format!("{e:?}"))?;
+        let input=&cap["factored_input"];
+        let mut page=Vec::new();let before=count;
+        for (ordinal,demand) in arr(&input["names"],"demands")?.iter().enumerate(){
+            let original=str_field(&demand["original_coordinate"],"literal")?;
+            if str_field(demand,"candidate_search_literal")?!=original{return Err("mention literal inverse mismatch".into());}
+            if original.to_lowercase()!=key{continue;}
+            if count>=offset&&demands_out.len()+page.len()<limit{page.push((ordinal,demand));}
+            count=count.checked_add(1).ok_or("mention count overflow")?;
+        }
+        if count==before{return Err("native mention posting has no original occurrence".into());}
+        if !page.is_empty(){
+            page_windows+=1;
+            let incidence=prepared.mention_role_incidence().map_err(|e|format!("{e:?}"))?;
+            for (ordinal,demand) in page{
+                let support=incidence.owners_for(&ordinal).map(|s|s.iter().copied().collect()).unwrap_or_default();
+                supports_out.push(mention_role_records(input,demand,support)?);
+                demands_out.push(demand.clone());
+            }
+        }
+    }
+    let end=offset.saturating_add(demands_out.len());
+    Ok(json!({"schema":"slr.native-report-mention-fibre-query.v1","routing_sha256":expected,
+        "manifest_sha256":h["manifest_sha256"],"index_sha256":h["index_sha256"],
+        "normalized_literal":key,"occurrence_count":count,"offset":offset,"limit":limit,
+        "next_offset":if end<count{Some(end)}else{None},"original_demands":demands_out,
+        "recorded_role_support":supports_out,"windows_opened":selected.len(),"page_role_windows":page_windows,
+        "selected_window_check_nonvacuous":!selected.is_empty(),"capsule_files_required":false,
+        "lexical_equivalence_only":true,"identity_paid":false,"world_absence_paid":false,
+        "current_database_revision_verified":false,"semantic_omission_authorized":false}))
+}
+
+/// Route the current native review observations against the pinned historical
+/// coordinate projection. The store wrapper obtains both in one RR read.
+pub fn route_native_report_review_frontier(packet:&Value,expected:&str,review:&Value)->Result<Value,String>{
+    let keys=source_report_review_routing_keys(review)?;
+    let h=checked_native_route(packet,expected,&keys)?;
+    let mut m=h.clone();m["windows"]=packet["windows"].clone();
+    let mut result=route_review_on_index(&m,&packet["postings"],str_field(h,"manifest_sha256")?,
+        str_field(h,"index_sha256")?,review)?;
+    result["routing_sha256"]=json!(expected);
+    result["capsule_files_required"]=json!(false);
+    result["original_windows_opened"]=json!(0);
+    Ok(result)
+}
+
 /// The PG owner has restricted a sealed, exact-readback projection to all
 /// requested keys. Same query/window fold; no full index JSON verification
 /// at this query boundary. Not a cryptographic proof of an untrusted DB.
 pub fn query_native_report_from_persisted_routing(packet:&Value,expected:&str,requests:&Value,
     reader:&mut dyn FnMut(usize,usize)->Result<Value,String>)->Result<Value,String>{
     let keys=source_report_routing_keys(requests)?;
-    if packet["schema"]!="slr.native-report-routing-restriction.v1"||packet["routing_sha256"]!=expected
-        ||packet["sealed_projection_restricted"]!=true||packet["requested_keys"]!=json!(keys){return Err("foreign routing restriction".into());}
-    let h=&packet["header"];let mut m=h.clone();m["windows"]=packet["windows"].clone();
+    let h=checked_native_route(packet,expected,&keys)?;let mut m=h.clone();m["windows"]=packet["windows"].clone();
     let mut index=packet["postings"].clone();
     index["schema"]=json!("slr.source-report-manifest-index.v1");
     index["ordering"]=h["ordering"].clone();
@@ -936,6 +1032,25 @@ mod tests{
         assert_eq!(fibre["original_demands"][1],inputs[1]["names"]["demands"][0]);
         assert_eq!(fibre["recorded_role_support"][0]["recorded_role_containment"][0]["relation_ref"],"r-0");
         assert_eq!(fibre["identity_paid"],false);
+        for (literal,offset,limit) in [("ALICE",0,10),("Alice",1,1),("unrecorded",0,1),("Alice",usize::MAX,1)]{
+            let keys=source_report_mention_routing_keys(literal).unwrap();
+            let mut restricted=packet.clone();restricted["requested_keys"]=json!(keys);
+            restricted["postings"]=json!({"name_postings":{}});
+            for (_,key) in keys{
+                if let Some(v)=full["name_postings"].get(&key){restricted["postings"]["name_postings"][key]=json!(v);}
+            }
+            let mut native_reader=|first:usize,_:usize|Ok(inputs[first].clone());
+            let actual=query_native_report_mention_fibre(&restricted,rid,literal,offset,limit,&mut native_reader).unwrap();
+            let old=query_source_report_mention_fibre(&path,&md,&ip,&id,literal,offset,limit).unwrap();
+            for k in ["occurrence_count","next_offset","original_demands","recorded_role_support","identity_paid"]{
+                assert_eq!(actual[k],old[k],"{literal} {offset} {k}");
+            }
+            assert!(query_native_report_mention_fibre(&restricted,"wrong",literal,offset,limit,&mut native_reader).is_err());
+            if literal=="ALICE"{
+                let mut changed=|first:usize,_:usize|{let mut v=inputs[first].clone();v["source_utf8_bytes"]=json!(999);Ok(v)};
+                assert!(query_native_report_mention_fibre(&restricted,rid,literal,offset,limit,&mut changed).is_err());
+            }
+        }
         let empty=query_source_report_mention_fibre(&path,&md,&ip,&id,"unrecorded",0,1).unwrap();
         assert_eq!(empty["windows_opened"],0);
         assert_eq!(empty["occurrence_count"],0);
@@ -1002,6 +1117,18 @@ mod tests{
         assert_eq!(route["items"][0]["route"]["unresolved_references"],json!(["missing-proof","rev"]));
         assert_eq!(route["items"][0]["review_item"]["current_status"],"rejected");
         assert_eq!(route["protected_omission_licence_paid"],false);
+        let keys=source_report_review_routing_keys(&review).unwrap();
+        let mut restricted=packet.clone();restricted["requested_keys"]=json!(keys);
+        restricted["postings"]=json!({"exact_reference_postings":{}});
+        for (_,key) in keys{
+            if let Some(v)=full["exact_reference_postings"].get(&key){restricted["postings"]["exact_reference_postings"][key]=json!(v);}
+        }
+        let native_route=route_native_report_review_frontier(&restricted,rid,&review).unwrap();
+        for k in ["items","retain_window_ordinals","protected_omission_licence_paid","review_frontier_sha256"]{
+            assert_eq!(native_route[k],route[k]);
+        }
+        let mut foreign=review.clone();foreign["consumer_ref"]=json!("other");
+        assert!(route_native_report_review_frontier(&restricted,rid,&foreign).is_err());
         assert!(query_source_report_manifest(&path,&md,&ip,"wrong","overview","",0,1).is_err());
         std::fs::write(dir.0.join("window-000000000001.json"),b"tampered").unwrap();
         assert!(query_source_report_manifest(&path,&md,&ip,&id,"region","region-1",0,1).is_err());
