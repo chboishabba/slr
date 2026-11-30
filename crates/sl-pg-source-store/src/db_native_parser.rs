@@ -123,6 +123,12 @@ ALTER TABLE ingest.parser_job ADD COLUMN IF NOT EXISTS payload_owner_compilation
     REFERENCES ingest.parser_job(compilation_key) ON DELETE RESTRICT;
 CREATE INDEX IF NOT EXISTS parser_job_payload_owner_idx
 ON ingest.parser_job(payload_owner_compilation_key) WHERE payload_owner_compilation_key IS NOT NULL;
+ALTER TABLE ingest.parser_job ADD COLUMN IF NOT EXISTS payload_sealed BOOLEAN NOT NULL DEFAULT FALSE;
+-- Upgrade roots already referenced by a previous schema version. Do not
+-- touch unshared historical payload rows.
+UPDATE ingest.parser_job root SET payload_sealed=TRUE
+WHERE NOT root.payload_sealed AND EXISTS(
+ SELECT 1 FROM ingest.parser_job alias WHERE alias.payload_owner_compilation_key=root.compilation_key);
 
 DO $effective$
 BEGIN
@@ -157,7 +163,10 @@ LANGUAGE plpgsql AS $guard$
 DECLARE root ingest.parser_job%ROWTYPE;
 BEGIN
   IF TG_OP='UPDATE' THEN
-    IF (OLD.payload_owner_compilation_key IS NOT NULL OR EXISTS(
+    IF OLD.payload_sealed AND NOT NEW.payload_sealed THEN
+      RAISE EXCEPTION 'shared parser payload seal immutable';
+    END IF;
+    IF (OLD.payload_sealed OR OLD.payload_owner_compilation_key IS NOT NULL OR EXISTS(
         SELECT 1 FROM ingest.parser_job WHERE payload_owner_compilation_key=OLD.compilation_key))
        AND ROW(NEW.compilation_key,NEW.parser_run_ref,NEW.source_revision_ref,NEW.region_ref,
            NEW.region_start_char,NEW.region_end_char,NEW.status,NEW.parser_product_key,
@@ -171,7 +180,7 @@ BEGIN
     END IF;
   END IF;
   IF NEW.payload_owner_compilation_key IS NOT NULL THEN
-    IF NEW.payload_owner_compilation_key=NEW.compilation_key OR NEW.status<>'succeeded'
+    IF NEW.payload_sealed OR NEW.payload_owner_compilation_key=NEW.compilation_key OR NEW.status<>'succeeded'
        OR NEW.parser_product_key IS NULL OR NOT NEW.candidate_only OR NEW.creates_semantic_authority
        OR NEW.applicability_promoted OR NEW.claim_truth_promoted THEN
       RAISE EXCEPTION 'invalid shared parser payload binding';
@@ -190,42 +199,80 @@ BEGIN
        OR EXISTS(SELECT 1 FROM ingest.parser_job WHERE payload_owner_compilation_key=NEW.compilation_key) THEN
       RAISE EXCEPTION 'cannot bind a populated or shared parser payload';
     END IF;
+    -- Make binding creation a root tuple update, not merely a lock. A
+    -- concurrent old RR snapshot cannot subsequently mutate this payload
+    -- based on seeing no alias: it must observe the seal or serialize-fail.
+    UPDATE ingest.parser_job SET payload_sealed=TRUE
+     WHERE compilation_key=NEW.payload_owner_compilation_key AND NOT payload_sealed;
   END IF;
   RETURN NEW;
 END;
 $guard$;
-CREATE OR REPLACE FUNCTION ingest.guard_shared_parser_observation() RETURNS trigger
+-- Batch guards use transition relations. One lock per distinct affected
+-- job, not one lookup per token/entity row. Parent row updates seal roots.
+CREATE OR REPLACE FUNCTION ingest.guard_shared_parser_observation_set() RETURNS trigger
 LANGUAGE plpgsql AS $guard$
-DECLARE k TEXT; owner TEXT;
+DECLARE bad BOOLEAN; ordinal_col TEXT;
 BEGIN
-  IF TG_OP='UPDATE' AND OLD.compilation_key<>NEW.compilation_key THEN
-    RAISE EXCEPTION 'parser observation cannot change compilation owner';
+  IF TG_OP='UPDATE' THEN
+    ordinal_col:=CASE TG_TABLE_NAME WHEN 'parser_token' THEN 'token_ordinal' ELSE 'entity_ordinal' END;
+    EXECUTE format('SELECT EXISTS(
+        (SELECT compilation_key,%1$I FROM old_observations EXCEPT SELECT compilation_key,%1$I FROM new_observations)
+        UNION ALL
+        (SELECT compilation_key,%1$I FROM new_observations EXCEPT SELECT compilation_key,%1$I FROM old_observations))',ordinal_col)
+      INTO bad;
+    IF bad THEN RAISE EXCEPTION 'parser observation primary coordinate immutable'; END IF;
   END IF;
-  IF TG_OP='DELETE' THEN k:=OLD.compilation_key; ELSE k:=NEW.compilation_key; END IF;
-  SELECT payload_owner_compilation_key INTO owner FROM ingest.parser_job
-    WHERE compilation_key=k FOR UPDATE;
-  IF owner IS NOT NULL OR EXISTS(SELECT 1 FROM ingest.parser_job WHERE payload_owner_compilation_key=k) THEN
-    RAISE EXCEPTION 'shared parser payload observation immutable';
+  IF TG_OP='DELETE' THEN
+    WITH locked AS MATERIALIZED(
+      SELECT j.payload_owner_compilation_key,j.payload_sealed FROM ingest.parser_job j
+      WHERE j.compilation_key IN(SELECT DISTINCT compilation_key FROM old_observations)
+      ORDER BY j.compilation_key FOR UPDATE OF j)
+    SELECT COALESCE(bool_or(payload_sealed OR payload_owner_compilation_key IS NOT NULL),FALSE)
+      INTO bad FROM locked;
+  ELSE
+    WITH locked AS MATERIALIZED(
+      SELECT j.payload_owner_compilation_key,j.payload_sealed FROM ingest.parser_job j
+      WHERE j.compilation_key IN(SELECT DISTINCT compilation_key FROM new_observations)
+      ORDER BY j.compilation_key FOR UPDATE OF j)
+    SELECT COALESCE(bool_or(payload_sealed OR payload_owner_compilation_key IS NOT NULL),FALSE)
+      INTO bad FROM locked;
   END IF;
-  IF TG_OP='DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
+  IF bad THEN RAISE EXCEPTION 'shared parser payload observation immutable'; END IF;
+  RETURN NULL;
 END;
 $guard$;
 DO $guard$
+DECLARE table_name TEXT;
 BEGIN
+  IF EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.parser_job'::regclass
+      AND tgname='guard_parser_payload_binding' AND position('payload_sealed' in pg_get_triggerdef(oid))=0) THEN
+    DROP TRIGGER guard_parser_payload_binding ON ingest.parser_job;
+  END IF;
   IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.parser_job'::regclass AND tgname='guard_parser_payload_binding') THEN
     CREATE TRIGGER guard_parser_payload_binding BEFORE INSERT OR UPDATE OF compilation_key,parser_run_ref,source_revision_ref,region_ref,
-        region_start_char,region_end_char,status,parser_product_key,payload_owner_compilation_key,candidate_only,
+        region_start_char,region_end_char,status,parser_product_key,payload_owner_compilation_key,payload_sealed,candidate_only,
         creates_semantic_authority,applicability_promoted,claim_truth_promoted
       ON ingest.parser_job FOR EACH ROW EXECUTE FUNCTION ingest.guard_parser_payload_binding();
   END IF;
-  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.parser_token'::regclass AND tgname='guard_shared_parser_observation') THEN
-    CREATE TRIGGER guard_shared_parser_observation BEFORE INSERT OR UPDATE OR DELETE ON ingest.parser_token
-      FOR EACH ROW EXECUTE FUNCTION ingest.guard_shared_parser_observation();
-  END IF;
-  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.parser_entity'::regclass AND tgname='guard_shared_parser_observation') THEN
-    CREATE TRIGGER guard_shared_parser_observation BEFORE INSERT OR UPDATE OR DELETE ON ingest.parser_entity
-      FOR EACH ROW EXECUTE FUNCTION ingest.guard_shared_parser_observation();
-  END IF;
+  FOREACH table_name IN ARRAY ARRAY['parser_token','parser_entity'] LOOP
+    IF EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('ingest.'||table_name) AND tgname='guard_shared_parser_observation') THEN
+      EXECUTE format('DROP TRIGGER guard_shared_parser_observation ON ingest.%I',table_name);
+    END IF;
+    IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('ingest.'||table_name) AND tgname='guard_shared_parser_observation_insert') THEN
+      EXECUTE format('CREATE TRIGGER guard_shared_parser_observation_insert AFTER INSERT ON ingest.%I
+        REFERENCING NEW TABLE AS new_observations FOR EACH STATEMENT EXECUTE FUNCTION ingest.guard_shared_parser_observation_set()',table_name);
+    END IF;
+    IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('ingest.'||table_name) AND tgname='guard_shared_parser_observation_update') THEN
+      EXECUTE format('CREATE TRIGGER guard_shared_parser_observation_update AFTER UPDATE ON ingest.%I
+        REFERENCING OLD TABLE AS old_observations NEW TABLE AS new_observations FOR EACH STATEMENT
+        EXECUTE FUNCTION ingest.guard_shared_parser_observation_set()',table_name);
+    END IF;
+    IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('ingest.'||table_name) AND tgname='guard_shared_parser_observation_delete') THEN
+      EXECUTE format('CREATE TRIGGER guard_shared_parser_observation_delete AFTER DELETE ON ingest.%I
+        REFERENCING OLD TABLE AS old_observations FOR EACH STATEMENT EXECUTE FUNCTION ingest.guard_shared_parser_observation_set()',table_name);
+    END IF;
+  END LOOP;
 END;
 $guard$;
 
@@ -2259,6 +2306,8 @@ mod tests {
             VALUES($1,$2,$3,'alias',30,34,'succeeded',true,false,false,false,$4,$5,true,$5)",&[&alias,&run,&rev,&product,&root]).unwrap();
         let n:i64=tx.query_one("SELECT count(*) FROM ingest.parser_token WHERE compilation_key=$1",&[&alias]).unwrap().get(0);
         assert_eq!(n,0);
+        let sealed:bool=tx.query_one("SELECT payload_sealed FROM ingest.parser_job WHERE compilation_key=$1",&[&root]).unwrap().get(0);
+        assert!(sealed);
         let t=tx.query_one("SELECT start_char,end_char,surface,lemma,morph_json,original_tag
             FROM ingest.parser_token_effective WHERE compilation_key=$1",&[&alias]).unwrap();
         assert_eq!((t.get::<_,i64>(0),t.get::<_,i64>(1)),(30,34));
@@ -2267,6 +2316,8 @@ mod tests {
         let e=tx.query_one("SELECT start_char,end_char,label_ref FROM ingest.parser_entity_effective WHERE compilation_key=$1",&[&alias]).unwrap();
         assert_eq!((e.get::<_,i64>(0),e.get::<_,i64>(1)),(30,34));assert_eq!(e.get::<_,String>(2),"PERSON");
         tx.batch_execute("SAVEPOINT guard_test").unwrap();
+        assert!(tx.execute("UPDATE ingest.parser_job SET payload_sealed=false WHERE compilation_key=$1",&[&root]).is_err());
+        tx.batch_execute("ROLLBACK TO SAVEPOINT guard_test").unwrap();
         assert!(tx.execute("UPDATE ingest.parser_token SET lemma='changed' WHERE compilation_key=$1",&[&root]).is_err());
         tx.batch_execute("ROLLBACK TO SAVEPOINT guard_test").unwrap();
         assert!(tx.execute("UPDATE ingest.parser_job SET region_start_char=11 WHERE compilation_key=$1",&[&root]).is_err());
