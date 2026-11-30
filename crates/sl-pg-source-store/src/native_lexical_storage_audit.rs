@@ -141,6 +141,18 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
         }else{conflicting.push(json!({"parser_product_key":key,"jobs":jobs,"exact_relative_payload_variants":variants,
             "candidate_boundary_ok":boundary,"scoped_jobs":scoped}));}
     }
+    let binding_present:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_attribute
+        WHERE attrelid='ingest.parser_job'::regclass AND attname='payload_owner_compilation_key' AND NOT attisdropped)",&[]).map_err(pg)?.get(0);
+    let bindings=if binding_present{
+        let r=tx.query_one("SELECT count(*)::bigint,count(DISTINCT payload_owner_compilation_key)::bigint,
+            (SELECT count(*) FROM ingest.parser_token t JOIN ingest.parser_job j USING(compilation_key)
+             WHERE j.parser_run_ref=$1 AND j.payload_owner_compilation_key IS NOT NULL),
+            (SELECT count(*) FROM ingest.parser_entity e JOIN ingest.parser_job j USING(compilation_key)
+             WHERE j.parser_run_ref=$1 AND j.payload_owner_compilation_key IS NOT NULL)
+            FROM ingest.parser_job WHERE parser_run_ref=$1 AND payload_owner_compilation_key IS NOT NULL",&[&parser_run]).map_err(pg)?;
+        json!({"reference_only_jobs":r.get::<_,i64>(0),"distinct_payload_owners":r.get::<_,i64>(1),
+            "physical_token_rows_on_bound_jobs":r.get::<_,i64>(2),"physical_entity_rows_on_bound_jobs":r.get::<_,i64>(3)})
+    }else{json!({"status":"shared_binding_schema_not_installed"})};
     progress.update(2,"cross-revision parser products compared by exact ordered relative payload");
     let pnf_exists:bool=tx.query_one("SELECT to_regclass('pnf.statement_candidate_batch') IS NOT NULL
         AND to_regclass('pnf.candidate_semantic_product_factor') IS NOT NULL",&[]).map_err(pg)?.get(0);
@@ -184,7 +196,7 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
             "comparison":"ordered relative token and entity payload; original annotation strings, nullable morphology/TAG, offsets and heads",
             "parser_artifact_equality_checked":false,"source_literal_product_inverse_checked":false,
             "all_consumers_reference_only_ready":false,"deletion_authorized":false},
-        "candidate_pnf":pnf,"physical_relations_database_wide":physical,"physical_budget_paid":false,
+        "candidate_pnf":pnf,"shared_parser_bindings":bindings,"physical_relations_database_wide":physical,"physical_budget_paid":false,
         "scope":"selected original parser run; sibling succeeded product jobs across revisions; physical sizes database-wide",
         "source_byte_gap_inverse_measured_here":false,"writes_database":false,"semantic_omission_authorized":false}))
 }

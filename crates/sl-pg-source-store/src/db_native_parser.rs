@@ -141,6 +141,86 @@ FROM ingest.parser_job j
 JOIN ingest.parser_job o ON o.compilation_key=COALESCE(j.payload_owner_compilation_key,j.compilation_key)
 JOIN ingest.parser_entity e ON e.compilation_key=o.compilation_key;
 
+-- Guard source-local bindings and their root payload against accidental
+-- out-of-band mutation. Row locks serialize physical writes with binding
+-- creation; the FK independently protects root lifetime.
+CREATE OR REPLACE FUNCTION ingest.guard_parser_payload_binding() RETURNS trigger
+LANGUAGE plpgsql AS $guard$
+DECLARE root ingest.parser_job%ROWTYPE;
+BEGIN
+  IF TG_OP='UPDATE' THEN
+    IF (OLD.payload_owner_compilation_key IS NOT NULL OR EXISTS(
+        SELECT 1 FROM ingest.parser_job WHERE payload_owner_compilation_key=OLD.compilation_key))
+       AND ROW(NEW.compilation_key,NEW.parser_run_ref,NEW.source_revision_ref,NEW.region_ref,
+           NEW.region_start_char,NEW.region_end_char,NEW.status,NEW.parser_product_key,
+           NEW.payload_owner_compilation_key,NEW.candidate_only,NEW.creates_semantic_authority,
+           NEW.applicability_promoted,NEW.claim_truth_promoted)
+       IS DISTINCT FROM ROW(OLD.compilation_key,OLD.parser_run_ref,OLD.source_revision_ref,OLD.region_ref,
+           OLD.region_start_char,OLD.region_end_char,OLD.status,OLD.parser_product_key,
+           OLD.payload_owner_compilation_key,OLD.candidate_only,OLD.creates_semantic_authority,
+           OLD.applicability_promoted,OLD.claim_truth_promoted) THEN
+      RAISE EXCEPTION 'shared parser payload coordinate immutable';
+    END IF;
+  END IF;
+  IF NEW.payload_owner_compilation_key IS NOT NULL THEN
+    IF NEW.payload_owner_compilation_key=NEW.compilation_key OR NEW.status<>'succeeded'
+       OR NEW.parser_product_key IS NULL OR NOT NEW.candidate_only OR NEW.creates_semantic_authority
+       OR NEW.applicability_promoted OR NEW.claim_truth_promoted THEN
+      RAISE EXCEPTION 'invalid shared parser payload binding';
+    END IF;
+    SELECT * INTO root FROM ingest.parser_job
+       WHERE compilation_key=NEW.payload_owner_compilation_key FOR UPDATE;
+    IF NOT FOUND OR root.payload_owner_compilation_key IS NOT NULL OR root.status<>'succeeded'
+       OR root.parser_product_key IS DISTINCT FROM NEW.parser_product_key
+       OR root.region_end_char-root.region_start_char<>NEW.region_end_char-NEW.region_start_char
+       OR NOT root.candidate_only OR root.creates_semantic_authority OR root.applicability_promoted
+       OR root.claim_truth_promoted THEN
+      RAISE EXCEPTION 'invalid shared parser payload root';
+    END IF;
+    IF EXISTS(SELECT 1 FROM ingest.parser_token WHERE compilation_key=NEW.compilation_key)
+       OR EXISTS(SELECT 1 FROM ingest.parser_entity WHERE compilation_key=NEW.compilation_key)
+       OR EXISTS(SELECT 1 FROM ingest.parser_job WHERE payload_owner_compilation_key=NEW.compilation_key) THEN
+      RAISE EXCEPTION 'cannot bind a populated or shared parser payload';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$guard$;
+CREATE OR REPLACE FUNCTION ingest.guard_shared_parser_observation() RETURNS trigger
+LANGUAGE plpgsql AS $guard$
+DECLARE k TEXT; owner TEXT;
+BEGIN
+  IF TG_OP='UPDATE' AND OLD.compilation_key<>NEW.compilation_key THEN
+    RAISE EXCEPTION 'parser observation cannot change compilation owner';
+  END IF;
+  IF TG_OP='DELETE' THEN k:=OLD.compilation_key; ELSE k:=NEW.compilation_key; END IF;
+  SELECT payload_owner_compilation_key INTO owner FROM ingest.parser_job
+    WHERE compilation_key=k FOR UPDATE;
+  IF owner IS NOT NULL OR EXISTS(SELECT 1 FROM ingest.parser_job WHERE payload_owner_compilation_key=k) THEN
+    RAISE EXCEPTION 'shared parser payload observation immutable';
+  END IF;
+  IF TG_OP='DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
+END
+$guard$;
+DO $guard$
+BEGIN
+  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.parser_job'::regclass AND tgname='guard_parser_payload_binding') THEN
+    CREATE TRIGGER guard_parser_payload_binding BEFORE INSERT OR UPDATE OF compilation_key,parser_run_ref,source_revision_ref,region_ref,
+        region_start_char,region_end_char,status,parser_product_key,payload_owner_compilation_key,candidate_only,
+        creates_semantic_authority,applicability_promoted,claim_truth_promoted
+      ON ingest.parser_job FOR EACH ROW EXECUTE FUNCTION ingest.guard_parser_payload_binding();
+  END IF;
+  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.parser_token'::regclass AND tgname='guard_shared_parser_observation') THEN
+    CREATE TRIGGER guard_shared_parser_observation BEFORE INSERT OR UPDATE OR DELETE ON ingest.parser_token
+      FOR EACH ROW EXECUTE FUNCTION ingest.guard_shared_parser_observation();
+  END IF;
+  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.parser_entity'::regclass AND tgname='guard_shared_parser_observation') THEN
+    CREATE TRIGGER guard_shared_parser_observation BEFORE INSERT OR UPDATE OR DELETE ON ingest.parser_entity
+      FOR EACH ROW EXECUTE FUNCTION ingest.guard_shared_parser_observation();
+  END IF;
+END
+$guard$;
+
 CREATE TABLE IF NOT EXISTS ingest.parser_artifact (
     compilation_key TEXT PRIMARY KEY REFERENCES ingest.parser_job(compilation_key) ON DELETE CASCADE,
     format_ref TEXT NOT NULL,
@@ -501,9 +581,9 @@ fn checked_shared_payload_root(tx:&mut postgres::Transaction<'_>,prior:&str,prod
         j.candidate_only,j.creates_semantic_authority,j.applicability_promoted,j.claim_truth_promoted,
         r.parser_family,r.parser_version,r.model_ref,r.config_digest_ref
         FROM ingest.parser_job j JOIN ingest.parser_run r USING(parser_run_ref)
-        WHERE j.compilation_key=$1 FOR SHARE OF j",&[&root])?;
+        WHERE j.compilation_key=$1 FOR UPDATE OF j",&[&root])?;
     let revision:String=row.get(0);let region:String=row.get(1);
-    let a=i64::try_from(row.get::<_,i64>(2)).map_err(|_|bad())?;
+    let a=row.get::<_,i64>(2);
     let b=row.get::<_,i64>(3);
     if a<0||b<=a||row.get::<_,String>(4)!="succeeded"||row.get::<_,Option<String>>(5).as_deref()!=Some(product)
         ||row.get::<_,Option<String>>(6).is_some()||!row.get::<_,bool>(7)||row.get::<_,bool>(8)||row.get::<_,bool>(9)||row.get::<_,bool>(10)
@@ -2060,6 +2140,55 @@ mod tests {
         let b = canonical_json_text(r#"{"flags":{"a":1,"b":2},"model":"x"}"#).unwrap();
         assert_eq!(a, b);
         assert_eq!(sha256_ref(&[&a]), sha256_ref(&[&b]));
+    }
+
+    /// Explicit local PG acceptance; never silently skip a requested run.
+    /// Transaction rollback leaves the operator's corpus unchanged.
+    #[test]
+    #[ignore = "requires SLR_TEST_DATABASE_URL and explicit local PostgreSQL acceptance"]
+    fn shared_parser_binding_pg_inverse_and_mutation_controls(){
+        let url=std::env::var("SLR_TEST_DATABASE_URL").expect("SLR_TEST_DATABASE_URL");
+        let mut db=Client::connect(&url,NoTls).unwrap();
+        let mut tx=db.transaction().unwrap();
+        tx.batch_execute(DB_NATIVE_PARSER_SCHEMA_SQL).unwrap();
+        let suffix=format!("shared-parser-fixture:{}",std::process::id());
+        let run=format!("{suffix}:run");let rev=format!("{suffix}:rev");
+        let root=format!("{suffix}:root");let alias=format!("{suffix}:alias");
+        tx.execute("INSERT INTO ingest.parser_run(parser_run_ref,source_revision_ref,parser_family,parser_version,
+            model_ref,config_digest_ref,config_json,status,candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted)
+            VALUES($1,$2,'fixture','1','fixture','fixture','{}','complete',true,false,false,false)",&[&run,&rev]).unwrap();
+        let product=format!("{suffix}:product");
+        tx.execute("INSERT INTO ingest.parser_job(compilation_key,parser_run_ref,source_revision_ref,region_ref,region_start_char,
+            region_end_char,status,candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted,parser_product_key)
+            VALUES($1,$2,$3,'root',10,14,'succeeded',true,false,false,false,$4)",&[&root,&run,&rev,&product]).unwrap();
+        tx.execute("INSERT INTO ingest.parser_token(compilation_key,token_ordinal,start_char,end_char,surface,lemma,pos,morph_json,
+            head_ordinal,dependency_ref,original_tag) VALUES($1,0,10,14,'Stra','STRA','PROPN',NULL,0,'ROOT',NULL)",&[&root]).unwrap();
+        tx.execute("INSERT INTO ingest.parser_entity(compilation_key,entity_ordinal,start_char,end_char,surface,label_ref)
+            VALUES($1,0,10,14,'Stra','PERSON')",&[&root]).unwrap();
+        tx.execute("INSERT INTO ingest.parser_job(compilation_key,parser_run_ref,source_revision_ref,region_ref,region_start_char,
+            region_end_char,status,candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted,parser_product_key,
+            payload_owner_compilation_key,product_reused,reused_from_compilation_key)
+            VALUES($1,$2,$3,'alias',30,34,'succeeded',true,false,false,false,$4,$5,true,$5)",&[&alias,&run,&rev,&product,&root]).unwrap();
+        let n:i64=tx.query_one("SELECT count(*) FROM ingest.parser_token WHERE compilation_key=$1",&[&alias]).unwrap().get(0);
+        assert_eq!(n,0);
+        let t=tx.query_one("SELECT start_char,end_char,surface,lemma,morph_json,original_tag
+            FROM ingest.parser_token_effective WHERE compilation_key=$1",&[&alias]).unwrap();
+        assert_eq!((t.get::<_,i64>(0),t.get::<_,i64>(1)),(30,34));
+        assert_eq!(t.get::<_,String>(2),"Stra");assert_eq!(t.get::<_,String>(3),"STRA");
+        assert_eq!(t.get::<_,Option<String>>(4),None);assert_eq!(t.get::<_,Option<String>>(5),None);
+        let e=tx.query_one("SELECT start_char,end_char,label_ref FROM ingest.parser_entity_effective WHERE compilation_key=$1",&[&alias]).unwrap();
+        assert_eq!((e.get::<_,i64>(0),e.get::<_,i64>(1)),(30,34));assert_eq!(e.get::<_,String>(2),"PERSON");
+        tx.batch_execute("SAVEPOINT guard_test").unwrap();
+        assert!(tx.execute("UPDATE ingest.parser_token SET lemma='changed' WHERE compilation_key=$1",&[&root]).is_err());
+        tx.batch_execute("ROLLBACK TO SAVEPOINT guard_test").unwrap();
+        assert!(tx.execute("UPDATE ingest.parser_job SET region_start_char=11 WHERE compilation_key=$1",&[&root]).is_err());
+        tx.batch_execute("ROLLBACK TO SAVEPOINT guard_test").unwrap();
+        assert!(tx.execute("INSERT INTO ingest.parser_token(compilation_key,token_ordinal,start_char,end_char,surface,lemma,pos,dependency_ref)
+            VALUES($1,0,30,34,'Stra','Stra','PROPN','ROOT')",&[&alias]).is_err());
+        tx.batch_execute("ROLLBACK TO SAVEPOINT guard_test").unwrap();
+        assert!(tx.execute("DELETE FROM ingest.parser_job WHERE compilation_key=$1",&[&root]).is_err());
+        tx.batch_execute("ROLLBACK TO SAVEPOINT guard_test").unwrap();
+        tx.rollback().unwrap();
     }
 
     #[test]
