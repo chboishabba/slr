@@ -1101,16 +1101,31 @@ impl<'a> PreparedNativeSourceReport<'a>{
                 ||!(1..=64).contains(&requested)||first>=total||n!=requested.min(total-first)||n!=coords.len() as u64
                 ||rel["original_region_count"].as_u64()!=Some(n)
                 ||names["original_region_count"].as_u64()!=Some(n)
-                ||s["next_first_region"]!=if end<total{json!(end)}else{Value::Null}{return Err(bad());}
-            let mut ids=ReportSet::new();
+                ||s["next_first_region"]!=(if end<total{json!(end)}else{Value::Null}){return Err(bad());}
+            let mut ids=ReportMap::new();
+            let mut keys=ReportSet::new();
+            let mut previous_end=0;
             for coord in coords{
                 let r=coord["region_ref"].as_str().ok_or_else(bad)?;
-                report_span(coord)?;
-                if !ids.insert(r)||coord["compilation_key"].as_str().is_none(){return Err(bad());}
+                let key=coord["compilation_key"].as_str().ok_or_else(bad)?;
+                let (a,b)=report_span(coord)?;
+                if r.is_empty()||key.is_empty()||a<previous_end||!keys.insert(key)||ids.insert(r,(a,b)).is_some(){return Err(bad());}
+                previous_end=b;
             }
-            if batches.iter().any(|b|b["region_ref"].as_str().map_or(true,|r|!ids.contains(r)))
-                ||ds.iter().any(|d|d["original_coordinate"]["original_region_ref"].as_str().map_or(true,|r|!ids.contains(r))){
-                return Err(bad());
+            for batch in batches{
+                let region=batch["region_ref"].as_str().ok_or_else(bad)?;
+                let (start,end)=*ids.get(region).ok_or_else(bad)?;
+                for atom in batch["atoms"].as_object().ok_or_else(bad)?.values(){
+                    let (a,b)=report_span(atom)?;
+                    if a<start||b>end{return Err(bad());}
+                }
+            }
+            for d in ds{
+                let coord=&d["original_coordinate"];
+                let region=coord["original_region_ref"].as_str().ok_or_else(bad)?;
+                let (start,end)=*ids.get(region).ok_or_else(bad)?;
+                let (a,b)=report_span(coord)?;
+                if a<start||b>end{return Err(bad());}
             }
         }else if rel.get("window_scope").is_some()||names.get("window_scope").is_some(){return Err(bad());}
         let mut by_region=ReportMap::<&str,Vec<usize>>::new();
@@ -2583,6 +2598,51 @@ mod native_book_report_tests {
         inconsistent["relations"]["answers"][0]["role_inverse"][1]["original_atom"]["surface"]=json!("other");
         assert!(compact_native_source_report_inputs(&inconsistent).is_err());
     }
+    #[test]
+    fn bounded_report_window_preserves_local_matches_and_refuses_global_promotion(){
+        use super::{PreparedNativeSourceReport,compact_native_source_report_inputs};
+        let full=fixture();
+        let mut input=full.clone();
+        let scope=json!({"schema":"slr.source-report-window.v1","first_region":0,
+            "requested_regions":1,"selected_regions":1,"total_parser_job_regions":2,
+            "next_first_region":1,"selected_region_coordinates":[
+                {"region_ref":"region","compilation_key":"key","span":[0,13]}],
+            "global_query_complete":false,"global_mp_paid":false});
+        input["relations"]["scope"]=json!("bounded_recorded_checked_pnf_batches");
+        input["relations"]["complete_recorded_query"]=json!(false);
+        input["relations"]["complete_recorded_parser_region_batch_coverage"]=json!(false);
+        input["relations"]["full_document_parser_coverage"]=json!(false);
+        input["names"]["full_document_parser_coverage"]=json!(false);
+        input["relations"]["window_scope"]=scope.clone();
+        input["names"]["window_scope"]=scope;
+        let cap=compact_native_source_report_inputs(&input).unwrap();
+        let prepared=PreparedNativeSourceReport::from_capsule(&cap,cap["original_input_sha256"].as_str().unwrap()).unwrap();
+        for (kind,needle) in [("overview",""),("name","Alice"),("pair",r#"["Alice","Bob"]"#),("name","absent")]{
+            let r=prepared.query(kind,needle,0,10).unwrap();
+            let original=native_source_world_report(&full,kind,needle,0,10).unwrap();
+            assert_eq!(r["report"]["query"],original["report"]["query"]);
+            assert_eq!(r["report"]["relations"],original["report"]["relations"]);
+            assert_eq!(r["report"]["query_scope"],"selected_parser_job_window_only");
+            assert_eq!(r["report"]["mp_review"]["scope"],"selected_parser_job_window_only");
+            assert_eq!(r["report"]["window_scope"]["global_query_complete"],false);
+            assert_eq!(r["report"]["query"]["world_absence_paid"],false);
+        }
+        let mut changed=input.clone();
+        changed["relations"]["complete_recorded_query"]=json!(true);
+        assert!(PreparedNativeSourceReport::from_original(&changed).is_err());
+        let mut outside=input.clone();
+        outside["names"]["demands"][0]["original_coordinate"]["original_region_ref"]=json!("outside");
+        assert!(PreparedNativeSourceReport::from_original(&outside).is_err());
+        let mut bounds=input.clone();
+        bounds["relations"]["window_scope"]["selected_region_coordinates"][0]["span"]=json!([0,5]);
+        bounds["names"]["window_scope"]=bounds["relations"]["window_scope"].clone();
+        assert!(PreparedNativeSourceReport::from_original(&bounds).is_err());
+        let mut next=input.clone();
+        next["relations"]["window_scope"]["next_first_region"]=json!(2);
+        next["names"]["window_scope"]=next["relations"]["window_scope"].clone();
+        assert!(PreparedNativeSourceReport::from_original(&next).is_err());
+    }
+
     #[test]
     fn prepared_postings_reuse_global_summary_and_match_pre_index_oracle(){
         use super::{PreparedNativeSourceReport,compact_native_source_report_inputs,pre_index_report_oracle};

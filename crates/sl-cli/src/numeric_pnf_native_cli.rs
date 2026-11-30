@@ -143,8 +143,12 @@ pub fn run(args:&[String])->Result<(),String>{
             let dir=std::path::Path::new(output);
             std::fs::create_dir(dir).map_err(|e|e.to_string())?;
             let mut entries=Vec::new();
+            let mut source_sha:Option<String>=None;
             let total=sensiblaw_pg_source_store::visit_native_source_report_windows(&config,revision,parser_run,consumer,count,
                 |first,input|{
+                    let sha=input["relations"]["source_sha256"].as_str().ok_or("missing source digest")?;
+                    if source_sha.as_deref().is_some_and(|s|s!=sha){return Err("window source digest changed".into());}
+                    source_sha=Some(sha.to_owned());
                     let cap=sensiblaw_proof_search_loop::world_observation::compact_native_source_report_inputs(&input)
                         .map_err(|e|format!("{e:?}"))?;
                     let digest=cap["original_input_sha256"].as_str().ok_or("missing original digest")?;
@@ -161,8 +165,8 @@ pub fn run(args:&[String])->Result<(),String>{
                     Ok(())
                 })?;
             let body=serde_json::json!({"schema":"slr.source-report-window-export.v1","source_revision_ref":revision,
-                "parser_run_ref":parser_run,"consumer_ref":consumer,"total_parser_job_regions":total,
-                "windows":entries,"all_job_windows_exported":true,"single_read_only_transaction":true,
+                "parser_run_ref":parser_run,"consumer_ref":consumer,"source_sha256":source_sha.ok_or("missing export source digest")?,
+                "total_parser_job_regions":total,"windows":entries,"all_job_windows_exported":true,"single_read_only_transaction":true,
                 "global_query_complete":false,"global_mp_paid":false,"semantic_omission_authorized":false});
             let bytes=serde_json::to_vec(&body).map_err(|e|e.to_string())?;
             let manifest=serde_json::json!({"manifest":body,"manifest_sha256":format!("sha256:{:x}",Sha256::digest(&bytes))});
