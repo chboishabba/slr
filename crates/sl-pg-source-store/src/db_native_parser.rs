@@ -124,7 +124,10 @@ ALTER TABLE ingest.parser_job ADD COLUMN IF NOT EXISTS payload_owner_compilation
 CREATE INDEX IF NOT EXISTS parser_job_payload_owner_idx
 ON ingest.parser_job(payload_owner_compilation_key) WHERE payload_owner_compilation_key IS NOT NULL;
 
-CREATE OR REPLACE VIEW ingest.parser_token_effective AS
+DO $effective$
+BEGIN
+IF to_regclass('ingest.parser_token_effective') IS NULL THEN
+CREATE VIEW ingest.parser_token_effective AS
 SELECT j.compilation_key,t.token_ordinal,
        t.start_char-o.region_start_char+j.region_start_char AS start_char,
        t.end_char-o.region_start_char+j.region_start_char AS end_char,
@@ -132,7 +135,9 @@ SELECT j.compilation_key,t.token_ordinal,
 FROM ingest.parser_job j
 JOIN ingest.parser_job o ON o.compilation_key=COALESCE(j.payload_owner_compilation_key,j.compilation_key)
 JOIN ingest.parser_token t ON t.compilation_key=o.compilation_key;
-CREATE OR REPLACE VIEW ingest.parser_entity_effective AS
+END IF;
+IF to_regclass('ingest.parser_entity_effective') IS NULL THEN
+CREATE VIEW ingest.parser_entity_effective AS
 SELECT j.compilation_key,e.entity_ordinal,
        e.start_char-o.region_start_char+j.region_start_char AS start_char,
        e.end_char-o.region_start_char+j.region_start_char AS end_char,
@@ -140,6 +145,9 @@ SELECT j.compilation_key,e.entity_ordinal,
 FROM ingest.parser_job j
 JOIN ingest.parser_job o ON o.compilation_key=COALESCE(j.payload_owner_compilation_key,j.compilation_key)
 JOIN ingest.parser_entity e ON e.compilation_key=o.compilation_key;
+END IF;
+END;
+$effective$;
 
 -- Guard source-local bindings and their root payload against accidental
 -- out-of-band mutation. Row locks serialize physical writes with binding
@@ -256,6 +264,8 @@ pub enum DbNativeParserError {
     MissingJob(String),
     #[error("parser job/source revision mismatch")]
     SourceRevisionMismatch,
+    #[error("original parser annotation codec: {0}")]
+    AnnotationCodec(String),
     #[error("parser product identity conflicts with persisted job state")]
     ParserProductIdentityConflict,
     #[error("parser artifact digest does not match exact JSON bytes")]
@@ -618,7 +628,7 @@ fn checked_shared_payload_root(tx:&mut postgres::Transaction<'_>,prior:&str,prod
     // Validate raw root tokens/entities against the exact original literal,
     // including Unicode codepoint offsets. Original annotation values remain
     // untouched; no normalized-symbol substitution.
-    for table in ["ingest.parser_token","ingest.parser_entity"]{
+    for table in ["ingest.parser_token_effective","ingest.parser_entity_effective"]{
         let sql=format!("SELECT start_char,end_char,surface FROM {table} WHERE compilation_key=$1 ORDER BY start_char,end_char");
         for r in tx.query(&sql,&[&root])?{
             let x=r.get::<_,i64>(0).checked_sub(a).and_then(|x|usize::try_from(x).ok()).ok_or_else(bad)?;
@@ -1262,6 +1272,12 @@ fn persist_parser_success_with_entities_on_client(
         return Err(DbNativeParserError::SourceRevisionMismatch);
     }
 
+    let morph_json=tokens.iter().map(|token|token.morph_json.as_deref().map(canonical_json_text).transpose())
+        .collect::<Result<Vec<_>,_>>()?;
+    let annotation_symbols=if crate::parser_annotation_storage::installed(&mut tx)?{
+        Some(crate::parser_annotation_storage::AnnotationSymbols::prepare(&mut tx,tokens,entities,&morph_json,&original_tags)?)
+    }else{None};
+
     tx.execute(
         "DELETE FROM ingest.parser_token WHERE compilation_key = $1",
         &[&job.compilation_key],
@@ -1291,16 +1307,6 @@ fn persist_parser_success_with_entities_on_client(
             .iter()
             .map(|token| token.pos.clone())
             .collect::<Vec<_>>();
-        let morph_json = tokens
-            .iter()
-            .map(|token| {
-                token
-                    .morph_json
-                    .as_deref()
-                    .map(canonical_json_text)
-                    .transpose()
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         let head_ordinals = tokens
             .iter()
             .map(|token| token.head_ordinal.map(|ordinal| ordinal as i32))
@@ -1310,6 +1316,22 @@ fn persist_parser_success_with_entities_on_client(
             .map(|token| token.dependency_ref.clone())
             .collect::<Vec<_>>();
 
+        if let Some(symbols)=&annotation_symbols{
+            let s=symbols.column(1,surfaces.iter().map(|v|Some(v.as_str())))?;
+            let l=symbols.column(2,lemmas.iter().map(|v|Some(v.as_str())))?;
+            let p=symbols.column(3,pos.iter().map(|v|Some(v.as_str())))?;
+            let m=symbols.morph_column(&morph_json)?;
+            let d=symbols.column(5,dependencies.iter().map(|v|Some(v.as_str())))?;
+            let g=symbols.column(4,original_tags.iter().map(Option::as_deref))?;
+            tx.execute("INSERT INTO ingest.parser_token(compilation_key,token_ordinal,start_char,end_char,
+                surface,lemma,pos,morph_json,head_ordinal,dependency_ref,original_tag,
+                surface_symbol_id,lemma_symbol_id,pos_symbol_id,morph_json_symbol_id,dependency_symbol_id,original_tag_symbol_id)
+                SELECT $1,u.* FROM unnest($2::int[],$3::bigint[],$4::bigint[],
+                $5::text[],$6::text[],$7::text[],$8::text[],$9::int[],$10::text[],$11::text[],
+                $12::bigint[],$13::bigint[],$14::bigint[],$15::bigint[],$16::bigint[],$17::bigint[]) u",
+                &[&job.compilation_key,&token_ordinals,&starts,&ends,&s.residual,&l.residual,&p.residual,&m.residual,
+                  &head_ordinals,&d.residual,&g.residual,&s.symbol,&l.symbol,&p.symbol,&m.symbol,&d.symbol,&g.symbol])?;
+        }else{
         tx.execute(
             r#"
             INSERT INTO ingest.parser_token (
@@ -1341,6 +1363,7 @@ fn persist_parser_success_with_entities_on_client(
                 &original_tags,
             ],
         )?;
+        }
     }
 
     tx.execute(
@@ -1369,6 +1392,14 @@ fn persist_parser_success_with_entities_on_client(
             .map(|entity| entity.label_ref.clone())
             .collect::<Vec<_>>();
 
+        if let Some(symbols)=&annotation_symbols{
+            let s=symbols.column(1,surfaces.iter().map(|v|Some(v.as_str())))?;
+            let l=symbols.column(8,labels.iter().map(|v|Some(v.as_str())))?;
+            tx.execute("INSERT INTO ingest.parser_entity(compilation_key,entity_ordinal,start_char,end_char,
+                surface,label_ref,surface_symbol_id,label_symbol_id)
+                SELECT $1,u.* FROM unnest($2::int[],$3::bigint[],$4::bigint[],$5::text[],$6::text[],$7::bigint[],$8::bigint[]) u",
+                &[&job.compilation_key,&entity_ordinals,&starts,&ends,&s.residual,&l.residual,&s.symbol,&l.symbol])?;
+        }else{
         tx.execute(
             r#"
             INSERT INTO ingest.parser_entity (
@@ -1389,6 +1420,37 @@ fn persist_parser_success_with_entities_on_client(
                 &labels,
             ],
         )?;
+        }
+    }
+
+    if annotation_symbols.is_some(){
+        // Read the same effective relation that downstream PNF uses, and
+        // compare every original annotation before job success is committed.
+        let rows=tx.query("SELECT token_ordinal,start_char,end_char,surface,lemma,pos,morph_json,
+            head_ordinal,dependency_ref,original_tag FROM ingest.parser_token_effective
+            WHERE compilation_key=$1 ORDER BY token_ordinal",&[&job.compilation_key])?;
+        let mut ordered=tokens.iter().enumerate().collect::<Vec<_>>();ordered.sort_by_key(|(_,t)|t.token_ordinal);
+        if rows.len()!=ordered.len(){return Err(DbNativeParserError::AnnotationCodec("token inverse count".into()));}
+        for (r,(i,t)) in rows.iter().zip(ordered){
+            if r.get::<_,i32>(0)!=t.token_ordinal as i32||r.get::<_,i64>(1)!=t.start_char as i64
+                ||r.get::<_,i64>(2)!=t.end_char as i64||r.get::<_,Option<String>>(3).as_deref()!=Some(t.surface.as_str())
+                ||r.get::<_,Option<String>>(4).as_deref()!=Some(t.lemma.as_str())||r.get::<_,Option<String>>(5).as_deref()!=Some(t.pos.as_str())
+                ||r.get::<_,Option<String>>(6)!=morph_json[i]||r.get::<_,Option<i32>>(7)!=t.head_ordinal.map(|v|v as i32)
+                ||r.get::<_,Option<String>>(8).as_deref()!=Some(t.dependency_ref.as_str())||r.get::<_,Option<String>>(9)!=original_tags[i]{
+                return Err(DbNativeParserError::AnnotationCodec("token inverse mismatch".into()));
+            }
+        }
+        let rows=tx.query("SELECT entity_ordinal,start_char,end_char,surface,label_ref FROM ingest.parser_entity_effective
+            WHERE compilation_key=$1 ORDER BY entity_ordinal",&[&job.compilation_key])?;
+        let mut ordered=entities.iter().collect::<Vec<_>>();ordered.sort_by_key(|e|e.entity_ordinal);
+        if rows.len()!=ordered.len(){return Err(DbNativeParserError::AnnotationCodec("entity inverse count".into()));}
+        for (r,e) in rows.iter().zip(ordered){
+            if r.get::<_,i32>(0)!=e.entity_ordinal as i32||r.get::<_,i64>(1)!=e.start_char as i64
+                ||r.get::<_,i64>(2)!=e.end_char as i64||r.get::<_,Option<String>>(3).as_deref()!=Some(e.surface.as_str())
+                ||r.get::<_,Option<String>>(4).as_deref()!=Some(e.label_ref.as_str()){
+                return Err(DbNativeParserError::AnnotationCodec("entity inverse mismatch".into()));
+            }
+        }
     }
 
     tx.execute(
