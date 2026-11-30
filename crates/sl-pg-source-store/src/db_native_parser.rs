@@ -542,19 +542,41 @@ pub fn parser_product_key(
     )
 }
 
-fn region_text<'a>(
-    canonical_text: &'a str,
-    region: &ParserRegionJobSpec,
-) -> Result<String, DbNativeParserError> {
-    let text_len = canonical_text.chars().count() as u64;
-    if region.start_char >= region.end_char || region.end_char > text_len {
-        return Err(DbNativeParserError::InvalidRegionSpan);
+/// Reuse the native source bridge's exact codepoint-to-byte boundary map.
+/// Borrow the original bytes instead of repeatedly walking or allocating
+/// the entire prefix for each parser job.
+fn indexed_region_text<'a>(
+    canonical_text: &'a str,bounds:&[usize],region:&ParserRegionJobSpec,
+)->Result<&'a str,DbNativeParserError>{
+    let bad=||DbNativeParserError::InvalidRegionSpan;
+    if region.start_char>=region.end_char{return Err(bad());}
+    let a=usize::try_from(region.start_char).map_err(|_|bad())?;
+    let b=usize::try_from(region.end_char).map_err(|_|bad())?;
+    let start=*bounds.get(a).ok_or_else(bad)?;
+    let end=*bounds.get(b).ok_or_else(bad)?;
+    canonical_text.get(start..end).filter(|s|!s.is_empty()).ok_or_else(bad)
+}
+
+/// Single retained original source per enqueue transaction. The cache is
+/// private to the checked immutable canonical content owner, not a claim
+/// about live external provider freshness.
+#[derive(Default)]
+struct RootSourceCache{
+    entry:Option<(String,String,Vec<usize>)>,
+}
+impl RootSourceCache{
+    fn text_and_bounds(&mut self,tx:&mut postgres::Transaction<'_>,revision:&str)
+        ->Result<(&str,&[usize]),DbNativeParserError>{
+        let bad=||DbNativeParserError::ParserProductIdentityConflict;
+        if self.entry.as_ref().is_none_or(|(r,_,_)|r!=revision){
+            let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(tx,revision).map_err(|_|bad())?;
+            if source.content_digest_ref!=sha256_content_ref(text.as_bytes()){return Err(bad());}
+            let bounds=crate::numeric_pnf_source_bridge::byte_boundaries(&text);
+            self.entry=Some((revision.to_owned(),text,bounds));
+        }
+        let (_,text,bounds)=self.entry.as_ref().ok_or_else(bad)?;
+        Ok((text,bounds))
     }
-    Ok(canonical_text
-        .chars()
-        .skip(region.start_char as usize)
-        .take((region.end_char - region.start_char) as usize)
-        .collect())
 }
 
 /// Select the same effective observation relation on both old read-only
@@ -572,7 +594,7 @@ pub(crate) fn parser_observation_relations(db:&mut impl GenericClient)
 /// every succeeded sibling in relative coordinates before creating a new
 /// binding. This also checks legacy physically expanded siblings.
 fn checked_shared_payload_root(tx:&mut postgres::Transaction<'_>,prior:&str,product:&str,
-    literal:&str,run:&ParserRunReceipt)->Result<String,DbNativeParserError>{
+    literal:&str,run:&ParserRunReceipt,source_cache:&mut RootSourceCache)->Result<String,DbNativeParserError>{
     let bad=||DbNativeParserError::ParserProductIdentityConflict;
     let root=tx.query_one("SELECT COALESCE(payload_owner_compilation_key,compilation_key)
         FROM ingest.parser_job WHERE compilation_key=$1",&[&prior])?.get::<_,String>(0);
@@ -589,9 +611,8 @@ fn checked_shared_payload_root(tx:&mut postgres::Transaction<'_>,prior:&str,prod
         ||row.get::<_,Option<String>>(6).is_some()||!row.get::<_,bool>(7)||row.get::<_,bool>(8)||row.get::<_,bool>(9)||row.get::<_,bool>(10)
         ||row.get::<_,String>(11)!=run.parser_family||row.get::<_,String>(12)!=run.parser_version
         ||row.get::<_,String>(13)!=run.model_ref||row.get::<_,String>(14)!=run.config_digest_ref{return Err(bad());}
-    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(tx,&revision).map_err(|_|bad())?;
-    if source.content_digest_ref!=sha256_content_ref(text.as_bytes()){return Err(bad());}
-    let old=region_text(&text,&ParserRegionJobSpec{region_ref:region,start_char:a as u64,end_char:b as u64})?;
+    let (text,bounds)=source_cache.text_and_bounds(tx,&revision)?;
+    let old=indexed_region_text(text,bounds,&ParserRegionJobSpec{region_ref:region,start_char:a as u64,end_char:b as u64})?;
     if old!=literal||parser_product_key(&old,&run.parser_family,&run.parser_version,&run.model_ref,&run.config_digest_ref)!=product{return Err(bad());}
     let chars=old.chars().collect::<Vec<_>>();
     // Validate raw root tokens/entities against the exact original literal,
@@ -765,10 +786,12 @@ pub fn enqueue_parser_regions_with_content_reuse(
     let mut same_revision_reused_job_count = 0usize;
     let mut cross_revision_reused_job_count = 0usize;
     let mut checked_roots=BTreeMap::<String,(String,String)>::new();
+    let bounds=crate::numeric_pnf_source_bridge::byte_boundaries(canonical_text);
+    let mut source_cache=RootSourceCache::default();
 
     for region in regions {
         require(&region.region_ref)?;
-        let text = region_text(canonical_text, region)?;
+        let text = indexed_region_text(canonical_text,&bounds,region)?;
         let product_key = parser_product_key(
             &text,
             &run.parser_family,
@@ -863,11 +886,11 @@ pub fn enqueue_parser_regions_with_content_reuse(
                 // Serialize sharing for this product across source revisions.
                 tx.query_one("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",&[&product_key])?;
                 let root=if let Some((literal,root))=checked_roots.get(&product_key){
-                    if literal!=&text{return Err(DbNativeParserError::ParserProductIdentityConflict);}
+                    if literal.as_str()!=text{return Err(DbNativeParserError::ParserProductIdentityConflict);}
                     root.clone()
                 }else{
-                    let root=checked_shared_payload_root(&mut tx,&prior_key,&product_key,&text,run)?;
-                    checked_roots.insert(product_key.clone(),(text.clone(),root.clone()));root
+                    let root=checked_shared_payload_root(&mut tx,&prior_key,&product_key,text,run,&mut source_cache)?;
+                    checked_roots.insert(product_key.clone(),(text.to_owned(),root.clone()));root
                 };
                 Some(root)
             }else{None};
@@ -2192,6 +2215,23 @@ mod tests {
         assert!(tx.execute("DELETE FROM ingest.parser_job WHERE compilation_key=$1",&[&root]).is_err());
         tx.batch_execute("ROLLBACK TO SAVEPOINT guard_test").unwrap();
         tx.rollback().unwrap();
+    }
+
+    #[test]
+    fn indexed_parser_region_matches_original_codepoint_slice_and_product(){
+        let text="é 🦀 Straße\n漢字 e\u{301}";
+        let bounds=crate::numeric_pnf_source_bridge::byte_boundaries(text);
+        for a in 0..text.chars().count(){
+            for b in a+1..=text.chars().count(){
+                let region=ParserRegionJobSpec{region_ref:"test".into(),start_char:a as u64,end_char:b as u64};
+                let old=text.chars().skip(a).take(b-a).collect::<String>();
+                let new=indexed_region_text(text,&bounds,&region).unwrap();
+                assert_eq!(old,new);
+                assert_eq!(parser_product_key(&old,"p","v","m","c"),parser_product_key(new,"p","v","m","c"));
+            }
+        }
+        let outside=ParserRegionJobSpec{region_ref:"bad".into(),start_char:0,end_char:u64::MAX};
+        assert!(indexed_region_text(text,&bounds,&outside).is_err());
     }
 
     #[test]

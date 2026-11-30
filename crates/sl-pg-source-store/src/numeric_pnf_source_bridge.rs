@@ -82,7 +82,7 @@ pub struct OriginalNativeNumericEvidence{
     pub external_qid_paid:bool,
 }
 
-fn byte_boundaries(text:&str)->Vec<usize>{
+pub(crate) fn byte_boundaries(text:&str)->Vec<usize>{
     let mut offsets=text.char_indices().map(|(b,_)|b).collect::<Vec<_>>();
     offsets.push(text.len());
     offsets

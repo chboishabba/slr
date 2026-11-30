@@ -440,8 +440,46 @@ pub fn query_source_report_manifest_native(path:&Path,expected_manifest:&str,ind
 fn query_source_report_manifest_with_loader(path:&Path,expected_manifest:&str,index_path:&Path,expected_index:&str,
     kind:&str,needle:&str,offset:usize,limit:usize,mut load:impl FnMut(&Value,&Value)->Result<Value,String>)->Result<Value,String>{
     let (m,envelope)=verified_index(path,expected_manifest,index_path,expected_index)?;
+    query_verified_manifest(&m,&envelope,expected_manifest,expected_index,kind,needle,offset,limit,&mut load)
+}
+
+/// Bounded read-only batch. One immutable digest-verified routing snapshot
+/// for all requests; no reuse of an unverified or changed index. Shard
+/// preparation is still per query (separate measured remaining cost).
+pub fn query_source_report_manifest_batch(path:&Path,expected_manifest:&str,index_path:&Path,expected_index:&str,
+    requests:&Value)->Result<Value,String>{
+    let requests=requests.as_array().filter(|r|!r.is_empty()&&r.len()<=32).ok_or("expected 1..32 query requests")?;
+    let t=std::time::Instant::now();
+    let (m,envelope)=verified_index(path,expected_manifest,index_path,expected_index)?;
+    let index_verify_ms=t.elapsed().as_secs_f64()*1000.0;
+    let root=path.parent().unwrap_or(Path::new("."));
+    let mut results=Vec::with_capacity(requests.len());
+    let mut windows_opened=0usize;
+    for request in requests{
+        let kind=str_field(request,"kind")?;
+        let literal=str_field(request,"literal")?;
+        let offset=num(request,"offset")?;
+        let limit=num(request,"limit")?;
+        let start=std::time::Instant::now();
+        let answer=query_verified_manifest(&m,&envelope,expected_manifest,expected_index,
+            kind,literal,offset,limit,&mut |m,w|shard(root,m,w))?;
+        windows_opened=windows_opened.checked_add(num(&answer,"windows_opened")?).ok_or("window count overflow")?;
+        results.push(json!({"answer":answer,"query_wall_ms":start.elapsed().as_secs_f64()*1000.0}));
+    }
+    Ok(json!({"schema":"slr.source-report-manifest-query-batch.v1","manifest_sha256":expected_manifest,
+        "index_sha256":expected_index,"results":results,"request_count":requests.len(),
+        "manifest_index_verifications":1,"index_verify_wall_ms":index_verify_ms,
+        "windows_opened":windows_opened,"global_mp_recomputations":0,"local_mp_recomputations":0,
+        "total_wall_ms":t.elapsed().as_secs_f64()*1000.0,
+        "historical_routing_only":true,"current_database_revision_verified":false,
+        "semantic_omission_authorized":false,"world_truth_paid":false}))
+}
+
+fn query_verified_manifest(m:&Value,envelope:&Value,expected_manifest:&str,expected_index:&str,
+    kind:&str,needle:&str,offset:usize,limit:usize,load:&mut impl FnMut(&Value,&Value)->Result<Value,String>)
+    ->Result<Value,String>{
     let index=&envelope["index"];
-    let windows=arr(&m,"windows")?;let n=windows.len();
+    let windows=arr(m,"windows")?;let n=windows.len();
     if !(1..=100).contains(&limit)||(kind=="overview"&&!needle.is_empty())||(kind!="overview"&&needle.trim().is_empty()){
         return Err("invalid query".into());
     }
@@ -478,7 +516,7 @@ fn query_source_report_manifest_with_loader(path:&Path,expected_manifest:&str,in
                 continue;
             }
         }
-        let cap=load(&m,&windows[i])?;
+        let cap=load(m,&windows[i])?;
         opened+=1;
         let prepared=PreparedNativeSourceReport::from_manifest_capsule(&cap,str_field(&windows[i],"original_input_sha256")?)
             .map_err(|e|format!("{e:?}"))?;
@@ -598,6 +636,20 @@ mod tests{
         let index=build_source_report_manifest_index(&path,&md).unwrap();
         let id=index["index_sha256"].as_str().unwrap().to_owned();
         let ip=dir.0.join("index.json");std::fs::write(&ip,serde_json::to_vec(&index).unwrap()).unwrap();
+        let requests=json!([
+            {"kind":"overview","literal":"","offset":0,"limit":1},
+            {"kind":"name","literal":"Alice","offset":0,"limit":2},
+            {"kind":"name","literal":"unrecorded","offset":0,"limit":1}
+        ]);
+        let batched=query_source_report_manifest_batch(&path,&md,&ip,&id,&requests).unwrap();
+        assert_eq!(batched["manifest_index_verifications"],1);
+        for (i,r) in requests.as_array().unwrap().iter().enumerate(){
+            let single=query_source_report_manifest(&path,&md,&ip,&id,r["kind"].as_str().unwrap(),
+                r["literal"].as_str().unwrap(),0,r["limit"].as_u64().unwrap() as usize).unwrap();
+            assert_eq!(batched["results"][i]["answer"],single);
+        }
+        assert!(query_source_report_manifest_batch(&path,&md,&ip,"wrong",&requests).is_err());
+        assert!(query_source_report_manifest_batch(&path,&md,&ip,&id,&json!([])).is_err());
         assert_eq!(index["index"]["schema"],"slr.source-report-manifest-index.v2");
         assert_eq!(index["index"]["posting_codec_receipt"]["exact_posting_inverse_verified"],true);
         assert_eq!(index["index"]["mention_fibres"]["metrics"]["occurrences"],5);
