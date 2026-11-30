@@ -2229,6 +2229,94 @@ pub(crate) fn inspect_original_source_name_demands_on_client(db:&mut impl postgr
         "world_truth_paid":false,"provider_acquisition_executed":false}))
 }
 
+/// Measure the original ordered token/gap inverse, without introducing a
+/// second token stream. An uncovered non-whitespace interval is a parser
+/// residual, not permission to omit it; overlapping observations are held
+/// instead of being silently reordered or removed.
+fn original_lexical_partition_metrics(
+    text: &str, offsets: &[usize], tokens: &[(usize, usize, &str)]
+) -> Result<serde_json::Value, NativeNumericAuditError> {
+    use serde_json::json;
+    let bad = || NativeNumericAuditError::ForeignSource;
+    let total=offsets.len().checked_sub(1).ok_or_else(bad)?;
+    if offsets.first()!=Some(&0)||offsets.last()!=Some(&text.len()){return Err(bad());}
+    let mut ordered=tokens.to_vec();
+    ordered.sort_by_key(|t|(t.0,t.1));
+    let mut cursor=0usize;
+    let mut overlap=false;
+    for &(a,b,surface) in &ordered {
+        if a>=b||b>total||text.get(offsets[a]..offsets[b])!=Some(surface){return Err(bad());}
+        overlap|=a<cursor;
+        cursor=cursor.max(b);
+    }
+    if overlap{
+        return Ok(json!({"status":"held_overlapping_original_tokens",
+            "original_token_count":tokens.len(),"exact_token_gap_inverse":false,
+            "semantic_omission_authorized":false}));
+    }
+    let mut hash=Sha256::new();
+    let mut gaps=Vec::new();
+    let mut token_bytes=0usize;
+    let mut gap_bytes=0usize;
+    let mut uncovered_nonwhitespace=0usize;
+    let mut cursor=0usize;
+    let mut emit_gap=|a:usize,b:usize,hash:&mut Sha256|->Result<(),NativeNumericAuditError>{
+        if a==b{return Ok(());}
+        let gap=text.get(offsets[a]..offsets[b]).ok_or_else(bad)?;
+        let nonwhite=gap.chars().filter(|c|!c.is_whitespace()).count();
+        uncovered_nonwhitespace+=nonwhite;
+        gap_bytes+=gap.len();
+        hash.update(gap.as_bytes());
+        gaps.push(json!({"span":[a,b],"utf8_bytes":gap.len(),
+            "nonwhitespace_codepoints":nonwhite,"literal_sha256":hex(&Sha256::digest(gap.as_bytes()))}));
+        Ok(())
+    };
+    for &(a,b,surface) in &ordered{
+        emit_gap(cursor,a,&mut hash)?;
+        hash.update(surface.as_bytes());
+        token_bytes+=surface.len();
+        cursor=b;
+    }
+    emit_gap(cursor,total,&mut hash)?;
+    drop(emit_gap);
+    let digest=hex(&hash.finalize());
+    if token_bytes.checked_add(gap_bytes)!=Some(text.len())||
+        digest!=hex(&Sha256::digest(text.as_bytes())){return Err(bad());}
+    Ok(json!({"status":"exact_ordered_token_and_original_gap_inverse",
+        "original_token_count":tokens.len(),"token_surface_utf8_bytes":token_bytes,
+        "original_gap_utf8_bytes":gap_bytes,"gap_count":gaps.len(),
+        "uncovered_nonwhitespace_codepoints":uncovered_nonwhitespace,
+        "gap_coordinates":gaps,"source_sha256":digest,"exact_token_gap_inverse":true,
+        "original_source_reopen_required_for_gap_literals":true,
+        "semantic_omission_authorized":false}))
+}
+
+#[cfg(test)]
+mod original_lexical_partition_tests {
+    use super::original_lexical_partition_metrics;
+    fn offsets(s:&str)->Vec<usize>{
+        let mut v=s.char_indices().map(|(i,_)|i).collect::<Vec<_>>();
+        v.push(s.len());v
+    }
+    #[test]
+    fn unicode_gaps_and_unknown_text_are_retained() {
+        let text="é  X\n猫!";
+        let r=original_lexical_partition_metrics(text,&offsets(text),&[(0,1,"é"),(5,6,"猫")]).unwrap();
+        assert_eq!(r["exact_token_gap_inverse"],true);
+        assert_eq!(r["token_surface_utf8_bytes"],5);
+        assert_eq!(r["original_gap_utf8_bytes"],5);
+        assert_eq!(r["uncovered_nonwhitespace_codepoints"],2);
+        assert_eq!(r["gap_count"],2);
+    }
+    #[test]
+    fn overlap_is_held_and_incorrect_surface_rejected(){
+        let text="abc";
+        let r=original_lexical_partition_metrics(text,&offsets(text),&[(0,2,"ab"),(1,3,"bc")]).unwrap();
+        assert_eq!(r["exact_token_gap_inverse"],false);
+        assert!(original_lexical_partition_metrics(text,&offsets(text),&[(0,1,"z")]).is_err());
+    }
+}
+
 /// Exact, ordered source partition for a reversible reading surface. Gaps
 /// are explicit original text, never treated as noise. This is a source
 /// inventory and does not certify consumer sufficiency or reviewed omission.
@@ -2236,9 +2324,13 @@ pub fn inspect_original_source_region_panel(config:&crate::DatabaseConfig,
     revision:&str,parser_run:&str,consumer:&str)->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::json;
     if consumer.trim().is_empty(){return Err(NativeNumericAuditError::SourcePolicy);}
-    let evidence=crate::load_exact_native_numeric_evidence(config,revision,parser_run,"slr-strict-numeric-pnf-v1")
+    let mut client=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=client.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let (evidence,_)=crate::numeric_pnf_source_bridge::load_exact_native_numeric_evidence_on_client(
+        &mut tx,revision,parser_run,"slr-strict-numeric-pnf-v1",None,None)
         .map_err(|_|NativeNumericAuditError::ForeignSource)?;
-    let (source,text)=crate::load_generic_text_source(config,revision)
+    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,revision)
         .map_err(|_|NativeNumericAuditError::ForeignSource)?;
     let sha=&evidence.manifest.canonical_content_sha256;
     if source.content_digest_ref!=format!("sha256:{sha}")||
@@ -2246,6 +2338,11 @@ pub fn inspect_original_source_region_panel(config:&crate::DatabaseConfig,
     let mut offsets:Vec<usize>=text.char_indices().map(|(i,_)|i).collect();
     offsets.push(text.len());
     let total=offsets.len()-1;
+    let tokens=evidence.parser_regions.iter().flat_map(|r|r.tokens.iter()).map(|t|
+        Ok((usize::try_from(t.start_char).map_err(|_|NativeNumericAuditError::ForeignSource)?,
+            usize::try_from(t.end_char).map_err(|_|NativeNumericAuditError::ForeignSource)?,t.surface.as_str()))
+    ).collect::<Result<Vec<_>,NativeNumericAuditError>>()?;
+    let lexical=original_lexical_partition_metrics(&text,&offsets,&tokens)?;
     let mut rows=Vec::new();
     let mut cursor=0usize;
     let progress=sensiblaw_core::progress::Progress::new("source-region-panel","source_codepoints",Some(total));
@@ -2308,9 +2405,11 @@ pub fn inspect_original_source_region_panel(config:&crate::DatabaseConfig,
     let restored=rows.iter().filter_map(|r|r["literal"].as_str()).collect::<String>();
     if restored!=text{return Err(NativeNumericAuditError::ForeignSource);}
     progress.finish("complete","exact original source expansion checked");
+    tx.commit()?;
     Ok(json!({"schema":"slr.original-source-region-panel.v1","source_revision_ref":revision,
         "source_sha256":sha,"parser_run_ref":parser_run,"consumer_ref":consumer,
         "source_codepoints":total,"rows":rows,"exact_ordered_source_expansion":true,
+        "shared_transaction_snapshot":true,"original_lexical_partition":lexical,
         "full_document_parser_coverage":evidence.full_document_coverage_paid,
         "coverage_residuals":evidence.residuals,"candidate_only":true,"world_truth_paid":false,
         "writes_database":false}))
