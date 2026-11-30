@@ -501,26 +501,109 @@ fn query_manifest_batch_with_loader(path:&Path,expected_manifest:&str,index_path
         "current_database_revision_verified":false,"semantic_omission_authorized":false,"world_truth_paid":false}))
 }
 
-fn selected_query_windows(index:&Value,n:usize,kind:&str,needle:&str,limit:usize)->Result<BTreeSet<usize>,String>{
+fn query_route_terms(kind:&str,needle:&str,limit:usize)->Result<Vec<(String,String)>,String>{
     if !(1..=100).contains(&limit)||(kind=="overview"&&!needle.is_empty())||(kind!="overview"&&needle.trim().is_empty()){
         return Err("invalid query".into());
     }
     Ok(match kind{
-        "overview"=>(0..n).collect(),
-        "predicate"=>postings(index,"predicate_postings",&needle.to_lowercase(),n)?,
-        "region"=>postings(index,"region_postings",needle,n)?,
-        "name"=>postings(index,"name_postings",&needle.to_lowercase(),n)?,
+        "overview"=>vec![],
+        "predicate"=>vec![("predicate_postings".into(),needle.to_lowercase())],
+        "region"=>vec![("region_postings".into(),needle.to_owned())],
+        "name"=>vec![("name_postings".into(),needle.to_lowercase())],
         "pair"=>{
             let p:[String;2]=serde_json::from_str(needle).map_err(|e|e.to_string())?;
             let p=p.map(|s|s.to_lowercase());
             if p[0]==p[1]||p.iter().any(|s|s.trim().is_empty()){return Err("invalid pair".into());}
-            // Union needed for independent name page. The existing local
-            // pair consumer enforces same-region and distinct-factor checks.
-            let mut a=postings(index,"name_postings",&p[0],n)?;
-            a.extend(postings(index,"name_postings",&p[1],n)?);a
+            p.into_iter().map(|s|("name_postings".into(),s)).collect()
         },
         _=>return Err("invalid query kind".into())
     })
+}
+fn selected_query_windows(index:&Value,n:usize,kind:&str,needle:&str,limit:usize)->Result<BTreeSet<usize>,String>{
+    let terms=query_route_terms(kind,needle,limit)?;
+    if kind=="overview"{return Ok((0..n).collect());}
+    let mut out=BTreeSet::new();
+    for (axis,key) in terms{out.extend(postings(index,&axis,&key,n)?);}
+    Ok(out)
+}
+pub fn source_report_routing_keys(requests:&Value)->Result<BTreeSet<(String,String)>,String>{
+    let req=requests.as_array().filter(|a|!a.is_empty()&&a.len()<=32).ok_or("expected 1..32 query requests")?;
+    let mut keys=BTreeSet::new();
+    for r in req{
+        num(r,"offset")?;
+        keys.extend(query_route_terms(str_field(r,"kind")?,str_field(r,"literal")?,num(r,"limit")?)?);
+    }
+    Ok(keys)
+}
+
+/// Extract only the routing geometry from a digest-pinned v2 index; no
+/// mention, MP, role, source or proof payload enters this projection.
+pub fn prepare_native_report_routing_projection(path:&Path,manifest_digest:&str,index_path:&Path,index_digest:&str)->Result<Value,String>{
+    let (m,e)=verified_index(path,manifest_digest,index_path,index_digest)?;
+    let index=&e["index"];if index["schema"]!="slr.source-report-manifest-index.v2"{return Err("native routing requires v2 index".into());}
+    let windows=arr(&m,"windows")?;let counts=arr(index,"window_counts")?;
+    if counts.len()!=windows.len(){return Err("window counts mismatch".into());}
+    let mut metadata=Vec::new();
+    for (w,c) in windows.iter().zip(counts){
+        metadata.push(json!({"first_region":num(w,"first_region")?,"selected_regions":num(w,"selected_regions")?,
+            "original_input_sha256":str_field(w,"original_input_sha256")?,"predicates":num(c,"predicates")?}));
+    }
+    let size=if m.get("requested_window_regions").is_some(){num(&m,"requested_window_regions")?}
+        else{num(windows.first().ok_or("empty manifest")?,"selected_regions")?};
+    let core=&index["posting_core"];
+    let codec=SharedPostingCodec{supports:serde_json::from_value(core["supports"].clone()).map_err(|e|e.to_string())?,
+        axes:serde_json::from_value(core["axes"].clone()).map_err(|e|e.to_string())?};
+    if codec.decode(windows.len()).is_none(){return Err("native posting inverse mismatch".into());}
+    let body=json!({"schema":"slr.native-report-routing-projection.v1",
+        "header":{"manifest_sha256":manifest_digest,"index_sha256":index_digest,
+            "source_revision_ref":m["source_revision_ref"],"source_sha256":m["source_sha256"],
+            "parser_run_ref":m["parser_run_ref"],"consumer_ref":m["consumer_ref"],
+            "requested_window_regions":size,"total_parser_job_regions":m["total_parser_job_regions"],
+            "window_count":windows.len(),"ordering":index["ordering"]},
+        "windows":metadata,"supports":codec.supports,"axes":codec.axes});
+    Ok(json!({"routing_sha256":digest(&body)?,"projection":body}))
+}
+
+/// The PG owner has restricted a sealed, exact-readback projection to all
+/// requested keys. Same query/window fold; no full index JSON verification
+/// at this query boundary. Not a cryptographic proof of an untrusted DB.
+pub fn query_native_report_from_persisted_routing(packet:&Value,expected:&str,requests:&Value,
+    reader:&mut dyn FnMut(usize,usize)->Result<Value,String>)->Result<Value,String>{
+    let keys=source_report_routing_keys(requests)?;
+    if packet["schema"]!="slr.native-report-routing-restriction.v1"||packet["routing_sha256"]!=expected
+        ||packet["sealed_projection_restricted"]!=true||packet["requested_keys"]!=json!(keys){return Err("foreign routing restriction".into());}
+    let h=&packet["header"];let mut m=h.clone();m["windows"]=packet["windows"].clone();
+    let mut index=packet["postings"].clone();
+    index["schema"]=json!("slr.source-report-manifest-index.v1");
+    index["ordering"]=h["ordering"].clone();
+    index["window_counts"]=json!(arr(packet,"windows")?.iter().map(|w|json!({"predicates":w["predicates"]})).collect::<Vec<_>>());
+    let n=arr(&m,"windows")?.len();
+    if n!=num(h,"window_count")?{return Err("foreign window universe".into());}
+    let req=requests.as_array().ok_or("invalid requests")?;
+    let states=req.iter().map(|r|RoutedQuery::new(&index,n,str_field(r,"kind")?,str_field(r,"literal")?,
+        num(r,"offset")?,num(r,"limit")?)).collect::<Result<Vec<_>,String>>()?;
+    let t=std::time::Instant::now();
+    let envelope=json!({"index":index});
+    let (answers,physical,timing)=fold_routed_queries(&m,&envelope,str_field(h,"manifest_sha256")?,str_field(h,"index_sha256")?,
+        states,&mut |m,w|native_window_capsule(m,w,reader))?;
+    let mut results=Vec::new();let mut logical=0usize;
+    for (mut a,ms) in answers.into_iter().zip(timing){
+        let opened=num(&a,"windows_opened")?;
+        logical=logical.checked_add(opened).ok_or("logical work overflow")?;
+        a["retrieval_owner"]=json!("native_postgresql_selected_windows");
+        a["selected_windows_original_digest_verified"]=json!(true);
+        a["selected_window_check_nonvacuous"]=json!(opened>0);
+        a["capsule_files_required"]=json!(false);
+        results.push(json!({"answer":a,"query_local_consumer_wall_ms":ms}));
+    }
+    Ok(json!({"schema":"slr.native-report-persisted-routing-query-batch.v1","routing_sha256":expected,
+        "manifest_sha256":h["manifest_sha256"],"index_sha256":h["index_sha256"],"results":results,
+        "request_count":req.len(),"windows_opened":physical,"shared_window_preparations":physical,
+        "logical_consumer_window_visits":logical,"restart_block_reads":packet["restart_block_reads"],
+        "shared_support_reads":packet["shared_support_reads"],"full_index_file_reads":0,"capsule_file_reads":0,
+        "global_mp_recomputations":0,"local_mp_recomputations":0,
+        "consumer_fold_wall_ms":t.elapsed().as_secs_f64()*1000.0,"trusted_sealed_native_projection":true,
+        "current_database_revision_verified":false,"semantic_omission_authorized":false,"world_truth_paid":false}))
 }
 
 struct RoutedQuery<'a>{

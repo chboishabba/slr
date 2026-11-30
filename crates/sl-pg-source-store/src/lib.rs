@@ -54,6 +54,8 @@ mod numeric_pnf_parser_plan;
 mod numeric_pnf_parser_store;
 mod native_lexical_storage_audit;
 mod parser_annotation_storage;
+mod source_report_routing_store;
+pub use source_report_routing_store::{persist_native_report_routing,with_persisted_report_routing_reader};
 pub use parser_annotation_storage::install_parser_annotation_storage;
 pub use native_lexical_storage_audit::inspect_native_lexical_storage;
 mod numeric_pnf_pipeline;

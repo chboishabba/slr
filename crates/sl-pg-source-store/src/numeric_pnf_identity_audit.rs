@@ -5014,7 +5014,7 @@ pub fn inspect_native_source_report_inputs(config:&crate::DatabaseConfig,revisio
 /// Same original source and checked PNF owners, but a bounded parser job
 /// window. All names and factors use the same borrowed evidence and the
 /// same read-only transaction. No global coverage or absence is paid.
-fn native_source_report_window_on_tx(tx:&mut postgres::Transaction<'_>,revision:&str,
+pub(crate) fn native_source_report_window_on_tx(tx:&mut postgres::Transaction<'_>,revision:&str,
     parser_run:&str,consumer:&str,snapshot:&crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot,first:usize,count:usize)
     ->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::json;
