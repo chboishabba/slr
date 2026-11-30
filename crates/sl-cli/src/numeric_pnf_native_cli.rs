@@ -140,7 +140,7 @@ pub fn run(args:&[String])->Result<(),String>{
                 .map_err(|e|format!("{e:?}"))?;
             let offset=offset.parse::<usize>().map_err(|_|"invalid report offset")?;
             let limit=limit.parse::<usize>().map_err(|_|"invalid report limit")?;
-            let report=sensiblaw_proof_search_loop::world_observation::native_source_book_report(&input,kind,needle,offset,limit)
+            let report=sensiblaw_proof_search_loop::world_observation::native_source_world_report(&input,kind,needle,offset,limit)
                 .map_err(|e|format!("{e:?}"))?;
             print_json(&serde_json::json!({"historical_report":report,
                 "current_database_revision_verified":false,"semantic_omission_authorized":false}))
@@ -149,25 +149,25 @@ pub fn run(args:&[String])->Result<(),String>{
             let config=load_database_config(None).map_err(|e|e.to_string())?;
             print_json(&sensiblaw_pg_source_store::inspect_native_corpus_storage_budget(&config).map_err(|e|e.to_string())?)
         }
-        [mode,revision,parser_run,consumer,kind,needle,offset,limit,expected] if mode=="source-book-report"=>{
+        [mode,revision,parser_run,consumer,kind,needle,offset,limit,expected] if mode=="source-book-report"||mode=="source-world-report"=>{
             let config=load_database_config(None).map_err(|e|e.to_string())?;
             let offset=offset.parse::<usize>().map_err(|_|"invalid report offset")?;
             let limit=limit.parse::<usize>().map_err(|_|"invalid report limit")?;
             let input=sensiblaw_pg_source_store::inspect_native_source_report_inputs(&config,revision,parser_run,consumer)
                 .map_err(|e|e.to_string())?;
-            let report=sensiblaw_proof_search_loop::world_observation::native_source_book_report(&input,kind,needle,offset,limit)
+            let report=sensiblaw_proof_search_loop::world_observation::native_source_world_report(&input,kind,needle,offset,limit)
                 .map_err(|e|format!("{e:?}"))?;
             if report["report"]["source_inventory_digest"]!=expected.as_str(){return Err("source report inventory changed; reopen overview".into());}
             println!("{}",serde_json::to_string(&report).map_err(|e|e.to_string())?);
             Ok(())
         }
-        [mode,revision,parser_run,consumer,kind,needle,offset,limit] if mode=="source-book-report"=>{
+        [mode,revision,parser_run,consumer,kind,needle,offset,limit] if mode=="source-book-report"||mode=="source-world-report"=>{
             let config=load_database_config(None).map_err(|e|e.to_string())?;
             let offset=offset.parse::<usize>().map_err(|_|"invalid report offset")?;
             let limit=limit.parse::<usize>().map_err(|_|"invalid report limit")?;
             let input=sensiblaw_pg_source_store::inspect_native_source_report_inputs(&config,revision,parser_run,consumer)
                 .map_err(|e|e.to_string())?;
-            let report=sensiblaw_proof_search_loop::world_observation::native_source_book_report(&input,kind,needle,offset,limit)
+            let report=sensiblaw_proof_search_loop::world_observation::native_source_world_report(&input,kind,needle,offset,limit)
                 .map_err(|e|format!("{e:?}"))?;
             println!("{}",serde_json::to_string(&report).map_err(|e|e.to_string())?);
             Ok(())
@@ -692,7 +692,7 @@ pub fn run(args:&[String])->Result<(),String>{
             print_json(&receipt)
         }
         _=>Err(
-            "numeric-pnf-native usage: source-report-capsule SOURCE_REV PARSER_RUN CONSUMER | query-source-report-capsule FILE EXPECTED_INVENTORY_DIGEST overview|name|pair|predicate|region LITERAL OFFSET LIMIT | source-book-report SOURCE_REV PARSER_RUN CONSUMER overview|name|pair|predicate|region LITERAL OFFSET LIMIT [EXPECTED_INVENTORY_DIGEST] | corpus-storage-budget | source-region-reading-view SOURCE_REV PARSER_RUN CONSUMER | source-name-demands SOURCE_REV PARSER_RUN CONSUMER | last-source-token SOURCE_REV PARSER_RUN | compile-prefix SOURCE_REV PARSER_RUN FOCUS_START MAX_SENTENCES --commit | publish-relation-prefix SOURCE_REV PARSER_RUN START END LITERAL --commit | relation-reopen RUN DOCUMENT SNAPSHOT PACKET_SHA256 [FOCUS_START FOCUS_END] | relation-compare REOPENED_PACKET_JSON INDEPENDENT_REFERENCE_JSON | direct-inspect SOURCE_REV PARSER_RUN FIRST_SENTENCE MAX_SENTENCES | direct-stage SOURCE_REV PARSER_RUN FIRST_SENTENCE MAX_SENTENCES --commit | prefix-prepare REVIEW PARSER_RUN --inspect|--commit | prefix-repair REVIEW PARSER_RUN --commit | endpoint REVIEW PARSER_RUN --commit | inspect SOURCE_REV PARSER_RUN | plan SOURCE_REV PARSER_RUN | audit S29_REVIEW_ITEM_REF PARSER_RUN | reuse-original S29_REVIEW_ITEM_REF PARSER_RUN | bind S29_REVIEW_ITEM_REF PARSER_RUN MAX_CANDIDATES --commit | bind-campaign S29_REVIEW_ITEM_REF PARSER_RUN MAX_CANDIDATES --commit | retract S29_REVIEW_ITEM_REF PARSER_RUN WITNESS_ID --rollback-probe|--commit | compile SOURCE_REV PARSER_RUN MAX_SENTENCES --commit [--allow-partial-source] (numeric DB URL required for audit/compile, durable source root for compile)".into()
+            "numeric-pnf-native usage: source-report-capsule SOURCE_REV PARSER_RUN CONSUMER | query-source-report-capsule FILE EXPECTED_INVENTORY_DIGEST overview|name|pair|predicate|region LITERAL OFFSET LIMIT | source-world-report (alias source-book-report) SOURCE_REV PARSER_RUN CONSUMER overview|name|pair|predicate|region LITERAL OFFSET LIMIT [EXPECTED_INVENTORY_DIGEST] | corpus-storage-budget | source-region-reading-view SOURCE_REV PARSER_RUN CONSUMER | source-name-demands SOURCE_REV PARSER_RUN CONSUMER | last-source-token SOURCE_REV PARSER_RUN | compile-prefix SOURCE_REV PARSER_RUN FOCUS_START MAX_SENTENCES --commit | publish-relation-prefix SOURCE_REV PARSER_RUN START END LITERAL --commit | relation-reopen RUN DOCUMENT SNAPSHOT PACKET_SHA256 [FOCUS_START FOCUS_END] | relation-compare REOPENED_PACKET_JSON INDEPENDENT_REFERENCE_JSON | direct-inspect SOURCE_REV PARSER_RUN FIRST_SENTENCE MAX_SENTENCES | direct-stage SOURCE_REV PARSER_RUN FIRST_SENTENCE MAX_SENTENCES --commit | prefix-prepare REVIEW PARSER_RUN --inspect|--commit | prefix-repair REVIEW PARSER_RUN --commit | endpoint REVIEW PARSER_RUN --commit | inspect SOURCE_REV PARSER_RUN | plan SOURCE_REV PARSER_RUN | audit S29_REVIEW_ITEM_REF PARSER_RUN | reuse-original S29_REVIEW_ITEM_REF PARSER_RUN | bind S29_REVIEW_ITEM_REF PARSER_RUN MAX_CANDIDATES --commit | bind-campaign S29_REVIEW_ITEM_REF PARSER_RUN MAX_CANDIDATES --commit | retract S29_REVIEW_ITEM_REF PARSER_RUN WITNESS_ID --rollback-probe|--commit | compile SOURCE_REV PARSER_RUN MAX_SENTENCES --commit [--allow-partial-source] (numeric DB URL required for audit/compile, durable source root for compile)".into()
         )
     }
 }

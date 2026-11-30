@@ -634,7 +634,7 @@ fn event_coverage_projection(left:&[serde_json::Value],right:&[serde_json::Value
         "reciprocal_singleton_dependent_candidate":r_dependent[i].len()==1&&
             r_dependent[i].iter().all(|j|l_dependent[*j].len()==1&&l_dependent[*j].contains(&i)),
         "semantic_absence_paid":false})).collect();
-    let mp=book_mp_candidate_diagnostic(&book_features);
+    let mp=source_mp_candidate_diagnostic(&book_features);
     json!({"schema":"slr.bidirectional-event-coverage.v1","wiki_occurrences":wiki,
         "book_head_occurrences":book_rows,"book_relation_count":right.len(),
         "book_head_count":book.len(),"wiki_occurrence_count":left.len(),
@@ -694,7 +694,7 @@ pub fn inspect_source_region_reading_view(panel:&serde_json::Value)
     let duplicates:Vec<_>=groups.into_iter().filter(|(_,ix)|ix.len()>1)
         .map(|(digest,ix)|json!({"literal_sha256":digest,"occurrence_indices":ix,
             "display_group_only":true,"semantic_redundancy_paid":false})).collect();
-    let mp=book_mp_candidate_diagnostic(&feature_rows);
+    let mp=source_mp_candidate_diagnostic(&feature_rows);
     let mut ranked=Vec::new();
     if let Some(scores)=mp["scores"].as_array(){
         if scores.len()!=feature_indices.len(){return Err(bad());}
@@ -729,27 +729,25 @@ pub fn compact_source_region_reading_view(view:&serde_json::Value)
     ->Result<serde_json::Value,IndexedObservationError>{
     use serde_json::{json,Value};
     use sha2::{Digest,Sha256};
-    use std::collections::BTreeMap;
+    use sensiblaw_core::SymbolTable;
     let bad=||IndexedObservationError::InvalidReceipt;
     if inspect_source_region_reading_view(&view["original_panel"])?!=*view{return Err(bad());}
     let original_sha=format!("{:x}",Sha256::digest(serde_json::to_vec(view).map_err(|_|bad())?));
     let mut metadata=view.clone();
     let rows=std::mem::take(&mut metadata["original_panel"]["rows"]);
     let Value::Array(rows)=rows else{return Err(bad())};
-    let mut dict=BTreeMap::<String,usize>::new();
-    let mut literals=Vec::<String>::new();
+    let mut dict=SymbolTable::default();
     let mut occurrences=Vec::new();
     for mut row in rows{
         let literal=row["literal"].as_str().ok_or_else(bad)?.to_owned();
-        let index=if let Some(i)=dict.get(&literal){*i}else{
-            let i=literals.len();dict.insert(literal.clone(),i);literals.push(literal);i
-        };
+        if dict.len() >= u32::MAX as usize { return Err(bad()); }
+        let index=dict.intern(&literal);
         row.as_object_mut().ok_or_else(bad)?.remove("literal");
         occurrences.push(json!({"literal_index":index,"row":row}));
     }
     let total=occurrences.len();
     Ok(json!({"schema":"slr.source-region-reading-capsule.v1","original_view_sha256":original_sha,
-        "metadata":metadata,"literal_dictionary":literals,"occurrences":occurrences,
+        "metadata":metadata,"literal_dictionary":dict.values(),"occurrences":occurrences,
         "original_row_count":total,"all_occurrences_protected_from_omission":true,
         "semantic_omission_count":0,"reviewed_protection_join_paid":false,
         "formal_protection_join_paid":false,"candidate_only":true,"world_truth_paid":false}))
@@ -818,10 +816,9 @@ pub fn compact_native_source_report_inputs(input: &serde_json::Value)
             let atom = &role["original_atom"];
             let key = atom["candidate_ref"].as_str().ok_or_else(bad)?;
             if batch["atoms"].get(key) != Some(atom) { return Err(bad()); }
-            let obj = out.as_object_mut().ok_or_else(bad)?;
-            if obj.contains_key("original_atom_ref") { return Err(bad()); }
-            obj.remove("original_atom").ok_or_else(bad)?;
-            obj.insert("original_atom_ref".into(), Value::String(key.to_owned()));
+            crate::exact_shared_core::factor_field(out,"original_atom","original_atom_ref",
+                Value::String(key.to_owned()),batch["atoms"].get(key).ok_or_else(bad)?)
+                .map_err(|_|bad())?;
             count = count.checked_add(1).ok_or_else(bad)?;
         }
     }
@@ -840,7 +837,6 @@ pub fn compact_native_source_report_inputs(input: &serde_json::Value)
 /// database or independently authenticated semantic receipt.
 pub fn expand_native_source_report_inputs(capsule: &serde_json::Value, expected: &str)
     -> Result<serde_json::Value, IndexedObservationError> {
-    use serde_json::Value;
     use sha2::{Digest, Sha256};
     let bad = || IndexedObservationError::InvalidReceipt;
     if capsule["schema"] != "slr.native-source-report-capsule.v1"
@@ -859,11 +855,8 @@ pub fn expand_native_source_report_inputs(capsule: &serde_json::Value, expected:
         let batch = batches.get(index).ok_or_else(bad)?;
         if row["original_factor_batch_ref"] != batch["batch_ref"] { return Err(bad()); }
         for role in row["role_inverse"].as_array_mut().ok_or_else(bad)? {
-            let obj = role.as_object_mut().ok_or_else(bad)?;
-            if obj.contains_key("original_atom") { return Err(bad()); }
-            let key = obj.remove("original_atom_ref").ok_or_else(bad)?;
-            let atom = batch["atoms"].get(key.as_str().ok_or_else(bad)?).ok_or_else(bad)?;
-            obj.insert("original_atom".into(), atom.clone());
+            crate::exact_shared_core::expand_field(role,"original_atom","original_atom_ref",
+                |key|batch["atoms"].get(key.as_str()?)).map_err(|_|bad())?;
         }
     }
     let raw = serde_json::to_vec(&input).map_err(|_| bad())?;
@@ -876,7 +869,10 @@ pub fn expand_native_source_report_inputs(capsule: &serde_json::Value, expected:
 // This is a read projection, not a second semantic graph. A page returns
 // recorded direct-child incidence; exact full-name alternatives remain
 // separate and source-scoped. Co-region occurrence is NOT interaction.
-pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,offset:usize,limit:usize)
+// Historical name is an API alias, not a second book pipeline.
+pub use native_source_world_report as native_source_book_report;
+
+pub fn native_source_world_report(input:&serde_json::Value,kind:&str,needle:&str,offset:usize,limit:usize)
     ->Result<serde_json::Value,IndexedObservationError>{
     use serde_json::{json,Value};
     use std::collections::{BTreeMap,BTreeSet};
@@ -1040,7 +1036,7 @@ pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,
     top_names.sort_by(|a,b|b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     let mut top_pred=predicates.into_iter().collect::<Vec<_>>();
     top_pred.sort_by(|a,b|b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    let mp=book_mp_candidate_diagnostic(&feature_rows);
+    let mp=source_mp_candidate_diagnostic(&feature_rows);
     let mut mp_summary=mp.clone();
     let scores=mp_summary.as_object_mut().and_then(|m|m.remove("scores"));
     let mut review=Vec::new();
@@ -1089,7 +1085,7 @@ pub fn native_source_book_report(input:&serde_json::Value,kind:&str,needle:&str,
         "measurement":"compact JSON view, excludes DB and envelope; not semantic sufficiency or physical compression"}))
 }
 
-fn book_mp_candidate_diagnostic(rows:&[std::collections::BTreeSet<String>])->serde_json::Value{
+pub fn source_mp_candidate_diagnostic(rows:&[std::collections::BTreeSet<String>])->serde_json::Value{
     use serde_json::json;
     use std::collections::BTreeMap;
     let n=rows.len();
@@ -1861,11 +1857,11 @@ mod heterogeneous_overlap_tests {
             ["b".to_owned()].into_iter().collect(),
             ["a".to_owned()].into_iter().collect(),
             ["rare".to_owned()].into_iter().collect()];
-        let result=book_mp_candidate_diagnostic(&rows);
+        let result=source_mp_candidate_diagnostic(&rows);
         assert_eq!(result["scores"].as_array().unwrap().len(),4);
         assert_eq!(result["rows_hidden"],0);
         assert_eq!(result["source_specific_null_paid"],false);
-        assert_eq!(book_mp_candidate_diagnostic(&rows[..1])["status"],"held_degenerate_panel");
+        assert_eq!(source_mp_candidate_diagnostic(&rows[..1])["status"],"held_degenerate_panel");
     }
 
     #[test]
@@ -2004,7 +2000,7 @@ mod heterogeneous_overlap_tests {
 
 #[cfg(test)]
 mod native_book_report_tests {
-    use super::native_source_book_report;
+    use super::native_source_world_report;
     use serde_json::{json,Value};
     fn fixture()->Value{
         let actor=json!({"candidate_ref":"a","span":[0,5],"surface":"Alice","lemma":"Alice","pos":"PROPN","dependency":"nsubj","token_ordinal":0});
@@ -2040,8 +2036,8 @@ mod native_book_report_tests {
         assert_eq!(cap["role_atom_reference_count"],3);
         for (kind,needle) in [("overview",""),("name","Alice"),("pair",r#"["Alice","Bob"]"#),
             ("predicate","meet"),("region","region"),("name","unrecorded")] {
-            assert_eq!(native_source_book_report(&input,kind,needle,0,1).unwrap(),
-                       native_source_book_report(&reopened,kind,needle,0,1).unwrap());
+            assert_eq!(native_source_world_report(&input,kind,needle,0,1).unwrap(),
+                       native_source_world_report(&reopened,kind,needle,0,1).unwrap());
         }
         assert!(expand_native_source_report_inputs(&cap,"wrong").is_err());
         let mut corrupted=cap.clone();
@@ -2056,7 +2052,7 @@ mod native_book_report_tests {
     }
     #[test]
     fn two_distinct_roles_not_identity_or_world_interaction(){
-        let r=native_source_book_report(&fixture(),"pair",r#"["Alice","Bob"]"#,0,10).unwrap();
+        let r=native_source_world_report(&fixture(),"pair",r#"["Alice","Bob"]"#,0,10).unwrap();
         assert_eq!(r["report"]["query"]["match_count"],1);
         assert_eq!(r["report"]["query"]["direct_name_match_count"],1);
         assert_eq!(r["report"]["relations"][0]["status"],"both_names_distinct_direct_roles");
@@ -2065,10 +2061,10 @@ mod native_book_report_tests {
     }
     #[test]
     fn overlapping_name_alternatives_and_missing_names_do_not_pay_interaction_or_absence(){
-        let r=native_source_book_report(&fixture(),"pair",r#"["Alice","Alice met"]"#,0,10).unwrap();
+        let r=native_source_world_report(&fixture(),"pair",r#"["Alice","Alice met"]"#,0,10).unwrap();
         assert_eq!(r["report"]["query"]["match_count"],1);
         assert_eq!(r["report"]["query"]["direct_name_match_count"],0);
-        let r=native_source_book_report(&fixture(),"name","unrecorded",0,10).unwrap();
+        let r=native_source_world_report(&fixture(),"name","unrecorded",0,10).unwrap();
         assert_eq!(r["report"]["query"]["match_count"],0);
         assert_eq!(r["report"]["query"]["world_absence_paid"],false);
         assert_eq!(r["report_body_smaller_than_original"],false);

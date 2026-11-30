@@ -16,6 +16,7 @@ mod gwb_semantic;
 mod native_antecedent_review;
 mod numeric_pnf_native_cli;
 mod timeline_candidates;
+mod source_open;
 
 use std::env;
 use std::path::PathBuf;
@@ -26,6 +27,8 @@ fn usage() {
         "SensibLaw native CLI
 
 USAGE:
+  sensiblaw source-open inspect FORMAT FILE
+  sensiblaw source-open prepare FORMAT FILE SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit
   sensiblaw pnf-candidate TSV_PATH SPAN_REF START_CHAR END_CHAR
   sensiblaw pnf-db-checked PARSER_RUN STATEMENT_REF DOCUMENT_REF SOURCE_REV REGION_REF START_CHAR END_CHAR LITERAL_FILE
   sensiblaw relational-family CONSUMER_REF ACCESS_CONSTRAINT_REF SELECTOR_REF SELECTOR_REF [SELECTOR_REF ...]
@@ -208,6 +211,7 @@ fn waltons_command(mut args: Vec<String>) -> Result<(), String> {
 fn run() -> Result<(), String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [command, rest @ ..] if command == "source-open" => source_open::run(rest),
         [command, rest @ ..] if command == "pnf-candidate" => {
             pnf_candidate::run(rest)
         }

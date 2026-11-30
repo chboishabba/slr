@@ -207,6 +207,7 @@ impl SymbolTable {
         id
     }
     pub fn get(&self, id: SymbolId) -> Option<&str> { self.values.get(id as usize).map(String::as_str) }
+    pub fn values(&self) -> &[String] { &self.values }
     pub fn len(&self) -> usize { self.values.len() }
     pub fn is_empty(&self) -> bool { self.values.is_empty() }
 }
