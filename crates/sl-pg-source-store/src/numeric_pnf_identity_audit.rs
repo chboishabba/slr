@@ -7085,6 +7085,93 @@ fn identity_evidence_factor_candidates(
     affected_identity_factors(tx,run,doc,&objects)
 }
 
+/// Read original factor slots, original argument-token supports and the
+/// admitted m086 unique-support projection as distinct typed row families.
+/// The unique view is not the inventory of all possible evidence paths.
+/// IDs are local to this numeric run/document; never transport them by
+/// equality across revisions. Scope is a declared factor candidate set.
+fn identity_factor_role_rows(
+    tx:&mut postgres::Transaction<'_>,run:i64,doc:i64,factors:&[i64],
+)->Result<BTreeSet<String>,NativeNumericAuditError>{
+    if factors.is_empty(){return Ok(BTreeSet::new());}
+    let rows=tx.query("WITH selected AS (
+        SELECT f.factor_id FROM execution.semantic_pnf_factor f
+        JOIN execution.semantic_pnf_region r ON r.region_id=f.region_id
+        WHERE r.run_id=$1 AND r.document_id=$2 AND f.factor_id=ANY($3::bigint[])
+      ), slots AS (
+        SELECT e.factor_id,e.slot_ordinal,e.role_symbol_id,e.object_id
+        FROM selected f JOIN execution.semantic_pnf_hyperedge e USING(factor_id)
+      ), typed_rows AS (
+        SELECT jsonb_build_array('factor',f.factor_id)::text AS row_key FROM selected f
+        UNION ALL
+        SELECT jsonb_build_array('slot',e.factor_id,e.slot_ordinal,e.role_symbol_id,e.object_id)::text
+        FROM slots e
+        UNION ALL
+        SELECT jsonb_build_array('argument-token',e.factor_id,e.slot_ordinal,e.role_symbol_id,e.object_id,s.token_id)::text
+        FROM slots e JOIN execution.semantic_pnf_object_token_support s ON s.object_id=e.object_id
+        UNION ALL
+        SELECT jsonb_build_array('admitted-m086',e.factor_id,e.slot_ordinal,e.role_symbol_id,e.object_id,
+          p.identity_source_object_id,p.target_entity_id,p.authority_class,p.support_kind,p.support_token_id,p.witness_ids)::text
+        FROM slots e JOIN execution.semantic_pnf_factor_identity_support_unique_v1 p
+          ON p.factor_id=e.factor_id AND p.slot_ordinal=e.slot_ordinal
+      ) SELECT row_key FROM typed_rows LIMIT 100001",
+      &[&run,&doc,&factors])?;
+    if rows.len()>100000{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    let inventory:BTreeSet<String>=rows.iter().map(|r|r.get(0)).collect();
+    // Do not silently quotient distinct duplicate rows.
+    if inventory.len()!=rows.len(){return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    let mut observed=BTreeSet::new();
+    for row in &inventory{
+        let v:serde_json::Value=serde_json::from_str(row).map_err(|_|NativeNumericAuditError::AdmissionProbeInvariant)?;
+        if v.get(0).and_then(|x|x.as_str())==Some("factor"){
+            observed.insert(v.get(1).and_then(|x|x.as_i64()).ok_or(NativeNumericAuditError::AdmissionProbeInvariant)?);
+        }
+    }
+    if observed!=factors.iter().copied().collect(){return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    Ok(inventory)
+}
+
+/// Signed membership in a complete *declared* two-snapshot row universe.
+/// It is a dependency receipt, not a semantic or cross-revision equality.
+#[derive(Debug,Clone,PartialEq,Eq,Serialize)]
+pub struct NativeFactorRoleDelta{
+    pub coordinate_sha256:String,
+    pub coordinate_count:usize,
+    pub inserted_rows:Vec<String>,
+    pub withdrawn_rows:Vec<String>,
+    pub unchanged_rows:usize,
+    pub first_changed_coordinate:Option<usize>,
+    pub rank5_payload_bytes:usize,
+    pub mask_sign_payload_bytes:usize,
+}
+fn factor_role_delta(before:&BTreeSet<String>,after:&BTreeSet<String>)
+    ->Result<NativeFactorRoleDelta,NativeNumericAuditError>{
+    use sensiblaw_core::balanced_ternary::{Trit,TritFibre,pack_rank5,unpack_rank5,CenteredBigintFibre,FiniteValuation};
+    let coords:Vec<_>=before.union(after).collect();
+    let old:Vec<_>=coords.iter().map(|r|before.contains(*r)).collect();
+    let new:Vec<_>=coords.iter().map(|r|after.contains(*r)).collect();
+    let word:Vec<_>=old.iter().zip(&new).map(|(&a,&b)|Trit::membership_delta(a,b)).collect();
+    let packed=TritFibre::encode(&word);
+    let depth=packed.depth_chart().ok_or(NativeNumericAuditError::AdmissionProbeInvariant)?;
+    let a=CenteredBigintFibre::encode(&old.iter().map(|&x|if x{Trit::Pos}else{Trit::Zero}).collect::<Vec<_>>());
+    let b=CenteredBigintFibre::encode(&new.iter().map(|&x|if x{Trit::Pos}else{Trit::Zero}).collect::<Vec<_>>());
+    let v=depth.lowest_nonzero.map_or(FiniteValuation::AtLeast(word.len()),FiniteValuation::Exact);
+    if packed.decode().as_ref()!=Some(&word)||unpack_rank5(word.len(),&pack_rank5(&word)).as_ref()!=Some(&word)
+        ||a.difference_valuation(&b)!=Some(v)
+        ||!word.iter().zip(old.iter().zip(&new)).all(|(t,(&x,&y))|t.apply_membership(x)==Some(y)&&t.inv().apply_membership(y)==Some(x)){
+        return Err(NativeNumericAuditError::AdmissionProbeInvariant);
+    }
+    let inserted_rows:Vec<_>=after.difference(before).cloned().collect();
+    let withdrawn_rows:Vec<_>=before.difference(after).cloned().collect();
+    let mut forward=before.clone();let mut reverse=after.clone();
+    for row in &withdrawn_rows{if !forward.remove(row)||!reverse.insert(row.clone()){return Err(NativeNumericAuditError::AdmissionProbeInvariant);}}
+    for row in &inserted_rows{if !forward.insert(row.clone())||!reverse.remove(row){return Err(NativeNumericAuditError::AdmissionProbeInvariant);}}
+    if &forward!=after||&reverse!=before{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    Ok(NativeFactorRoleDelta{coordinate_sha256:bridge_digest(&coords)?,coordinate_count:coords.len(),
+        inserted_rows,withdrawn_rows,unchanged_rows:depth.zero_count,first_changed_coordinate:depth.lowest_nonzero,
+        rank5_payload_bytes:depth.rank5_payload_bytes,mask_sign_payload_bytes:depth.mask_sign_payload_bytes})
+}
+
 fn rebuild_reference_identity_level_three(
     tx:&mut postgres::Transaction<'_>,run:i64,doc:i64,
 )->Result<(),NativeNumericAuditError>{
@@ -7297,6 +7384,10 @@ pub struct NativeDocumentIdentityPublication {
     pub affected_factor_ids:Vec<i64>,
     pub evidence_factor_candidates_before:Vec<i64>,
     pub evidence_factor_candidates_after:Vec<i64>,
+    pub factor_role_scope:Vec<i64>,
+    pub factor_role_delta:Option<NativeFactorRoleDelta>,
+    pub factor_role_candidate_scope_changed:bool,
+    pub changed_level_three_refs:Vec<String>,
     pub candidate_rows_changed:u64,
     pub overflow_rows_changed:u64,
     pub reference_exact:bool,
@@ -7312,7 +7403,7 @@ fn publish_checked_document_identity(
 )->Result<NativeDocumentIdentityPublication,NativeNumericAuditError>{
     let mut receipt=NativeDocumentIdentityPublication{
         requested:true,committed:false,blockers:Vec::new(),affected_target_ids:Vec::new(),
-        affected_factor_ids:Vec::new(),evidence_factor_candidates_before:Vec::new(),evidence_factor_candidates_after:Vec::new(),candidate_rows_changed:0,overflow_rows_changed:0,
+        affected_factor_ids:Vec::new(),evidence_factor_candidates_before:Vec::new(),evidence_factor_candidates_after:Vec::new(),factor_role_scope:Vec::new(),factor_role_delta:None,factor_role_candidate_scope_changed:false,changed_level_three_refs:Vec::new(),candidate_rows_changed:0,overflow_rows_changed:0,
         reference_exact:false,immutable_level_one_preserved:false,unrelated_admissions_preserved:false,
         unrelated_derivations_preserved:false,focus_identity_paid:false,
     };
@@ -7402,6 +7493,7 @@ fn publish_checked_document_identity(
     stage.rollback()?;
     let delta=identity_evidence_delta(&before,&desired)?;
     receipt.evidence_factor_candidates_before=identity_evidence_factor_candidates(tx,run,doc,&delta)?;
+    let before_role_rows=identity_factor_role_rows(tx,run,doc,&receipt.evidence_factor_candidates_before)?;
     let mut targets=delta.affected_target_object_ids.clone();
     // Include previously unprocessed direct evidence and accepted stale
     // provenance, even if the natural evidence row itself did not change.
@@ -7477,6 +7569,14 @@ fn publish_checked_document_identity(
     let projection=identity_projection_snapshot(&mut scoped,run,doc)?;
     let sources=changed_projection_sources(&before_projection,&projection);
     receipt.evidence_factor_candidates_after=identity_evidence_factor_candidates(&mut scoped,run,doc,&delta)?;
+    // Compare on exactly the same declared factor scope. A new candidate
+    // outside it is retained as a scope residual, not treated as unchanged.
+    receipt.factor_role_scope=receipt.evidence_factor_candidates_before.clone();
+    receipt.factor_role_candidate_scope_changed=receipt.evidence_factor_candidates_before!=receipt.evidence_factor_candidates_after;
+    if !receipt.factor_role_candidate_scope_changed{
+        let after_role_rows=identity_factor_role_rows(&mut scoped,run,doc,&receipt.factor_role_scope)?;
+        receipt.factor_role_delta=Some(factor_role_delta(&before_role_rows,&after_role_rows)?);
+    }
     let factors=affected_identity_factors(&mut scoped,run,doc,&sources)?;
     scoped.query_one("SELECT pg_temp.slr_refresh_identity_substitution_factors($1,$2,$3)",&[&run,&doc,&factors])?;
     scoped.query_one("SELECT pg_temp.slr_refresh_supported_identity_substitution_factors($1,$2,$3)",&[&run,&doc,&factors])?;
@@ -7512,6 +7612,8 @@ fn publish_checked_document_identity(
             return Err(NativeNumericAuditError::RetractionInvariant);
         }
     }
+    receipt.changed_level_three_refs=before_l3.keys().chain(after_l3.keys()).collect::<BTreeSet<_>>()
+        .into_iter().filter(|key|before_l3.get(*key)!=after_l3.get(*key)).cloned().collect();
     scoped.commit()?;
     receipt.committed=true;receipt.reference_exact=true;receipt.immutable_level_one_preserved=immutable;
     receipt.unrelated_admissions_preserved=unrelated_preserved;receipt.unrelated_derivations_preserved=unaffected;
@@ -8311,6 +8413,27 @@ mod tests{
         let no_change=identity_evidence_delta(&after,&after).unwrap();
         assert_eq!((no_change.inserted,no_change.withdrawn,no_change.changed,no_change.unchanged),(0,0,0,3));
         assert!(no_change.affected_target_object_ids.is_empty());
+    }
+    #[test]
+    fn factor_role_payload_replacement_is_not_zero(){
+        let old=r#"["slot",1,0,7,9]"#.to_owned();
+        let new=r#"["slot",1,0,8,9]"#.to_owned();
+        let common=r#"["factor",1]"#.to_owned();
+        let a=BTreeSet::from([old.clone(),common.clone()]);
+        let b=BTreeSet::from([new.clone(),common]);
+        let d=factor_role_delta(&a,&b).unwrap();
+        assert_eq!(d.inserted_rows,vec![new]);
+        assert_eq!(d.withdrawn_rows,vec![old]);
+        assert_eq!(d.unchanged_rows,1);
+        assert_eq!(d.coordinate_count,3);
+        assert!(d.first_changed_coordinate.is_some());
+        let reverse=factor_role_delta(&b,&a).unwrap();
+        assert_eq!(reverse.coordinate_sha256,d.coordinate_sha256);
+        assert_eq!(reverse.inserted_rows,d.withdrawn_rows);
+        assert_eq!(reverse.withdrawn_rows,d.inserted_rows);
+        let same=factor_role_delta(&a,&a).unwrap();
+        assert_eq!(same.first_changed_coordinate,None);
+        assert_eq!(same.unchanged_rows,2);
     }
     fn name_key(source:i64,token:i64,entity:i64,count:i16)->ParserEvidenceKey{
         (source,entity+100,3,Some(token),Some(entity+200),Some(1),
