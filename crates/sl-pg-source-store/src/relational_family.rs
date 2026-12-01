@@ -623,6 +623,83 @@ fn operator_protection_on_tx(tx:&mut postgres::Transaction<'_>,family:&Persisted
     Ok(json!({"inventory":body,"protection_sha256":digest}))
 }
 
+
+// Independent export contains original SQL rows, not a candidate-selected
+// reference list. Exact equality pays this recorded comparison only.
+fn compare_operator_formal_export(protection:&serde_json::Value,original:&serde_json::Value)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::json;
+    let bad=||RelationalFamilyError::ChangedReplay;
+    let p=&protection["inventory"];
+    let formal=&p["consumer_formal_frontier"];
+    let global=&p["global_formal_open_owner_commitment"];
+    if original["schema"]!="slr.independent-operator-formal-protection.v1"
+        ||original["scope_matches_candidate_budget"]!=true
+        ||original["consumer_ref"]!=p["consumer_ref"]
+        ||p["consumer_ref"].as_str().is_none()
+        ||formal["formal_store_present"]!=true||formal["obligation_store_present"]!=true
+        ||global["complete_open_owner_scan"]!=true
+        ||protection["protection_sha256"]!=context_digest("slr.operator-protection-inventory.v1",p)?{
+        return Err(bad());
+    }
+    let mut counts=BTreeMap::new();
+    for key in ["demands","obligations","route_pointers","evidence_pointers","payment_pointers"]{
+        let rows=original[key].as_array().ok_or_else(bad)?;
+        if rows.len()>OPERATOR_PROTECTION_MAX_ROWS||original[key]!=formal[key]{return Err(bad());}
+        counts.insert(key,rows.len());
+    }
+    let open=original["global_open_obligations"].as_array().ok_or_else(bad)?;
+    if open.len()>OPERATOR_PROTECTION_MAX_ROWS||global["count"].as_u64()!=Some(open.len() as u64)
+        ||global["digest"]!=context_digest("slr.global-formal-open-obligations.v1",&original["global_open_obligations"])?{
+        return Err(bad());
+    }
+    Ok(json!({"schema":"slr.independent-operator-protection-comparison.v1",
+        "consumer_ref":p["consumer_ref"],"family_ref":p["family_ref"],
+        "protection_sha256":protection["protection_sha256"],"row_counts":counts,
+        "global_open_count":open.len(),"exact_formal_owner_rows_match":true,
+        "independent_export_authentication_paid":false,"same_snapshot_proved":false,
+        "all_review_owners_checked_independently":false,
+        "global_protection_inventory_complete":false,"promotion_authorized":false}))
+}
+
+pub fn verify_operator_formal_export(config:&DatabaseConfig,family_ref:&str,original:&serde_json::Value)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    let mut db=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let m=read_manifest(&mut tx,family_ref)?;
+    require_operator_scope(&mut tx,&m)?;
+    let family=read_family_on_client(&mut tx,&m)?;
+    if family.superseded_by.is_some(){return Err(RelationalFamilyError::ChangedReplay);}
+    let protection=operator_protection_on_tx(&mut tx,&family)?;
+    let result=compare_operator_formal_export(&protection,original)?;
+    tx.commit()?;Ok(result)
+}
+
+#[cfg(test)]
+#[test]
+fn independent_operator_export_rejects_missing_and_changed_original_rows(){
+    use serde_json::json;
+    let g=json!([{"obligation_ref":"global","is_open":true}]);
+    let f=json!({"formal_store_present":true,"obligation_store_present":true,
+        "demands":[{"demand_ref":"d"}],"obligations":[],"route_pointers":[],
+        "evidence_pointers":[],"payment_pointers":[]});
+    let body=json!({"consumer_ref":"c","family_ref":"f","consumer_formal_frontier":f,
+        "global_formal_open_owner_commitment":{"complete_open_owner_scan":true,"count":1,
+            "digest":context_digest("slr.global-formal-open-obligations.v1",&g).unwrap()}});
+    let p=json!({"inventory":body,"protection_sha256":context_digest("slr.operator-protection-inventory.v1",&body).unwrap()});
+    let mut original=json!({"schema":"slr.independent-operator-formal-protection.v1",
+        "consumer_ref":"c","scope_matches_candidate_budget":true,"demands":[{"demand_ref":"d"}],
+        "obligations":[],"route_pointers":[],"evidence_pointers":[],"payment_pointers":[],
+        "global_open_obligations":g});
+    assert!(compare_operator_formal_export(&p,&original).is_ok());
+    original["demands"]=json!([]);
+    assert!(compare_operator_formal_export(&p,&original).is_err());
+    original["demands"]=json!([{"demand_ref":"d"}]);
+    original["global_open_obligations"][0]["is_open"]=json!(false);
+    assert!(compare_operator_formal_export(&p,&original).is_err());
+}
+
 fn operator_history_validate(archive:&serde_json::Value,expected:&str,family_ref:&str)
     ->Result<(),RelationalFamilyError>{
     let bad=||RelationalFamilyError::ChangedReplay;

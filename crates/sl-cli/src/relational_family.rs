@@ -1599,6 +1599,10 @@ pub fn run(args:&[String])->Result<(),String>{
             let pins:std::collections::BTreeMap<String,String>=serde_json::from_str(source_pins).map_err(|e|e.to_string())?;
             print_json(&sensiblaw_pg_source_store::inspect_operator_workload_acceptance(&config,family,query,&requests,&pins).map_err(|e|e.to_string())?)
         },
+        [mode,family,export_path] if mode=="verify-operator-formal-export"=>{
+            let original:serde_json::Value=bounded_json(export_path,134217728)?;
+            print_json(&sensiblaw_pg_source_store::verify_operator_formal_export(&config,family,&original).map_err(|e|e.to_string())?)
+        },
         [mode,access,consumer] if mode=="operator-access-role-names"=>
             print_json(&sensiblaw_pg_source_store::operator_access_role_names(access,consumer).map_err(|e|e.to_string())?),
         [mode,transition] if mode=="inspect-family-publication-frontier"=>

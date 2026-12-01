@@ -2,6 +2,7 @@
 # Existing source-open + original parser worker/finalizer. No network access,
 # invented licence, source interpretation, review or publication.
 set -euo pipefail
+[[ "$#" == 1 && "$1" == --commit ]] || { echo "explicit --commit required" >&2; exit 2; }
 cd "$(dirname "$0")/.."
 : "${SLR_EXPECTED_HEAD:?Pin compiled checkout}"
 : "${SLR_SOURCE_INPUTS:?Local governed source binding JSON}"
