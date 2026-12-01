@@ -447,6 +447,14 @@ fn audit_weighted_route_delta(before:&Value,after:&Value,pairs:&[(usize,usize)])
         "protected_omission_authorized":false,"world_truth_paid":false}))
 }
 
+fn load_sealed_weighted_route(tx:&mut Transaction<'_>,pin:&str)->Result<Value,String>{
+    let (h,sealed)=read_header(tx,pin)?;
+    if !sealed||h["projection_version"]!=2{return Err("delta requires sealed weighted projection".into());}
+    let body=reopen_all(tx,pin)?;
+    if digest(&body)?!=pin{return Err("routing delta digest mismatch".into());}
+    Ok(body)
+}
+
 /// Read both sealed, digest-pinned projections within one read-only snapshot.
 /// This is an audit endpoint, not a writer or a semantic identity resolver.
 pub fn inspect_native_report_routing_delta(config:&DatabaseConfig,before:&str,after:&str,pairs:&[(usize,usize)])->Result<Value,String>{
@@ -454,18 +462,184 @@ pub fn inspect_native_report_routing_delta(config:&DatabaseConfig,before:&str,af
     let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
     let mut tx=db.transaction().map_err(pg)?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(pg)?;
-    let load=|tx:&mut Transaction<'_>,pin:&str|->Result<Value,String>{
-        let (h,sealed)=read_header(tx,pin)?;
-        if !sealed||h["projection_version"]!=2{return Err("delta requires sealed weighted projection".into());}
-        let body=reopen_all(tx,pin)?;
-        if digest(&body)?!=pin{return Err("routing delta digest mismatch".into());}
-        Ok(body)
-    };
-    let a=load(&mut tx,before)?;let b=load(&mut tx,after)?;
+    let a=load_sealed_weighted_route(&mut tx,before)?;let b=load_sealed_weighted_route(&mut tx,after)?;
     let mut receipt=audit_weighted_route_delta(&a,&b,pairs)?;
     receipt["before_routing_sha256"]=json!(before);receipt["after_routing_sha256"]=json!(after);
     receipt["before_source_revision_ref"]=a["header"]["source_revision_ref"].clone();
     receipt["after_source_revision_ref"]=b["header"]["source_revision_ref"].clone();
+    tx.commit().map_err(pg)?;
+    Ok(receipt)
+}
+
+// Coordinate transport is independent of parser values. A supplied splice
+// is verified against the two original canonical byte owners; it is NOT
+// claimed to be the unique historical edit script.
+#[derive(Debug,Clone,Copy)]
+struct CheckedSplice{start:usize,old_end:usize,new_end:usize}
+impl CheckedSplice{
+    fn verify(old:&str,old_bounds:&[usize],new:&str,new_bounds:&[usize],
+        start:usize,old_end:usize,new_end:usize)->Result<Self,String>{
+        if start>old_end||start>new_end{return Err("invalid edit interval".into());}
+        let old_a=*old_bounds.get(start).ok_or("old edit start outside source")?;
+        let old_b=*old_bounds.get(old_end).ok_or("old edit end outside source")?;
+        let new_a=*new_bounds.get(start).ok_or("new edit start outside source")?;
+        let new_b=*new_bounds.get(new_end).ok_or("new edit end outside source")?;
+        if old.get(..old_a)!=new.get(..new_a)||old.get(old_b..)!=new.get(new_b..){
+            return Err("declared splice fails exact canonical prefix/suffix inverse".into());
+        }
+        Ok(Self{start,old_end,new_end})
+    }
+    fn transport(&self,span:(i64,i64))->Option<(i64,i64)>{
+        let a=usize::try_from(span.0).ok()?;let b=usize::try_from(span.1).ok()?;
+        if a>=b{return None;}
+        if b<=self.start{return Some(span);}
+        if a<self.old_end{return None;}
+        let shift=|x:usize|i64::try_from(x.checked_sub(self.old_end)?.checked_add(self.new_end)?).ok();
+        Some((shift(a)?,shift(b)?))
+    }
+}
+
+/// Non-overlapping job coordinates admit at most one exact target span.
+/// If the partition changes (split/merge), preserve unmatched residuals.
+/// For a same-revision comparison require original region ref as well.
+fn transported_region_pairs(old:&[(i64,i64)],old_refs:&[String],new:&[(i64,i64)],new_refs:&[String],
+    splice:CheckedSplice,same_revision:bool)->Result<Vec<(usize,usize)>,String>{
+    if old.len()!=old_refs.len()||new.len()!=new_refs.len(){return Err("foreign region inventory".into());}
+    let index=|spans:&[(i64,i64)]|->Result<BTreeMap<(i64,i64),usize>,String>{
+        let mut map=BTreeMap::new();let mut end=0;
+        for (i,&(a,b)) in spans.iter().enumerate(){
+            if a<end||a>=b||map.insert((a,b),i).is_some(){return Err("ambiguous original region coordinates".into());}
+            end=b;
+        }Ok(map)
+    };
+    index(old)?;let target=index(new)?;
+    let mut used=BTreeSet::new();let mut pairs=Vec::new();
+    for (i,&span) in old.iter().enumerate(){
+        let Some(j)=splice.transport(span).and_then(|s|target.get(&s).copied())else{continue;};
+        if same_revision&&old_refs[i]!=new_refs[j]{continue;}
+        if !used.insert(j){return Err("noninjective region transport".into());}
+        pairs.push((i,j));
+    }
+    Ok(pairs)
+}
+
+/// Verify that the sealed region support exactly partitions the current
+/// original parser-job occurrence inventory. This is a metadata binding,
+/// not a recheck of every original window payload digest.
+fn bound_region_windows(body:&Value,refs:&[String])->Result<Vec<usize>,String>{
+    let codec=decode_body(body)?;
+    let n=number(&body["header"],"window_count")?;
+    if refs.len()!=number(&body["header"],"total_parser_job_regions")?{return Err("foreign original job count".into());}
+    let mut expected=BTreeMap::new();let mut owners=Vec::new();
+    for (i,w) in array(body,"windows")?.iter().enumerate(){
+        let first=number(w,"first_region")?;let count=number(w,"selected_regions")?;
+        let stop=first.checked_add(count).ok_or("region range overflow")?;
+        if first!=owners.len(){return Err("noncontiguous original region chart".into());}
+        for r in refs.get(first..stop).ok_or("foreign original region range")?{
+            if expected.insert(r.clone(),vec![i]).is_some(){return Err("ambiguous original region ref".into());}
+            owners.push(i);
+        }
+    }
+    let decoded=codec.decode(n).ok_or("invalid region posting inverse")?;
+    if owners.len()!=refs.len()||decoded.get("region_postings")!=Some(&expected){
+        return Err("sealed region posting differs from original job coordinates".into());
+    }
+    Ok(owners)
+}
+
+fn whole_window_pairs(old_owners:&[usize],new_owners:&[usize],pairs:&[(usize,usize)])->Result<Vec<(usize,usize)>,String>{
+    let old_windows=old_owners.iter().enumerate().fold(BTreeMap::<usize,Vec<usize>>::new(),|mut m,(i,w)|{m.entry(*w).or_default().push(i);m});
+    let new_windows=new_owners.iter().enumerate().fold(BTreeMap::<usize,Vec<usize>>::new(),|mut m,(i,w)|{m.entry(*w).or_default().push(i);m});
+    let map=pairs.iter().copied().collect::<BTreeMap<_,_>>();
+    if map.len()!=pairs.len()||pairs.iter().any(|(a,b)|*a>=old_owners.len()||*b>=new_owners.len())
+        ||pairs.iter().map(|p|p.1).collect::<BTreeSet<_>>().len()!=pairs.len(){return Err("invalid region chart".into());}
+    let mut out=Vec::new();
+    for (w,regions) in old_windows{
+        let Some(targets)=regions.iter().map(|r|map.get(r).copied()).collect::<Option<Vec<_>>>()else{continue;};
+        let Some(first)=targets.first()else{continue;};
+        let target=new_owners[*first];
+        if new_windows.get(&target)==Some(&targets){out.push((w,target));}
+    }
+    Ok(out)
+}
+
+/// Original-source transport audit: no user-supplied window pairs. Bind
+/// both sealed routing digests to exact canonical source/job owners, verify
+/// a declared splice, derive unique region coordinates and whole-window
+/// correspondence, then run the existing signed incidence oracle.
+/// Repartitioned or changed evidence remains dirty even if counts agree.
+pub fn inspect_native_report_source_edit(config:&DatabaseConfig,before:&str,after:&str,
+    start:usize,old_end:usize,new_end:usize)->Result<Value,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.transaction().map_err(pg)?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(pg)?;
+    let a=load_sealed_weighted_route(&mut tx,before)?;let b=load_sealed_weighted_route(&mut tx,after)?;
+    let ah=&a["header"];let bh=&b["header"];
+    let load=|tx:&mut Transaction<'_>,h:&Value|->Result<PreparedOriginalParserSnapshot,String>{
+        let s=PreparedOriginalParserSnapshot::load(tx,field(h,"source_revision_ref")?,field(h,"parser_run_ref")?,
+            "slr-strict-numeric-pnf-v1").map_err(|e|e.to_string())?;
+        if s.manifest.canonical_content_sha256!=field(h,"source_sha256")?||s.inventory.len()!=number(h,"total_parser_job_regions")?{
+            return Err("foreign source/job universe".into());
+        }Ok(s)
+    };
+    let old=load(&mut tx,ah)?;let new=load(&mut tx,bh)?;
+    if old.source_origin_ref()!=new.source_origin_ref(){return Err("different original source origins; independent lineage required".into());}
+    let same_revision=ah["source_revision_ref"]==bh["source_revision_ref"];
+    let splice=CheckedSplice::verify(&old.text,&old.bounds,&new.text,&new.bounds,start,old_end,new_end)?;
+    let old_refs=old.region_occurrence_refs();let new_refs=new.region_occurrence_refs();
+    let old_owners=bound_region_windows(&a,&old_refs)?;let new_owners=bound_region_windows(&b,&new_refs)?;
+    let regions=transported_region_pairs(&old.inventory,&old_refs,&new.inventory,&new_refs,splice,same_revision)?;
+    let windows=whole_window_pairs(&old_owners,&new_owners,&regions)?;
+    let mut receipt=audit_weighted_route_delta(&a,&b,&windows)?;
+    let old_matched=windows.iter().map(|p|p.0).collect::<BTreeSet<_>>();
+    let new_matched=windows.iter().map(|p|p.1).collect::<BTreeSet<_>>();
+    let producer_same=old.parser_producer_matches(&new);
+    let mut dirty_old=(0..array(&a,"windows")?.len()).filter(|i|!old_matched.contains(i)).collect::<BTreeSet<_>>();
+    let mut dirty_new=(0..array(&b,"windows")?.len()).filter(|i|!new_matched.contains(i)).collect::<BTreeSet<_>>();
+    for &(i,j) in &windows{
+        if !producer_same||a["windows"][i]["original_input_sha256"]!=b["windows"][j]["original_input_sha256"]
+            ||a["windows"][i]["predicates"]!=b["windows"][j]["predicates"]{
+            dirty_old.insert(i);dirty_new.insert(j);
+        }
+    }
+    // Value changes inside an otherwise identical routing support must not
+    // disappear. Reopen all exact reference/key consumers of dirty windows;
+    // this is a conservative routing closure, not the formal proof cone.
+    let mut affected=BTreeSet::new();
+    let mut refs=BTreeSet::new();
+    for (body,dirty) in [(&a,&dirty_old),(&b,&dirty_new)]{
+        let n=number(&body["header"],"window_count")?;
+        let codec=decode_body(body)?;
+        for (axis,postings) in codec.decode(n).ok_or("invalid dirty route inverse")?{
+            for (key,support) in postings{
+                if support.iter().any(|i|dirty.contains(i)){
+                    if axis=="exact_reference_postings"{refs.insert(key.clone());}
+                    affected.insert((axis.clone(),key));
+                }
+            }
+        }
+    }
+    let old_region_set=regions.iter().map(|p|p.0).collect::<BTreeSet<_>>();
+    let new_region_set=regions.iter().map(|p|p.1).collect::<BTreeSet<_>>();
+    receipt["schema"]=json!("slr.native-report-source-edit-audit.v1");
+    receipt["before_routing_sha256"]=json!(before);receipt["after_routing_sha256"]=json!(after);
+    receipt["before_source_revision_ref"]=ah["source_revision_ref"].clone();receipt["after_source_revision_ref"]=bh["source_revision_ref"].clone();
+    receipt["source_origin_ref"]=json!(old.source_origin_ref());
+    receipt["declared_splice"]=json!({"start_codepoint":start,"old_end_codepoint":old_end,"new_end_codepoint":new_end});
+    receipt["canonical_prefix_suffix_verified"]=json!(true);
+    receipt["same_original_parser_producer"]=json!(producer_same);
+    receipt["original_region_coordinate_pairs"]=json!(regions.iter().map(|&(i,j)|json!({
+        "before_region_ref":old_refs[i],"after_region_ref":new_refs[j],"before_span":old.inventory[i],"after_span":new.inventory[j],
+        "before_window":old_owners[i],"after_window":new_owners[j]})).collect::<Vec<_>>());
+    receipt["unmatched_before_region_refs"]=json!(old_refs.iter().enumerate().filter(|(i,_)|!old_region_set.contains(i)).map(|(_,r)|r).collect::<Vec<_>>());
+    receipt["unmatched_after_region_refs"]=json!(new_refs.iter().enumerate().filter(|(i,_)|!new_region_set.contains(i)).map(|(_,r)|r).collect::<Vec<_>>());
+    receipt["dirty_before_windows"]=json!(dirty_old);receipt["dirty_after_windows"]=json!(dirty_new);
+    receipt["conservative_dirty_key_consumers"]=json!(affected);receipt["affected_exact_reference_candidates"]=json!(refs);
+    receipt["unique_region_coordinate_transport_under_declared_splice"]=json!(true);
+    receipt["unique_historical_edit_script_paid"]=json!(false);
+    receipt["original_payload_reuse_authorized"]=json!(false);
+    receipt["all_original_window_digests_reverified"]=json!(false);
+    receipt["formal_dependency_closure_paid"]=json!(false);
     tx.commit().map_err(pg)?;
     Ok(receipt)
 }
@@ -485,6 +659,23 @@ mod weighted_delta_tests{
                 "requested_window_regions":1,"total_parser_job_regions":n,"window_count":n},
             "windows":(0..n).map(|i|json!({"first_region":i,"selected_regions":1,"original_input_sha256":format!("w{i}"),"predicates":0})).collect::<Vec<_>>(),
             "supports":codec.supports,"axes":codec.axes,"mention_multiplicities":[[weights]]})
+    }
+    #[test]
+    fn source_splice_and_partition_transport_retains_unmatched_coordinates(){
+        use crate::numeric_pnf_source_bridge::byte_boundaries;
+        let old="é abc xyz";let new="é LONG abc xyz";
+        let s=CheckedSplice::verify(old,&byte_boundaries(old),new,&byte_boundaries(new),2,2,7).unwrap();
+        assert_eq!(s.transport((0,1)),Some((0,1)));
+        assert_eq!(s.transport((2,5)),Some((7,10)));
+        assert_eq!(s.transport((1,4)),None);
+        assert!(CheckedSplice::verify(old,&byte_boundaries(old),new,&byte_boundaries(new),1,1,6).is_err());
+        let a=vec![(0,1),(2,5),(6,9)];let b=vec![(0,1),(2,6),(7,10),(11,14)];
+        let ar=["a","b","c"].map(str::to_owned);let br=["a","x","b2","c2"].map(str::to_owned);
+        let pairs=transported_region_pairs(&a,&ar,&b,&br,s,false).unwrap();
+        assert_eq!(pairs,vec![(0,0),(1,2),(2,3)]);
+        assert_eq!(transported_region_pairs(&a,&ar,&b,&br,s,true).unwrap(),vec![(0,0)]);
+        assert_eq!(whole_window_pairs(&[0,0,1],&[0,0,1,2],&pairs).unwrap(),vec![(1,2)]);
+        assert!(whole_window_pairs(&[0,0,1],&[0,0,1,2],&[(0,0),(1,0)]).is_err());
     }
     #[test]
     fn weighted_delta_retains_count_change_and_unmatched_windows(){

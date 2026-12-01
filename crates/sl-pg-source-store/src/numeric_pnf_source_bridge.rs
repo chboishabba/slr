@@ -181,6 +181,16 @@ fn selected_job_range(total:usize,window:Option<(usize,usize)>)->Result<(usize,u
     }else{Ok((0,total))}
 }
 impl PreparedOriginalParserSnapshot{
+    /// Original region occurrence coordinate, independent of parser product value.
+    pub(crate) fn region_occurrence_refs(&self)->Vec<String>{
+        self.jobs.iter().map(|job|job.get::<_,String>(1)).collect()
+    }
+    pub(crate) fn source_origin_ref(&self)->&str{&self.original_source_ref}
+    pub(crate) fn parser_producer_matches(&self,other:&Self)->bool{
+        self.parser_family==other.parser_family&&self.parser_version==other.parser_version
+            &&self.model_ref==other.model_ref&&self.config_digest==other.config_digest
+            &&self.tag_column==other.tag_column
+    }
 pub(crate) fn load(db:&mut impl postgres::GenericClient,source_revision_ref:&str,
     parser_run_ref:&str,rule_set_revision:&str)->Result<Self,NativeNumericSourceError>{
     if source_revision_ref.is_empty()||parser_run_ref.is_empty()||rule_set_revision.is_empty(){
