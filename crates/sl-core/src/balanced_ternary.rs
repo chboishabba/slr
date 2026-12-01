@@ -417,3 +417,265 @@ mod additive_valuation_tests {
             .checked_concat(TritMass { positive: 0, negative: 0, zero: 1 }).is_none());
     }
 }
+
+
+// Exact arithmetic valuation on the existing centered limb chart. The input
+// widths belong to the original fibres; only the numeric result may be
+// normalized. Never substitute this result for a provenance-bearing edit.
+const LIMB_RADIX:i128=12_157_665_459_056_928_801; // 3^40
+impl CenteredBigintFibre {
+    pub fn valid(&self)->bool {
+        self.limbs.len()==block_count(self.len) &&
+            self.limbs.iter().enumerate().all(|(i,&x)|{
+                let width=(self.len-i*BIGINT_TRITS).min(BIGINT_TRITS);
+                i128::from(x).abs()<=(3i128.pow(width as u32)-1)/2
+            })
+    }
+    /// One exact arithmetic result, with max input width + 1 trits.
+    /// Limb carry uses the output tail's true radix, not an implicit
+    /// full block. O(number of limbs), no per-trit materialization.
+    pub fn checked_add_value(&self,other:&Self)->Option<Self>{
+        if !self.valid()||!other.valid(){return None;}
+        let len=self.len.max(other.len).checked_add(1)?;
+        let mut carry=0i128;
+        let mut limbs=Vec::with_capacity(block_count(len));
+        for i in 0..block_count(len){
+            let width=(len-i*BIGINT_TRITS).min(BIGINT_TRITS);
+            let radix=3i128.pow(width as u32);
+            let bound=(radix-1)/2;
+            let x=i128::from(*self.limbs.get(i).unwrap_or(&0))
+                +i128::from(*other.limbs.get(i).unwrap_or(&0))+carry;
+            let d=(x+bound).rem_euclid(radix)-bound;
+            carry=(x-d)/radix;
+            limbs.push(i64::try_from(d).ok()?);
+        }
+        if carry!=0{return None;}
+        Some(Self{len,limbs})
+    }
+    /// Canonical numeric width, NOT an operation on the source coordinate
+    /// inventory. Zero uses an empty numeric word.
+    pub fn normalized_value(&self)->Option<Self>{
+        if !self.valid(){return None;}
+        let mut limbs=self.limbs.clone();
+        while limbs.last()==Some(&0){limbs.pop();}
+        let Some(&last)=limbs.last() else{return Some(Self{len:0,limbs});};
+        let mut n=1usize;
+        while i128::from(last).abs()>(3i128.pow(n as u32)-1)/2{n+=1;}
+        let len=(limbs.len()-1).checked_mul(BIGINT_TRITS)?.checked_add(n)?;
+        Some(Self{len,limbs})
+    }
+    /// Machine-sized source import only; larger integers remain limb words.
+    pub fn from_i128(mut x:i128)->Self{
+        let mut limbs=Vec::new();
+        let bound=(LIMB_RADIX-1)/2;
+        while x!=0{
+            // Avoid x+bound overflow at i128 extrema.
+            let q=x.div_euclid(LIMB_RADIX);
+            let r=x.rem_euclid(LIMB_RADIX);
+            let (d,next)=if r>bound{(r-LIMB_RADIX,q+1)}else{(r,q)};
+            limbs.push(d as i64);x=next;
+        }
+        Self{len:limbs.len()*BIGINT_TRITS,limbs}.normalized_value().expect("centered import")
+    }
+    /// Exact multiplication by a small integer, for radix conversion.
+    /// Signed carry retained until it vanishes; no fixed-width truncation.
+    pub fn checked_mul_small(&self,m:i32)->Option<Self>{
+        if !self.valid(){return None;}
+        let bound=(LIMB_RADIX-1)/2;
+        let mut limbs=Vec::new();
+        let mut carry=0i128;
+        for &v in &self.limbs{
+            let x=i128::from(v)*i128::from(m)+carry;
+            let d=(x+bound).rem_euclid(LIMB_RADIX)-bound;
+            carry=(x-d)/LIMB_RADIX;
+            limbs.push(i64::try_from(d).ok()?);
+        }
+        while carry!=0{
+            let d=(carry+bound).rem_euclid(LIMB_RADIX)-bound;
+            carry=(carry-d)/LIMB_RADIX;
+            limbs.push(i64::try_from(d).ok()?);
+        }
+        Self{len:limbs.len().checked_mul(BIGINT_TRITS)?,limbs}.normalized_value()
+    }
+    /// Bounded import of a canonical WHOLE decimal integer, rather than
+    /// independent decimal limb strings. No floating point or lexical
+    /// scale inference. Caller supplies a physical digit budget.
+    pub fn from_decimal_integer(s:&str,max_digits:usize)->Option<Self>{
+        let (neg,digits)=match s.strip_prefix('-'){Some(t)=>(true,t),None=>(false,s)};
+        if digits.is_empty()||digits.len()>max_digits||!digits.bytes().all(|b|b.is_ascii_digit())
+            ||(digits.starts_with('0')&&(digits.len()>1||neg)){return None;}
+        let mut out=Self::from_i128(0);
+        for b in digits.bytes(){
+            let d=i128::from(b-b'0');
+            out=out.checked_mul_small(10)?.checked_add_value(&Self::from_i128(if neg{-d}else{d}))?.normalized_value()?;
+        }
+        Some(out)
+    }
+    /// Whole decimal integer export, exact base conversion via 10^9 limbs.
+    /// Higher centered limbs dominate lower ones, so the sign of the
+    /// highest nonzero limb is the sign of the value.
+    pub fn decimal_integer(&self,max_digits:usize)->Option<String>{
+        if !self.valid()||max_digits==0{return None;}
+        let sign=self.limbs.iter().rev().find(|&&v|v!=0).map_or(1i128,|&v|i128::from(v.signum()));
+        let base=1_000_000_000i128;
+        let cap=max_digits/9+usize::from(max_digits%9!=0);
+        let mut digits:Vec<i128>=Vec::new();
+        for &v in self.limbs.iter().rev(){
+            let mut carry=sign*i128::from(v);
+            for d in &mut digits{
+                let x=*d*LIMB_RADIX+carry;
+                *d=x.rem_euclid(base);
+                carry=x.div_euclid(base);
+            }
+            if carry<0{return None;}
+            while carry!=0{
+                if digits.len()==cap{return None;}
+                digits.push(carry%base);carry/=base;
+            }
+            while digits.last()==Some(&0){digits.pop();}
+        }
+        let Some(high)=digits.pop() else{return Some("0".to_owned());};
+        let mut s=if sign<0{format!("-{}",high)}else{high.to_string()};
+        for d in digits.iter().rev(){use std::fmt::Write;write!(&mut s,"{:09}",d).ok()?;}
+        if s.len()-usize::from(sign<0)>max_digits{return None;}
+        Some(s)
+    }
+    /// Exact valuation of a completed integer, not unknown cylinder tails.
+    /// Zero is explicitly infinite, not finite depth.
+    pub fn integer_v3(&self)->Option<ExactValuation>{
+        if !self.valid(){return None;}
+        for (i,&x) in self.limbs.iter().enumerate(){
+            if x!=0{
+                let mut v=x;
+                let mut k=0usize;
+                while v%3==0{v/=3;k+=1;}
+                return Some(ExactValuation::Finite((i*BIGINT_TRITS+k) as i128));
+            }
+        }
+        Some(ExactValuation::Infinite)
+    }
+}
+
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum ExactValuation{Finite(i128),Infinite}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum ExactRadix{Binary,Triadic,Decimal}
+/// A finite exact rational readout m * radix^exponent. Source lexical
+/// scale, raw floating payload and width belong to the original owner.
+/// No inference that differently represented rationals are identical
+/// original observations. Structural equality is not rational equality.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct ScaledTritValue{
+    pub significand:CenteredBigintFibre,
+    pub radix:ExactRadix,
+    pub exponent:i64,
+}
+impl ScaledTritValue{
+    pub fn v3(&self)->Option<ExactValuation>{
+        Some(match self.significand.integer_v3()?{
+            ExactValuation::Infinite=>ExactValuation::Infinite,
+            ExactValuation::Finite(k)=>ExactValuation::Finite(k+if self.radix==ExactRadix::Triadic{i128::from(self.exponent)}else{0}),
+        })
+    }
+}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum BinaryFormat{Bf16,F32,F64}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum BinaryClass{Zero,Subnormal,Normal,Infinity,NaN}
+/// Raw word stays in the receipt. NaN payload, signed zero and infinity
+/// are NOT projected into an ordinary rational.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct BinaryFloatObservation{
+    pub format:BinaryFormat,
+    pub bits:u64,
+    pub negative:bool,
+    pub class:BinaryClass,
+    pub finite:Option<ScaledTritValue>,
+}
+impl BinaryFloatObservation{
+    pub fn decode(format:BinaryFormat,bits:u64)->Option<Self>{
+        let (eb,fb,bias):(u32,u32,i64)=match format{
+            BinaryFormat::Bf16=>(8,7,127),BinaryFormat::F32=>(8,23,127),BinaryFormat::F64=>(11,52,1023)
+        };
+        let width=1+eb+fb;
+        if width<64&&bits>>width!=0{return None;}
+        let negative=(bits>>(eb+fb))!=0;
+        let expmask=(1u64<<eb)-1;
+        let exp=(bits>>fb)&expmask;
+        let fraction=bits&((1u64<<fb)-1);
+        let class=match(exp,fraction){
+            (0,0)=>BinaryClass::Zero,
+            (0,_)=>BinaryClass::Subnormal,
+            (e,0) if e==expmask=>BinaryClass::Infinity,
+            (e,_) if e==expmask=>BinaryClass::NaN,
+            _=>BinaryClass::Normal
+        };
+        let finite=if matches!(class,BinaryClass::Infinity|BinaryClass::NaN){None}else{
+            let mantissa=i128::from(if exp==0{fraction}else{(1u64<<fb)+fraction});
+            Some(ScaledTritValue{
+                significand:CenteredBigintFibre::from_i128(if negative{-mantissa}else{mantissa}),
+                radix:ExactRadix::Binary,
+                exponent:if exp==0{1-bias-i64::from(fb)}else{exp as i64-bias-i64::from(fb)}
+            })
+        };
+        Some(Self{format,bits,negative,class,finite})
+    }
+}
+
+#[cfg(test)]
+mod exact_numeric_valuation_tests{
+    use super::*;
+    #[test]
+    fn signed_limb_arithmetic_and_whole_decimal(){
+        for a in -81i128..=81{for b in -81i128..=81{
+            let x=CenteredBigintFibre::from_i128(a);
+            let y=CenteredBigintFibre::from_i128(b);
+            assert_eq!(x.checked_add_value(&y).unwrap().normalized_value(),Some(CenteredBigintFibre::from_i128(a+b)));
+        }}
+        for x in [i128::MIN,i128::MAX,0,-1,1,3,13,-13]{
+            let a=CenteredBigintFibre::from_i128(x);
+            assert_eq!(a.decimal_integer(40),Some(x.to_string()));
+            assert_eq!(CenteredBigintFibre::from_decimal_integer(&x.to_string(),40),Some(a));
+        }
+        let a=CenteredBigintFibre::encode(&[Trit::Pos;80]);
+        let b=a.checked_add_value(&a).unwrap();
+        assert_eq!(b.decode().unwrap(),[Trit::Neg].into_iter().chain([Trit::Zero;79]).chain([Trit::Pos]).collect::<Vec<_>>());
+        let c=a.checked_add_value(&a.antipode().unwrap()).unwrap();
+        assert_eq!(c.normalized_value(),Some(CenteredBigintFibre::from_i128(0)));
+        let s="1234567890".repeat(30);
+        for glyph in [s.clone(),format!("-{}",s)]{
+            let x=CenteredBigintFibre::from_decimal_integer(&glyph,300).unwrap();
+            assert_eq!(x.decimal_integer(300),Some(glyph));
+            assert!(x.decimal_integer(299).is_none());
+        }
+        for s in ["","-","-0","+1","01","1.0"]{assert!(CenteredBigintFibre::from_decimal_integer(s,100).is_none());}
+        let invalid=CenteredBigintFibre{len:1,limbs:vec![2]};
+        assert!(invalid.checked_add_value(&a).is_none());
+        assert!(invalid.decimal_integer(100).is_none());
+    }
+    #[test]
+    fn scaled_and_ieee_source_observations(){
+        let a=ScaledTritValue{significand:CenteredBigintFibre::from_i128(27),radix:ExactRadix::Triadic,exponent:-5};
+        assert_eq!(a.v3(),Some(ExactValuation::Finite(-2)));
+        assert_eq!(ScaledTritValue{radix:ExactRadix::Decimal,..a.clone()}.v3(),Some(ExactValuation::Finite(3)));
+        for (bits,negative) in [(0,false),(1u64<<63,true)]{
+            let x=BinaryFloatObservation::decode(BinaryFormat::F64,bits).unwrap();
+            assert_eq!(x.class,BinaryClass::Zero);assert_eq!(x.negative,negative);
+            assert_eq!(x.finite.unwrap().v3(),Some(ExactValuation::Infinite));
+        }
+        let x=BinaryFloatObservation::decode(BinaryFormat::F64,1).unwrap();
+        assert_eq!(x.class,BinaryClass::Subnormal);assert_eq!(x.finite.unwrap().exponent,-1074);
+        let x=BinaryFloatObservation::decode(BinaryFormat::F64,1.5f64.to_bits()).unwrap().finite.unwrap();
+        assert_eq!(x.significand,CenteredBigintFibre::from_i128(3i128<<51));
+        assert_eq!(x.exponent,-52);
+        for (bits,class) in [(0x7ff0000000000000,BinaryClass::Infinity),(0xfff8000000001234,BinaryClass::NaN)]{
+            let x=BinaryFloatObservation::decode(BinaryFormat::F64,bits).unwrap();
+            assert_eq!(x.bits,bits);assert_eq!(x.class,class);assert!(x.finite.is_none());
+        }
+        assert!(BinaryFloatObservation::decode(BinaryFormat::Bf16,0x10000).is_none());
+        let x=BinaryFloatObservation::decode(BinaryFormat::Bf16,0x3fc0).unwrap().finite.unwrap();
+        assert_eq!(x.significand,CenteredBigintFibre::from_i128(192));assert_eq!(x.exponent,-7);
+        let x=BinaryFloatObservation::decode(BinaryFormat::F32,0x3fc00000).unwrap().finite.unwrap();
+        assert_eq!(x.significand,CenteredBigintFibre::from_i128(3i128<<22));assert_eq!(x.exponent,-23);
+    }
+}

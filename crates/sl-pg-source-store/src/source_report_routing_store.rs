@@ -687,6 +687,16 @@ fn audit_weighted_route_delta(before:&Value,after:&Value,pairs:&[(usize,usize)])
             .all(|((&a,&b),&d)|i128::from(b)-i128::from(a)==i128::from(d)){
             return Err("centered support signed arithmetic mismatch".into());
         }
+        let mass=chart.mass().ok_or("invalid packed signed mass")?;
+        if mass.positive!=new.difference(&old).count()
+            ||mass.negative!=old.difference(&new).count()
+            ||mass.zero!=old.intersection(&new).count(){
+            return Err("signed support mass differs from original owner inventory".into());
+        }
+        let rebuilt=before_integer.checked_add_value(&centered).and_then(|x|x.normalized_value());
+        if rebuilt!=after_integer.normalized_value(){
+            return Err("whole centered support arithmetic mismatch".into());
+        }
         centered_bytes=centered_bytes.checked_add(centered.limbs.len().checked_mul(8).ok_or("centered bytes overflow")?).ok_or("centered bytes overflow")?;
         if chart.decode().as_ref()!=Some(&word)||unpack_rank5(word.len(),&dense).as_ref()!=Some(&word){
             return Err("ternary physical chart inverse mismatch".into());
@@ -704,6 +714,7 @@ fn audit_weighted_route_delta(before:&Value,after:&Value,pairs:&[(usize,usize)])
             "ternary_delta":{"coordinate_order":owners,"support_bits":chart.support,"negative_bits":chart.negative,
                 "rank5_bytes":dense,"coordinate_count":chart.len,
                 "centered_decimal_limbs":centered.decimal_limbs(),
+                "signed_mass":{"positive":mass.positive,"negative":mass.negative,"zero":mass.zero},
                 "first_changed_owner_ordinal_in_order":first_change,
                 "finite_difference_valuation3":first_change}}));
     }
@@ -717,7 +728,7 @@ fn audit_weighted_route_delta(before:&Value,after:&Value,pairs:&[(usize,usize)])
             "minus":"removed","zero":"unchanged","plus":"added","outside_coordinate_universe":"unobserved",
             "cells":ternary_cells,"support_sign_payload_bytes":support_sign_bytes,"rank5_payload_bytes":dense_bytes,
             "centered_bigint_payload_bytes":centered_bytes,
-            "centered_signed_difference_checked":true,"finite_separating_valuation_checked":true,
+            "centered_signed_difference_checked":true,"whole_centered_addition_checked":true,"signed_mass_checked":true,"finite_separating_valuation_checked":true,
             "both_chart_inverses_checked":true,"forward_reverse_membership_checked":true,
             "physical_pg_budget_paid":false},
         "exact_input_digest_equal_declared_pairs":unchanged_input_pairs,
@@ -782,6 +793,18 @@ fn verify_pg_delta_charts(tx:&mut Transaction<'_>,receipt:&Value)->Result<Value,
         ||CenteredBigintFibre::from_decimal_limbs(word.len(),&decimal).as_ref()!=Some(&centered){
         return Err("PostgreSQL centered bigint/decimal chart inverse mismatch".into());
     }
+    // Bound whole-decimal base conversion separately from the array sample.
+    // NUMERIC has finite implementation limits: do not claim unbounded SQL.
+    const WHOLE_CAP:usize=1024;
+    let whole_word=&word[..word.len().min(WHOLE_CAP)];
+    let whole=CenteredBigintFibre::encode(whole_word);
+    let whole_decimal=whole.decimal_integer(1024).ok_or("whole decimal conversion failed")?;
+    let whole_pg=tx.query_one("SELECT ($1::text)::numeric::text, pg_column_size(($1::text)::numeric)", &[&whole_decimal]).map_err(pg)?;
+    let whole_text:String=whole_pg.get(0);
+    if whole_text!=whole_decimal
+        ||CenteredBigintFibre::from_decimal_integer(&whole_text,1024)!=whole.normalized_value(){
+        return Err("whole PostgreSQL numeric inverse mismatch".into());
+    }
     for depth in [0,word.len()/2,word.len()]{
         let restricted=returned.restrict(depth).ok_or("invalid cylinder restriction")?;
         if restricted.decode().as_deref()!=Some(&word[..depth])
@@ -800,7 +823,9 @@ fn verify_pg_delta_charts(tx:&mut Transaction<'_>,receipt:&Value)->Result<Value,
         "pg_column_size_rank5_bytea":r.get::<_,i32>(9),
         "centered_integer_chart":{"trits_per_bigint":BIGINT_TRITS,"limb_count":centered.limbs.len(),
             "pg_column_size_bigint_array":nr.get::<_,i32>(1),"pg_column_size_numeric_array":nr.get::<_,i32>(3),
-            "decimal_integer_limbs_roundtrip_checked":true,"finite_low_order_cylinder_checked":true,
+            "decimal_integer_limbs_roundtrip_checked":true,
+            "whole_numeric_sample_coordinates":whole_word.len(),"whole_numeric_sample_cap":WHOLE_CAP,
+            "whole_numeric_datum_bytes":whole_pg.get::<_,i32>(1),"whole_numeric_roundtrip_checked":true,"finite_low_order_cylinder_checked":true,
             "single_unbounded_integer_storage_claimed":false,"analytic_padic_claimed":false},
         "native_parameter_and_sql_case_inverse_checked":true,
         "measurement_scope":"PG datum size of sampled transient arrays/bytea, excludes owner coordinate/order, rows, index, TOAST and persistent allocation",
