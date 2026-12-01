@@ -4331,6 +4331,8 @@ fn read_edit_whole_factor_rows(tx:&mut postgres::Transaction<'_>,b:&EditNumericB
     let selected:Vec<_>=ids.iter().copied().collect();
     let rows=tx.query("SELECT f.factor_id,jsonb_build_object(
         'factor',to_jsonb(f),'edge',to_jsonb(e),'object',to_jsonb(o),'support',to_jsonb(s),
+        'factor_token_rows',COALESCE((SELECT jsonb_agg(to_jsonb(fs) ORDER BY fs.token_id)
+          FROM execution.semantic_pnf_factor_token_support fs WHERE fs.factor_id=f.factor_id),'[]'::jsonb),
         'object_in_scope',COALESCE(orr.run_ref=$1 AND orr.document_ref=$2,false),
         'token_in_scope',COALESCE(t.run_ref=$1 AND t.document_ref=$2 AND t.representation_version=2,false))
         FROM execution.semantic_pnf_factor f
@@ -4357,11 +4359,18 @@ fn edit_factor_signature(rows:&[serde_json::Value],chart:&EditTokenChart)
     ->Option<String>{
     use serde_json::{json,Value};
     let f=&rows.first()?["factor"];
-    let fields=["factor_type_symbol_id","predicate_symbol_id","modal_state","temporal_state"];
+    let fields=["factor_type_symbol_id","predicate_symbol_id","modal_state","temporal_state","active"];
     let metadata:Vec<_>=fields.iter().map(|k|f.get(*k).cloned()).collect::<Option<Vec<_>>>()?;
+    let factor_tokens=rows.first()?["factor_token_rows"].as_array()?;
+    let mut factor_support=Vec::new();
+    for t in factor_tokens{
+        if t["factor_id"]!=f["factor_id"]{return None;}
+        factor_support.push(*chart.get(&t["token_id"].as_i64()?)?);
+    }
+    factor_support.sort_unstable();
     let mut slots=BTreeMap::<i64,(i64,Value,Vec<(i64,(usize,i64))>)>::new();
     for row in rows{
-        if &row["factor"]!=f||row["object_in_scope"]!=true||row["token_in_scope"]!=true{return None;}
+        if &row["factor"]!=f||row["factor_token_rows"].as_array()!=Some(factor_tokens)||row["object_in_scope"]!=true||row["token_in_scope"]!=true{return None;}
         let e=&row["edge"];let o=&row["object"];let s=&row["support"];
         let slot=e["slot_ordinal"].as_i64()?;let object=e["object_id"].as_i64()?;
         if o["object_id"].as_i64()!=Some(object)||s["object_id"].as_i64()!=Some(object){return None;}
@@ -4380,7 +4389,7 @@ fn edit_factor_signature(rows:&[serde_json::Value],chart:&EditTokenChart)
         normalized.push(json!([slot,first,payload,support]));
     }
     if normalized.is_empty(){return None;}
-    serde_json::to_string(&json!([metadata,normalized])).ok()
+    serde_json::to_string(&json!([metadata,factor_support,normalized])).ok()
 }
 
 fn edit_factor_groups(rows:&BTreeMap<i64,Vec<serde_json::Value>>,chart:&EditTokenChart)
@@ -4402,7 +4411,27 @@ pub(crate) fn edit_whole_factor_correspondence(
     tx:&mut postgres::Transaction<'_>,old:&EditNumericBinding,new:&EditNumericBinding,items:&[serde_json::Value],
 )->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::json;
-    let (a,b,af,bf)=edit_page_token_charts(items)?;
+    let (a,b,mut af,mut bf)=edit_page_token_charts(items)?;
+    // Include direct factor-token support even when no argument object
+    // happens to share the hit token. Use every bound page occurrence,
+    // including changed/unpaired ones (those factors will remain held).
+    for (binding,key,factors) in [(old,"before_numeric_occurrences",&mut af),(new,"after_numeric_occurrences",&mut bf)]{
+        let mut ids=BTreeSet::new();
+        for item in items{
+            if item[key].is_null(){continue;}
+            for t in item[key]["tokens"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?{
+                ids.insert(t["numeric_token_id"].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?);
+            }
+        }
+        let ids=ids.into_iter().collect::<Vec<_>>();
+        let direct=tx.query("SELECT DISTINCT s.factor_id FROM execution.semantic_pnf_factor_token_support s
+            JOIN execution.semantic_pnf_factor f ON f.factor_id=s.factor_id
+            JOIN execution.semantic_pnf_region r ON r.region_id=f.region_id
+            WHERE r.run_ref=$1 AND r.document_ref=$2 AND s.token_id=ANY($3::bigint[])
+            LIMIT 100001",&[&binding.run,&binding.doc,&ids])?;
+        if direct.len()>100000{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+        factors.extend(direct.iter().map(|r|r.get::<_,i64>(0)));
+    }
     let ar=read_edit_whole_factor_rows(tx,old,&af)?;
     let br=read_edit_whole_factor_rows(tx,new,&bf)?;
     let (ag,ah)=edit_factor_groups(&ar,&a);
@@ -4427,6 +4456,20 @@ pub(crate) fn edit_whole_factor_correspondence(
     let delta=factor_role_delta(&old_shape,&new_shape)?;
     let before_crosswalk=edit_relation_crosswalk(tx,old,&a)?;
     let after_crosswalk=edit_relation_crosswalk(tx,new,&b)?;
+    // Keep the exact inverse receipts aligned to each structural candidate.
+    // Multiple original roots mapping to one numeric factor are not silently
+    // resolved; even a singleton pair is not an authority equivalence.
+    let matching=|cross:&serde_json::Value,id:i64|cross["inverses"].as_array()
+        .map(|rows|rows.iter().filter(|r|r["exact_numeric_factor_inverse"]==true
+            &&r["selected_exact_numeric_factor_id"].as_i64()==Some(id)).cloned().collect::<Vec<_>>()).unwrap_or_default();
+    for pair in &mut pairs{
+        let left=matching(&before_crosswalk,pair["before_factor_id"].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?);
+        let right=matching(&after_crosswalk,pair["after_factor_id"].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?);
+        pair["both_original_root_inverses_unique"]=json!(left.len()==1&&right.len()==1);
+        pair["before_original_root_inverses"]=json!(left);
+        pair["after_original_root_inverses"]=json!(right);
+        pair["cross_revision_source_licence_paid"]=json!(false);
+    }
     let token_pairs=a.iter().map(|(id,c)|(*c,*id)).collect::<BTreeMap<_,_>>();
     let reverse=b.iter().map(|(id,c)|(*c,*id)).collect::<BTreeMap<_,_>>();
     if token_pairs.len()!=a.len()||reverse.len()!=b.len()||token_pairs.keys().ne(reverse.keys()){
@@ -4448,7 +4491,8 @@ mod edit_factor_signature_tests{
     use super::*;
     use serde_json::json;
     fn row(f:i64,o:i64,t:i64,role:i64,slot:i64)->serde_json::Value{
-        json!({"factor":{"factor_id":f,"factor_type_symbol_id":1,"predicate_symbol_id":2,"modal_state":1,"temporal_state":1},
+        json!({"factor":{"factor_id":f,"factor_type_symbol_id":1,"predicate_symbol_id":2,"modal_state":1,"temporal_state":1,"active":true},
+            "factor_token_rows":[],
             "edge":{"slot_ordinal":slot,"object_id":o,"role_symbol_id":role},
             "object":{"object_id":o,"object_kind_symbol_id":3,"head_symbol_id":4,"active":true},
             "support":{"object_id":o,"token_id":t,"ordinal":0},"object_in_scope":true,"token_in_scope":true})
@@ -4476,17 +4520,18 @@ mod edit_factor_signature_tests{
 type EditDepNode=(i16,i64);
 type EditDepEdge=(EditDepNode,EditDepNode,String);
 fn edit_dependency_reach(seeds:&BTreeSet<EditDepNode>,edges:&[EditDepEdge])
-    ->BTreeSet<EditDepNode>{
+    ->(BTreeSet<EditDepNode>,Vec<EditDepNode>){
     let mut outgoing=BTreeMap::<EditDepNode,Vec<EditDepNode>>::new();
     for (a,b,_) in edges{outgoing.entry(*a).or_default().push(*b);}
     let mut seen=seeds.clone();
-    let mut work=seeds.iter().copied().collect::<Vec<_>>();
+    let mut discovery=seeds.iter().copied().collect::<Vec<_>>();
+    let mut work=discovery.clone();
     while let Some(a)=work.pop(){
         if let Some(bs)=outgoing.get(&a){
-            for &b in bs{if seen.insert(b){work.push(b);}}
+            for &b in bs{if seen.insert(b){discovery.push(b);work.push(b);}}
         }
     }
-    seen
+    (seen,discovery)
 }
 
 /// Conservative read-only plan for the existing consumer owner. This is
@@ -4606,7 +4651,7 @@ pub(crate) fn edit_dependency_frontier(
     if rows.len()>100000{return Ok(json!({"status":"edge_budget_exceeded","seed_count":seeds.len(),"consumer_reuse_authorized":false}));}
     let mut edges:Vec<EditDepEdge>=rows.iter().map(|r|((r.get(0),r.get(1)),(r.get(2),r.get(3)),r.get(4))).collect();
     edges.sort();
-    let reached=edit_dependency_reach(&seeds,&edges);
+    let (reached,discovery)=edit_dependency_reach(&seeds,&edges);
     // Independent fixed-point check: closure includes seeds and no edge
     // escapes. Minimality follows by worklist path induction (golden owner).
     if !seeds.is_subset(&reached)||edges.iter().any(|(a,b,_)|reached.contains(a)&&!reached.contains(b)){return Err(bad());}
@@ -4646,6 +4691,9 @@ pub(crate) fn edit_dependency_frontier(
     let selected_edges=edges.iter().filter(|(a,_,_)|reached.contains(a)).collect::<Vec<_>>();
     Ok(json!({"status":"finite_recorded_dependency_frontier","run":b.run,"document":b.doc,"packet":b.digest,
         "seed_spans":spans,"seed_nodes":seeds,"scoped_edge_count":edges.len(),"reached_nodes":reached,
+        "discovery_order":discovery,
+        "recorded_graph_input":{"run":b.run,"document":b.doc,"packet":b.digest,"seed_nodes":seeds,"edges":edges},
+        "independent_graph_export_authenticated":false,
         "reachable_edges":selected_edges,"scoped_edge_sha256":bridge_digest(&edges)?,"closure_checked":true,
         "factor_ids":factors,"identity_candidates":candidates,"identity_witness_admissions":witness_rows,
         "derivations":derivations,"proper_name_overflow":overflow,"interval_owner_installed":intervals_installed,
@@ -4660,9 +4708,10 @@ pub(crate) fn edit_dependency_frontier(
 fn edit_dependency_reach_preserves_typed_cycles_and_unreachable_nodes(){
     let a=(1,7);let b=(2,7);let c=(8,9);let d=(7,12);let x=(7,7);
     let edges=vec![(a,b,"token".into()),(b,c,"candidate".into()),(c,b,"inverse".into()),(c,d,"consumer".into())];
-    assert_eq!(edit_dependency_reach(&BTreeSet::from([a]),&edges),BTreeSet::from([a,b,c,d]));
-    assert_eq!(edit_dependency_reach(&BTreeSet::from([x]),&edges),BTreeSet::from([x]));
-    assert_eq!(edit_dependency_reach(&BTreeSet::new(),&edges),BTreeSet::new());
+    let (reached,order)=edit_dependency_reach(&BTreeSet::from([a]),&edges);
+    assert_eq!(reached,BTreeSet::from([a,b,c,d]));assert_eq!(order,vec![a,b,c,d]);
+    assert_eq!(edit_dependency_reach(&BTreeSet::from([x]),&edges).0,BTreeSet::from([x]));
+    assert_eq!(edit_dependency_reach(&BTreeSet::new(),&edges),(BTreeSet::new(),Vec::new()));
 }
 
 /// Reuse the exact original root-relation inverse, rather than interpreting
