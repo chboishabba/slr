@@ -4281,6 +4281,191 @@ pub(crate) fn edit_numeric_region(
         "semantic_role_equivalence_paid":false,"complete_dependency_paid":false}))
 }
 
+
+/// Whole-factor candidate chart, over the SAME page's paired original
+/// occurrence coordinates. Surrogate object/factor IDs remain in raw rows,
+/// never in cross-revision signatures. Same dictionary symbol IDs are used
+/// only within this one database transaction. This is a structural candidate
+/// projection, not a semantic equivalence or an independent proof licence.
+type EditTokenChart=BTreeMap<i64,(usize,i64)>;
+
+fn edit_page_token_charts(items:&[serde_json::Value])
+    ->Result<(EditTokenChart,EditTokenChart,BTreeSet<i64>,BTreeSet<i64>),NativeNumericAuditError>{
+    use serde_json::Value;
+    let bad=||NativeNumericAuditError::ForeignSource;
+    let mut old=EditTokenChart::new();let mut new=EditTokenChart::new();
+    let mut old_factors=BTreeSet::new();let mut new_factors=BTreeSet::new();
+    for (i,item) in items.iter().enumerate(){
+        let collect=|v:&Value,ids:&mut BTreeSet<i64>|->Result<BTreeMap<i64,i64>,NativeNumericAuditError>{
+            let mut m=BTreeMap::new();
+            if v.is_null(){return Ok(m);}
+            for t in v["tokens"].as_array().ok_or_else(bad)?{
+                let ordinal=t["ordinal"].as_i64().ok_or_else(bad)?;
+                let id=t["numeric_token_id"].as_i64().filter(|x|*x>0).ok_or_else(bad)?;
+                if m.insert(ordinal,id).is_some(){return Err(bad());}
+                for e in t["object_factor_incidence"].as_array().ok_or_else(bad)?{
+                    if let Some(f)=e["factor_id"].as_i64(){ids.insert(f);}
+                    else if !e["factor_id"].is_null(){return Err(bad());}
+                }
+            }
+            Ok(m)
+        };
+        let a=collect(&item["before_numeric_occurrences"],&mut old_factors)?;
+        let b=collect(&item["after_numeric_occurrences"],&mut new_factors)?;
+        // Exact relative parser payload is a stronger filter than coordinate
+        // equality; changed roles/values remain residual, not a forced pair.
+        if item["relative_product_reuse_candidate"]!=true
+            ||item["ordered_token_coordinate_chart_equal"]!=true{continue;}
+        for (&ordinal,&x) in &a{
+            if let Some(&y)=b.get(&ordinal){
+                if old.insert(x,(i,ordinal)).is_some()||new.insert(y,(i,ordinal)).is_some(){return Err(bad());}
+            }
+        }
+    }
+    Ok((old,new,old_factors,new_factors))
+}
+
+fn read_edit_whole_factor_rows(tx:&mut postgres::Transaction<'_>,b:&EditNumericBinding,ids:&BTreeSet<i64>)
+    ->Result<BTreeMap<i64,Vec<serde_json::Value>>,NativeNumericAuditError>{
+    if ids.is_empty(){return Ok(BTreeMap::new());}
+    let selected:Vec<_>=ids.iter().copied().collect();
+    let rows=tx.query("SELECT f.factor_id,jsonb_build_object(
+        'factor',to_jsonb(f),'edge',to_jsonb(e),'object',to_jsonb(o),'support',to_jsonb(s),
+        'object_in_scope',COALESCE(orr.run_ref=$1 AND orr.document_ref=$2,false),
+        'token_in_scope',COALESCE(t.run_ref=$1 AND t.document_ref=$2 AND t.representation_version=2,false))
+        FROM execution.semantic_pnf_factor f
+        JOIN execution.semantic_pnf_region fr ON fr.region_id=f.region_id
+        LEFT JOIN execution.semantic_pnf_hyperedge e ON e.factor_id=f.factor_id
+        LEFT JOIN execution.semantic_pnf_object o ON o.object_id=e.object_id
+        LEFT JOIN execution.semantic_pnf_region orr ON orr.region_id=o.region_id
+        LEFT JOIN execution.semantic_pnf_object_token_support s ON s.object_id=o.object_id
+        LEFT JOIN execution.semantic_parser_token t ON t.token_id=s.token_id
+        WHERE fr.run_ref=$1 AND fr.document_ref=$2 AND f.factor_id=ANY($3::bigint[])
+        ORDER BY f.factor_id,e.slot_ordinal,s.ordinal,s.token_id LIMIT 100001",
+        &[&b.run,&b.doc,&selected])?;
+    if rows.len()>100000{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    let mut out=BTreeMap::<i64,Vec<serde_json::Value>>::new();
+    for r in rows{out.entry(r.get(0)).or_default().push(r.get(1));}
+    if out.keys().copied().collect::<BTreeSet<_>>()!=*ids{return Err(NativeNumericAuditError::ForeignSource);}
+    Ok(out)
+}
+
+/// Normalize the selected structural fields; retain all raw rows separately.
+/// Object co-reference WITHIN the factor is encoded by the first slot in
+/// which the object occurs, not by a revision-local object ID.
+fn edit_factor_signature(rows:&[serde_json::Value],chart:&EditTokenChart)
+    ->Option<String>{
+    use serde_json::{json,Value};
+    let f=&rows.first()?["factor"];
+    let fields=["factor_type_symbol_id","predicate_symbol_id","modal_state","temporal_state"];
+    let metadata:Vec<_>=fields.iter().map(|k|f.get(*k).cloned()).collect::<Option<Vec<_>>>()?;
+    let mut slots=BTreeMap::<i64,(i64,Value,Vec<(i64,(usize,i64))>)>::new();
+    for row in rows{
+        if &row["factor"]!=f||row["object_in_scope"]!=true||row["token_in_scope"]!=true{return None;}
+        let e=&row["edge"];let o=&row["object"];let s=&row["support"];
+        let slot=e["slot_ordinal"].as_i64()?;let object=e["object_id"].as_i64()?;
+        if o["object_id"].as_i64()!=Some(object)||s["object_id"].as_i64()!=Some(object){return None;}
+        let coord=*chart.get(&s["token_id"].as_i64()?)?;
+        let ordinal=s["ordinal"].as_i64()?;
+        let payload=json!([e["role_symbol_id"].as_i64()?,o.get("object_kind_symbol_id")?,o.get("head_symbol_id")?,o.get("active")?]);
+        let entry=slots.entry(slot).or_insert_with(||(object,payload.clone(),Vec::new()));
+        if entry.0!=object||entry.1!=payload||entry.2.iter().any(|(n,_)|*n==ordinal){return None;}
+        entry.2.push((ordinal,coord));
+    }
+    let mut object_first=BTreeMap::new();
+    let mut normalized=Vec::new();
+    for (slot,(object,payload,mut support)) in slots{
+        let first=*object_first.entry(object).or_insert(slot);
+        support.sort_unstable();
+        normalized.push(json!([slot,first,payload,support]));
+    }
+    if normalized.is_empty(){return None;}
+    serde_json::to_string(&json!([metadata,normalized])).ok()
+}
+
+fn edit_factor_groups(rows:&BTreeMap<i64,Vec<serde_json::Value>>,chart:&EditTokenChart)
+    ->(BTreeMap<String,Vec<i64>>,Vec<i64>){
+    let mut groups=BTreeMap::<String,Vec<i64>>::new();let mut held=Vec::new();
+    for (&id,rows) in rows{
+        match edit_factor_signature(rows,chart){
+            Some(s)=>groups.entry(s).or_default().push(id),
+            None=>held.push(id),
+        }
+    }
+    (groups,held)
+}
+
+/// Compare complete selected slot/support projections on the common page
+/// chart. Distinct factor occurrences with equal signatures remain a fibre;
+/// only singleton-to-singleton pairs are candidates for further crosswalk.
+pub(crate) fn edit_whole_factor_correspondence(
+    tx:&mut postgres::Transaction<'_>,old:&EditNumericBinding,new:&EditNumericBinding,items:&[serde_json::Value],
+)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let (a,b,af,bf)=edit_page_token_charts(items)?;
+    let ar=read_edit_whole_factor_rows(tx,old,&af)?;
+    let br=read_edit_whole_factor_rows(tx,new,&bf)?;
+    let (ag,ah)=edit_factor_groups(&ar,&a);
+    let (bg,bh)=edit_factor_groups(&br,&b);
+    let keys=ag.keys().chain(bg.keys()).collect::<BTreeSet<_>>();
+    let mut pairs=Vec::new();let mut residuals=Vec::new();
+    let mut old_shape=BTreeSet::new();let mut new_shape=BTreeSet::new();
+    for key in keys{
+        let x=ag.get(key).map(Vec::as_slice).unwrap_or(&[]);
+        let y=bg.get(key).map(Vec::as_slice).unwrap_or(&[]);
+        // Occurrence ranks are multiplicity coordinates only, not identities.
+        for i in 0..x.len(){old_shape.insert(serde_json::to_string(&(key,i)).map_err(|_|NativeNumericAuditError::ForeignSource)?);}
+        for i in 0..y.len(){new_shape.insert(serde_json::to_string(&(key,i)).map_err(|_|NativeNumericAuditError::ForeignSource)?);}
+        let signature_sha256=bridge_digest(key)?;
+        if x.len()==1&&y.len()==1{
+            pairs.push(json!({"before_factor_id":x[0],"after_factor_id":y[0],"signature_sha256":signature_sha256}));
+        }else{
+            residuals.push(json!({"signature_sha256":signature_sha256,"before_factor_ids":x,"after_factor_ids":y,
+                "reason":if x.is_empty()||y.is_empty(){"unmatched_structural_signature"}else{"nonunique_structural_fibre"}}));
+        }
+    }
+    let delta=factor_role_delta(&old_shape,&new_shape)?;
+    let token_pairs=a.iter().map(|(id,c)|(*c,*id)).collect::<BTreeMap<_,_>>();
+    let reverse=b.iter().map(|(id,c)|(*c,*id)).collect::<BTreeMap<_,_>>();
+    if token_pairs.len()!=a.len()||reverse.len()!=b.len()||token_pairs.keys().ne(reverse.keys()){
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
+    let correspondence=token_pairs.iter().map(|(c,id)|json!({"page_coordinate":c,"before_token_id":id,"after_token_id":reverse[c]})).collect::<Vec<_>>();
+    Ok(json!({"schema":"slr.edit-whole-factor-correspondence.v1",
+        "before_run":old.run,"after_run":new.run,"before_packet":old.digest,"after_packet":new.digest,
+        "paired_occurrences":correspondence,"before_raw_factor_rows":ar,"after_raw_factor_rows":br,
+        "singleton_structural_candidates":pairs,"structural_residual_fibres":residuals,
+        "before_held_factor_ids":ah,"after_held_factor_ids":bh,"represented_shape_delta":delta,
+        "complete_document_factor_inventory_paid":false,"cross_revision_identity_paid":false,
+        "authority_equivalence_paid":false,"consumer_reuse_authorized":false}))
+}
+
+#[cfg(test)]
+mod edit_factor_signature_tests{
+    use super::*;
+    use serde_json::json;
+    fn row(f:i64,o:i64,t:i64,role:i64,slot:i64)->serde_json::Value{
+        json!({"factor":{"factor_id":f,"factor_type_symbol_id":1,"predicate_symbol_id":2,"modal_state":1,"temporal_state":1},
+            "edge":{"slot_ordinal":slot,"object_id":o,"role_symbol_id":role},
+            "object":{"object_id":o,"object_kind_symbol_id":3,"head_symbol_id":4,"active":true},
+            "support":{"object_id":o,"token_id":t,"ordinal":0},"object_in_scope":true,"token_in_scope":true})
+    }
+    #[test]
+    fn factor_chart_preserves_roles_sharing_and_unmapped_support(){
+        let a=BTreeMap::from([(1,(0,0)),(2,(0,1))]);
+        let b=BTreeMap::from([(11,(0,0)),(12,(0,1))]);
+        let x=vec![row(1,2,1,7,0),row(1,2,1,8,1)];
+        let y=vec![row(21,22,11,7,0),row(21,22,11,8,1)];
+        assert_eq!(edit_factor_signature(&x,&a),edit_factor_signature(&y,&b));
+        assert!(edit_factor_signature(&x,&a).is_some());
+        assert_ne!(edit_factor_signature(&x,&a),edit_factor_signature(&[row(21,22,11,7,0),row(21,23,11,8,1)],&b));
+        assert_ne!(edit_factor_signature(&x,&a),edit_factor_signature(&[row(21,22,11,7,0),row(21,22,11,9,1)],&b));
+        assert!(edit_factor_signature(&[row(1,2,99,7,0)],&a).is_none());
+        let (groups,held)=edit_factor_groups(&BTreeMap::from([(1,x.clone()),(2,x)]),&a);
+        assert!(held.is_empty());assert_eq!(groups.values().next().unwrap().len(),2);
+    }
+}
+
 /// Reopen the original subject occurrence, its persisted candidate revision
 /// and actual numeric demand/argument in the SAME read-only snapshot.
 /// A matching token is necessary, never sufficient for a numeric role weld.

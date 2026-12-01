@@ -1135,6 +1135,10 @@ fn verify_transported_payload_page(tx:&mut Transaction<'_>,old:&PreparedOriginal
                 "before_entity_count":l.entities.len(),"after_entity_count":r.entities.len()}));
         }
     }
+    let whole_factor_correspondence=match (&old_binding,&new_binding){
+        (Some(a),Some(b))=>crate::numeric_pnf_identity_audit::edit_whole_factor_correspondence(tx,a,b,&out).map_err(|e|e.to_string())?,
+        _=>json!({"status":"numeric_packet_binding_unresolved","consumer_reuse_authorized":false}),
+    };
     let next=offset.saturating_add(out.len());
     Ok(json!({"schema":"slr.native-source-edit-relative-parser-page.v1","offset":offset,"limit":limit,
         "total_transported_region_pairs":pairs.len(),"next_offset":if next<pairs.len(){Some(next)}else{None},
@@ -1143,6 +1147,7 @@ fn verify_transported_payload_page(tx:&mut Transaction<'_>,old:&PreparedOriginal
         "items":out,"all_transported_payloads_checked":offset==0&&next==pairs.len(),
         "before_numeric_binding":old_binding_receipt,"after_numeric_binding":new_binding_receipt,
         "cross_revision_factor_correspondence_paid":false,
+        "whole_factor_correspondence":whole_factor_correspondence,
         "typed_identity_paid":false,"semantic_omission_authorized":false,"world_truth_paid":false}))
 }
 
