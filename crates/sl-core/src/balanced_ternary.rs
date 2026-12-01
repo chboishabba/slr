@@ -205,6 +205,29 @@ impl CenteredBigintFibre{
         }
         Some(Self{len:depth,limbs})
     }
+    /// Direct valuation of the difference of two valid centered integer
+    /// limb charts. Each block is a radix-3^40 digit. The first differing
+    /// limb decides the valuation, since all later limbs are multiples
+    /// of the next power of 3^40. i128 is needed for a difference of
+    /// two extremal i64 limbs. Check all limbs even after a difference.
+    pub fn difference_valuation(&self,other:&Self)->Option<FiniteValuation>{
+        if self.len!=other.len||self.limbs.len()!=block_count(self.len)
+            ||other.limbs.len()!=self.limbs.len(){return None;}
+        let mut first=None;
+        for (i,(&a,&b)) in self.limbs.iter().zip(&other.limbs).enumerate(){
+            let width=(self.len-i*BIGINT_TRITS).min(BIGINT_TRITS);
+            let bound=(3i128.pow(width as u32)-1)/2;
+            if i128::from(a).abs()>bound||i128::from(b).abs()>bound{return None;}
+            if first.is_none()&&a!=b{
+                let mut d=i128::from(b)-i128::from(a);
+                let mut k=0;
+                while d%3==0{d/=3;k+=1;}
+                if k>=width{return None;}
+                first=Some(i*BIGINT_TRITS+k);
+            }
+        }
+        Some(first.map_or(FiniteValuation::AtLeast(self.len),FiniteValuation::Exact))
+    }
     pub fn antipode(&self)->Option<Self>{
         self.decode()?;
         Some(Self{len:self.len,limbs:self.limbs.iter().map(|x|-x).collect()})
@@ -284,7 +307,18 @@ mod valuation_tests{
                 let mut k=0;while d%3==0{d/=3;k+=1;}FiniteValuation::Exact(k)
             };
             assert_eq!(finite_valuation3(&a,&b),Some(expected));
+            assert_eq!(CenteredBigintFibre::encode(&a).difference_valuation(&CenteredBigintFibre::encode(&b)),Some(expected));
         }}
+        let a=vec![Trit::Neg;121];
+        for k in 0..a.len(){
+            let mut b=a.clone();b[k]=Trit::Pos;
+            let x=CenteredBigintFibre::encode(&a);let y=CenteredBigintFibre::encode(&b);
+            assert_eq!(x.difference_valuation(&y),Some(FiniteValuation::Exact(k)));
+            assert_eq!(y.difference_valuation(&x),Some(FiniteValuation::Exact(k)));
+            assert_eq!(x.restrict(k),y.restrict(k));
+        }
+        let invalid=CenteredBigintFibre{len:41,limbs:vec![1,2]};
+        assert_eq!(invalid.difference_valuation(&invalid),None);
         for bits in 0..8{
             let pair=encode_noncentre_pair(bits).unwrap();
             assert_eq!(decode_noncentre_pair(pair),Some(bits));

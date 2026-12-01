@@ -658,6 +658,7 @@ fn audit_weighted_route_delta(before:&Value,after:&Value,pairs:&[(usize,usize)])
     // Zero retains an unchanged membership; outside the union is not observed.
     // Old support is necessary to decode the zero pole, not inferred from it.
     let mut ternary_cells=0usize;let mut support_sign_bytes=0usize;let mut dense_bytes=0usize;
+    let mut centered_bytes=0usize;
     let mut changed_supports=Vec::new();
     for c in &changed{
         let old=original.owners_for(c).cloned().unwrap_or_default();
@@ -665,6 +666,28 @@ fn audit_weighted_route_delta(before:&Value,after:&Value,pairs:&[(usize,usize)])
         let owners=old.union(&new).copied().collect::<Vec<_>>();
         let word=owners.iter().map(|o|Trit::membership_delta(old.contains(o),new.contains(o))).collect::<Vec<_>>();
         let chart=TritFibre::encode(&word);let dense=pack_rank5(&word);
+        let centered=CenteredBigintFibre::encode(&word);
+        let before_word=owners.iter().map(|o|if old.contains(o){Trit::Pos}else{Trit::Zero}).collect::<Vec<_>>();
+        let after_word=owners.iter().map(|o|if new.contains(o){Trit::Pos}else{Trit::Zero}).collect::<Vec<_>>();
+        let before_integer=CenteredBigintFibre::encode(&before_word);
+        let after_integer=CenteredBigintFibre::encode(&after_word);
+        let first_change=word.iter().position(|t|*t!=Trit::Zero).ok_or("changed support has no separating witness")?;
+        let valuation=FiniteValuation::Exact(first_change);
+        // The common owner chart is mandatory. The valuation is not a
+        // distance between unaligned source IDs or a semantic similarity.
+        if centered.decode().as_ref()!=Some(&word)
+            ||before_integer.difference_valuation(&after_integer)!=Some(valuation)
+            ||after_integer.difference_valuation(&before_integer)!=Some(valuation)
+            ||finite_valuation3(&before_word,&after_word)!=Some(valuation){
+            return Err("centered support separation mismatch".into());
+        }
+        // Validate signed arithmetic per limb against actual old/new owners,
+        // not just a self-roundtrip of the new delta codec.
+        if !before_integer.limbs.iter().zip(&after_integer.limbs).zip(&centered.limbs)
+            .all(|((&a,&b),&d)|i128::from(b)-i128::from(a)==i128::from(d)){
+            return Err("centered support signed arithmetic mismatch".into());
+        }
+        centered_bytes=centered_bytes.checked_add(centered.limbs.len().checked_mul(8).ok_or("centered bytes overflow")?).ok_or("centered bytes overflow")?;
         if chart.decode().as_ref()!=Some(&word)||unpack_rank5(word.len(),&dense).as_ref()!=Some(&word){
             return Err("ternary physical chart inverse mismatch".into());
         }
@@ -679,7 +702,10 @@ fn audit_weighted_route_delta(before:&Value,after:&Value,pairs:&[(usize,usize)])
         dense_bytes=dense_bytes.checked_add(dense.len()).ok_or("ternary bytes overflow")?;
         changed_supports.push(json!({"axis":c.0,"key":c.1,"multiplicity":c.2,"before":old,"after":new,
             "ternary_delta":{"coordinate_order":owners,"support_bits":chart.support,"negative_bits":chart.negative,
-                "rank5_bytes":dense,"coordinate_count":chart.len}}));
+                "rank5_bytes":dense,"coordinate_count":chart.len,
+                "centered_decimal_limbs":centered.decimal_limbs(),
+                "first_changed_owner_ordinal_in_order":first_change,
+                "finite_difference_valuation3":first_change}}));
     }
     let unchanged_input_pairs=pairs.iter().filter(|(a,b)|before["windows"][*a]["original_input_sha256"]==after["windows"][*b]["original_input_sha256"]).count();
     Ok(json!({"schema":"slr.native-report-routing-delta-audit.v1","declared_window_pairs":pairs,
@@ -690,6 +716,8 @@ fn audit_weighted_route_delta(before:&Value,after:&Value,pairs:&[(usize,usize)])
         "ternary_delta_chart":{"schema":"slr.ordered-membership-trit-delta.v1",
             "minus":"removed","zero":"unchanged","plus":"added","outside_coordinate_universe":"unobserved",
             "cells":ternary_cells,"support_sign_payload_bytes":support_sign_bytes,"rank5_payload_bytes":dense_bytes,
+            "centered_bigint_payload_bytes":centered_bytes,
+            "centered_signed_difference_checked":true,"finite_separating_valuation_checked":true,
             "both_chart_inverses_checked":true,"forward_reverse_membership_checked":true,
             "physical_pg_budget_paid":false},
         "exact_input_digest_equal_declared_pairs":unchanged_input_pairs,
@@ -714,6 +742,9 @@ fn verify_pg_delta_charts(tx:&mut Transaction<'_>,receipt:&Value)->Result<Value,
         let len=number(chart,"coordinate_count")?;
         let dense:Vec<u8>=serde_json::from_value(chart["rank5_bytes"].clone()).map_err(|e|e.to_string())?;
         let decoded=unpack_rank5(len,&dense).ok_or("invalid PG chart input")?;
+        let decimal:Vec<String>=serde_json::from_value(chart["centered_decimal_limbs"].clone()).map_err(|e|e.to_string())?;
+        let numeric=CenteredBigintFibre::from_decimal_limbs(len,&decimal).ok_or("invalid centered PG chart input")?;
+        if numeric.decode().as_ref()!=Some(&decoded){return Err("PG chart cross-inverse mismatch".into());}
         word.extend(decoded.into_iter().take(CAP-word.len()));
     }
     if word.len()!=total.min(CAP){return Err("incomplete PG delta sample".into());}
