@@ -1,7 +1,7 @@
 use std::path::Path;
 use serde_json::json;
 use sensiblaw_core::source_ingest::SourceFamily;
-use sensiblaw_proof_search_loop::source_open::{open_local_source,archive_and_open_source,reopen_archived_source};
+use sensiblaw_proof_search_loop::source_open::{open_local_source,archive_and_open_source,archive_and_open_source_pinned,reopen_archived_source};
 
 pub fn run(args:&[String])->Result<(),String>{
     let out=match args{
@@ -18,32 +18,21 @@ pub fn run(args:&[String])->Result<(),String>{
             json!({"opening":source.receipt,"source_revision_ref":revision,"raw_and_canonical_reopened":true,
                 "writes_database":false,"candidate_only":true})
         }
+        [mode,format,path,root,source_ref,provider,acquisition,family,parser,version,model,config,expected,flag]
+            if mode=="prepare-archived-pinned"&&flag=="--commit"=>{
+            let family=source_family(family)?;
+            let source=archive_and_open_source_pinned(Path::new(path),format,Path::new(root),expected)?;
+            prepare_opened_source(source,source_ref,provider,acquisition,family,parser,version,model,config)?
+        }
         [mode,format,path,root,source_ref,provider,acquisition,family,parser,version,model,config,flag]
             if mode=="prepare-archived"&&flag=="--commit"=>{
             let family=source_family(family)?;
             let source=archive_and_open_source(Path::new(path),format,Path::new(root))?;
-            let revision=sensiblaw_pg_source_store::canonical_opened_source_revision_ref(
-                source_ref,provider,acquisition,&source.receipt).map_err(|e|e.to_string())?;
-            let (document,_)=sensiblaw_pg_source_store::build_plain_text_long_source_with_family(
-                source_ref,&revision,provider,acquisition,family,None,None,&source.canonical_text)
-                .map_err(|e|e.to_string())?;
-            let db=sensiblaw_pg_source_store::load_database_config(None).map_err(|e|e.to_string())?;
-            sensiblaw_pg_source_store::persist_generic_opened_text_source(
-                &db,&document.ingest,&source.canonical_text,&source.receipt).map_err(|e|e.to_string())?;
-            let prepared=sensiblaw_pg_source_store::prepare_db_native_long_source(
-                &db,source_ref,&revision,provider,acquisition,family,None,None,&source.canonical_text,
-                parser,version,model,config).map_err(|e|e.to_string())?;
-            json!({"opening":source.receipt,"source_revision_ref":prepared.source.source_revision_ref,
-                "parser_run_ref":prepared.parser_run.parser_run_ref,"semantic_region_count":prepared.semantic_region_count,
-                "newly_enqueued_job_count":prepared.newly_enqueued_job_count,
-                "candidate_only":true,"semantic_authority_paid":false,"writes_database":true})
+            prepare_opened_source(source,source_ref,provider,acquisition,family,parser,version,model,config)?
         }
         [mode,format,path,source_ref,provider,acquisition,family,parser,version,model,config,flag]
             if mode=="prepare"&&flag=="--commit"=>{
             let source=open_local_source(Path::new(path),format)?;
-            // Nonidentity projections need a persisted original-format inverse,
-            // not a transient extraction receipt. Until that owner is attached,
-            // do not publish them through this generic write command.
             if source.receipt["identity_byte_projection"]!=true{
                 return Err("nonidentity opening requires original-format provenance persistence; inspect only".into());
             }
@@ -60,10 +49,31 @@ pub fn run(args:&[String])->Result<(),String>{
                 "newly_enqueued_job_count":prepared.newly_enqueued_job_count,
                 "candidate_only":true,"semantic_authority_paid":false,"writes_database":true})
         }
-        _=>return Err("source-open inspect FORMAT FILE | source-open prepare FORMAT FILE SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit | source-open prepare-archived FORMAT FILE ARCHIVE_ROOT SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit | source-open reopen SOURCE_REV ARCHIVE_ROOT".into())
+        _=>return Err("source-open inspect FORMAT FILE | source-open prepare FORMAT FILE SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit | source-open prepare-archived FORMAT FILE ARCHIVE_ROOT SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit | source-open prepare-archived-pinned FORMAT FILE ARCHIVE_ROOT SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON RAW_SHA256 --commit | source-open reopen SOURCE_REV ARCHIVE_ROOT".into())
     };
     println!("{}",serde_json::to_string(&out).map_err(|e|e.to_string())?);
     Ok(())
+}
+
+fn prepare_opened_source(source:sensiblaw_proof_search_loop::source_open::OpenedSource,
+    source_ref:&str,provider:&str,acquisition:&str,family:SourceFamily,parser:&str,version:&str,model:&str,config:&str)
+    ->Result<serde_json::Value,String>{
+
+            let revision=sensiblaw_pg_source_store::canonical_opened_source_revision_ref(
+                source_ref,provider,acquisition,&source.receipt).map_err(|e|e.to_string())?;
+            let (document,_)=sensiblaw_pg_source_store::build_plain_text_long_source_with_family(
+                source_ref,&revision,provider,acquisition,family,None,None,&source.canonical_text)
+                .map_err(|e|e.to_string())?;
+            let db=sensiblaw_pg_source_store::load_database_config(None).map_err(|e|e.to_string())?;
+            sensiblaw_pg_source_store::persist_generic_opened_text_source(
+                &db,&document.ingest,&source.canonical_text,&source.receipt).map_err(|e|e.to_string())?;
+            let prepared=sensiblaw_pg_source_store::prepare_db_native_long_source(
+                &db,source_ref,&revision,provider,acquisition,family,None,None,&source.canonical_text,
+                parser,version,model,config).map_err(|e|e.to_string())?;
+            Ok(json!({"opening":source.receipt,"source_revision_ref":prepared.source.source_revision_ref,
+                "parser_run_ref":prepared.parser_run.parser_run_ref,"semantic_region_count":prepared.semantic_region_count,
+                "newly_enqueued_job_count":prepared.newly_enqueued_job_count,
+                "candidate_only":true,"semantic_authority_paid":false,"writes_database":true}))
 }
 
 fn source_family(s:&str)->Result<SourceFamily,String>{

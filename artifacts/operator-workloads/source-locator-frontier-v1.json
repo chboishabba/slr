@@ -481,9 +481,28 @@
     },
     {
       "workload": "glj",
-      "locators": [],
+      "locators": [
+        {
+          "source_key": "glj-hca-32-official",
+          "producer": "High Court of Australia",
+          "role": "official_judgment_landing_page_with_docx_pdf_manifestations",
+          "locator": "https://www.hcourt.gov.au/cases-and-judgments/judgments/judgments-1998-current/glj-v-trustees-roman-catholic-church-diocese-lismore",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "glj-s150-2022-case",
+          "producer": "High Court of Australia",
+          "role": "official_case_index",
+          "locator": "https://www.hcourt.gov.au/cases-and-judgments/cases/decided/case-s1502022",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        }
+      ],
       "required_original": "[2023] HCA 32 official judgment and cited authorities",
-      "scope": "No official locator recovered in this pass; hold rather than invent."
+      "scope": "Official court locators verified 2026-12-01; judgment source bytes and cited authorities not materialized."
     }
   ],
   "full_corpus_acquired": false

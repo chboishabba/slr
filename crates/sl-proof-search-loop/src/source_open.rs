@@ -35,9 +35,19 @@ pub fn open_local_source(path: &Path, format: &str) -> Result<OpenedSource,Strin
 /// directory traversal from untrusted receipt keys. The archive root must
 /// be a trusted local directory, not a hostile concurrently mutable mount.
 pub fn archive_and_open_source(path:&Path,format:&str,root:&Path)->Result<OpenedSource,String>{
+    archive_and_open_source_inner(path,format,root,None)
+}
+
+/// The digest is checked on the exact byte buffer that is archived and
+/// opened, before any publication. No second read of the mutable input.
+pub fn archive_and_open_source_pinned(path:&Path,format:&str,root:&Path,expected:&str)->Result<OpenedSource,String>{
+    archive_and_open_source_inner(path,format,root,Some(expected))
+}
+fn archive_and_open_source_inner(path:&Path,format:&str,root:&Path,expected:Option<&str>)->Result<OpenedSource,String>{
     let raw=read_bounded(path)?;
-    let mut opened=open_source_bytes(&raw,format)?;
     let digest=sha(&raw);
+    if expected.is_some_and(|v|v!=digest.as_str()){return Err("original source digest mismatch".into());}
+    let mut opened=open_source_bytes(&raw,format)?;
     let key=digest.strip_prefix("sha256:").ok_or("invalid digest")?;
     let target=root.join(key);
     if !root.is_dir(){return Err("archive root must already exist".into());}

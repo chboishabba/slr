@@ -49,6 +49,10 @@ pub enum RelationalFamilyError {
     FormalProof(#[from] sensiblaw_formal_proof_bridge::FormalProofBridgeError),
     #[error("independent reciprocal query proof is not bound to the current source pair, query and answer")]
     ReciprocalProofBinding,
+    #[error("operator scope and consumer PostgreSQL role membership required")]
+    OperatorScopeRequired,
+    #[error("new publication or payment requires an expected guarded frontier")]
+    GuardRequired,
     #[error("family or revision transition not found")]
     MissingFamily,
     #[error("revision transition requires the current exact S29 candidate review to be accepted")]
@@ -695,6 +699,8 @@ pub fn reopen_operator_history(config:&DatabaseConfig,family_ref:&str,digest:&st
     let mut connection=Client::connect(config.database_url(),NoTls)?;
     let mut tx=connection.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let scope=read_manifest(&mut tx,family_ref)?;
+    require_operator_scope(&mut tx,&scope)?;
     let row=tx.query_opt("SELECT packet_json FROM semantic.itir_relational_operator_history
         WHERE archive_sha256=$1 AND family_ref=$2 AND octet_length(packet_json)<=$3",
         &[&digest,&family_ref,&(OPERATOR_ARCHIVE_MAX_BYTES as i64)])?.ok_or(RelationalFamilyError::ChangedReplay)?;
@@ -717,7 +723,8 @@ pub fn list_operator_history(config:&DatabaseConfig,family_ref:&str,after:&str,l
     let mut connection=Client::connect(config.database_url(),NoTls)?;
     let mut tx=connection.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
-    read_manifest(&mut tx,family_ref)?;
+    let scope=read_manifest(&mut tx,family_ref)?;
+    require_operator_scope(&mut tx,&scope)?;
     let installed:bool=tx.query_one("SELECT to_regclass('semantic.itir_relational_operator_publication') IS NOT NULL",&[])?.get(0);
     let mut entries=Vec::new();
     if installed{
@@ -810,6 +817,27 @@ fn family_manifest(projection:&RelationalFamilyProjection,access:&str)
     m.family_ref=format!("relational-family:{}",digest_bytes(&serde_json::to_vec(&m)?));
     Ok(m)
 }
+
+fn operator_role_name(prefix:&str,coordinate:&str)->String{
+    let hash=digest_bytes(coordinate.as_bytes());
+    format!("slr_{}_{}",prefix,&hash[7..55])
+}
+fn require_operator_scope(tx:&mut postgres::Transaction<'_>,m:&FamilyManifest)
+    ->Result<(),RelationalFamilyError>{
+    for role in [operator_role_name("scope",&m.access_constraint_ref),operator_role_name("consumer",&m.consumer_ref)]{
+        let allowed:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_roles
+            WHERE rolname=$1 AND pg_has_role(session_user,oid,'MEMBER'))",&[&role])?.get(0);
+        if !allowed{return Err(RelationalFamilyError::OperatorScopeRequired);}
+    }
+    Ok(())
+}
+/// Administrative discovery only; no access is granted by this function.
+pub fn operator_access_role_names(access:&str,consumer:&str)->Result<serde_json::Value,RelationalFamilyError>{
+    if access.trim().is_empty()||consumer.trim().is_empty(){return Err(RelationalFamilyError::MissingAccessConstraint);}
+    Ok(serde_json::json!({"scope_role":operator_role_name("scope",access),
+        "consumer_role":operator_role_name("consumer",consumer),"creates_access_authority":false}))
+}
+
 fn read_manifest(client:&mut impl GenericClient,family_ref:&str)
     ->Result<FamilyManifest,RelationalFamilyError>{
     let row=client.query_opt(
@@ -1662,6 +1690,8 @@ pub fn inspect_family_publication_frontier(config:&DatabaseConfig,transition:&st
     let t=read_transition(&mut tx,transition)?;
     let old=read_manifest(&mut tx,&t.old_family_ref)?;
     let new=read_manifest(&mut tx,&t.new_family_ref)?;
+    require_operator_scope(&mut tx,&old)?;
+    require_operator_scope(&mut tx,&new)?;
     let old=read_family_on_client(&mut tx,&old)?;
     let new=read_family_on_client(&mut tx,&new)?;
     let result=revision_publication_frontier_on_tx(&mut tx,&t,&old,&new)?;
@@ -1690,6 +1720,8 @@ fn publish_relational_family_revision_inner(config:&DatabaseConfig,transition_re
     for k in keys{tx.query_one("SELECT family_ref FROM semantic.itir_relational_family WHERE family_ref=$1 FOR UPDATE",&[&k])?;}
     let old=read_manifest(&mut tx,&t.old_family_ref)?;
     let new=read_manifest(&mut tx,&t.new_family_ref)?;
+    require_operator_scope(&mut tx,&old)?;
+    require_operator_scope(&mut tx,&new)?;
     tx.query_one("SELECT review_item_ref FROM semantic.review_item WHERE review_item_ref=$1 FOR UPDATE",&[&t.review_item_ref])?;
     let item=inspect_review(&mut tx,&transition_review(&t,&old.consumer_ref))?;
     if item.current_status!=ReviewStatus::Accepted{return Err(RelationalFamilyError::ReviewRequired);}
@@ -1713,10 +1745,9 @@ fn publish_relational_family_revision_inner(config:&DatabaseConfig,transition_re
     // New guarded callers must bind the complete observed prestate.
     // Preserve the legacy candidate publication API for existing callers;
     // it still performs mandatory preservation, not optimistic CAS.
-    if let Some(expected)=expected{
-        let actual=revision_publication_frontier_on_tx(&mut tx,&t,&old_family,&new_family)?;
-        if actual["frontier_sha256"]!=expected{return Err(RelationalFamilyError::ChangedReplay);}
-    }
+    let expected=expected.ok_or(RelationalFamilyError::GuardRequired)?;
+    let actual=revision_publication_frontier_on_tx(&mut tx,&t,&old_family,&new_family)?;
+    if actual["frontier_sha256"]!=expected{return Err(RelationalFamilyError::ChangedReplay);}
     // Mandatory historical preservation at the original publication owner,
     // on the same transaction as the successor write and review gate.
     archive_operator_history_on_tx(&mut tx,&old_family,None,"family_revision_before",&t.transition_ref)?;
@@ -2092,21 +2123,12 @@ pub fn read_reciprocal_formal_demand(config:&DatabaseConfig,demand_ref:&str,
 /** Consumer-side payment of a receipt already issued by the independent
  * referee role. No caller answer, theorem digest or receipt body accepted.
  * Current native family binding and formal payment share the transaction. */
-pub fn pay_authenticated_reciprocal_query(config:&DatabaseConfig,family_ref:&str,
-    left:&str,right:&str,query:&str,evidence_ref:&str,
-    locator:&sensiblaw_formal_proof_bridge::RefereeReceiptLocator)
+/// Compatibility symbol; new payments must use the guarded original receiver.
+pub fn pay_authenticated_reciprocal_query(_config:&DatabaseConfig,_family_ref:&str,
+    _left:&str,_right:&str,_query:&str,_evidence_ref:&str,
+    _locator:&sensiblaw_formal_proof_bridge::RefereeReceiptLocator)
     ->Result<serde_json::Value,RelationalFamilyError>{
-    let mut connection=Client::connect(config.database_url(),NoTls)?;
-    let mut tx=connection.transaction()?;
-    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='5000ms'")?;
-    tx.query_one("SELECT family_ref FROM semantic.itir_relational_family WHERE family_ref=$1 FOR UPDATE",&[&family_ref])?;
-    let m=read_manifest(&mut tx,family_ref)?;
-    let family=read_family_on_client(&mut tx,&m)?;
-    let archive=archive_operator_history_on_tx(&mut tx,&family,None,"reciprocal_pre_payment",evidence_ref)?;
-    let mut result=pay_authenticated_reciprocal_on_tx(&mut tx,family_ref,left,right,query,evidence_ref,locator)?;
-    result["archive_sha256"]=serde_json::json!(archive);
-    result["expected_operator_digest_checked"]=serde_json::json!(false);
-    tx.commit()?;Ok(result)
+    Err(RelationalFamilyError::GuardRequired)
 }
 
 /// Guard the scoped operator frontier in the actual original payment
@@ -2759,6 +2781,8 @@ pub fn inspect_operator_family_workbench(config:&DatabaseConfig,family_ref:&str,
 fn operator_family_workbench_on_tx(tx:&mut postgres::Transaction<'_>,family_ref:&str,query:&str,
     requests:&[ViewPairEvidence])->Result<serde_json::Value,RelationalFamilyError>{
     use serde_json::json;
+    let scope=read_manifest(tx,family_ref)?;
+    require_operator_scope(tx,&scope)?;
     let closure=family_closure_on_tx(tx,family_ref,query,requests,false,None)?;
     let bad=||RelationalFamilyError::ChangedReplay;
     let genealogy=operator_source_genealogy(tx,closure["sources"].as_array().ok_or_else(bad)?)?;
