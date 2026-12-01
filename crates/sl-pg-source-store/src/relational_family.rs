@@ -545,6 +545,183 @@ pub fn project_relational_family(
 // Every source, comparison, obligation and review is read from its existing
 // owner. A family replacement retires that family selection only; L1,
 // unrelated pair rows and numeric governed L3 are never mutated here.
+
+// Additive archive of readbacks, not a new semantic owner. Only immutable
+// content-addressed snapshots are inserted. Original facts and permissions
+// stay with their owners; historical replay cannot pay a live obligation.
+const OPERATOR_HISTORY_SQL:&str=r#"
+CREATE TABLE IF NOT EXISTS semantic.itir_relational_operator_history (
+  archive_sha256 TEXT PRIMARY KEY,
+  family_ref TEXT NOT NULL REFERENCES semantic.itir_relational_family(family_ref),
+  packet_json TEXT NOT NULL,
+  CHECK(length(archive_sha256)=71)
+);
+CREATE TABLE IF NOT EXISTS semantic.itir_relational_operator_publication (
+  event_ref TEXT PRIMARY KEY,
+  archive_sha256 TEXT NOT NULL REFERENCES semantic.itir_relational_operator_history(archive_sha256),
+  operation_ref TEXT NOT NULL,
+  family_ref TEXT NOT NULL REFERENCES semantic.itir_relational_family(family_ref)
+);
+"#;
+const OPERATOR_ARCHIVE_MAX_BYTES:usize=128*1024*1024;
+const OPERATOR_PROTECTION_MAX_ROWS:usize=4096;
+
+/// The global formal-obligation owner is independent of the source family.
+/// Retain a digest of ALL open original obligation rows, not their bodies
+/// in the family archive. Do not expose unrelated matters' payloads.
+/// This is an inventory of this SQL owner only, not all global authorities.
+fn global_formal_open_commitment(tx:&mut postgres::Transaction<'_>)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::{json,Value};
+    let exists:bool=tx.query_one("SELECT to_regclass('legal_controversy.proof_obligation') IS NOT NULL",&[])?.get(0);
+    if !exists{return Ok(json!({"owner_present":false,"complete_open_owner_scan":false,"digest":null,"count":null}));}
+    let rows=tx.query("SELECT to_jsonb(o) FROM legal_controversy.proof_obligation o
+        WHERE o.is_open ORDER BY o.obligation_ref LIMIT 4097",&[])?;
+    if rows.len()>OPERATOR_PROTECTION_MAX_ROWS{return Err(RelationalFamilyError::ChangedReplay);}
+    let values=rows.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>();
+    let digest=context_digest("slr.global-formal-open-obligations.v1",&json!(values))?;
+    Ok(json!({"owner_present":true,"complete_open_owner_scan":true,"digest":digest,"count":values.len()}))
+}
+
+/// Complete declared consumer inventory from original owners, not a list
+/// selected by the candidate. Includes review rows related by source OR
+/// consumer, and all this consumer's formal demands across revisions.
+/// Unknown schema is explicit; partial schema fails in the original owner.
+fn operator_protection_on_tx(tx:&mut postgres::Transaction<'_>,family:&PersistedRelationalFamily)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::{json,Value};
+    let consumer=&family.projection.consumer_ref;
+    let formal=crate::source_report_routing_store::observed_consumer_formal_frontier(tx,consumer)
+        .map_err(|_|RelationalFamilyError::ChangedReplay)?;
+    let global=global_formal_open_commitment(tx)?;
+    let revisions=family.projection.sources.iter().map(|s|s.observation.source_revision_ref.as_str()).collect::<BTreeSet<_>>();
+    let mut review=BTreeMap::<String,Value>::new();
+    for revision in &revisions{
+        let packet=crate::review_workstation_store::inspect_source_report_review_frontier_on_tx(tx,revision,consumer)?;
+        if packet["review_store_present"]!=true{return Err(RelationalFamilyError::ChangedReplay);}
+        for row in packet["items"].as_array().ok_or(RelationalFamilyError::ChangedReplay)?{
+            let id=row["review_item_ref"].as_str().ok_or(RelationalFamilyError::ChangedReplay)?;
+            if let Some(prior)=review.insert(id.to_owned(),row.clone()){
+                if prior!=*row{return Err(RelationalFamilyError::ChangedReplay);}
+            }
+            if review.len()>OPERATOR_PROTECTION_MAX_ROWS{return Err(RelationalFamilyError::ChangedReplay);}
+        }
+    }
+    let body=json!({"schema":"slr.operator-protection-inventory.v1","consumer_ref":consumer,
+        "family_ref":family.family_ref,"source_revision_refs":revisions,"consumer_formal_frontier":formal,
+        "global_formal_open_owner_commitment":global,"review_items":review,
+        "all_declared_review_sources_covered":true,"global_protection_inventory_complete":false,
+        "semantic_omission_authorized":false,"promotion_authorized":false});
+    let digest=context_digest("slr.operator-protection-inventory.v1",&body)?;
+    Ok(json!({"inventory":body,"protection_sha256":digest}))
+}
+
+fn operator_history_validate(archive:&serde_json::Value,expected:&str,family_ref:&str)
+    ->Result<(),RelationalFamilyError>{
+    let bad=||RelationalFamilyError::ChangedReplay;
+    if archive["schema"]!="slr.operator-history.v1"||archive["family_ref"]!=family_ref
+        ||archive["family"]["family_ref"]!=family_ref||archive["historical_authority_reactivated"]!=false
+        ||archive["promotion_authorized"]!=false
+        ||context_digest("slr.operator-history.v1",archive)?!=expected{return Err(bad());}
+    let protection=&archive["protection"];
+    if protection["inventory"]["family_ref"]!=family_ref||
+        protection["protection_sha256"]!=context_digest("slr.operator-protection-inventory.v1",&protection["inventory"])?{
+        return Err(bad());
+    }
+    let w=&archive["operator_workbench"];
+    if !w.is_null()&&(w["workbench"]["family_ref"]!=family_ref||
+        w["workbench_sha256"]!=context_digest("slr.operator-family-workbench.v1",&w["workbench"])?){
+        return Err(bad());
+    }
+    Ok(())
+}
+
+fn archive_operator_history_on_tx(tx:&mut postgres::Transaction<'_>,family:&PersistedRelationalFamily,
+    workbench:Option<&serde_json::Value>,operation:&str,event:&str)
+    ->Result<String,RelationalFamilyError>{
+    use serde_json::json;
+    let protection=operator_protection_on_tx(tx,family)?;
+    let archive=json!({"schema":"slr.operator-history.v1","family_ref":family.family_ref,
+        "family":family,"protection":protection,"operator_workbench":workbench,
+        "historical_authority_reactivated":false,"promotion_authorized":false});
+    let digest=context_digest("slr.operator-history.v1",&archive)?;
+    operator_history_validate(&archive,&digest,&family.family_ref)?;
+    let body=serde_json::to_string(&archive)?;
+    if body.len()>OPERATOR_ARCHIVE_MAX_BYTES{return Err(RelationalFamilyError::ChangedReplay);}
+    tx.batch_execute(OPERATOR_HISTORY_SQL)?;
+    tx.execute("INSERT INTO semantic.itir_relational_operator_history(archive_sha256,family_ref,packet_json)
+        VALUES($1,$2,$3) ON CONFLICT(archive_sha256) DO NOTHING",&[&digest,&family.family_ref,&body])?;
+    let row=tx.query_one("SELECT family_ref,packet_json FROM semantic.itir_relational_operator_history
+        WHERE archive_sha256=$1",&[&digest])?;
+    if row.get::<_,String>(0)!=family.family_ref||row.get::<_,String>(1)!=body{return Err(RelationalFamilyError::ChangedReplay);}
+    // Events are scoped to the actual pre-state digest. An idempotent
+    // repeat cannot overwrite a prior event's archived pre-state.
+    let event_ref=context_digest("slr.operator-publication-event.v1",&json!([operation,event,&family.family_ref,&digest]))?;
+    tx.execute("INSERT INTO semantic.itir_relational_operator_publication(event_ref,archive_sha256,operation_ref,family_ref)
+        VALUES($1,$2,$3,$4) ON CONFLICT(event_ref) DO NOTHING",&[&event_ref,&digest,&operation,&family.family_ref])?;
+    let row=tx.query_one("SELECT archive_sha256,operation_ref,family_ref FROM semantic.itir_relational_operator_publication WHERE event_ref=$1",&[&event_ref])?;
+    if row.get::<_,String>(0)!=digest||row.get::<_,String>(1)!=operation||row.get::<_,String>(2)!=family.family_ref{return Err(RelationalFamilyError::ChangedReplay);}
+    Ok(digest)
+}
+
+/// Explicit operator checkpoint against the currently displayed workbench.
+/// No caller-supplied snapshot body; exact original owners reread.
+pub fn archive_operator_workbench(config:&DatabaseConfig,family_ref:&str,query:&str,
+    requests:&[ViewPairEvidence],expected:&str)->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::json;
+    let mut connection=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=connection.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='5000ms'")?;
+    tx.query_one("SELECT family_ref FROM semantic.itir_relational_family WHERE family_ref=$1 FOR UPDATE",&[&family_ref])?;
+    let workbench=operator_family_workbench_on_tx(&mut tx,family_ref,query,requests)?;
+    if workbench["workbench_sha256"]!=expected{return Err(RelationalFamilyError::ChangedReplay);}
+    let m=read_manifest(&mut tx,family_ref)?;
+    let family=read_family_on_client(&mut tx,&m)?;
+    let digest=archive_operator_history_on_tx(&mut tx,&family,Some(&workbench),"operator_checkpoint",expected)?;
+    tx.commit()?;
+    Ok(json!({"archive_sha256":digest,"family_ref":family_ref,"workbench_sha256":expected,
+        "historical_authority_reactivated":false,"promotion_authorized":false,"writes_database":true}))
+}
+
+/// Read a historical packet by its exact family and content digest without
+/// replaying mutable review rows or requiring the family to be active.
+/// This is the existing local operator trust boundary, not an access grant.
+pub fn reopen_operator_history(config:&DatabaseConfig,family_ref:&str,digest:&str)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::{json,Value};
+    let mut connection=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=connection.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let row=tx.query_opt("SELECT packet_json FROM semantic.itir_relational_operator_history
+        WHERE archive_sha256=$1 AND family_ref=$2 AND octet_length(packet_json)<=$3",
+        &[&digest,&family_ref,&(OPERATOR_ARCHIVE_MAX_BYTES as i64)])?.ok_or(RelationalFamilyError::ChangedReplay)?;
+    let body:String=row.get(0);
+    let archive:Value=serde_json::from_str(&body)?;
+    operator_history_validate(&archive,digest,family_ref)?;
+    tx.commit()?;
+    Ok(json!({"archive_sha256":digest,"archive":archive,"exact_archived_readback":true,
+        "current_frontier_checked":false,"historical_authority_reactivated":false,
+        "promotion_authorized":false,"writes_database":false}))
+}
+
+#[cfg(test)]
+#[test]
+fn historical_operator_archive_rejects_payload_and_scope_tampering(){
+    use serde_json::json;
+    let inventory=json!({"family_ref":"f","review_items":{"r":{"current_status":"pending"}}});
+    let protection=json!({"inventory":inventory,"protection_sha256":context_digest("slr.operator-protection-inventory.v1",&inventory).unwrap()});
+    let a=json!({"schema":"slr.operator-history.v1","family_ref":"f","family":{"family_ref":"f"},
+        "protection":protection,"operator_workbench":null,"historical_authority_reactivated":false,"promotion_authorized":false});
+    let d=context_digest("slr.operator-history.v1",&a).unwrap();
+    assert!(operator_history_validate(&a,&d,"f").is_ok());
+    assert!(operator_history_validate(&a,&d,"other").is_err());
+    let mut b=a.clone();b["protection"]["inventory"]["review_items"]["r"]["current_status"]=json!("accepted");
+    assert!(operator_history_validate(&b,&d,"f").is_err());
+    let d2=context_digest("slr.operator-history.v1",&b).unwrap();
+    assert!(operator_history_validate(&b,&d2,"f").is_err());
+}
+
+
 const FAMILY_LINEAGE_SQL:&str=r#"
 CREATE TABLE IF NOT EXISTS semantic.itir_relational_family (
   family_ref TEXT PRIMARY KEY,
@@ -1448,8 +1625,8 @@ pub fn publish_relational_family_revision(config:&DatabaseConfig,transition_ref:
           AND NOT applicability_promoted AND NOT claim_truth_promoted)",&[&t.review_item_ref,&t.transition_ref])?
         .get::<_,bool>(0);
     if !accepted{return Err(RelationalFamilyError::ReviewRequired);}
-    read_family_on_client(&mut tx,&old)?;
-    read_family_on_client(&mut tx,&new)?;
+    let old_family=read_family_on_client(&mut tx,&old)?;
+    let new_family=read_family_on_client(&mut tx,&new)?;
     if let Some(next)=successor(&mut tx,&t.old_family_ref)?{
         if next!=t.new_family_ref{return Err(RelationalFamilyError::InvalidTransition);}
         let prior:String=tx.query_one("SELECT transition_ref FROM semantic.itir_relational_family_successor WHERE old_family_ref=$1",&[&t.old_family_ref])?.get(0);
@@ -1457,6 +1634,10 @@ pub fn publish_relational_family_revision(config:&DatabaseConfig,transition_ref:
         tx.commit()?;return Ok(t);
     }
     if successor(&mut tx,&t.new_family_ref)?.is_some(){return Err(RelationalFamilyError::InvalidTransition);}
+    // Mandatory historical preservation at the original publication owner,
+    // on the same transaction as the successor write and review gate.
+    archive_operator_history_on_tx(&mut tx,&old_family,None,"family_revision_before",&t.transition_ref)?;
+    archive_operator_history_on_tx(&mut tx,&new_family,None,"family_revision_candidate",&t.transition_ref)?;
     tx.execute("INSERT INTO semantic.itir_relational_family_successor
       (old_family_ref,transition_ref,new_family_ref) VALUES($1,$2,$3)",
         &[&t.old_family_ref,&t.transition_ref,&t.new_family_ref])?;
@@ -1835,7 +2016,13 @@ pub fn pay_authenticated_reciprocal_query(config:&DatabaseConfig,family_ref:&str
     let mut connection=Client::connect(config.database_url(),NoTls)?;
     let mut tx=connection.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='5000ms'")?;
-    let result=pay_authenticated_reciprocal_on_tx(&mut tx,family_ref,left,right,query,evidence_ref,locator)?;
+    tx.query_one("SELECT family_ref FROM semantic.itir_relational_family WHERE family_ref=$1 FOR UPDATE",&[&family_ref])?;
+    let m=read_manifest(&mut tx,family_ref)?;
+    let family=read_family_on_client(&mut tx,&m)?;
+    let archive=archive_operator_history_on_tx(&mut tx,&family,None,"reciprocal_pre_payment",evidence_ref)?;
+    let mut result=pay_authenticated_reciprocal_on_tx(&mut tx,family_ref,left,right,query,evidence_ref,locator)?;
+    result["archive_sha256"]=serde_json::json!(archive);
+    result["expected_operator_digest_checked"]=serde_json::json!(false);
     tx.commit()?;Ok(result)
 }
 
@@ -1853,8 +2040,11 @@ pub fn pay_guarded_operator_reciprocal_query(config:&DatabaseConfig,family_ref:&
     tx.query_one("SELECT family_ref FROM semantic.itir_relational_family WHERE family_ref=$1 FOR UPDATE",&[&family_ref])?;
     let before=operator_family_workbench_on_tx(&mut tx,family_ref,query,requests)?;
     if before["workbench_sha256"]!=expected_workbench{return Err(RelationalFamilyError::ChangedReplay);}
+    let m=read_manifest(&mut tx,family_ref)?;
+    let family=read_family_on_client(&mut tx,&m)?;
+    let archive=archive_operator_history_on_tx(&mut tx,&family,Some(&before),"guarded_reciprocal_pre_payment",evidence_ref)?;
     let payment=pay_authenticated_reciprocal_on_tx(&mut tx,family_ref,left,right,query,evidence_ref,locator)?;
-    let result=serde_json::json!({"schema":"slr.guarded-operator-reciprocal-payment.v1",
+    let result=serde_json::json!({"schema":"slr.guarded-operator-reciprocal-payment.v1","archive_sha256":archive,
         "checked_pre_payment_workbench_sha256":expected_workbench,"same_serializable_transaction":true,
         "payment":payment,"global_protection_inventory_complete":false,"creates_legal_authority":false,"world_truth_paid":false});
     tx.commit()?;Ok(result)
@@ -2435,6 +2625,7 @@ fn operator_family_workbench_on_tx(tx:&mut postgres::Transaction<'_>,family_ref:
     let capsule=context_capsule(&family,&closure["authenticated_cohort"],requests)?;
     let digest=capsule["capsule_digest"].as_str().ok_or_else(bad)?;
     let signed_frontier=signed_query_frontier_projection(family_ref,query,digest,&capsule["capsule"],&closure["authenticated_cohort"])?;
+    let protection=operator_protection_on_tx(tx,&family)?;
     let mut selector_refs=BTreeSet::new();
     let mut time_index=BTreeMap::<String,Vec<String>>::new();
     let mut undated=Vec::new();
@@ -2475,6 +2666,7 @@ fn operator_family_workbench_on_tx(tx:&mut postgres::Transaction<'_>,family_ref:
         "chronological_order_paid":false,"pair_coverage":pair_coverage,"review_status_index":review_index,
         "original_family_closure":closure,
         "source_genealogy":genealogy,"query_context_capsule":capsule,"signed_query_frontier":signed_frontier,
+        "protected_inventory":protection,
         "selected_observation_scope_only":true,"outside_cohort_unsearched":true,
         "publisher_ownership_inventory_paid":false,"publisher_bias_inventory_paid":false,
         "source_independence_paid":false,"coverage_omission_established":false,

@@ -379,6 +379,15 @@ fn candidate_only_row(v:&Value)->bool{
         &&v["applicability_promoted"]==false&&v["claim_truth_promoted"]==false
 }
 fn observed_formal_frontier(tx:&mut Transaction<'_>,revision:&str,consumer:&str)->Result<Value,String>{
+    observed_formal_frontier_scope(tx,Some(revision),consumer)
+}
+
+/// Consumer-wide protection, including other source revisions and unbound
+/// open obligations. No source-filter shortcut in a publication guard.
+pub(crate) fn observed_consumer_formal_frontier(tx:&mut Transaction<'_>,consumer:&str)->Result<Value,String>{
+    observed_formal_frontier_scope(tx,None,consumer)
+}
+fn observed_formal_frontier_scope(tx:&mut Transaction<'_>,revision:Option<&str>,consumer:&str)->Result<Value,String>{
     let row=tx.query_one("SELECT to_regclass('legal_controversy.proof_obligation') IS NOT NULL,
         to_regclass('formal_bridge.demand') IS NOT NULL,to_regclass('formal_bridge.route_receipt') IS NOT NULL,
         to_regclass('formal_bridge.evidence') IS NOT NULL,to_regclass('formal_bridge.payment') IS NOT NULL",&[]).map_err(pg)?;
@@ -388,7 +397,7 @@ fn observed_formal_frontier(tx:&mut Transaction<'_>,revision:&str,consumer:&str)
     if present.iter().any(|b|*b)&&!formal_store||formal_store&&!obligation_store{return Err("partial formal owner schema".into());}
     let demands=if formal_store{
         capsule_rows(tx,"SELECT to_jsonb(d) FROM formal_bridge.demand d
-            WHERE d.consumer_ref=$1 AND $2=ANY(d.source_revision_refs)
+            WHERE d.consumer_ref=$1 AND ($2::text IS NULL OR $2=ANY(d.source_revision_refs))
             ORDER BY d.demand_ref LIMIT 4097",&[&consumer,&revision])?
     }else{Vec::new()};
     if demands.iter().any(|d|!candidate_only_row(d)){return Err("promotion-bearing formal demand".into());}
@@ -437,7 +446,7 @@ fn observed_formal_frontier(tx:&mut Transaction<'_>,revision:&str,consumer:&str)
     let protected=obligations.iter().filter(|o|o["is_open"]==true).map(|o|field(o,"obligation_ref")).collect::<Result<BTreeSet<_>,_>>()?;
     Ok(json!({"schema":"slr.source-report-observed-formal-frontier.v1","source_revision_ref":revision,
         "consumer_ref":consumer,"formal_store_present":formal_store,"obligation_store_present":obligation_store,
-        "scope":"consumer_and_explicit_source_revision_demands_plus_consumer_required_open_obligations",
+        "scope":if revision.is_some(){"consumer_and_explicit_source_revision_demands_plus_consumer_required_open_obligations"}else{"all_consumer_demands_plus_consumer_required_open_obligations"},
         "demands":demands,"obligations":obligations,"route_pointers":routes,"evidence_pointers":evidence,
         "payment_pointers":payments,"protected_open_obligation_refs":protected,
         "formal_pointer_authentication_paid":false,"global_protection_inventory_complete":false}))
