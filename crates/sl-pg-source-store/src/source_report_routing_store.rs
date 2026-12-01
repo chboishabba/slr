@@ -10,6 +10,7 @@ use sha2::{Digest,Sha256};
 use sensiblaw_core::shared_posting_codec::{SharedPostingCodec,Block,AxisMultiplicities,decode_restart,RESTART};
 use std::collections::{BTreeMap,BTreeSet};
 use sensiblaw_core::shared_incidence::{SharedIncidence,CheckedRowDelta};
+use sensiblaw_core::balanced_ternary::{Trit,TritFibre,pack_rank5,unpack_rank5};
 
 const AXES:[&str;4]=["exact_reference_postings","name_postings","predicate_postings","region_postings"];
 const DDL:&str=r#"
@@ -653,15 +654,44 @@ fn audit_weighted_route_delta(before:&Value,after:&Value,pairs:&[(usize,usize)])
     // Coarsen changed weighted coordinates to key consumers, retaining both
     // signs/weights in the exact support receipt.
     let keys=changed.iter().map(|(axis,key,_)|(axis.clone(),key.clone())).collect::<BTreeSet<_>>();
-    let changed_supports=changed.iter().map(|c|json!({"axis":c.0,"key":c.1,"multiplicity":c.2,
-        "before":original.owners_for(c).cloned().unwrap_or_default(),
-        "after":expected.owners_for(c).cloned().unwrap_or_default()})).collect::<Vec<_>>();
+    // Exact ternary delta on the declared union of the two support fibres.
+    // Zero retains an unchanged membership; outside the union is not observed.
+    // Old support is necessary to decode the zero pole, not inferred from it.
+    let mut ternary_cells=0usize;let mut support_sign_bytes=0usize;let mut dense_bytes=0usize;
+    let mut changed_supports=Vec::new();
+    for c in &changed{
+        let old=original.owners_for(c).cloned().unwrap_or_default();
+        let new=expected.owners_for(c).cloned().unwrap_or_default();
+        let owners=old.union(&new).copied().collect::<Vec<_>>();
+        let word=owners.iter().map(|o|Trit::membership_delta(old.contains(o),new.contains(o))).collect::<Vec<_>>();
+        let chart=TritFibre::encode(&word);let dense=pack_rank5(&word);
+        if chart.decode().as_ref()!=Some(&word)||unpack_rank5(word.len(),&dense).as_ref()!=Some(&word){
+            return Err("ternary physical chart inverse mismatch".into());
+        }
+        for (o,t) in owners.iter().zip(&word){
+            if t.apply_membership(old.contains(o))!=Some(new.contains(o))
+                ||t.inv().apply_membership(new.contains(o))!=Some(old.contains(o)){
+                return Err("signed membership transport inverse mismatch".into());
+            }
+        }
+        ternary_cells=ternary_cells.checked_add(word.len()).ok_or("ternary cell overflow")?;
+        support_sign_bytes=support_sign_bytes.checked_add(chart.support.len()).and_then(|n|n.checked_add(chart.negative.len())).ok_or("ternary bytes overflow")?;
+        dense_bytes=dense_bytes.checked_add(dense.len()).ok_or("ternary bytes overflow")?;
+        changed_supports.push(json!({"axis":c.0,"key":c.1,"multiplicity":c.2,"before":old,"after":new,
+            "ternary_delta":{"coordinate_order":owners,"support_bits":chart.support,"negative_bits":chart.negative,
+                "rank5_bytes":dense,"coordinate_count":chart.len}}));
+    }
     let unchanged_input_pairs=pairs.iter().filter(|(a,b)|before["windows"][*a]["original_input_sha256"]==after["windows"][*b]["original_input_sha256"]).count();
     Ok(json!({"schema":"slr.native-report-routing-delta-audit.v1","declared_window_pairs":pairs,
         "removed_before_windows":(0..old_n).filter(|i|!map.contains_key(i)).collect::<Vec<_>>(),
         "added_after_windows":(0..new_n).filter(|i|!targets.contains(i)).collect::<Vec<_>>(),
         "changed_owner_rows":delta.keys().collect::<Vec<_>>(),"affected_key_count":keys.len(),
         "changed_weighted_supports":changed_supports,"changed_key_consumers":keys,
+        "ternary_delta_chart":{"schema":"slr.ordered-membership-trit-delta.v1",
+            "minus":"removed","zero":"unchanged","plus":"added","outside_coordinate_universe":"unobserved",
+            "cells":ternary_cells,"support_sign_payload_bytes":support_sign_bytes,"rank5_payload_bytes":dense_bytes,
+            "both_chart_inverses_checked":true,"forward_reverse_membership_checked":true,
+            "physical_pg_budget_paid":false},
         "exact_input_digest_equal_declared_pairs":unchanged_input_pairs,
         "owner_chart":"0=unmatched_before_ordinal;1=after_ordinal_or_declared_transport_target",
         "full_rebuild_parity":true,"signed_delta_reverse_parity":true,

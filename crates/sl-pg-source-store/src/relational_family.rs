@@ -2,6 +2,7 @@
 //! source observations. This is a native candidate read/repair work surface,
 //! not another ontology, truth authority, or a proof of all-live sufficiency.
 use std::collections::{BTreeMap,BTreeSet};
+use sensiblaw_core::balanced_ternary::Trit;
 use serde::{Serialize,Deserialize};
 use sensiblaw_core::review_workstation::{ReviewItemKind,ReviewItem,ReviewStatus,ReviewAction};
 use crate::review_workstation_store::{install_review_workstation_on_client,persist_review_projection_on_tx,load_review_item_with_client,canonical_review_item_for_persistence,same_review_projection_shape,ReviewWorkstationStoreError};
@@ -1953,8 +1954,14 @@ pub struct ViewPairEvidence {
 struct SignedViewSupport { positive:bool, negative:bool }
 
 impl SignedViewSupport {
-    fn minus(self,other:Self)->Self{
-        Self{positive:self.positive&&!other.positive,negative:self.negative&&!other.negative}
+    // Independent evidence axes, not a net sum. (true,true) is not
+    // identical to (false,false), and unavailable remains Option::None.
+    fn delta_to(self,other:Self)->[Trit;2]{
+        [Trit::membership_delta(self.positive,other.positive),
+         Trit::membership_delta(self.negative,other.negative)]
+    }
+    fn from_delta_pole(delta:[Trit;2],pole:Trit)->Self{
+        Self{positive:delta[0]==pole,negative:delta[1]==pole}
     }
     fn empty(self)->bool{!self.positive&&!self.negative}
 }
@@ -1982,7 +1989,9 @@ fn signed_pair_delta(left:Option<SignedViewSupport>,right:Option<SignedViewSuppo
     use serde_json::json;
     match (left,right){
         (Some(l),Some(r))=>{
-            let lost=l.minus(r);let gained=r.minus(l);
+            let delta=l.delta_to(r);
+            let lost=SignedViewSupport::from_delta_pole(delta,Trit::Neg);
+            let gained=SignedViewSupport::from_delta_pole(delta,Trit::Pos);
             json!({"status":if lost.empty()&&gained.empty(){"preserved"}else{"different"},
                 "left_support":l,"right_support":r,"lost":lost,"gained":gained,
                 "opposed_signs":(l.positive&&r.negative)||(l.negative&&r.positive),
