@@ -341,6 +341,169 @@ fn verify_referee_demand(args:&[String])->R<Value>{
         "persisted_demand":persisted,"exact_demand_bound":true,"candidate_only":true,
         "referee_authority_paid":false,"world_truth_paid":false,"writes_database":false}))
 }
+
+const ROOT_QUERY:&str="query:gwb:recorded-head-root:v1";
+const ROOT_THEOREM:&str="Wikidata.Slr.GwbFamilyClosure.recordedRootPairAnswer";
+const ROOT_ARTIFACT:&str="DASHI/output-final_aristotle/RequestProject/Slr/GwbFamilyClosure.lean";
+const ROOT_RUNNER:&str="DASHI/output-final_aristotle/RequestProject/Slr/GwbFamilyClosureRunner.lean";
+
+/// Existing native closure already reopens exact parser batch, every literal
+/// and its canonical source bytes. Select the original head, never a token
+/// nominated merely by its spelling. This is syntactic, not semantic negation.
+fn recorded_root_head(family:&Value,closure:&Value,selector:&str)->R<Value>{
+    let one=|rows:&Vec<Value>|->R<Value>{
+        let m=rows.iter().filter(|v|v["selector_ref"]==selector).collect::<Vec<_>>();
+        require(m.len()==1,"missing/ambiguous recorded head selector")?;
+        Ok(m[0].clone())
+    };
+    let original=one(array(&family["projection"],"sources")?)?;
+    let inverse=one(array(closure,"sources")?)?;
+    let obs=&original["observation"];
+    require(inverse["observation"]==*obs&&obs["candidate_only"]==true
+        &&obs["creates_semantic_authority"]==false&&obs["claim_truth_promoted"]==false,
+        "recorded source observation mismatch")?;
+    let region=&inverse["source_region"];
+    require(region["revision"]==obs["source_revision_ref"]&&region["region_ref"]==obs["source_span_ref"]
+        &&string(region,"content_digest_ref")?.starts_with("sha256:")
+        &&string(region,"parser_run_ref")?.starts_with("parser-run:"),"exact native source region required")?;
+    let head=string(obs,"predicate_candidate_ref")?;
+    let matches=array(&inverse,"original_batch_factors")?.iter()
+        .filter(|v|v["factor_ref"]==head).collect::<Vec<_>>();
+    require(matches.len()==1,"missing/ambiguous original predicate inverse")?;
+    let factor=matches[0];
+    let dep=string(factor,"dependency")?;
+    let marker=format!("syntax:predicate-dependency:{dep}");
+    require(factor["selected_head_or_child"]==true&&array(obs,"native_metadata_refs")?.iter()
+        .any(|v|v.as_str()==Some(marker.as_str())),"head dependency inverse mismatch")?;
+    Ok(json!({"selector_ref":selector,"source_region":region,"head":factor}))
+}
+
+fn root_answer(left:&Value,right:&Value)->R<Value>{
+    require(left["selector_ref"]!=right["selector_ref"]
+        &&left["source_region"]["revision"]!=right["source_region"]["revision"]
+        &&left["head"]["literal"]==right["head"]["literal"]
+        &&left["head"]["dependency"]=="xcomp"&&right["head"]["dependency"]=="ROOT",
+        "bounded equal-surface xcomp/ROOT pair required")?;
+    Ok(json!({"schema":"slr.signed-view-query-answer.v1","query_ref":ROOT_QUERY,
+        "left_support":{"positive":false,"negative":true},
+        "right_support":{"positive":true,"negative":false}}))
+}
+
+struct RootScratch(PathBuf);
+impl Drop for RootScratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+fn root_scratch()->R<RootScratch>{
+    let b=exec(Command::new("mktemp").arg("-d"))?;
+    let path=String::from_utf8(b).map_err(|e|e.to_string())?;
+    Ok(RootScratch(PathBuf::from(path.trim())))
+}
+
+fn verify_recorded_root(args:&[String])->R<Value>{
+    let [family_ref,left,right,statement,evidence,lean_root,commit]=args else{
+        return Err("verify-recorded-root FAMILY LEFT RIGHT STATEMENT_DIGEST EVIDENCE_REF LEAN_ROOT LEAN_COMMIT".into())};
+    require(left!=right,"distinct selectors required")?;
+    let root=PathBuf::from(lean_root).canonicalize().map_err(|e|e.to_string())?;
+    check_checkout(&root,commit)?;
+    let config=sensiblaw_pg_source_store::load_database_config(None).map_err(|e|e.to_string())?;
+    let get_family=||->R<Value>{
+        let f=sensiblaw_pg_source_store::inspect_persisted_relational_family(&config,family_ref).map_err(|e|e.to_string())?;
+        serde_json::to_value(f).map_err(|e|e.to_string())
+    };
+    let get_closure=||->R<Value>{
+        sensiblaw_pg_source_store::inspect_family_closure(&config,family_ref,ROOT_QUERY,&[],false,None).map_err(|e|e.to_string())
+    };
+    let family=get_family()?;
+    let closure=get_closure()?;
+    require(family["superseded_by"].is_null()&&closure["family_ref"]==*family_ref
+        &&closure["query_ref"]==ROOT_QUERY&&closure["candidate_only"]==true
+        &&closure["writes_database"]==false&&closure["world_truth_paid"]==false,
+        "current exact recorded closure required")?;
+    let lc=recorded_root_head(&family,&closure,left)?;
+    let rc=recorded_root_head(&family,&closure,right)?;
+    let answer=root_answer(&lc,&rc)?;
+    let scratch=root_scratch()?;
+    let fp=scratch.0.join("family.json");let cp=scratch.0.join("closure.json");
+    let fbytes=serde_json::to_vec(&family).map_err(|e|e.to_string())?;
+    let cbytes=serde_json::to_vec(&closure).map_err(|e|e.to_string())?;
+    fs::write(&fp,&fbytes).map_err(|e|e.to_string())?;
+    fs::write(&cp,&cbytes).map_err(|e|e.to_string())?;
+    let runner=root.join(ROOT_RUNNER);
+    let theorem=root.join(ROOT_ARTIFACT);
+    let statement_runner=root.join("tools/GwbGoldenRootStatement.lean");
+    let runner_bytes=raw(&runner,1<<20)?;let theorem_bytes=raw(&theorem,1<<20)?;
+    let statement_bytes=raw(&statement_runner,1<<20)?;
+    // Reuse the existing independently elaborated finite partition/head checker.
+    // The isolated referee must prebuild the pinned golden dependency closure.
+    let out=exec(Command::new("timeout").args(["--kill-after=5s","90s","lake","env","lean","--run"])
+        .arg(&runner).arg(&fp).arg(&cp).arg(left).arg(right).current_dir(&root))?;
+    let golden:Value=serde_json::from_slice(&out).map_err(|e|e.to_string())?;
+    require(golden["schema"]=="slr.golden-family-closure.v1"
+        &&golden["exact_recorded_partition_checked"]==true
+        &&golden["equal_surface_root_disagreement"]==true
+        &&golden["recorded_root_answer"]==answer
+        &&golden["world_truth_paid"]==false
+        &&golden["formal_document_equivalence_paid"]==false,
+        "native/golden recorded root mismatch")?;
+    let version=exec(Command::new("timeout").args(["90s","lake","env","lean","--version"]).current_dir(&root))?;
+    let version=String::from_utf8(version).map_err(|e|e.to_string())?.trim().to_owned();
+    require(version.contains("4.28.0"),"wrong golden Lean version")?;
+    let checked=exec(Command::new("timeout").args(["--kill-after=5s","90s","lake","env","lean"])
+        .arg(&statement_runner).current_dir(&root))?;
+    let output=String::from_utf8(checked).map_err(|e|e.to_string())?;
+    let records=output.lines().filter_map(|line|line.strip_prefix("GWB_ELABORATED_THEOREM ")).collect::<Vec<_>>();
+    require(records.len()==1,"missing or ambiguous elaborated root theorem")?;
+    let declaration:Value=serde_json::from_str(records[0]).map_err(|e|e.to_string())?;
+    require(declaration["schema"]=="slr.golden-elaborated-theorem.v1"&&declaration["declaration"]==ROOT_THEOREM
+        &&declaration["level_params"].is_array()&&string(&declaration,"type_expr_repr")?.len()>32,
+        "wrong elaborated root theorem")?;
+    let bind=|statement:&str|->R<Value>{
+        sensiblaw_pg_source_store::prepare_reciprocal_referee_binding(
+            &config,family_ref,left,right,ROOT_QUERY,statement,evidence,&answer).map_err(|e|e.to_string())
+    };
+    let coords=|b:&Value|->R<Value>{
+        let mut v=b["proposed_binding"].clone();
+        let o=v.as_object_mut().ok_or("missing native binding")?;
+        o.remove("statement_digest");o.remove("evidence_ref");Ok(v)
+    };
+    let coordinates=coords(&bind("derive")?)?;
+    let material=json!({"schema":"slr.gwb-instantiated-statement.v1",
+        "query_scope":"recorded-parser-dependency-only","lean_version":version,"golden_commit":commit,
+        "theorem_source_sha256":sha(&theorem_bytes),"statement_runner_sha256":sha(&statement_bytes),
+        "pair_runner_sha256":sha(&runner_bytes),"elaborated_declaration":declaration,
+        "source_pair":{"left":lc,"right":rc,"answer":answer},"native_coordinates":coordinates});
+    let computed=statement_fingerprint(&material)?;
+    require(statement=="derive"||statement==&computed,"root demand statement digest mismatch")?;
+    let binding=bind(&computed)?;
+    require(coords(&binding)?==coordinates,"native binding changed")?;
+    check_checkout(&root,commit)?;
+    require(raw(&runner,1<<20)?==runner_bytes&&raw(&theorem,1<<20)?==theorem_bytes
+        &&raw(&statement_runner,1<<20)?==statement_bytes
+        &&raw(&fp,128<<20)?==fbytes&&raw(&cp,128<<20)?==cbytes,
+        "staged proof input changed")?;
+    let fresh=get_family()?;let fresh_closure=get_closure()?;
+    require(fresh==family&&fresh_closure==closure
+        &&recorded_root_head(&fresh,&fresh_closure,left)?==lc
+        &&recorded_root_head(&fresh,&fresh_closure,right)?==rc,"family/closure changed during proof check")?;
+    Ok(json!({"schema":"slr.native-golden-pair-parity.v1","family_ref":family_ref,
+        "golden_commit":commit,"runner_sha256":sha(&runner_bytes),"theorem_source_sha256":sha(&theorem_bytes),
+        "golden_evaluation":golden,"native_binding_candidate":binding,
+        "native_golden_bounded_answer_equal":true,"candidate_only":true,
+        "isolated_kernel_certification_paid":false,"statement_digest_verified":statement!="derive",
+        "derived_statement_digest":computed,"statement_material":material,
+        "referee_authority_paid":false,"world_truth_paid":false,"writes_database":false}))
+}
+
+fn verify_recorded_root_demand(args:&[String])->R<Value>{
+    let [demand,rest @ ..]=args else{return Err("verify-recorded-root-demand DEMAND (verify-recorded-root arguments)".into());};
+    let result=verify_recorded_root(rest)?;
+    require(result["statement_digest_verified"]==true,"derive mode cannot authenticate a demand")?;
+    let config=sensiblaw_pg_source_store::load_database_config(None).map_err(|e|e.to_string())?;
+    let b=&result["native_binding_candidate"]["proposed_binding"];
+    let persisted=sensiblaw_pg_source_store::read_reciprocal_formal_demand(&config,demand,b).map_err(|e|e.to_string())?;
+    Ok(json!({"schema":"slr.native-referee-demand-readback.v1","pair_parity":result,
+        "persisted_demand":persisted,"exact_demand_bound":true,"candidate_only":true,
+        "referee_authority_paid":false,"world_truth_paid":false,"writes_database":false}))
+}
+
 pub fn run(args:&[String])->R<()>{
     let result=match args{
         [mode,source,receipt] if mode=="inspect-abstract"=>abstract_source(Path::new(source),Path::new(receipt),None)?,
@@ -352,6 +515,8 @@ pub fn run(args:&[String])->R<()>{
         [mode,entity,digest,revision,root,commit] if mode=="verify-entity-office"=>
             verify_entity_office(Path::new(entity),digest,revision.parse::<u64>().map_err(|e|e.to_string())?,Path::new(root),commit)?,
         [mode,rest @ ..] if mode=="verify-referee-demand"=>verify_referee_demand(rest)?,
+        [mode,rest @ ..] if mode=="verify-recorded-root"=>verify_recorded_root(rest)?,
+        [mode,rest @ ..] if mode=="verify-recorded-root-demand"=>verify_recorded_root_demand(rest)?,
         [mode,rest @ ..] if mode=="verify-pair"=>verify_pair(rest)?,
         _=>return Err("gwb-semantic inspect-abstract SOURCE RECEIPT [DEFINITIONS_DIR] | verify-pair FAMILY LEFT RIGHT QUERY STATEMENT_DIGEST EVIDENCE_REF LEFT_EDITION LEFT_SOURCE RIGHT_EDITION RIGHT_SOURCE LEAN_ROOT LEAN_COMMIT".into())
     };
@@ -360,6 +525,20 @@ pub fn run(args:&[String])->R<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test] fn recorded_root_support_is_explicit_and_oriented(){
+        let left=json!({"selector_ref":"book","source_region":{"revision":"book:r"},"head":{"literal":"believed","dependency":"xcomp"}});
+        let right=json!({"selector_ref":"wiki","source_region":{"revision":"wiki:r"},"head":{"literal":"believed","dependency":"ROOT"}});
+        let answer=root_answer(&left,&right).unwrap();
+        assert_eq!(answer["left_support"],json!({"positive":false,"negative":true}));
+        assert_eq!(answer["right_support"],json!({"positive":true,"negative":false}));
+        assert!(root_answer(&right,&left).is_err());
+        let mut unavailable=right.clone();unavailable["head"]["dependency"]=Value::Null;
+        assert!(root_answer(&left,&unavailable).is_err());
+        let mut wrong=right.clone();wrong["head"]["literal"]=json!("served");
+        assert!(root_answer(&left,&wrong).is_err());
+    }
+
     #[test] fn statement_fingerprint_changes_with_instance(){
         let a=json!({"type":"t","answer":[true,null],"source":"rev:a"});
         let mut b=a.clone();b["answer"][1]=json!(false);
