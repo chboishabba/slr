@@ -462,6 +462,9 @@ fn capsule_refs(review:&Value,formal:&Value)->Result<BTreeSet<String>,String>{
     for o in array(formal,"obligations")?{
         add_refs(o,&["obligation_ref","proposition_fibre_ref"],&[],&mut refs)?;
     }
+    for r in array(formal,"route_pointers")?{
+        add_refs(r,&["route_ref"],&[],&mut refs)?;
+    }
     for e in array(formal,"evidence_pointers")?{
         add_refs(e,&["evidence_ref","artifact_ref","source_revision"],&["dependencies"],&mut refs)?;
     }
@@ -471,26 +474,10 @@ fn capsule_refs(review:&Value,formal:&Value)->Result<BTreeSet<String>,String>{
     Ok(refs)
 }
 
-// Sort every object recursively independently of serde_json map features;
-// frame version and canonical bytes using u64 big-endian lengths.
-fn canonical_capsule_json(v:&Value)->Value{
-    match v{
-        Value::Object(o)=>{
-            let sorted=o.iter().collect::<BTreeMap<_,_>>();
-            Value::Object(sorted.into_iter().map(|(k,v)|(k.clone(),canonical_capsule_json(v))).collect())
-        },
-        Value::Array(a)=>Value::Array(a.iter().map(canonical_capsule_json).collect()),
-        _=>v.clone(),
-    }
-}
+// Reuse the family/query capsule's existing canonical length-framed
+// digest owner. Different domains distinguish the two scoped projections.
 fn capsule_digest(domain:&str,v:&Value)->Result<String,String>{
-    let bytes=serde_json::to_vec(&canonical_capsule_json(v)).map_err(|e|e.to_string())?;
-    let mut h=Sha256::new();
-    for part in [domain.as_bytes(),bytes.as_slice()]{
-        h.update(u64::try_from(part.len()).map_err(|_|"capsule length overflow")?.to_be_bytes());
-        h.update(part);
-    }
-    Ok(format!("sha256:{:x}",h.finalize()))
+    crate::relational_family::context_digest(domain,v).map_err(|e|e.to_string())
 }
 
 fn assemble_state_capsule(packet:&Value,review:&Value,formal:&Value,refs:&BTreeSet<String>,obligation:&str)->Result<Value,String>{
@@ -521,12 +508,15 @@ fn assemble_state_capsule(packet:&Value,review:&Value,formal:&Value,refs:&BTreeS
         "semantic_omission_authorized":false,"world_truth_paid":false});
     let frontier_revision=capsule_digest("slr.scoped-frontier.v1",&body)?;
     let pin=capsule_digest("slr.scoped-state-capsule.v1",&body)?;
+    let trigger=json!({"protocol_version":"slr.scoped-state-capsule.v1","capsule_sha256":pin,
+            "frontier_revision":frontier_revision,"obligation_ref":obligation});
     Ok(json!({"schema":"slr.scoped-state-capsule-envelope.v1","capsule_sha256":pin,
-        "active_scoped_frontier_revision":frontier_revision,"capsule":body,
-        "trigger":{"protocol_version":"slr.scoped-state-capsule.v1","capsule_sha256":pin,
-            "frontier_revision":frontier_revision,"obligation_ref":obligation},
+        "active_scoped_frontier_revision":frontier_revision,
+        "capsule_json_bytes":serde_json::to_vec(&body).map_err(|e|e.to_string())?.len(),
+        "trigger_json_bytes":serde_json::to_vec(&trigger).map_err(|e|e.to_string())?.len(),
+        "capsule":body,"trigger":trigger,
         "single_read_only_transaction":true,"global_frontier_revision_paid":false,
-        "promotion_authorized":false}))
+        "promotion_authorized":false,"writes_database":false}))
 }
 
 /// Deterministic scoped handoff and optional optimistic stale check.
@@ -534,15 +524,21 @@ fn assemble_state_capsule(packet:&Value,review:&Value,formal:&Value,refs:&BTreeS
 /// authenticate evidence in its existing promotion transaction.
 pub fn inspect_native_report_state_capsule(config:&DatabaseConfig,routing:&str,revision:&str,parser:&str,consumer:&str,
     obligation:&str,expected_capsule:Option<&str>,expected_frontier:Option<&str>)->Result<Value,String>{
-    if obligation.trim().is_empty()||expected_capsule.is_some()!=expected_frontier.is_some(){return Err("invalid scoped capsule request".into());}
     let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;let mut tx=db.transaction().map_err(pg)?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(pg)?;
-    let review=crate::review_workstation_store::inspect_source_report_review_frontier_on_tx(&mut tx,revision,consumer).map_err(|e|e.to_string())?;
+    let result=state_capsule_on_tx(&mut tx,routing,revision,parser,consumer,obligation,expected_capsule,expected_frontier)?;
+    tx.commit().map_err(pg)?;Ok(result)
+}
+
+fn state_capsule_on_tx(tx:&mut Transaction<'_>,routing:&str,revision:&str,parser:&str,consumer:&str,
+    obligation:&str,expected_capsule:Option<&str>,expected_frontier:Option<&str>)->Result<Value,String>{
+    if obligation.trim().is_empty()||expected_capsule.is_some()!=expected_frontier.is_some(){return Err("invalid scoped capsule request".into());}
+    let review=crate::review_workstation_store::inspect_source_report_review_frontier_on_tx(tx,revision,consumer).map_err(|e|e.to_string())?;
     if array(&review,"items")?.len()>CAPSULE_MAX_ROWS{return Err("review frontier exceeds capsule budget".into());}
-    let formal=observed_formal_frontier(&mut tx,revision,consumer)?;
+    let formal=observed_formal_frontier(tx,revision,consumer)?;
     let refs=capsule_refs(&review,&formal)?;
     let keys=refs.iter().map(|r|("exact_reference_postings".to_owned(),r.clone())).collect();
-    let packet=restrict_report_routing_on_tx(&mut tx,routing,revision,parser,consumer,&keys)?;
+    let packet=restrict_report_routing_on_tx(tx,routing,revision,parser,consumer,&keys)?;
     let mut result=assemble_state_capsule(&packet,&review,&formal,&refs,obligation)?;
     if let (Some(pin),Some(frontier))=(expected_capsule,expected_frontier){
         if result["capsule_sha256"]!=pin||result["active_scoped_frontier_revision"]!=frontier{
@@ -550,7 +546,44 @@ pub fn inspect_native_report_state_capsule(config:&DatabaseConfig,routing:&str,r
         }
         result["expected_scoped_frontier_matches"]=json!(true);
     }else{result["expected_scoped_frontier_matches"]=json!(null);}
-    tx.commit().map_err(pg)?;Ok(result)
+    Ok(result)
+}
+
+/// Exact current replay plus one original window evidence expansion, in
+/// the same transaction. An unlocated obligation remains held; no caller
+/// may invent a window pointer or use stale capsule state to obtain proof.
+pub fn expand_native_report_state_capsule(config:&DatabaseConfig,routing:&str,revision:&str,parser:&str,consumer:&str,
+    obligation:&str,pin:&str,frontier:&str,ordinal:usize)->Result<Value,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;let mut tx=db.transaction().map_err(pg)?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(pg)?;
+    let cap=state_capsule_on_tx(&mut tx,routing,revision,parser,consumer,obligation,Some(pin),Some(frontier))?;
+    let body=&cap["capsule"];let h=&body["header"];
+    let pointer=array(body,"original_window_expansion_pointers")?.iter().find(|p|p["ordinal"].as_u64()==u64::try_from(ordinal).ok())
+        .ok_or("window not present in scoped capsule evidence pointers")?;
+    let w=&pointer["window"];
+    let snapshot=PreparedOriginalParserSnapshot::load(&mut tx,revision,parser,"slr-strict-numeric-pnf-v1").map_err(|e|e.to_string())?;
+    if snapshot.manifest.canonical_content_sha256!=field(h,"source_sha256")?||snapshot.inventory.len()!=number(h,"total_parser_job_regions")?{
+        return Err("native source/job universe mismatch".into());}
+    let input=native_source_report_window_on_tx(&mut tx,revision,parser,consumer,&snapshot,
+        number(w,"first_region")?,number(h,"requested_window_regions")?).map_err(|e|e.to_string())?;
+    if input["schema"]!="slr.native-source-report-inputs.v1"||input["shared_transaction_snapshot"]!=true
+        ||input["candidate_only"]!=true||input["world_truth_paid"]!=false
+        ||input["relations"]["source_revision_ref"]!=revision||input["relations"]["parser_run_ref"]!=parser
+        ||input["relations"]["source_sha256"]!=h["source_sha256"]||input["names"]["consumer_ref"]!=consumer
+        ||input["relations"]["window_scope"]["first_region"]!=w["first_region"]
+        ||input["relations"]["window_scope"]["selected_regions"]!=w["selected_regions"]
+        ||input["relations"]["window_scope"]["total_parser_job_regions"]!=h["total_parser_job_regions"]
+        ||digest(&input)?!=field(w,"original_input_sha256")?{
+        return Err("original capsule expansion digest or scope mismatch".into());
+    }
+    tx.commit().map_err(pg)?;
+    Ok(json!({"schema":"slr.scoped-state-capsule-expanded-window.v1","routing_sha256":routing,
+        "capsule_sha256":pin,"active_scoped_frontier_revision":frontier,"obligation_ref":obligation,
+        "source_revision_ref":revision,"parser_run_ref":parser,"consumer_ref":consumer,
+        "window_ordinal":ordinal,"original_input_sha256":w["original_input_sha256"],"original_input":input,
+        "exact_current_scoped_replay":true,"original_window_digest_verified":true,
+        "single_read_only_transaction":true,"global_frontier_revision_paid":false,
+        "promotion_authorized":false,"world_truth_paid":false,"writes_database":false}))
 }
 
 // Audit coordinates carry the observed weight as value, not identity.
@@ -994,7 +1027,7 @@ mod weighted_delta_tests{
         let review=json!({"items":[]});
         let mut formal=json!({"demands":[],"obligations":[{"obligation_ref":"open","proposition_fibre_ref":"p"}],
             "evidence_pointers":[{"evidence_ref":"negative","artifact_ref":"a","source_revision":"s","dependencies":["d"]}],
-            "payment_pointers":[],"protected_open_obligation_refs":["open"]});
+            "route_pointers":[],"payment_pointers":[],"protected_open_obligation_refs":["open"]});
         let refs=capsule_refs(&review,&formal).unwrap();
         let a=assemble_state_capsule(&packet,&review,&formal,&refs,"open").unwrap();
         assert_eq!(a,assemble_state_capsule(&packet,&review,&formal,&refs,"open").unwrap());

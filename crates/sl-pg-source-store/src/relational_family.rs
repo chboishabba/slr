@@ -2447,7 +2447,7 @@ fn read_view_cohort_snapshot_on_tx(tx:&mut postgres::Transaction<'_>,family_ref:
 
 /// Canonical length-prefixed domain-separated digest. Sort object keys
 /// recursively even when serde_json is compiled with preserve_order.
-fn context_digest(domain:&str,value:&serde_json::Value)->Result<String,RelationalFamilyError>{
+pub(crate) fn context_digest(domain:&str,value:&serde_json::Value)->Result<String,RelationalFamilyError>{
     fn canonical(v:&serde_json::Value)->serde_json::Value{
         use serde_json::Value;
         match v{
