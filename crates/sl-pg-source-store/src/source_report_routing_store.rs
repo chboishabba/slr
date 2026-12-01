@@ -364,6 +364,195 @@ pub fn with_persisted_report_review_routing<T>(config:&DatabaseConfig,expected:&
     Ok(result)
 }
 
+// SLR-US-06 / ITIR-US-23: a bounded, candidate-only, reproducible
+// projection from existing owner relations. No capsule persistence table,
+// copied source bytes or alternate proof/payment authority.
+const CAPSULE_MAX_ROWS:usize=4096;
+fn capsule_rows(tx:&mut Transaction<'_>,sql:&str,params:&[&(dyn postgres::types::ToSql+Sync)])->Result<Vec<Value>,String>{
+    let rows=tx.query(sql,params).map_err(pg)?;
+    if rows.len()>CAPSULE_MAX_ROWS{return Err("capsule frontier exceeds bounded inventory; refine consumer scope".into());}
+    Ok(rows.into_iter().map(|r|r.get::<_,Value>(0)).collect())
+}
+fn candidate_only_row(v:&Value)->bool{
+    v["candidate_only"]==true&&v["creates_semantic_authority"]==false&&v["creates_legal_authority"]==false
+        &&v["applicability_promoted"]==false&&v["claim_truth_promoted"]==false
+}
+fn observed_formal_frontier(tx:&mut Transaction<'_>,revision:&str,consumer:&str)->Result<Value,String>{
+    let row=tx.query_one("SELECT to_regclass('legal_controversy.proof_obligation') IS NOT NULL,
+        to_regclass('formal_bridge.demand') IS NOT NULL,to_regclass('formal_bridge.route_receipt') IS NOT NULL,
+        to_regclass('formal_bridge.evidence') IS NOT NULL,to_regclass('formal_bridge.payment') IS NOT NULL",&[]).map_err(pg)?;
+    let obligation_store:bool=row.get(0);
+    let present=(1..5).map(|i|row.get::<_,bool>(i)).collect::<Vec<_>>();
+    let formal_store=present.iter().all(|b|*b);
+    if present.iter().any(|b|*b)&&!formal_store||formal_store&&!obligation_store{return Err("partial formal owner schema".into());}
+    let demands=if formal_store{
+        capsule_rows(tx,"SELECT to_jsonb(d) FROM formal_bridge.demand d
+            WHERE d.consumer_ref=$1 AND $2=ANY(d.source_revision_refs)
+            ORDER BY d.demand_ref LIMIT 4097",&[&consumer,&revision])?
+    }else{Vec::new()};
+    if demands.iter().any(|d|!candidate_only_row(d)){return Err("promotion-bearing formal demand".into());}
+    let demand_refs=demands.iter().map(|d|field(d,"demand_ref").map(str::to_owned)).collect::<Result<Vec<_>,_>>()?;
+    let obligation_refs=demands.iter().map(|d|field(d,"obligation_ref").map(str::to_owned)).collect::<Result<Vec<_>,_>>()?;
+    // Unbound open obligations directly required by this consumer stay
+    // protected even if no formal demand or source posting exists yet.
+    let obligations=if obligation_store{
+        capsule_rows(tx,"SELECT to_jsonb(o) FROM legal_controversy.proof_obligation o
+            WHERE o.obligation_ref=ANY($1::text[]) OR (o.required_by=$2 AND o.is_open)
+            ORDER BY o.obligation_ref LIMIT 4097",&[&obligation_refs,&consumer])?
+    }else{Vec::new()};
+    if obligations.iter().any(|o|!candidate_only_row(o)){return Err("promotion-bearing obligation".into());}
+    let mut by_obligation=BTreeMap::new();
+    for o in &obligations{
+        if by_obligation.insert(field(o,"obligation_ref")?,o).is_some(){return Err("duplicate obligation".into());}
+    }
+    // Reuse exact demand validation and original open-obligation/PNF
+    // owner checks. Historical closed obligations are not re-admitted.
+    for d in &demands{
+        let o=by_obligation.get(field(d,"obligation_ref")?).ok_or("missing original obligation")?;
+        if o["is_open"]==true{
+            sensiblaw_formal_proof_bridge::load_open_demand_tx(tx,field(d,"demand_ref")?).map_err(|e|e.to_string())?;
+        }
+    }
+    let routes=if formal_store{capsule_rows(tx,"SELECT to_jsonb(r) FROM formal_bridge.route_receipt r
+        WHERE r.demand_ref=ANY($1::text[]) ORDER BY r.route_ref LIMIT 4097",&[&demand_refs])?}else{Vec::new()};
+    let evidence=if formal_store{capsule_rows(tx,"SELECT to_jsonb(e) FROM formal_bridge.evidence e
+        WHERE e.demand_ref=ANY($1::text[]) ORDER BY e.evidence_ref LIMIT 4097",&[&demand_refs])?}else{Vec::new()};
+    let payments=if formal_store{capsule_rows(tx,"SELECT to_jsonb(p) FROM formal_bridge.payment p
+        WHERE p.demand_ref=ANY($1::text[]) ORDER BY p.evidence_ref LIMIT 4097",&[&demand_refs])?}else{Vec::new()};
+    let by_demand=demands.iter().map(|d|Ok((field(d,"demand_ref")?,d))).collect::<Result<BTreeMap<_,_>,String>>()?;
+    for r in routes.iter().chain(&evidence).chain(&payments){
+        let d=by_demand.get(field(r,"demand_ref")?).ok_or("foreign formal dependency")?;
+        if r["obligation_ref"]!=d["obligation_ref"]||r["statement_digest"]!=d["statement_digest"]{
+            return Err("foreign formal statement binding".into());}
+    }
+    if routes.iter().any(|r|r["establishes_proof"]!=false)
+        ||evidence.iter().chain(&payments).any(|r|r["creates_legal_authority"]!=false||r["applicability_promoted"]!=false||r["claim_truth_promoted"]!=false){
+        return Err("promotion-bearing formal pointer".into());
+    }
+    let evidence_ids=evidence.iter().map(|r|field(r,"evidence_ref")).collect::<Result<BTreeSet<_>,_>>()?;
+    if payments.iter().any(|r|r["evidence_ref"].as_str().is_none_or(|s|!evidence_ids.contains(s))){
+        return Err("formal payment missing evidence pointer".into());
+    }
+    let protected=obligations.iter().filter(|o|o["is_open"]==true).map(|o|field(o,"obligation_ref")).collect::<Result<BTreeSet<_>,_>>()?;
+    Ok(json!({"schema":"slr.source-report-observed-formal-frontier.v1","source_revision_ref":revision,
+        "consumer_ref":consumer,"formal_store_present":formal_store,"obligation_store_present":obligation_store,
+        "scope":"consumer_and_explicit_source_revision_demands_plus_consumer_required_open_obligations",
+        "demands":demands,"obligations":obligations,"route_pointers":routes,"evidence_pointers":evidence,
+        "payment_pointers":payments,"protected_open_obligation_refs":protected,
+        "formal_pointer_authentication_paid":false,"global_protection_inventory_complete":false}))
+}
+
+fn add_refs(v:&Value,scalar:&[&str],arrays:&[&str],out:&mut BTreeSet<String>)->Result<(),String>{
+    for k in scalar{
+        if !v[*k].is_null(){out.insert(field(v,k)?.to_owned());}
+    }
+    for k in arrays{
+        for r in array(v,k)?{out.insert(r.as_str().filter(|s|!s.is_empty()).ok_or("invalid exact reference")?.to_owned());}
+    }
+    Ok(())
+}
+fn capsule_refs(review:&Value,formal:&Value)->Result<BTreeSet<String>,String>{
+    let mut refs=BTreeSet::new();
+    for item in array(review,"items")?{
+        add_refs(item,&["semantic_ref"],&["source_refs","provenance_refs"],&mut refs)?;
+    }
+    for d in array(formal,"demands")?{
+        add_refs(d,&["demand_ref","obligation_ref","pnf_revision_ref","residual_ref","proposition_ref"],&["source_revision_refs","dependent_refs"],&mut refs)?;
+    }
+    for o in array(formal,"obligations")?{
+        add_refs(o,&["obligation_ref","proposition_fibre_ref"],&[],&mut refs)?;
+    }
+    for e in array(formal,"evidence_pointers")?{
+        add_refs(e,&["evidence_ref","artifact_ref","source_revision"],&["dependencies"],&mut refs)?;
+    }
+    for p in array(formal,"payment_pointers")?{
+        add_refs(p,&["evidence_ref"],&["reopen_refs"],&mut refs)?;
+    }
+    Ok(refs)
+}
+
+// Sort every object recursively independently of serde_json map features;
+// frame version and canonical bytes using u64 big-endian lengths.
+fn canonical_capsule_json(v:&Value)->Value{
+    match v{
+        Value::Object(o)=>{
+            let sorted=o.iter().collect::<BTreeMap<_,_>>();
+            Value::Object(sorted.into_iter().map(|(k,v)|(k.clone(),canonical_capsule_json(v))).collect())
+        },
+        Value::Array(a)=>Value::Array(a.iter().map(canonical_capsule_json).collect()),
+        _=>v.clone(),
+    }
+}
+fn capsule_digest(domain:&str,v:&Value)->Result<String,String>{
+    let bytes=serde_json::to_vec(&canonical_capsule_json(v)).map_err(|e|e.to_string())?;
+    let mut h=Sha256::new();
+    for part in [domain.as_bytes(),bytes.as_slice()]{
+        h.update(u64::try_from(part.len()).map_err(|_|"capsule length overflow")?.to_be_bytes());
+        h.update(part);
+    }
+    Ok(format!("sha256:{:x}",h.finalize()))
+}
+
+fn assemble_state_capsule(packet:&Value,review:&Value,formal:&Value,refs:&BTreeSet<String>,obligation:&str)->Result<Value,String>{
+    let h=&packet["header"];
+    let protected=array(formal,"protected_open_obligation_refs")?;
+    if !protected.iter().any(|r|r.as_str()==Some(obligation)){
+        return Err("trigger obligation is not open in the scoped original frontier".into());
+    }
+    let mut routed=BTreeMap::new();let mut unresolved=BTreeSet::new();
+    let mut retained=BTreeSet::new();
+    let windows=array(packet,"windows")?;
+    for r in refs{
+        let support=packet["postings"]["exact_reference_postings"].get(r);
+        if let Some(s)=support{
+            let ids:Vec<usize>=serde_json::from_value(s.clone()).map_err(|e|e.to_string())?;
+            if ids.is_empty()||ids.iter().any(|i|*i>=windows.len())||ids.windows(2).any(|w|w[0]>=w[1]){return Err("foreign capsule support".into());}
+            retained.extend(ids.iter().copied());routed.insert(r.clone(),ids);
+        }else{unresolved.insert(r.clone());}
+    }
+    let expansion=retained.into_iter().map(|i|json!({"ordinal":i,"window":windows[i]})).collect::<Vec<_>>();
+    let body=json!({"protocol_version":"slr.scoped-state-capsule.v1","routing_sha256":packet["routing_sha256"],
+        "header":h,"review_frontier":review,"formal_frontier":formal,
+        "exact_reference_supports":routed,"unresolved_exact_references":unresolved,
+        "original_window_expansion_pointers":expansion,
+        "source_expansion_owner":"native_original_source_report",
+        "transcript_bodies_copied":false,"all_original_windows_retained":true,
+        "scoped_open_obligations_retained":true,"global_protection_inventory_complete":false,
+        "semantic_omission_authorized":false,"world_truth_paid":false});
+    let frontier_revision=capsule_digest("slr.scoped-frontier.v1",&body)?;
+    let pin=capsule_digest("slr.scoped-state-capsule.v1",&body)?;
+    Ok(json!({"schema":"slr.scoped-state-capsule-envelope.v1","capsule_sha256":pin,
+        "active_scoped_frontier_revision":frontier_revision,"capsule":body,
+        "trigger":{"protocol_version":"slr.scoped-state-capsule.v1","capsule_sha256":pin,
+            "frontier_revision":frontier_revision,"obligation_ref":obligation},
+        "single_read_only_transaction":true,"global_frontier_revision_paid":false,
+        "promotion_authorized":false}))
+}
+
+/// Deterministic scoped handoff and optional optimistic stale check.
+/// The local referee must STILL enforce current active frontier and
+/// authenticate evidence in its existing promotion transaction.
+pub fn inspect_native_report_state_capsule(config:&DatabaseConfig,routing:&str,revision:&str,parser:&str,consumer:&str,
+    obligation:&str,expected_capsule:Option<&str>,expected_frontier:Option<&str>)->Result<Value,String>{
+    if obligation.trim().is_empty()||expected_capsule.is_some()!=expected_frontier.is_some(){return Err("invalid scoped capsule request".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;let mut tx=db.transaction().map_err(pg)?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(pg)?;
+    let review=crate::review_workstation_store::inspect_source_report_review_frontier_on_tx(&mut tx,revision,consumer).map_err(|e|e.to_string())?;
+    if array(&review,"items")?.len()>CAPSULE_MAX_ROWS{return Err("review frontier exceeds capsule budget".into());}
+    let formal=observed_formal_frontier(&mut tx,revision,consumer)?;
+    let refs=capsule_refs(&review,&formal)?;
+    let keys=refs.iter().map(|r|("exact_reference_postings".to_owned(),r.clone())).collect();
+    let packet=restrict_report_routing_on_tx(&mut tx,routing,revision,parser,consumer,&keys)?;
+    let mut result=assemble_state_capsule(&packet,&review,&formal,&refs,obligation)?;
+    if let (Some(pin),Some(frontier))=(expected_capsule,expected_frontier){
+        if result["capsule_sha256"]!=pin||result["active_scoped_frontier_revision"]!=frontier{
+            return Err("stale scoped capsule/frontier; reproject before proposing".into());
+        }
+        result["expected_scoped_frontier_matches"]=json!(true);
+    }else{result["expected_scoped_frontier_matches"]=json!(null);}
+    tx.commit().map_err(pg)?;Ok(result)
+}
+
 // Audit coordinates carry the observed weight as value, not identity.
 // Before-only owners remain distinct from every target window.
 type DeltaOwner=(u8,usize);
@@ -796,6 +985,28 @@ mod weighted_delta_tests{
         assert_eq!(a.tokens[0].start_char,c.tokens[0].start_char);
         assert_eq!(a.tokens[0].end_char,c.tokens[0].end_char);
         assert_eq!(contiguous_pair_runs(&[(0,1),(1,2),(2,4),(5,5)]),vec![(0,1,2),(2,4,1),(5,5,1)]);
+    }
+    #[test]
+    fn capsule_digest_retains_unlocated_protected_and_negative_pointers(){
+        let packet=json!({"routing_sha256":"r","header":{"source_revision_ref":"s","consumer_ref":"c"},
+            "windows":[{"first_region":0,"selected_regions":1,"original_input_sha256":"w"}],
+            "postings":{"exact_reference_postings":{"negative":[0]}}});
+        let review=json!({"items":[]});
+        let mut formal=json!({"demands":[],"obligations":[{"obligation_ref":"open","proposition_fibre_ref":"p"}],
+            "evidence_pointers":[{"evidence_ref":"negative","artifact_ref":"a","source_revision":"s","dependencies":["d"]}],
+            "payment_pointers":[],"protected_open_obligation_refs":["open"]});
+        let refs=capsule_refs(&review,&formal).unwrap();
+        let a=assemble_state_capsule(&packet,&review,&formal,&refs,"open").unwrap();
+        assert_eq!(a,assemble_state_capsule(&packet,&review,&formal,&refs,"open").unwrap());
+        assert!(a["capsule"]["unresolved_exact_references"].as_array().unwrap().contains(&json!("open")));
+        assert_eq!(a["capsule"]["original_window_expansion_pointers"][0]["ordinal"],0);
+        assert_eq!(a["promotion_authorized"],false);
+        formal["evidence_pointers"][0]["artifact_ref"]=json!("changed");
+        let b=assemble_state_capsule(&packet,&review,&formal,&capsule_refs(&review,&formal).unwrap(),"open").unwrap();
+        assert_ne!(a["capsule_sha256"],b["capsule_sha256"]);
+        assert_ne!(a["active_scoped_frontier_revision"],b["active_scoped_frontier_revision"]);
+        assert!(assemble_state_capsule(&packet,&review,&formal,&refs,"missing").is_err());
+        assert_ne!(capsule_digest("a",&json!("bc")).unwrap(),capsule_digest("ab",&json!("c")).unwrap());
     }
     #[test]
     fn weighted_delta_retains_count_change_and_unmatched_windows(){

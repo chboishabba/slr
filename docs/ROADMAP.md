@@ -1,6 +1,6 @@
 # SensibLaw / SLR Production Roadmap
 
-**Active P0 sprint:** [ITIR informational equivalence, wiki repair and automatic proving](roadmap/itir_informational_equivalence_maxcut_20261126.md). This controls the integrated user-story roadmap, donor disposition, phases D01–D08 and consolidated acceptance. Existing GWB and producer-conformance roadmaps remain supporting owner documents.
+**Active P0 sprint:** [World formalism, native compression and user-story product closure](roadmap/world_formalism_actor_event_maxcut_20261127.md#binding-2026-12-01-product-whole-endpoint-re-audit--c01c08-user-story-acceptance-and-exact-welds), building on [ITIR informational equivalence, wiki repair and automatic proving](roadmap/itir_informational_equivalence_maxcut_20261126.md). This controls the integrated user-story roadmap, donor disposition, phases D01–D08 and consolidated acceptance. Existing GWB and producer-conformance roadmaps remain supporting owner documents.
 
 ## 2026-11-26 — maximum-cut result inspection and exact evidence reopening
 
