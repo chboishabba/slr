@@ -6797,6 +6797,9 @@ fn bounded_parser_evidence_reference(reference:&BTreeSet<ParserEvidenceKey>,limi
 /// source-insertion dependency oracle or a production admission scheduler.
 #[derive(Debug,Clone,PartialEq,Eq,Serialize)]
 pub struct NativeIdentityEvidenceDelta {
+    pub affected_source_object_ids:Vec<i64>,
+    pub exact_row_membership:NativeIdentityRowMembership,
+    pub affected_factor_candidates:Vec<i64>,
     pub inserted:usize,
     pub withdrawn:usize,
     pub changed:usize,
@@ -6808,6 +6811,57 @@ pub struct NativeIdentityEvidenceDelta {
     pub affected_target_entity_ids:Vec<i64>,
     pub affected_existing_candidate_ids:Vec<i64>,
     pub complete_source_dependency_paid:bool,
+}
+
+/// Exact row edits, rather than natural-key edits alone. A payload
+/// replacement is a withdrawal AND insertion on the full-row universe.
+/// Unchanged rows are reopened from the same original snapshot, not
+/// from a zero trit. The digest names the sorted full-row chart.
+#[derive(Debug,Clone,PartialEq,Eq,Serialize)]
+pub struct NativeIdentityRowMembership{
+    chart_sha256:String,
+    coordinate_count:usize,
+    inserted_rows:Vec<ParserEvidenceKey>,
+    withdrawn_rows:Vec<ParserEvidenceKey>,
+    unchanged_rows:usize,
+    rank5_payload_bytes:usize,
+    mask_sign_payload_bytes:usize,
+    first_changed_coordinate:Option<usize>,
+    highest_unchanged_coordinate:Option<usize>,
+}
+fn exact_identity_row_membership(before:&BTreeSet<ParserEvidenceKey>,after:&BTreeSet<ParserEvidenceKey>)
+    ->Result<NativeIdentityRowMembership,NativeNumericAuditError>{
+    use sensiblaw_core::balanced_ternary::{Trit,TritFibre,pack_rank5,unpack_rank5,CenteredBigintFibre,FiniteValuation};
+    let coords:Vec<_>=before.union(after).collect();
+    let old:Vec<_>=coords.iter().map(|r|before.contains(*r)).collect();
+    let new:Vec<_>=coords.iter().map(|r|after.contains(*r)).collect();
+    let word:Vec<_>=old.iter().zip(&new).map(|(&a,&b)|Trit::membership_delta(a,b)).collect();
+    let packed=TritFibre::encode(&word);
+    let dense=pack_rank5(&word);
+    let depth=packed.depth_chart().ok_or(NativeNumericAuditError::AdmissionProbeInvariant)?;
+    let prior=CenteredBigintFibre::encode(&old.iter().map(|&b|if b{Trit::Pos}else{Trit::Zero}).collect::<Vec<_>>());
+    let next=CenteredBigintFibre::encode(&new.iter().map(|&b|if b{Trit::Pos}else{Trit::Zero}).collect::<Vec<_>>());
+    let valuation=depth.lowest_nonzero.map_or(FiniteValuation::AtLeast(word.len()),FiniteValuation::Exact);
+    if packed.decode().as_ref()!=Some(&word)||unpack_rank5(word.len(),&dense).as_ref()!=Some(&word)
+        ||prior.difference_valuation(&next)!=Some(valuation)
+        ||!word.iter().zip(old.iter().zip(&new)).all(|(t,(&a,&b))|t.apply_membership(a)==Some(b)&&t.inv().apply_membership(b)==Some(a)){
+        return Err(NativeNumericAuditError::AdmissionProbeInvariant);
+    }
+    let inserted_rows:Vec<_>=after.difference(before).cloned().collect();
+    let withdrawn_rows:Vec<_>=before.difference(after).cloned().collect();
+    let mut forward=before.clone();
+    for r in &withdrawn_rows{if !forward.remove(r){return Err(NativeNumericAuditError::AdmissionProbeInvariant);}}
+    for r in &inserted_rows{if !forward.insert(r.clone()){return Err(NativeNumericAuditError::AdmissionProbeInvariant);}}
+    let mut reverse=after.clone();
+    for r in &inserted_rows{if !reverse.remove(r){return Err(NativeNumericAuditError::AdmissionProbeInvariant);}}
+    for r in &withdrawn_rows{if !reverse.insert(r.clone()){return Err(NativeNumericAuditError::AdmissionProbeInvariant);}}
+    if &forward!=after||&reverse!=before{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    Ok(NativeIdentityRowMembership{
+        chart_sha256:bridge_digest(&coords)?,coordinate_count:coords.len(),
+        inserted_rows,withdrawn_rows,unchanged_rows:depth.zero_count,
+        rank5_payload_bytes:depth.rank5_payload_bytes,mask_sign_payload_bytes:depth.mask_sign_payload_bytes,
+        first_changed_coordinate:depth.lowest_nonzero,highest_unchanged_coordinate:depth.highest_zero,
+    })
 }
 
 fn identity_evidence_delta(before:&BTreeSet<ParserEvidenceKey>,after:&BTreeSet<ParserEvidenceKey>)
@@ -6825,7 +6879,7 @@ fn identity_evidence_delta(before:&BTreeSet<ParserEvidenceKey>,after:&BTreeSet<P
     let a=index(before)?;let b=index(after)?;
     let keys=a.keys().chain(b.keys()).collect::<BTreeSet<_>>();
     let mut inserted=0;let mut withdrawn=0;let mut changed=0;let mut unchanged=0;
-    let mut sentences=BTreeSet::new();let mut tokens=BTreeSet::new();let mut targets=BTreeSet::new();
+    let mut sentences=BTreeSet::new();let mut tokens=BTreeSet::new();let mut targets=BTreeSet::new();let mut sources=BTreeSet::new();
     for k in keys {
         let old=a.get(k);let new=b.get(k);
         if old==new {unchanged+=1;continue;}
@@ -6836,13 +6890,17 @@ fn identity_evidence_delta(before:&BTreeSet<ParserEvidenceKey>,after:&BTreeSet<P
             _=>return Err(NativeNumericAuditError::AdmissionProbeInvariant),
         }
         for r in old.into_iter().chain(new) {
+            sources.insert(r.0);
             targets.insert(r.1);
             sentences.extend(r.5);
             tokens.extend(r.3);
             tokens.extend(r.4);
         }
     }
+    let exact_row_membership=exact_identity_row_membership(before,after)?;
+    if exact_row_membership.inserted_rows.len()!=inserted+changed || exact_row_membership.withdrawn_rows.len()!=withdrawn+changed || exact_row_membership.unchanged_rows!=unchanged{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
     Ok(NativeIdentityEvidenceDelta{inserted,withdrawn,changed,unchanged,
+        affected_source_object_ids:sources.into_iter().collect(),exact_row_membership,affected_factor_candidates:Vec::new(),
         touched_sentence_ids:sentences.into_iter().collect(),
         touched_token_ids:tokens.into_iter().collect(),
         affected_target_object_ids:targets.into_iter().collect(),
@@ -6934,6 +6992,7 @@ fn refresh_bounded_parser_identity_with_parity(
     if expected_overflow!=actual_overflow{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
     let mut delta=identity_evidence_delta(&before,&actual)?;
     reopen_identity_delta_provenance(probe,run,doc,&mut delta)?;
+    delta.affected_factor_candidates=identity_evidence_factor_candidates(probe,run,doc,&delta)?;
     Ok((NativeBoundedIdentityParity{
         reference_candidate_rows:reference.len(),bounded_candidate_rows:actual.len(),
         omitted_ambiguous_rows:reference.len()-actual.len(),overflow_mentions:actual_overflow.len(),
@@ -7004,6 +7063,26 @@ fn affected_identity_factors(
       JOIN execution.semantic_pnf_region r ON r.region_id=f.region_id
       WHERE r.run_id=$1 AND r.document_id=$2 ORDER BY e.factor_id",
       &[&run,&doc,&objects])?.iter().map(|r|r.get(0)).collect())
+}
+
+/// Actual reverse dependency candidates on the same numeric run/document.
+/// Reopen both source and target objects, plus old AND new original tokens.
+/// This is a one-hop owner inventory, not complete transitive consumer closure.
+fn identity_evidence_factor_candidates(
+    tx:&mut postgres::Transaction<'_>,run:i64,doc:i64,delta:&NativeIdentityEvidenceDelta,
+)->Result<Vec<i64>,NativeNumericAuditError>{
+    let mut objects=delta.affected_source_object_ids.clone();
+    objects.extend(&delta.affected_target_object_ids);
+    let token_objects=tx.query("SELECT DISTINCT s.object_id
+        FROM execution.semantic_pnf_object_token_support s
+        JOIN execution.semantic_pnf_object o ON o.object_id=s.object_id
+        JOIN execution.semantic_pnf_region r ON r.region_id=o.region_id
+        WHERE r.run_id=$1 AND r.document_id=$2 AND s.token_id=ANY($3::bigint[])
+        LIMIT 100001",&[&run,&doc,&delta.touched_token_ids])?;
+    if token_objects.len()>100000{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    objects.extend(token_objects.iter().map(|r|r.get::<_,i64>(0)));
+    objects.sort_unstable();objects.dedup();
+    affected_identity_factors(tx,run,doc,&objects)
 }
 
 fn rebuild_reference_identity_level_three(
@@ -7216,6 +7295,8 @@ pub struct NativeDocumentIdentityPublication {
     pub blockers:Vec<&'static str>,
     pub affected_target_ids:Vec<i64>,
     pub affected_factor_ids:Vec<i64>,
+    pub evidence_factor_candidates_before:Vec<i64>,
+    pub evidence_factor_candidates_after:Vec<i64>,
     pub candidate_rows_changed:u64,
     pub overflow_rows_changed:u64,
     pub reference_exact:bool,
@@ -7231,7 +7312,7 @@ fn publish_checked_document_identity(
 )->Result<NativeDocumentIdentityPublication,NativeNumericAuditError>{
     let mut receipt=NativeDocumentIdentityPublication{
         requested:true,committed:false,blockers:Vec::new(),affected_target_ids:Vec::new(),
-        affected_factor_ids:Vec::new(),candidate_rows_changed:0,overflow_rows_changed:0,
+        affected_factor_ids:Vec::new(),evidence_factor_candidates_before:Vec::new(),evidence_factor_candidates_after:Vec::new(),candidate_rows_changed:0,overflow_rows_changed:0,
         reference_exact:false,immutable_level_one_preserved:false,unrelated_admissions_preserved:false,
         unrelated_derivations_preserved:false,focus_identity_paid:false,
     };
@@ -7320,7 +7401,8 @@ fn publish_checked_document_identity(
     let desired_overflow=read_overflow(&mut stage)?;
     stage.rollback()?;
     let delta=identity_evidence_delta(&before,&desired)?;
-    let mut targets=delta.affected_target_object_ids;
+    receipt.evidence_factor_candidates_before=identity_evidence_factor_candidates(tx,run,doc,&delta)?;
+    let mut targets=delta.affected_target_object_ids.clone();
     // Include previously unprocessed direct evidence and accepted stale
     // provenance, even if the natural evidence row itself did not change.
     targets.extend(tx.query("SELECT DISTINCT c.target_object_id FROM execution.semantic_pnf_identity_evidence_candidate c
@@ -7394,6 +7476,7 @@ fn publish_checked_document_identity(
     scoped.query_one("SELECT pg_temp.slr_admit_numeric_pnf_parser_identity_targets($1,$2,$3)",&[&run,&doc,&targets])?;
     let projection=identity_projection_snapshot(&mut scoped,run,doc)?;
     let sources=changed_projection_sources(&before_projection,&projection);
+    receipt.evidence_factor_candidates_after=identity_evidence_factor_candidates(&mut scoped,run,doc,&delta)?;
     let factors=affected_identity_factors(&mut scoped,run,doc,&sources)?;
     scoped.query_one("SELECT pg_temp.slr_refresh_identity_substitution_factors($1,$2,$3)",&[&run,&doc,&factors])?;
     scoped.query_one("SELECT pg_temp.slr_refresh_supported_identity_substitution_factors($1,$2,$3)",&[&run,&doc,&factors])?;
@@ -8220,6 +8303,10 @@ mod tests{
         let d=identity_evidence_delta(&before,&after).unwrap();
         assert_eq!((d.inserted,d.withdrawn,d.changed,d.unchanged),(1,1,1,1));
         assert_eq!(d.affected_target_object_ids,vec![102,103,104]);
+        assert_eq!(d.affected_source_object_ids,vec![11,12,13]);
+        assert_eq!((d.exact_row_membership.inserted_rows.len(),d.exact_row_membership.withdrawn_rows.len(),d.exact_row_membership.unchanged_rows),(2,2,1));
+        assert_eq!(d.exact_row_membership.coordinate_count,5);
+        assert!(d.exact_row_membership.first_changed_coordinate.is_some());
         assert!(!d.complete_source_dependency_paid);
         let no_change=identity_evidence_delta(&after,&after).unwrap();
         assert_eq!((no_change.inserted,no_change.withdrawn,no_change.changed,no_change.unchanged),(0,0,0,3));

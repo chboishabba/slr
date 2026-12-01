@@ -775,3 +775,76 @@ mod positional_weight_ledger_tests{
         }.reopen().is_none());
     }
 }
+
+
+/// Finite width depth and physical payload readouts. A zero is a native
+/// coordinate, NOT automatically epistemic void or promotion permission.
+/// Bit counts exclude width, provenance, model tables and frame metadata.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct DepthChartReadout{
+    pub width:usize,
+    pub highest_zero:Option<usize>,
+    pub lowest_nonzero:Option<usize>,
+    pub zero_count:usize,
+    pub active_count:usize,
+    pub mask_sign_logical_bits:usize,
+    pub mask_sign_payload_bytes:usize,
+    pub rank5_payload_bytes:usize,
+}
+impl TritFibre{
+    pub fn depth_chart(&self)->Option<DepthChartReadout>{
+        let mass=self.mass()?;
+        let active=mass.positive.checked_add(mass.negative)?;
+        Some(DepthChartReadout{
+            width:self.len,
+            highest_zero:(0..self.len).rev().find(|&i|!bit(&self.support,i)),
+            lowest_nonzero:(0..self.len).find(|&i|bit(&self.support,i)),
+            zero_count:mass.zero,active_count:active,
+            mask_sign_logical_bits:self.len.checked_add(active)?,
+            mask_sign_payload_bytes:self.support.len().checked_add(self.negative.len())?,
+            rank5_payload_bytes:self.len/5+usize::from(self.len%5!=0),
+        })
+    }
+}
+impl CenteredBigintFibre{
+    /// Euclidean residue of the actual centered positional integer.
+    /// k<=40 fits u64; the full finite cylinder is available via restrict.
+    /// No digitwise substitution -1 -> 2 without carry.
+    pub fn low_residue(&self,k:usize)->Option<u64>{
+        if k>self.len||k>BIGINT_TRITS||!self.valid(){return None;}
+        let radix=3i128.pow(k as u32);
+        Some(i128::from(*self.limbs.first().unwrap_or(&0)).rem_euclid(radix) as u64)
+    }
+}
+
+#[cfg(test)]
+mod depth_chart_tests{
+    use super::*;
+    #[test]
+    fn finite_width_depth_and_exact_modular_probes(){
+        use Trit::{Neg,Zero,Pos};
+        let a=TritFibre::encode(&[Zero,Pos,Zero,Neg]);
+        let r=a.depth_chart().unwrap();
+        assert_eq!((r.lowest_nonzero,r.highest_zero,r.zero_count),(Some(1),Some(2),2));
+        assert_eq!((r.mask_sign_logical_bits,r.mask_sign_payload_bytes,r.rank5_payload_bytes),(6,2,1));
+        let x=CenteredBigintFibre::encode(&[Neg,Zero,Zero]);
+        assert_eq!((x.low_residue(1),x.low_residue(2),x.low_residue(3)),(Some(2),Some(8),Some(26)));
+        assert_eq!(x.low_residue(4),None);
+        let zero=TritFibre::encode(&[Zero;5]).depth_chart().unwrap();
+        assert_eq!((zero.highest_zero,zero.lowest_nonzero),(Some(4),None));
+        let all=TritFibre::encode(&[Pos;25]).depth_chart().unwrap();
+        assert_eq!((all.highest_zero,all.rank5_payload_bytes),(None,5));
+        for n in 0..=7{
+            for mut rank in 0..3usize.pow(n as u32){
+                let w:Vec<_>=(0..n).map(|_|{let t=Trit::ALL[rank%3];rank/=3;t}).collect();
+                let x=CenteredBigintFibre::encode(&w);
+                let r=TritFibre::encode(&w).depth_chart().unwrap();
+                assert_eq!(r.highest_zero,w.iter().rposition(|t|*t==Zero));
+                assert_eq!(r.lowest_nonzero,w.iter().position(|t|*t!=Zero));
+                let e=encode_centered_block(&w).unwrap();
+                for k in 0..=n{assert_eq!(x.low_residue(k),Some(e.rem_euclid(3i64.pow(k as u32)) as u64));}
+            }
+        }
+        assert!(TritFibre{len:1,support:vec![128],negative:vec![]}.depth_chart().is_none());
+    }
+}
