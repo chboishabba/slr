@@ -1,7 +1,7 @@
 //! Historical source report manifest: bounded shard read, exact routing and
 //! global binary spectral panel. No DB freshness or semantic authority.
 use crate::world_observation::{PreparedNativeSourceReport,source_mp_incidence_diagnostic};
-use sensiblaw_core::{progress::Progress,shared_incidence::SharedIncidence,shared_posting_codec::SharedPostingCodec};
+use sensiblaw_core::{progress::Progress,shared_incidence::SharedIncidence,shared_posting_codec::{SharedPostingCodec,AxisMultiplicities,decode_restart}};
 use crate::source_mention_fibre::MentionFibreBuilder;
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
@@ -632,8 +632,51 @@ pub fn source_report_routing_keys(requests:&Value)->Result<BTreeSet<(String,Stri
     Ok(keys)
 }
 
-/// Extract only the routing geometry from a digest-pinned v2 index; no
-/// mention, MP, role, source or proof payload enters this projection.
+/// Derive exact weighted name incidence from every original occurrence
+/// already checked by the index producer. Verify ordered local occurrence
+/// coordinates, complete count and exact agreement with the name support.
+fn mention_axis_multiplicities(index:&Value,codec:&SharedPostingCodec,n:usize)->Result<AxisMultiplicities,String>{
+    let f=&index["mention_fibres"];
+    if f["schema"]!="slr.shared-source-mention-fibre.v1"{return Err("missing checked mention fibre".into());}
+    let symbols=arr(f,"symbols")?;
+    let rows=arr(f,"occurrences")?;
+    let integer=|v:&Value|v.as_u64().and_then(|x|usize::try_from(x).ok()).ok_or("invalid mention coordinate");
+    let mut by_key=BTreeMap::<String,BTreeMap<usize,usize>>::new();
+    let mut local=BTreeMap::<usize,usize>::new();
+    let mut previous=None;
+    for r in rows{
+        let literal=symbols.get(integer(&r[0])?).and_then(Value::as_str).ok_or("missing mention symbol")?;
+        let w=integer(&r[1])?;let ordinal=integer(&r[2])?;
+        if w>=n||previous.is_some_and(|old|old>w){return Err("foreign mention window order".into());}
+        previous=Some(w);
+        let next=local.entry(w).or_default();
+        if ordinal!=*next{return Err("noncontiguous original mention coordinates".into());}
+        *next=next.checked_add(1).ok_or("mention ordinal overflow")?;
+        let count=by_key.entry(literal.to_lowercase()).or_default().entry(w).or_default();
+        *count=count.checked_add(1).ok_or("mention multiplicity overflow")?;
+    }
+    if rows.len()!=num(index,"recorded_name_alternative_count")?||rows.len()!=num(&f["metrics"],"occurrences")?{
+        return Err("incomplete mention count".into());
+    }
+    let mut counts=Vec::new();
+    for (first,id,entries) in codec.axes.get("name_postings").ok_or("missing name axis")?{
+        let mut weights=Vec::new();
+        for (key,support_id) in decode_restart(first,*id,entries).ok_or("invalid name restart")?{
+            let row=by_key.remove(&key).ok_or("unwitnessed name posting")?;
+            let support=codec.supports.get(support_id).ok_or("missing name support")?;
+            if !row.keys().copied().eq(support.iter().copied()){return Err("mention support inverse mismatch".into());}
+            weights.push(row.into_values().collect::<Vec<_>>());
+        }
+        counts.push(weights);
+    }
+    if !by_key.is_empty()||codec.validate_axis_multiplicities("name_postings",&counts,n)!=Some(rows.len()){
+        return Err("mention cardinality inverse mismatch".into());
+    }
+    Ok(counts)
+}
+
+/// Extract only the routing geometry from a digest-pinned v2 index.
+/// The multiplicity is a projection of occurrence coordinates, not payload.
 pub fn prepare_native_report_routing_projection(path:&Path,manifest_digest:&str,index_path:&Path,index_digest:&str)->Result<Value,String>{
     let (m,e)=verified_index(path,manifest_digest,index_path,index_digest)?;
     routing_projection_from_verified(&m,&e,manifest_digest,index_digest)
@@ -653,13 +696,14 @@ fn routing_projection_from_verified(m:&Value,e:&Value,manifest_digest:&str,index
     let codec=SharedPostingCodec{supports:serde_json::from_value(core["supports"].clone()).map_err(|e|e.to_string())?,
         axes:serde_json::from_value(core["axes"].clone()).map_err(|e|e.to_string())?};
     if codec.decode(windows.len()).is_none(){return Err("native posting inverse mismatch".into());}
-    let body=json!({"schema":"slr.native-report-routing-projection.v1",
-        "header":{"manifest_sha256":manifest_digest,"index_sha256":index_digest,
+    let mention_counts=mention_axis_multiplicities(index,&codec,windows.len())?;
+    let body=json!({"schema":"slr.native-report-routing-projection.v2",
+        "header":{"projection_version":2,"manifest_sha256":manifest_digest,"index_sha256":index_digest,
             "source_revision_ref":m["source_revision_ref"],"source_sha256":m["source_sha256"],
             "parser_run_ref":m["parser_run_ref"],"consumer_ref":m["consumer_ref"],
             "requested_window_regions":size,"total_parser_job_regions":m["total_parser_job_regions"],
             "window_count":windows.len(),"ordering":index["ordering"]},
-        "windows":metadata,"supports":codec.supports,"axes":codec.axes});
+        "windows":metadata,"supports":codec.supports,"axes":codec.axes,"mention_multiplicities":mention_counts});
     Ok(json!({"routing_sha256":digest(&body)?,"projection":body}))
 }
 
@@ -677,8 +721,9 @@ pub fn source_report_mention_routing_keys(literal:&str)->Result<BTreeSet<(String
 }
 
 /// Reopen the original mention fibre directly through native literal incidence.
-/// All matching windows are checked to obtain an exact total; only the page
-/// receives role inverse construction. No occurrence payload is persisted twice.
+/// V2 weighted incidence determines the page before payload reopening;
+/// legacy V1 counts require scanning all matching windows. No occurrence
+/// payload is persisted twice.
 pub fn query_native_report_mention_fibre(packet:&Value,expected:&str,literal:&str,offset:usize,limit:usize,
     reader:&mut dyn FnMut(usize,usize)->Result<Value,String>)->Result<Value,String>{
     if !(1..=100).contains(&limit){return Err("invalid mention fibre query".into());}
@@ -689,9 +734,27 @@ pub fn query_native_report_mention_fibre(packet:&Value,expected:&str,literal:&st
     let selected=postings(&packet["postings"],"name_postings",&key,windows.len())?;
     let mut m=h.clone();m["windows"]=packet["windows"].clone();
     let mut count=0usize;let mut demands_out=Vec::new();let mut supports_out=Vec::new();
-    let mut page_windows=0usize;
-    for i in &selected{
+    let weighted=h.get("projection_version").is_some();
+    if weighted&&h["projection_version"]!=2{return Err("foreign projection version".into());}
+    let weights=if weighted{
+        let map=packet["mention_multiplicities"].as_object().ok_or("missing weighted restriction")?;
+        let values=match map.get(&key){
+            Some(v)=>serde_json::from_value::<Vec<usize>>(v.clone()).map_err(|e|e.to_string())?,
+            None if selected.is_empty()=>Vec::new(),
+            None=>return Err("missing mention cardinality".into()),
+        };
+        if values.len()!=selected.len()||values.iter().any(|n|*n==0){return Err("foreign mention cardinality".into());}
+        Some(values)
+    }else{None};
+    let mut page_windows=0usize;let mut opened=0usize;
+    for (pos,i) in selected.iter().enumerate(){
+        let expected_count=weights.as_ref().map(|v|v[pos]);
+        if let Some(n)=expected_count{
+            let after=count.checked_add(n).ok_or("mention count overflow")?;
+            if after<=offset||count>=offset.saturating_add(limit){count=after;continue;}
+        }
         let w=windows.get(*i).ok_or("foreign mention window")?;
+        opened+=1;
         let cap=native_window_capsule(&m,w,reader)?;
         let prepared=PreparedNativeSourceReport::from_manifest_capsule(&cap,str_field(w,"original_input_sha256")?)
             .map_err(|e|format!("{e:?}"))?;
@@ -704,7 +767,7 @@ pub fn query_native_report_mention_fibre(packet:&Value,expected:&str,literal:&st
             if count>=offset&&demands_out.len()+page.len()<limit{page.push((ordinal,demand));}
             count=count.checked_add(1).ok_or("mention count overflow")?;
         }
-        if count==before{return Err("native mention posting has no original occurrence".into());}
+        if count==before||expected_count.is_some_and(|n|n!=count-before){return Err("native mention posting cardinality inverse mismatch".into());}
         if !page.is_empty(){
             page_windows+=1;
             let incidence=prepared.mention_role_incidence().map_err(|e|format!("{e:?}"))?;
@@ -720,8 +783,9 @@ pub fn query_native_report_mention_fibre(packet:&Value,expected:&str,literal:&st
         "manifest_sha256":h["manifest_sha256"],"index_sha256":h["index_sha256"],
         "normalized_literal":key,"occurrence_count":count,"offset":offset,"limit":limit,
         "next_offset":if end<count{Some(end)}else{None},"original_demands":demands_out,
-        "recorded_role_support":supports_out,"windows_opened":selected.len(),"page_role_windows":page_windows,
-        "selected_window_check_nonvacuous":!selected.is_empty(),"capsule_files_required":false,
+        "recorded_role_support":supports_out,"windows_opened":opened,"page_role_windows":page_windows,
+        "matched_window_count":selected.len(),"sealed_cardinality_used":weighted,
+        "selected_window_check_nonvacuous":opened>0,"capsule_files_required":false,
         "lexical_equivalence_only":true,"identity_paid":false,"world_absence_paid":false,
         "current_database_revision_verified":false,"semantic_omission_authorized":false}))
 }
@@ -995,7 +1059,7 @@ mod tests{
         native_builder.expected_source_sha="sha".into();
         for (i,input) in inputs.iter().enumerate(){native_builder.push(i,input).unwrap();}
         let native=native_builder.finish(2).unwrap();
-        for key in ["windows","supports","axes"]{
+        for key in ["windows","supports","axes","mention_multiplicities"]{
             assert_eq!(native["routing"]["projection"][key],exported["projection"][key]);
         }
         assert_eq!(native["capsule_files_written"],false);
@@ -1039,13 +1103,33 @@ mod tests{
             for (_,key) in keys{
                 if let Some(v)=full["name_postings"].get(&key){restricted["postings"]["name_postings"][key]=json!(v);}
             }
+            let mut weight_map=BTreeMap::new();
+            let counts:AxisMultiplicities=serde_json::from_value(core["mention_multiplicities"].clone()).unwrap();
+            for ((first,id,entries),weights) in codec.axes["name_postings"].iter().zip(counts){
+                for ((key,_),weight) in decode_restart(first,*id,entries).unwrap().into_iter().zip(weights){
+                    if key==literal.to_lowercase(){weight_map.insert(key,weight);}
+                }
+            }
+            restricted["mention_multiplicities"]=json!(weight_map);
             let mut native_reader=|first:usize,_:usize|Ok(inputs[first].clone());
             let actual=query_native_report_mention_fibre(&restricted,rid,literal,offset,limit,&mut native_reader).unwrap();
             let old=query_source_report_mention_fibre(&path,&md,&ip,&id,literal,offset,limit).unwrap();
             for k in ["occurrence_count","next_offset","original_demands","recorded_role_support","identity_paid"]{
                 assert_eq!(actual[k],old[k],"{literal} {offset} {k}");
             }
+            assert_eq!(actual["windows_opened"],old["windows_opened"]);
+            assert_eq!(actual["sealed_cardinality_used"],true);
+            let mut legacy=restricted.clone();legacy["header"].as_object_mut().unwrap().remove("projection_version");
+            legacy.as_object_mut().unwrap().remove("mention_multiplicities");
+            let old_native=query_native_report_mention_fibre(&legacy,rid,literal,offset,limit,&mut native_reader).unwrap();
+            for k in ["occurrence_count","next_offset","original_demands","recorded_role_support"]{assert_eq!(actual[k],old_native[k]);}
             assert!(query_native_report_mention_fibre(&restricted,"wrong",literal,offset,limit,&mut native_reader).is_err());
+            if literal=="ALICE"{
+                let mut bad=restricted.clone();bad["mention_multiplicities"]["alice"]=json!([2,1]);
+                assert!(query_native_report_mention_fibre(&bad,rid,literal,0,10,&mut native_reader).is_err());
+                bad["mention_multiplicities"]["alice"]=json!([1]);
+                assert!(query_native_report_mention_fibre(&bad,rid,literal,0,10,&mut native_reader).is_err());
+            }
             if literal=="ALICE"{
                 let mut changed=|first:usize,_:usize|{let mut v=inputs[first].clone();v["source_utf8_bytes"]=json!(999);Ok(v)};
                 assert!(query_native_report_mention_fibre(&restricted,rid,literal,offset,limit,&mut changed).is_err());

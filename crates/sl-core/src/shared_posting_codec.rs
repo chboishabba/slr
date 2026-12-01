@@ -6,6 +6,9 @@ pub const RESTART:usize=32;
 pub type Posting=Vec<usize>;
 pub type Entry=(usize,String,usize);
 pub type Block=(String,usize,Vec<Entry>);
+/// One positive count per window in the existing support, aligned by
+/// axis/block/entry order. No repeated coordinate strings or owner ordinals.
+pub type AxisMultiplicities=Vec<Vec<Vec<usize>>>;
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct SharedPostingCodec{
@@ -81,6 +84,27 @@ impl SharedPostingCodec{
         Some(Self{supports,axes:encoded})
     }
 
+    /// Validate the exact shape of a weighted incidence on an existing axis.
+    /// A zero count is not a recorded occurrence; an absent coordinate
+    /// remains absent. The sum is checked rather than wrapping.
+    pub fn validate_axis_multiplicities(&self,axis:&str,counts:&AxisMultiplicities,owner_count:usize)->Option<usize>{
+        let blocks=self.axes.get(axis)?;
+        if blocks.len()!=counts.len(){return None;}
+        let mut total=0usize;
+        for ((first,id,entries),weights) in blocks.iter().zip(counts){
+            let decoded=decode_restart(first,*id,entries)?;
+            if decoded.len()!=weights.len(){return None;}
+            for ((_,support_id),weight) in decoded.into_iter().zip(weights){
+                if self.checked_support(support_id,owner_count)?.len()!=weight.len(){return None;}
+                for &n in weight{
+                    if n==0{return None;}
+                    total=total.checked_add(n)?;
+                }
+            }
+        }
+        Some(total)
+    }
+
     fn checked_support(&self,id:usize,owner_count:usize)->Option<&[usize]>{
         let s=self.supports.get(id)?;
         if s.is_empty()||s.iter().any(|i|*i>=owner_count)||s.windows(2).any(|p|p[0]>=p[1]){return None;}
@@ -136,6 +160,12 @@ mod tests{
             ("empty".to_owned(),BTreeMap::new())]);
         let codec=SharedPostingCodec::encode(axes.clone(),3).unwrap();
         assert_eq!(codec.supports.len(),3);
+        let mut weights=codec.axes["a"].iter().map(|b|vec![vec![2];b.2.len()+1]).collect::<AxisMultiplicities>();
+        assert_eq!(codec.validate_axis_multiplicities("a",&weights,3),Some(200));
+        weights[0][0][0]=0;
+        assert!(codec.validate_axis_multiplicities("a",&weights,3).is_none());
+        weights[0][0]=vec![1,2];
+        assert!(codec.validate_axis_multiplicities("a",&weights,3).is_none());
         for (first,id,entries) in &codec.axes["a"]{
             let decoded=decode_restart(first,*id,entries).unwrap();
             for (key,support) in decoded{
