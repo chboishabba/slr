@@ -328,3 +328,92 @@ mod valuation_tests{
         assert_eq!(encode_noncentre_pair(8),None);
     }
 }
+
+
+// Additive readout of the SAME ordered fibre, not its positional integer.
+// Source geometry: DASHI MinimalKernelAlgebra support/sign and
+// PhaseEnrichedTrit; no evidence/truth authority is conferred by mass.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct TritMass {
+    pub positive: usize,
+    pub negative: usize,
+    pub zero: usize,
+}
+impl TritMass {
+    pub fn from_word(word: &[Trit]) -> Self {
+        let mut out = Self { positive: 0, negative: 0, zero: 0 };
+        for t in word {
+            match t {
+                Trit::Pos => out.positive += 1,
+                Trit::Neg => out.negative += 1,
+                Trit::Zero => out.zero += 1,
+            }
+        }
+        out
+    }
+    /// Sign and unsigned magnitude avoid a signed machine-width cast.
+    pub fn net(self) -> (Trit, usize) {
+        use std::cmp::Ordering;
+        match self.positive.cmp(&self.negative) {
+            Ordering::Greater => (Trit::Pos, self.positive - self.negative),
+            Ordering::Less => (Trit::Neg, self.negative - self.positive),
+            Ordering::Equal => (Trit::Zero, 0),
+        }
+    }
+    pub fn antipode(self) -> Self {
+        Self { positive: self.negative, negative: self.positive, zero: self.zero }
+    }
+    /// Additive across disjoint concatenated coordinate inventories only.
+    pub fn checked_concat(self, other: Self) -> Option<Self> {
+        let out = Self {
+            positive: self.positive.checked_add(other.positive)?,
+            negative: self.negative.checked_add(other.negative)?,
+            zero: self.zero.checked_add(other.zero)?,
+        };
+        out.positive.checked_add(out.negative)?.checked_add(out.zero)?;
+        Some(out)
+    }
+}
+impl TritFibre {
+    /// Exact additive valuation directly from physical support/sign words.
+    /// Keep the original fibre: these counts are not an inverse.
+    pub fn mass(&self) -> Option<TritMass> {
+        if !canonical_bits(&self.support, self.len) { return None; }
+        let active: usize = self.support.iter().map(|b| b.count_ones() as usize).sum();
+        if active > self.len || !canonical_bits(&self.negative, active) { return None; }
+        let negative: usize = self.negative.iter().map(|b| b.count_ones() as usize).sum();
+        Some(TritMass { positive: active - negative, negative, zero: self.len - active })
+    }
+}
+#[cfg(test)]
+mod additive_valuation_tests {
+    use super::*;
+    #[test]
+    fn additive_and_positional_are_distinct_and_packed_mass_commutes() {
+        use Trit::{Neg, Pos, Zero};
+        assert_eq!(TritMass::from_word(&[Pos; 3]).net(), (Pos, 3));
+        assert_eq!(encode_centered_block(&[Pos; 3]), Some(13));
+        let a = TritMass::from_word(&[Pos, Zero, Neg]);
+        let b = TritMass::from_word(&[Zero; 3]);
+        assert_eq!(a.net(), b.net());
+        assert_ne!(a, b);
+        assert_eq!(a, TritMass::from_word(&[Neg, Zero, Pos]));
+        assert_ne!(TritFibre::encode(&[Pos, Zero, Neg]), TritFibre::encode(&[Neg, Zero, Pos]));
+        for n in 0..=7 {
+            for mut rank in 0..3usize.pow(n as u32) {
+                let word: Vec<_> = (0..n).map(|_| { let t = Trit::ALL[rank % 3]; rank /= 3; t }).collect();
+                let mass = TritMass::from_word(&word);
+                assert_eq!(TritFibre::encode(&word).mass(), Some(mass));
+                let inverse: Vec<_> = word.iter().map(|t| t.inv()).collect();
+                assert_eq!(TritMass::from_word(&inverse), mass.antipode());
+                for k in 0..=n {
+                    assert_eq!(TritMass::from_word(&word[..k]).checked_concat(TritMass::from_word(&word[k..])), Some(mass));
+                }
+            }
+        }
+        assert!(TritFibre { len: 1, support: vec![128], negative: vec![] }.mass().is_none());
+        assert!(TritFibre { len: 1, support: vec![1], negative: vec![128] }.mass().is_none());
+        assert!(TritMass { positive: usize::MAX, negative: 0, zero: 0 }
+            .checked_concat(TritMass { positive: 0, negative: 0, zero: 1 }).is_none());
+    }
+}
