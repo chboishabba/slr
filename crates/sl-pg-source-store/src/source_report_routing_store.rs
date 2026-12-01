@@ -700,6 +700,57 @@ fn audit_weighted_route_delta(before:&Value,after:&Value,pairs:&[(usize,usize)])
         "protected_omission_authorized":false,"world_truth_paid":false}))
 }
 
+/// Exercise the actual PG binary parameter/readback charts on a bounded
+/// prefix of the real ordered delta fibres. The nullable Boolean array is
+/// interpreted ONLY in the declared coordinate universe. No NULL=unknown
+/// collapse and no physical persistence or table-size claim.
+fn verify_pg_delta_charts(tx:&mut Transaction<'_>,receipt:&Value)->Result<Value,String>{
+    const CAP:usize=65536;
+    let total=number(&receipt["ternary_delta_chart"],"cells")?;
+    let mut word=Vec::new();
+    for row in array(receipt,"changed_weighted_supports")?{
+        if word.len()==CAP{break;}
+        let chart=&row["ternary_delta"];
+        let len=number(chart,"coordinate_count")?;
+        let dense:Vec<u8>=serde_json::from_value(chart["rank5_bytes"].clone()).map_err(|e|e.to_string())?;
+        let decoded=unpack_rank5(len,&dense).ok_or("invalid PG chart input")?;
+        word.extend(decoded.into_iter().take(CAP-word.len()));
+    }
+    if word.len()!=total.min(CAP){return Err("incomplete PG delta sample".into());}
+    let scalar=word.iter().map(|t|i16::from(t.value())).collect::<Vec<_>>();
+    let bools=word.iter().map(|t|t.to_nullable_bool()).collect::<Vec<_>>();
+    let fibre=TritFibre::encode(&word);let rank=pack_rank5(&word);
+    let r=tx.query_one("SELECT $1::smallint[], $2::boolean[], $3::bytea, $4::bytea, $5::bytea,
+        pg_column_size($1::smallint[]),pg_column_size($2::boolean[]),
+        pg_column_size($3::bytea),pg_column_size($4::bytea),pg_column_size($5::bytea),
+        ARRAY(SELECT CASE WHEN b IS TRUE THEN 1::smallint WHEN b IS FALSE THEN -1::smallint ELSE 0::smallint END
+          FROM unnest($2::boolean[]) WITH ORDINALITY AS t(b,i) ORDER BY i),
+        cardinality($2::boolean[]),
+        (SELECT count(*) FROM unnest($2::boolean[]) AS t(b) WHERE b IS NULL)",
+        &[&scalar,&bools,&fibre.support,&fibre.negative,&rank]).map_err(pg)?;
+    let s:Vec<i16>=r.get(0);let b:Vec<Option<bool>>=r.get(1);
+    let recovered=TritFibre{len:word.len(),support:r.get(2),negative:r.get(3)};
+    let dense:Vec<u8>=r.get(4);let sql_inverse:Vec<i16>=r.get(10);
+    if s!=scalar||b!=bools||sql_inverse!=scalar||recovered.decode().as_ref()!=Some(&word)
+        ||unpack_rank5(word.len(),&dense).as_ref()!=Some(&word)
+        ||usize::try_from(r.get::<_,i32>(11)).ok()!=Some(word.len())
+        ||usize::try_from(r.get::<_,i64>(12)).ok()!=Some(word.iter().filter(|t|**t==Trit::Zero).count()){
+        return Err("PostgreSQL ternary chart inverse mismatch".into());
+    }
+    Ok(json!({"schema":"slr.pg-ternary-delta-chart-readback.v1",
+        "coordinate_count":word.len(),"total_delta_coordinates":total,"prefix_cap":CAP,
+        "all_delta_coordinates_checked":word.len()==total,"nonvacuous":!word.is_empty(),
+        "zero_count":word.iter().filter(|t|**t==Trit::Zero).count(),
+        "pg_column_size_smallint_array":r.get::<_,i32>(5),
+        "pg_column_size_nullable_boolean_array":r.get::<_,i32>(6),
+        "pg_column_size_support_bytea":r.get::<_,i32>(7),
+        "pg_column_size_negative_bytea":r.get::<_,i32>(8),
+        "pg_column_size_rank5_bytea":r.get::<_,i32>(9),
+        "native_parameter_and_sql_case_inverse_checked":true,
+        "measurement_scope":"PG datum size of sampled transient arrays/bytea, excludes owner coordinate/order, rows, index, TOAST and persistent allocation",
+        "persistent_physical_budget_paid":false,"writes_database":false}))
+}
+
 fn load_sealed_weighted_route(tx:&mut Transaction<'_>,pin:&str)->Result<Value,String>{
     let (h,sealed)=read_header(tx,pin)?;
     if !sealed||h["projection_version"]!=2{return Err("delta requires sealed weighted projection".into());}
@@ -717,6 +768,7 @@ pub fn inspect_native_report_routing_delta(config:&DatabaseConfig,before:&str,af
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(pg)?;
     let a=load_sealed_weighted_route(&mut tx,before)?;let b=load_sealed_weighted_route(&mut tx,after)?;
     let mut receipt=audit_weighted_route_delta(&a,&b,pairs)?;
+    receipt["pg_ternary_chart_readback"]=verify_pg_delta_charts(&mut tx,&receipt)?;
     receipt["before_routing_sha256"]=json!(before);receipt["after_routing_sha256"]=json!(after);
     receipt["before_source_revision_ref"]=a["header"]["source_revision_ref"].clone();
     receipt["after_source_revision_ref"]=b["header"]["source_revision_ref"].clone();
@@ -857,6 +909,7 @@ fn inspect_native_report_source_edit_impl(config:&DatabaseConfig,before:&str,aft
     let regions=transported_region_pairs(&old.inventory,&old_refs,&new.inventory,&new_refs,splice,same_revision)?;
     let windows=whole_window_pairs(&old_owners,&new_owners,&regions)?;
     let mut receipt=audit_weighted_route_delta(&a,&b,&windows)?;
+    receipt["pg_ternary_chart_readback"]=verify_pg_delta_charts(&mut tx,&receipt)?;
     let old_matched=windows.iter().map(|p|p.0).collect::<BTreeSet<_>>();
     let new_matched=windows.iter().map(|p|p.1).collect::<BTreeSet<_>>();
     let producer_same=old.parser_producer_matches(&new);
