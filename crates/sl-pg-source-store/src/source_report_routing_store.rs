@@ -10,7 +10,7 @@ use sha2::{Digest,Sha256};
 use sensiblaw_core::shared_posting_codec::{SharedPostingCodec,Block,AxisMultiplicities,decode_restart,RESTART};
 use std::collections::{BTreeMap,BTreeSet};
 use sensiblaw_core::shared_incidence::{SharedIncidence,CheckedRowDelta};
-use sensiblaw_core::balanced_ternary::{Trit,TritFibre,pack_rank5,unpack_rank5};
+use sensiblaw_core::balanced_ternary::{Trit,TritFibre,pack_rank5,unpack_rank5,CenteredBigintFibre,finite_valuation3,FiniteValuation,BIGINT_TRITS};
 
 const AXES:[&str;4]=["exact_reference_postings","name_postings","predicate_postings","region_postings"];
 const DDL:&str=r#"
@@ -737,6 +737,27 @@ fn verify_pg_delta_charts(tx:&mut Transaction<'_>,receipt:&Value)->Result<Value,
         ||usize::try_from(r.get::<_,i64>(12)).ok()!=Some(word.iter().filter(|t|**t==Trit::Zero).count()){
         return Err("PostgreSQL ternary chart inverse mismatch".into());
     }
+    // Same original sampled coordinate word; numeric display and valuation
+    // are independent charts. PostgreSQL NUMERIC is evaluated from each
+    // centered signed BIGINT limb, not from floating point or JSON numbers.
+    let centered=CenteredBigintFibre::encode(&word);
+    let nr=tx.query_one("SELECT $1::bigint[], pg_column_size($1::bigint[]),
+        ARRAY(SELECT v::numeric::text FROM unnest($1::bigint[]) WITH ORDINALITY AS t(v,i) ORDER BY i),
+        pg_column_size(ARRAY(SELECT v::numeric FROM unnest($1::bigint[]) WITH ORDINALITY AS t(v,i) ORDER BY i))",
+        &[&centered.limbs]).map_err(pg)?;
+    let returned=CenteredBigintFibre{len:word.len(),limbs:nr.get(0)};
+    let decimal:Vec<String>=nr.get(2);
+    if returned!=centered||returned.decode().as_ref()!=Some(&word)
+        ||CenteredBigintFibre::from_decimal_limbs(word.len(),&decimal).as_ref()!=Some(&centered){
+        return Err("PostgreSQL centered bigint/decimal chart inverse mismatch".into());
+    }
+    for depth in [0,word.len()/2,word.len()]{
+        let restricted=returned.restrict(depth).ok_or("invalid cylinder restriction")?;
+        if restricted.decode().as_deref()!=Some(&word[..depth])
+            ||finite_valuation3(&word[..depth],&word[..depth])!=Some(FiniteValuation::AtLeast(depth)){
+            return Err("finite cylinder restriction mismatch".into());
+        }
+    }
     Ok(json!({"schema":"slr.pg-ternary-delta-chart-readback.v1",
         "coordinate_count":word.len(),"total_delta_coordinates":total,"prefix_cap":CAP,
         "all_delta_coordinates_checked":word.len()==total,"nonvacuous":!word.is_empty(),
@@ -746,6 +767,10 @@ fn verify_pg_delta_charts(tx:&mut Transaction<'_>,receipt:&Value)->Result<Value,
         "pg_column_size_support_bytea":r.get::<_,i32>(7),
         "pg_column_size_negative_bytea":r.get::<_,i32>(8),
         "pg_column_size_rank5_bytea":r.get::<_,i32>(9),
+        "centered_integer_chart":{"trits_per_bigint":BIGINT_TRITS,"limb_count":centered.limbs.len(),
+            "pg_column_size_bigint_array":nr.get::<_,i32>(1),"pg_column_size_numeric_array":nr.get::<_,i32>(3),
+            "decimal_integer_limbs_roundtrip_checked":true,"finite_low_order_cylinder_checked":true,
+            "single_unbounded_integer_storage_claimed":false,"analytic_padic_claimed":false},
         "native_parameter_and_sql_case_inverse_checked":true,
         "measurement_scope":"PG datum size of sampled transient arrays/bytea, excludes owner coordinate/order, rows, index, TOAST and persistent allocation",
         "persistent_physical_budget_paid":false,"writes_database":false}))

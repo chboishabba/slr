@@ -129,3 +129,168 @@ mod tests{
         assert!(invalid.decode().is_none());
     }
 }
+
+/// Centered signed positional chart, little-endian, port of DASHI
+/// Algebra/BalancedTernaryIntegerExact. A signed BIGINT fits 40 trits:
+/// (3^40-1)/2 = 6078832729528464400 <= i64::MAX.
+/// 41 do not fit. Arbitrarily long finite words use ordered 40-trit
+/// limbs; these are not a single PostgreSQL BIGINT. Width is mandatory.
+pub const BIGINT_TRITS:usize=40;
+pub const BIGINT_MAX_BALANCED:i64=6_078_832_729_528_464_400;
+fn block_count(len:usize)->usize{len/BIGINT_TRITS+usize::from(len%BIGINT_TRITS!=0)}
+pub fn encode_centered_block(word:&[Trit])->Option<i64>{
+    if word.len()>BIGINT_TRITS{return None;}
+    word.iter().rev().try_fold(0i64,|a,t|a.checked_mul(3)?.checked_add(i64::from(t.value())))
+}
+/// Balanced Euclidean remainder. Avoid negating i64::MIN or adding to
+/// the original value; quotient adjustment is safe even at extremes.
+pub fn decode_centered_block(width:usize,mut value:i64)->Option<Vec<Trit>>{
+    if width>BIGINT_TRITS{return None;}
+    let mut out=Vec::with_capacity(width);
+    for _ in 0..width{
+        let q=value.div_euclid(3);
+        match value.rem_euclid(3){
+            0=>{out.push(Trit::Zero);value=q;}
+            1=>{out.push(Trit::Pos);value=q;}
+            2=>{out.push(Trit::Neg);value=q.checked_add(1)?;}
+            _=>unreachable!(),
+        }
+    }
+    if value==0{Some(out)}else{None}
+}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct CenteredBigintFibre{pub len:usize,pub limbs:Vec<i64>}
+impl CenteredBigintFibre{
+    pub fn encode(word:&[Trit])->Self{
+        Self{len:word.len(),limbs:word.chunks(BIGINT_TRITS)
+            .map(|w|encode_centered_block(w).expect("40-trit centered bound")).collect()}
+    }
+    pub fn decode(&self)->Option<Vec<Trit>>{
+        if self.limbs.len()!=block_count(self.len){return None;}
+        let mut out=Vec::new();
+        for &value in &self.limbs{
+            out.extend(decode_centered_block((self.len-out.len()).min(BIGINT_TRITS),value)?);
+        }
+        Some(out)
+    }
+    /// Exact decimal glyph chart of the integer limbs, not an alternative
+    /// valuation or a decimal-fraction interpretation. Reject noncanonical
+    /// lexical encodings including +1, -0 and leading zeros.
+    pub fn decimal_limbs(&self)->Vec<String>{
+        self.limbs.iter().map(i64::to_string).collect()
+    }
+    pub fn from_decimal_limbs(len:usize,glyphs:&[String])->Option<Self>{
+        if glyphs.len()!=block_count(len){return None;}
+        let limbs=glyphs.iter().map(|g|{
+            let value=g.parse::<i64>().ok()?;
+            if value.to_string()==*g{Some(value)}else{None}
+        }).collect::<Option<Vec<_>>>()?;
+        let out=Self{len,limbs};
+        out.decode()?;
+        Some(out)
+    }
+    /// Low-order restriction, i.e. the finite 3-adic cylinder. This
+    /// retains the valuation origin, not the most significant digits.
+    pub fn restrict(&self,depth:usize)->Option<Self>{
+        if depth>self.len||self.limbs.len()!=block_count(self.len){return None;}
+        // Validate the entire source before allowing a restriction.
+        self.decode()?;
+        let count=block_count(depth);
+        let mut limbs=self.limbs[..count].to_vec();
+        if depth%BIGINT_TRITS!=0{
+            let last=count-1;
+            let width=(self.len-last*BIGINT_TRITS).min(BIGINT_TRITS);
+            let digits=decode_centered_block(width,limbs[last])?;
+            limbs[last]=encode_centered_block(&digits[..depth%BIGINT_TRITS])?;
+        }
+        Some(Self{len:depth,limbs})
+    }
+    pub fn antipode(&self)->Option<Self>{
+        self.decode()?;
+        Some(Self{len:self.len,limbs:self.limbs.iter().map(|x|-x).collect()})
+    }
+}
+/// A finite prefix only witnesses valuation below its observed depth,
+/// or a lower bound if every observed digit agrees. No infinite
+/// valuation of unknown tails or decimal glyph prefix is inferred.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum FiniteValuation{Exact(usize),AtLeast(usize)}
+pub fn finite_valuation3(left:&[Trit],right:&[Trit])->Option<FiniteValuation>{
+    if left.len()!=right.len(){return None;}
+    Some(match left.iter().zip(right).position(|(a,b)|a!=b){
+        Some(k)=>FiniteValuation::Exact(k),None=>FiniteValuation::AtLeast(left.len())
+    })
+}
+/// Reuse the native three-bit/two-trit noncentre orbit chart from
+/// DASHI.ComputerScience.BinaryThreeBitTwoTritAntipodalCodecExact.
+/// Center is not encoded; no general 9-to-8 compression claim.
+pub fn encode_noncentre_pair(bits:u8)->Option<[Trit;2]>{
+    if bits>=8{return None;}
+    let rank=if bits<4{bits}else{bits+1};
+    Some([Trit::from_word2(rank/3)?,Trit::from_word2(rank%3)?])
+}
+pub fn decode_noncentre_pair(pair:[Trit;2])->Option<u8>{
+    let rank=3*pair[0].word2()+pair[1].word2();
+    match rank{0..=3=>Some(rank),5..=8=>Some(rank-1),_=>None}
+}
+
+#[cfg(test)]
+mod valuation_tests{
+    use super::*;
+    #[test]
+    fn centered_integer_and_finite_cylinder_roundtrips(){
+        for n in 0..=8{
+            for mut rank in 0..3usize.pow(n as u32){
+                let word=(0..n).map(|_|{let t=Trit::ALL[rank%3];rank/=3;t}).collect::<Vec<_>>();
+                let chart=CenteredBigintFibre::encode(&word);
+                assert_eq!(chart.decode(),Some(word.clone()));
+                assert_eq!(CenteredBigintFibre::from_decimal_limbs(n,&chart.decimal_limbs()),Some(chart.clone()));
+                let inverse=word.iter().map(|t|t.inv()).collect::<Vec<_>>();
+                assert_eq!(chart.antipode(),Some(CenteredBigintFibre::encode(&inverse)));
+                for k in 0..=n{
+                    assert_eq!(chart.restrict(k),Some(CenteredBigintFibre::encode(&word[..k])));
+                }
+                assert_eq!(finite_valuation3(&word,&word),Some(FiniteValuation::AtLeast(n)));
+            }
+        }
+        assert_eq!(encode_centered_block(&[Trit::Pos;40]),Some(BIGINT_MAX_BALANCED));
+        assert_eq!(encode_centered_block(&[Trit::Neg;40]),Some(-BIGINT_MAX_BALANCED));
+        assert_eq!(decode_centered_block(40,i64::MAX),None);
+        assert_eq!(decode_centered_block(40,i64::MIN),None);
+        assert_eq!(encode_centered_block(&[Trit::Pos;41]),None);
+        assert_eq!(decode_centered_block(0,1),None);
+        for len in [39,40,41,80,81,121]{
+            let word=(0..len).map(|k|Trit::ALL[k%3]).collect::<Vec<_>>();
+            let chart=CenteredBigintFibre::encode(&word);
+            assert_eq!(chart.decode(),Some(word.clone()));
+            for k in 0..=len{
+                let restricted=chart.restrict(k).unwrap();
+                assert_eq!(restricted.decode(),Some(word[..k].to_vec()));
+                assert_eq!(restricted.restrict(k/2),chart.restrict(k/2));
+            }
+        }
+        for glyph in ["01","+1","-0","1.0","9223372036854775808"]{
+            assert!(CenteredBigintFibre::from_decimal_limbs(40,&[glyph.to_owned()]).is_none());
+        }
+        assert!(CenteredBigintFibre::from_decimal_limbs(1,&["2".to_owned()]).is_none());
+    }
+    #[test]
+    fn valuation_matches_independent_integer_difference_and_orbit_inverse(){
+        for x in -40i64..=40{for y in -40i64..=40{
+            let a=decode_centered_block(4,x).unwrap();
+            let b=decode_centered_block(4,y).unwrap();
+            let mut d=(x-y).abs();
+            let expected=if d==0{FiniteValuation::AtLeast(4)}else{
+                let mut k=0;while d%3==0{d/=3;k+=1;}FiniteValuation::Exact(k)
+            };
+            assert_eq!(finite_valuation3(&a,&b),Some(expected));
+        }}
+        for bits in 0..8{
+            let pair=encode_noncentre_pair(bits).unwrap();
+            assert_eq!(decode_noncentre_pair(pair),Some(bits));
+            assert_eq!(encode_noncentre_pair(bits^7),Some(pair.map(Trit::inv)));
+        }
+        assert_eq!(decode_noncentre_pair([Trit::Zero;2]),None);
+        assert_eq!(encode_noncentre_pair(8),None);
+    }
+}
