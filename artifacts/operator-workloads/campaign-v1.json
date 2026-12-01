@@ -25,7 +25,8 @@
         "chboishabba/dashi_agda#1245@bedc0148ece2ff8ccd094a77743cd39239fafebe",
         "chboishabba/dashi_agda#657@74a96abff9eb3e077d3a5a4f47531ff6221ce3bc"
       ],
-      "remaining": "materialize independently pinned original documentary sources, source-local claims and proof locators"
+      "remaining": "materialize independently pinned original documentary sources, source-local claims and proof locators",
+      "source_locator_frontier": "artifacts/operator-workloads/source-locator-frontier-v1.json"
     },
     {
       "id": "woogaroo",
@@ -35,7 +36,8 @@
         "chboishabba/dashi_agda#1439@6bcc7d35ea552e4b18c7b69938d9dc975b02ded9",
         "chboishabba/dashi_agda#1276@e59f08189fe8d3656e71a23645ce5b8dae256746"
       ],
-      "remaining": "native family of approval/condition/monitoring original manifestations and source-specific licence"
+      "remaining": "native family of approval/condition/monitoring original manifestations and source-specific licence",
+      "source_locator_frontier": "artifacts/operator-workloads/source-locator-frontier-v1.json"
     },
     {
       "id": "missing-deceased-scientists",
@@ -43,7 +45,8 @@
       "donors": [
         "chboishabba/dashi_agda#1528@38ff7a3e4f3b069cfdb58d1f5387a94656edace4"
       ],
-      "remaining": "versioned source cohort and independently pinned research-object evidence; do not infer links"
+      "remaining": "versioned source cohort and independently pinned research-object evidence; do not infer links",
+      "source_locator_frontier": "artifacts/operator-workloads/source-locator-frontier-v1.json"
     },
     {
       "id": "australian-corruption",
@@ -51,7 +54,8 @@
       "donors": [
         "chboishabba/dashi_agda#1245@bedc0148ece2ff8ccd094a77743cd39239fafebe"
       ],
-      "remaining": "pin actual institutional and legal records; no guilt inference"
+      "remaining": "pin actual institutional and legal records; no guilt inference",
+      "source_locator_frontier": "artifacts/operator-workloads/source-locator-frontier-v1.json"
     },
     {
       "id": "glj",
@@ -60,7 +64,8 @@
         "chboishabba/slr#31@f908d71cf6d8fae806e3230f3de90e47235ff0b2",
         "docs/acceptance/REAL-MATTER-CONTROVERSY-1.md"
       ],
-      "remaining": "actual [2023] HCA 32 and cited authority manifestations; separately bind legal consumer"
+      "remaining": "actual [2023] HCA 32 and cited authority manifestations; separately bind legal consumer",
+      "source_locator_frontier": "artifacts/operator-workloads/source-locator-frontier-v1.json"
     }
   ],
   "full_acceptance_paid": false
