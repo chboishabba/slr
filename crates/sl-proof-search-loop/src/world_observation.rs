@@ -938,10 +938,11 @@ pub(crate) fn verify_factored_report_capsule<'a>(capsule:&'a serde_json::Value,e
     }
     sink.raw(b"}")?;
     let mut factored=Sink::new();factored.json(core)?;
+    let digest=format!("sha256:{:x}",sink.hash.finalize());
     if capsule["original_input_json_bytes"].as_u64()!=Some(sink.bytes as u64)
         ||capsule["factored_body_json_bytes"].as_u64()!=Some(factored.bytes as u64)
         ||capsule["role_atom_reference_count"].as_u64()!=Some(count as u64)
-        ||format!("sha256:{:x}",sink.hash.finalize())!=expected{
+        ||digest!=expected{
         return Err(bad());
     }
     Ok(core)
@@ -1070,9 +1071,10 @@ impl<'a> PreparedNativeSourceReport<'a>{
     /// not semantic actor IDs. No new mention or dependency inference.
     pub(crate) fn mention_role_incidence(&self)
         ->Result<SharedIncidence<(usize,usize),usize>,IndexedObservationError>{
-        SharedIncidence::from_rows(self.rows.iter().enumerate().flat_map(|(i,r)|
-            r.roles.iter().enumerate().map(move |(j,role)|
-                ((i,j),role.containing_mentions.iter().copied().collect::<ReportSet<_>>())))
+        SharedIncidence::from_rows(
+            self.rows.iter().enumerate().flat_map(|(i,r)|
+                r.roles.iter().enumerate().map(move |(j,role)|
+                    ((i,j),role.containing_mentions.iter().copied().collect::<ReportSet<_>>()))))
             .ok_or(IndexedObservationError::InvalidReceipt)
     }
 
@@ -1119,7 +1121,7 @@ impl<'a> PreparedNativeSourceReport<'a>{
                 ||rel["complete_recorded_parser_region_batch_coverage"]!=false
                 ||!(1..=64).contains(&requested)||first>=total||n!=requested.min(total-first)||n!=coords.len() as u64
                 ||rel["original_region_count"].as_u64()!=Some(n)
-                ||names["original_region_count"].as_u64()!=Some(n)
+                ||(!names["original_region_count"].is_null() && names["original_region_count"].as_u64()!=Some(n))
                 ||s["next_first_region"]!=(if end<total{json!(end)}else{Value::Null}){return Err(bad());}
             let mut ids=ReportMap::new();
             let mut keys=ReportSet::new();

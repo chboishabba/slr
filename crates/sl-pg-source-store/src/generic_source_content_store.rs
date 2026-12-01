@@ -56,7 +56,7 @@ pub enum GenericSourceContentStoreError {
     OpeningBinding,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PersistedGenericSourceContent {
     pub source_ref: String,
     pub source_revision_ref: String,
