@@ -3,6 +3,7 @@
 //! no report/mention/PNF payload is copied. Source owner remains original PG.
 use crate::{DatabaseConfig,numeric_pnf_source_bridge::PreparedOriginalParserSnapshot,
     numeric_pnf_identity_audit::native_source_report_window_on_tx};
+use crate::numeric_pnf_source_bridge::OriginalNumericSentenceFibre;
 use postgres::{Client,NoTls,Transaction};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
@@ -570,6 +571,19 @@ fn whole_window_pairs(old_owners:&[usize],new_owners:&[usize],pairs:&[(usize,usi
 /// Repartitioned or changed evidence remains dirty even if counts agree.
 pub fn inspect_native_report_source_edit(config:&DatabaseConfig,before:&str,after:&str,
     start:usize,old_end:usize,new_end:usize)->Result<Value,String>{
+    inspect_native_report_source_edit_impl(config,before,after,start,old_end,new_end,None)
+}
+
+/// Bounded relative-product verification of the selected transported
+/// original region pairs. Offsets are in original transport-pair order.
+pub fn inspect_native_report_source_edit_payload(config:&DatabaseConfig,before:&str,after:&str,
+    start:usize,old_end:usize,new_end:usize,offset:usize,limit:usize)->Result<Value,String>{
+    if !(1..=64).contains(&limit){return Err("invalid relative payload page limit".into());}
+    inspect_native_report_source_edit_impl(config,before,after,start,old_end,new_end,Some((offset,limit)))
+}
+
+fn inspect_native_report_source_edit_impl(config:&DatabaseConfig,before:&str,after:&str,
+    start:usize,old_end:usize,new_end:usize,payload_page:Option<(usize,usize)>)->Result<Value,String>{
     let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
     let mut tx=db.transaction().map_err(pg)?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(pg)?;
@@ -594,11 +608,14 @@ pub fn inspect_native_report_source_edit(config:&DatabaseConfig,before:&str,afte
     let old_matched=windows.iter().map(|p|p.0).collect::<BTreeSet<_>>();
     let new_matched=windows.iter().map(|p|p.1).collect::<BTreeSet<_>>();
     let producer_same=old.parser_producer_matches(&new);
+    let before_rows=weighted_window_rows(&a,&(0..array(&a,"windows")?.len()).map(|i|(1,i)).collect::<Vec<_>>())?;
+    let after_rows=weighted_window_rows(&b,&(0..array(&b,"windows")?.len()).map(|i|(1,i)).collect::<Vec<_>>())?;
     let mut dirty_old=(0..array(&a,"windows")?.len()).filter(|i|!old_matched.contains(i)).collect::<BTreeSet<_>>();
     let mut dirty_new=(0..array(&b,"windows")?.len()).filter(|i|!new_matched.contains(i)).collect::<BTreeSet<_>>();
     for &(i,j) in &windows{
         if !producer_same||a["windows"][i]["original_input_sha256"]!=b["windows"][j]["original_input_sha256"]
-            ||a["windows"][i]["predicates"]!=b["windows"][j]["predicates"]{
+            ||a["windows"][i]["predicates"]!=b["windows"][j]["predicates"]
+            ||before_rows.get(&(1,i))!=after_rows.get(&(1,j)){
             dirty_old.insert(i);dirty_new.insert(j);
         }
     }
@@ -640,8 +657,87 @@ pub fn inspect_native_report_source_edit(config:&DatabaseConfig,before:&str,afte
     receipt["original_payload_reuse_authorized"]=json!(false);
     receipt["all_original_window_digests_reverified"]=json!(false);
     receipt["formal_dependency_closure_paid"]=json!(false);
+    if let Some((offset,limit))=payload_page{
+        receipt["relative_parser_payload_page"]=verify_transported_payload_page(&mut tx,&old,&new,&regions,offset,limit)?;
+    }
     tx.commit().map_err(pg)?;
     Ok(receipt)
+}
+
+/// Relative value inverse uses the already validated effective original
+/// parser observations, including exact annotation strings, ordered head
+/// references, original TAG absence and canonical morphology JSON.
+fn relative_payload(mut fibre:OriginalNumericSentenceFibre)->Result<OriginalNumericSentenceFibre,String>{
+    let start=fibre.start_char;
+    let relative=|x:i64|x.checked_sub(start).filter(|n|*n>=0).ok_or("foreign relative span");
+    fibre.end_char=relative(fibre.end_char)?;
+    fibre.start_char=0;
+    fibre.compilation_key.clear();fibre.region_ref.clear();
+    for t in &mut fibre.tokens{
+        t.compilation_key.clear();
+        t.start_char=relative(t.start_char)?;t.end_char=relative(t.end_char)?;
+    }
+    for e in &mut fibre.entities{
+        e.start_char=relative(e.start_char)?;e.end_char=relative(e.end_char)?;
+    }
+    Ok(fibre)
+}
+
+fn contiguous_pair_runs(pairs:&[(usize,usize)])->Vec<(usize,usize,usize)>{
+    let mut runs=Vec::<(usize,usize,usize)>::new();
+    for &(a,b) in pairs{
+        if let Some((old,new,len))=runs.last_mut(){
+            if old.checked_add(*len)==Some(a)&&new.checked_add(*len)==Some(b){
+                *len+=1;continue;
+            }
+        }
+        runs.push((a,b,1));
+    }
+    runs
+}
+
+fn verify_transported_payload_page(tx:&mut Transaction<'_>,old:&PreparedOriginalParserSnapshot,new:&PreparedOriginalParserSnapshot,
+    pairs:&[(usize,usize)],offset:usize,limit:usize)->Result<Value,String>{
+    let page=pairs.iter().skip(offset).take(limit).copied().collect::<Vec<_>>();
+    let runs=contiguous_pair_runs(&page);
+    let mut out=Vec::new();
+    let producer_same=old.parser_producer_matches(new);
+    for &(a,b,n) in &runs{
+        let left=old.restrict(tx,None,Some((a,n))).map_err(|e|e.to_string())?;
+        let right=new.restrict(tx,None,Some((b,n))).map_err(|e|e.to_string())?;
+        if left.parser_regions.len()!=n||right.parser_regions.len()!=n{return Err("foreign relative payload page".into());}
+        for (k,(l,r)) in left.parser_regions.into_iter().zip(right.parser_regions).enumerate(){
+            let old_ref=l.region_ref.clone();let new_ref=r.region_ref.clone();
+            let old_key=l.compilation_key.clone();let new_key=r.compilation_key.clone();
+            if (l.start_char,l.end_char)!=old.inventory[a+k]||(r.start_char,r.end_char)!=new.inventory[b+k]{
+                return Err("relative payload region coordinate mismatch".into());
+            }
+            let l=relative_payload(l)?;let r=relative_payload(r)?;
+            // Coordinate comparison does not inspect lemma, label, POS or
+            // other semantic value. Heads are compared as support values.
+            let token_chart=l.tokens.iter().map(|t|(t.original_token_ordinal,t.start_char,t.end_char))
+                .eq(r.tokens.iter().map(|t|(t.original_token_ordinal,t.start_char,t.end_char)));
+            let entity_chart=l.entities.iter().map(|e|(e.original_entity_ordinal,e.start_char,e.end_char))
+                .eq(r.entities.iter().map(|e|(e.original_entity_ordinal,e.start_char,e.end_char)));
+            let equal=l==r;
+            out.push(json!({"before_region_ref":old_ref,"after_region_ref":new_ref,
+                "before_compilation_key":old_key,"after_compilation_key":new_key,
+                "before_region_ordinal":a+k,"after_region_ordinal":b+k,
+                "ordered_token_coordinate_chart_equal":token_chart,"ordered_entity_coordinate_chart_equal":entity_chart,
+                "exact_relative_parser_payload_equal":equal,"same_parser_producer":producer_same,
+                "relative_product_reuse_candidate":equal&&producer_same,
+                "original_factor_or_proof_reuse_authorized":false,
+                "before_token_count":l.tokens.len(),"after_token_count":r.tokens.len(),
+                "before_entity_count":l.entities.len(),"after_entity_count":r.entities.len()}));
+        }
+    }
+    let next=offset.saturating_add(out.len());
+    Ok(json!({"schema":"slr.native-source-edit-relative-parser-page.v1","offset":offset,"limit":limit,
+        "total_transported_region_pairs":pairs.len(),"next_offset":if next<pairs.len(){Some(next)}else{None},
+        "paired_contiguous_read_groups":runs.len(),"original_region_payloads_reopened":out.len()*2,
+        "exact_relative_payload_equal_count":out.iter().filter(|v|v["exact_relative_parser_payload_equal"]==true).count(),
+        "items":out,"all_transported_payloads_checked":offset==0&&next==pairs.len(),
+        "typed_identity_paid":false,"semantic_omission_authorized":false,"world_truth_paid":false}))
 }
 
 #[cfg(test)]
@@ -668,7 +764,10 @@ mod weighted_delta_tests{
         assert_eq!(s.transport((0,1)),Some((0,1)));
         assert_eq!(s.transport((2,5)),Some((7,10)));
         assert_eq!(s.transport((1,4)),None);
-        assert!(CheckedSplice::verify(old,&byte_boundaries(old),new,&byte_boundaries(new),1,1,6).is_err());
+        // Repeated whitespace admits another exact declared splice; do
+        // not promote a valid declaration into unique historical edit.
+        assert!(CheckedSplice::verify(old,&byte_boundaries(old),new,&byte_boundaries(new),1,1,6).is_ok());
+        assert!(CheckedSplice::verify(old,&byte_boundaries(old),new,&byte_boundaries(new),1,1,5).is_err());
         let a=vec![(0,1),(2,5),(6,9)];let b=vec![(0,1),(2,6),(7,10),(11,14)];
         let ar=["a","b","c"].map(str::to_owned);let br=["a","x","b2","c2"].map(str::to_owned);
         let pairs=transported_region_pairs(&a,&ar,&b,&br,s,false).unwrap();
@@ -676,6 +775,27 @@ mod weighted_delta_tests{
         assert_eq!(transported_region_pairs(&a,&ar,&b,&br,s,true).unwrap(),vec![(0,0)]);
         assert_eq!(whole_window_pairs(&[0,0,1],&[0,0,1,2],&pairs).unwrap(),vec![(1,2)]);
         assert!(whole_window_pairs(&[0,0,1],&[0,0,1,2],&[(0,0),(1,0)]).is_err());
+    }
+    #[test]
+    fn relative_payload_retains_annotation_value_separately_from_coordinates(){
+        use crate::numeric_pnf_source_bridge::{OriginalNumericRawToken,OriginalNumericRawEntity};
+        let make=|start:i64,key:&str,lemma:&str|OriginalNumericSentenceFibre{
+            compilation_key:key.into(),region_ref:key.into(),start_char:start,end_char:start+2,
+            tokens:vec![OriginalNumericRawToken{compilation_key:key.into(),original_token_ordinal:0,
+                start_char:start,end_char:start+2,surface:"éa".into(),lemma:lemma.into(),pos:"NOUN".into(),
+                morph_json:None,head_ordinal:Some(0),dependency_ref:"ROOT".into(),original_tag:None,
+                original_tag_unavailable:true,semantic_admission_paid:false}],
+            entities:vec![OriginalNumericRawEntity{original_entity_ordinal:0,start_char:start,end_char:start+2,
+                surface:"éa".into(),label_ref:"PERSON".into(),candidate_only:true}],
+            full_numeric_tag_capability_available:false,
+        };
+        let a=relative_payload(make(1,"old","éa")).unwrap();
+        let b=relative_payload(make(7,"new","éa")).unwrap();
+        let c=relative_payload(make(7,"new","different")).unwrap();
+        assert_eq!(a,b);assert_ne!(a,c);
+        assert_eq!(a.tokens[0].start_char,c.tokens[0].start_char);
+        assert_eq!(a.tokens[0].end_char,c.tokens[0].end_char);
+        assert_eq!(contiguous_pair_runs(&[(0,1),(1,2),(2,4),(5,5)]),vec![(0,1,2),(2,4,1),(5,5,1)]);
     }
     #[test]
     fn weighted_delta_retains_count_change_and_unmatched_windows(){
