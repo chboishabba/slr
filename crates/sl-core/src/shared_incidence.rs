@@ -9,6 +9,11 @@ pub struct SharedIncidence<Owner:Ord,Coordinate:Ord>{
     coordinates:BTreeMap<Coordinate,BTreeSet<Owner>>,
 }
 
+/// A signed replacement of a row on an already declared owner universe.
+/// None is absence, Some(empty) is a recorded empty owner. Old rows are
+/// checked in their entirety before any mutation.
+pub type CheckedRowDelta<O,C>=BTreeMap<O,(Option<BTreeSet<C>>,Option<BTreeSet<C>>)>;
+
 impl<Owner:Ord+Clone,Coordinate:Ord+Clone> SharedIncidence<Owner,Coordinate>{
     pub fn from_rows(rows:impl IntoIterator<Item=(Owner,BTreeSet<Coordinate>)>)->Option<Self>{
         let mut owners=BTreeSet::new();
@@ -46,6 +51,41 @@ impl<Owner:Ord+Clone,Coordinate:Ord+Clone> SharedIncidence<Owner,Coordinate>{
         Some(self.coordinates.iter().filter(|(_,os)|os.contains(owner))
             .map(|(c,_)|c.clone()).collect())
     }
+    /// Apply the signed support difference, retaining every unaffected
+    /// coordinate and empty owner. The checked inverse scans the current
+    /// incidence once; only changed memberships are subsequently mutated.
+    /// It does not establish correspondence between distinct source revisions.
+    pub fn apply_checked_row_delta(&mut self,delta:&CheckedRowDelta<Owner,Coordinate>)->Option<BTreeSet<Coordinate>>{
+        let mut actual=delta.keys().filter(|o|self.owners.contains(*o))
+            .map(|o|(o.clone(),BTreeSet::<Coordinate>::new())).collect::<BTreeMap<_,_>>();
+        for (coordinate,support) in &self.coordinates{
+            for owner in support{
+                if let Some(row)=actual.get_mut(owner){row.insert(coordinate.clone());}
+            }
+        }
+        for (owner,(before,_)) in delta{
+            if actual.get(owner)!=before.as_ref(){return None;}
+        }
+        let empty=BTreeSet::new();
+        let mut changed=BTreeSet::new();
+        for (owner,(before,after)) in delta{
+            let old=before.as_ref().unwrap_or(&empty);
+            let new=after.as_ref().unwrap_or(&empty);
+            for coordinate in old.difference(new){
+                let support=self.coordinates.get_mut(coordinate).expect("validated original support");
+                support.remove(owner);
+                if support.is_empty(){self.coordinates.remove(coordinate);}
+                changed.insert(coordinate.clone());
+            }
+            for coordinate in new.difference(old){
+                self.coordinates.entry(coordinate.clone()).or_default().insert(owner.clone());
+                changed.insert(coordinate.clone());
+            }
+            if after.is_some(){self.owners.insert(owner.clone());}else{self.owners.remove(owner);}
+        }
+        Some(changed)
+    }
+
     /// Restriction of the incidence, not a fresh semantic join. Empty
     /// owner rows are retained; no coordinate with empty support survives.
     pub fn restrict(&self,owners:&BTreeSet<Owner>)->Option<Self>{
@@ -61,6 +101,25 @@ impl<Owner:Ord+Clone,Coordinate:Ord+Clone> SharedIncidence<Owner,Coordinate>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn signed_row_delta_preserves_empty_owners_and_exact_reverse_support(){
+        let before=BTreeMap::from([(0,BTreeSet::from(["a","b"])),(1,BTreeSet::from(["a"])),(2,BTreeSet::new())]);
+        let after=BTreeMap::from([(0,BTreeSet::from(["b","c"])),(1,BTreeSet::from(["a"])),(3,BTreeSet::new())]);
+        let mut i=SharedIncidence::from_rows(before.clone()).unwrap();
+        let delta=CheckedRowDelta::from([
+            (0,(Some(before[&0].clone()),Some(after[&0].clone()))),
+            (2,(Some(BTreeSet::new()),None)),
+            (3,(None,Some(BTreeSet::new())))]);
+        let mut bad=delta.clone();bad.get_mut(&0).unwrap().0=Some(BTreeSet::from(["b"]));
+        let original=i.clone();
+        assert!(i.apply_checked_row_delta(&bad).is_none());assert_eq!(i,original);
+        assert_eq!(i.apply_checked_row_delta(&delta),Some(BTreeSet::from(["a","c"])));
+        assert_eq!(i,SharedIncidence::from_rows(after).unwrap());
+        let reverse=delta.into_iter().map(|(o,(a,b))|(o,(b,a))).collect();
+        assert_eq!(i.apply_checked_row_delta(&reverse),Some(BTreeSet::from(["a","c"])));
+        assert_eq!(i,original);
+    }
+
     #[test]
     fn transpose_inverse_and_restriction_commute_with_original_rows(){
         let a=BTreeSet::from([("role",0),("role",1)]);

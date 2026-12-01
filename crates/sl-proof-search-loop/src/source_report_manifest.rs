@@ -785,6 +785,7 @@ pub fn query_native_report_mention_fibre(packet:&Value,expected:&str,literal:&st
         "next_offset":if end<count{Some(end)}else{None},"original_demands":demands_out,
         "recorded_role_support":supports_out,"windows_opened":opened,"page_role_windows":page_windows,
         "matched_window_count":selected.len(),"sealed_cardinality_used":weighted,
+        "native_source_snapshot_required":!weighted||opened>0,
         "selected_window_check_nonvacuous":opened>0,"capsule_files_required":false,
         "lexical_equivalence_only":true,"identity_paid":false,"world_absence_paid":false,
         "current_database_revision_verified":false,"semantic_omission_authorized":false}))
@@ -837,6 +838,7 @@ pub fn query_native_report_from_persisted_routing(packet:&Value,expected:&str,re
     Ok(json!({"schema":"slr.native-report-persisted-routing-query-batch.v1","routing_sha256":expected,
         "manifest_sha256":h["manifest_sha256"],"index_sha256":h["index_sha256"],"results":results,
         "request_count":req.len(),"windows_opened":physical,"shared_window_preparations":physical,
+        "native_source_snapshot_required":h["projection_version"]!=2||physical>0,
         "logical_consumer_window_visits":logical,"restart_block_reads":packet["restart_block_reads"],
         "shared_support_reads":packet["shared_support_reads"],"full_index_file_reads":0,"capsule_file_reads":0,
         "global_mp_recomputations":0,"local_mp_recomputations":0,

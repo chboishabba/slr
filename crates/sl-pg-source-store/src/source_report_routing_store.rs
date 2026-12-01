@@ -8,6 +8,7 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use sensiblaw_core::shared_posting_codec::{SharedPostingCodec,Block,AxisMultiplicities,decode_restart,RESTART};
 use std::collections::{BTreeMap,BTreeSet};
+use sensiblaw_core::shared_incidence::{SharedIncidence,CheckedRowDelta};
 
 const AXES:[&str;4]=["exact_reference_postings","name_postings","predicate_postings","region_postings"];
 const DDL:&str=r#"
@@ -261,7 +262,7 @@ fn restrict_report_routing_on_tx(tx:&mut Transaction<'_>,expected:&str,revision:
       SELECT g.axis,g.keys,g.first_key,b.first_support_id,b.prefixes,b.suffixes,b.support_ids,{count_column}
       FROM grouped g LEFT JOIN ingest.source_report_route_block b
         ON b.routing_digest=$1 AND b.axis=g.axis AND b.first_key=g.first_key");
-    let rows=tx.query(&sql,&[&expected,&axes,&literals]).map_err(pg)?;
+    let rows=tx.query(sql.as_str(),&[&expected,&axes,&literals]).map_err(pg)?;
     let mut blocks_read=0usize;
     let mut mention_weights=BTreeMap::<String,Vec<usize>>::new();
     for r in rows{
@@ -325,11 +326,21 @@ pub fn with_persisted_report_routing_reader<T>(config:&DatabaseConfig,expected:&
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(pg)?;
     let packet=restrict_report_routing_on_tx(&mut tx,expected,revision,parser,consumer,keys)?;
     let h=&packet["header"];
-    let snapshot=PreparedOriginalParserSnapshot::load(&mut tx,revision,parser,"slr-strict-numeric-pnf-v1").map_err(|e|e.to_string())?;
-    if snapshot.manifest.canonical_content_sha256!=field(h,"source_sha256")?||snapshot.inventory.len()!=number(h,"total_parser_job_regions")?{
-        return Err("native source/job universe mismatch".into());}
+    // V1 retains its original eager universe check. V2 count-only and
+    // empty pages are explicitly historical observations: prepare original
+    // evidence on first demand, once, in this same read-only snapshot.
+    let load=|tx:&mut Transaction<'_>|->Result<PreparedOriginalParserSnapshot,String>{
+        let snapshot=PreparedOriginalParserSnapshot::load(tx,revision,parser,"slr-strict-numeric-pnf-v1").map_err(|e|e.to_string())?;
+        if snapshot.manifest.canonical_content_sha256!=field(h,"source_sha256")?||snapshot.inventory.len()!=number(h,"total_parser_job_regions")?{
+            return Err("native source/job universe mismatch".into());}
+        Ok(snapshot)
+    };
+    let mut snapshot=if h["projection_version"]==2{None}else{Some(load(&mut tx)?)};
     let result={
-        let mut reader=|first,count|native_source_report_window_on_tx(&mut tx,revision,parser,consumer,&snapshot,first,count).map_err(|e|e.to_string());
+        let mut reader=|first,count|{
+            if snapshot.is_none(){snapshot=Some(load(&mut tx)?);}
+            native_source_report_window_on_tx(&mut tx,revision,parser,consumer,snapshot.as_ref().ok_or("missing source snapshot")?,first,count).map_err(|e|e.to_string())
+        };
         consume(&packet,&mut reader)?
     };
     tx.commit().map_err(pg)?;Ok(result)
@@ -350,4 +361,144 @@ pub fn with_persisted_report_review_routing<T>(config:&DatabaseConfig,expected:&
     let result=consume(&packet,&review)?;
     tx.commit().map_err(pg)?;
     Ok(result)
+}
+
+// Audit coordinates carry the observed weight as value, not identity.
+// Before-only owners remain distinct from every target window.
+type DeltaOwner=(u8,usize);
+type DeltaCoordinate=(String,String,usize);
+type DeltaRows=BTreeMap<DeltaOwner,BTreeSet<DeltaCoordinate>>;
+
+fn weighted_window_rows(body:&Value,owners:&[DeltaOwner])->Result<DeltaRows,String>{
+    if body["schema"]!="slr.native-report-routing-projection.v2"{return Err("delta audit requires weighted routing v2".into());}
+    let codec=decode_body(body)?;
+    let n=number(&body["header"],"window_count")?;
+    if owners.len()!=n{return Err("foreign owner universe".into());}
+    let mut rows=owners.iter().copied().map(|o|(o,BTreeSet::new())).collect::<DeltaRows>();
+    if rows.len()!=n{return Err("noninjective owner chart".into());}
+    let counts:AxisMultiplicities=serde_json::from_value(body["mention_multiplicities"].clone()).map_err(|e|e.to_string())?;
+    for (axis,blocks) in &codec.axes{
+        for (bi,(first,id,entries)) in blocks.iter().enumerate(){
+            for (ki,(key,support_id)) in decode_restart(first,*id,entries).ok_or("invalid delta block")?.into_iter().enumerate(){
+                let support=codec.supports.get(support_id).ok_or("missing delta support")?;
+                for (si,w) in support.iter().enumerate(){
+                    let weight=if axis=="name_postings"{counts[bi][ki][si]}else{1};
+                    let row=rows.get_mut(owners.get(*w).ok_or("foreign delta window")?).ok_or("missing delta owner")?;
+                    if !row.insert((axis.clone(),key.clone(),weight)){return Err("duplicate delta coordinate".into());}
+                }
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// Exact differential audit under an explicit, injective partial window
+/// chart. The supplied chart is a hypothesis, not a source-edit witness.
+/// Full rebuild is the oracle here; no production incremental publication
+/// or protected omission is admitted by this audit.
+fn audit_weighted_route_delta(before:&Value,after:&Value,pairs:&[(usize,usize)])->Result<Value,String>{
+    let old_n=number(&before["header"],"window_count")?;
+    let new_n=number(&after["header"],"window_count")?;
+    if before["header"]["consumer_ref"]!=after["header"]["consumer_ref"]||before["header"]["ordering"]!=after["header"]["ordering"]{
+        return Err("foreign delta consumer or ordering".into());
+    }
+    let mut map=BTreeMap::new();let mut targets=BTreeSet::new();
+    for &(a,b) in pairs{
+        if a>=old_n||b>=new_n||map.insert(a,b).is_some()||!targets.insert(b){return Err("ambiguous or foreign declared window correspondence".into());}
+    }
+    let old_owners=(0..old_n).map(|i|map.get(&i).map_or((0,i),|j|(1,*j))).collect::<Vec<_>>();
+    let new_owners=(0..new_n).map(|i|(1,i)).collect::<Vec<_>>();
+    let a=weighted_window_rows(before,&old_owners)?;
+    let b=weighted_window_rows(after,&new_owners)?;
+    let all=a.keys().chain(b.keys()).copied().collect::<BTreeSet<_>>();
+    let delta=all.iter().filter_map(|o|{
+        let left=a.get(o);let right=b.get(o);
+        (left!=right).then(||(*o,(left.cloned(),right.cloned())))
+    }).collect::<CheckedRowDelta<_,_>>();
+    let original=SharedIncidence::from_rows(a.clone()).ok_or("invalid original delta incidence")?;
+    let expected=SharedIncidence::from_rows(b).ok_or("invalid rebuilt delta incidence")?;
+    let mut incremental=original.clone();
+    let changed=incremental.apply_checked_row_delta(&delta).ok_or("invalid original row inverse")?;
+    if incremental!=expected{return Err("incremental support differs from full rebuild".into());}
+    let oracle=original.coordinates().keys().chain(expected.coordinates().keys()).filter(|k|
+        original.owners_for(*k)!=expected.owners_for(*k)).cloned().collect::<BTreeSet<_>>();
+    if oracle!=changed{return Err("nonexact changed-support closure".into());}
+    let reverse=delta.iter().map(|(o,(a,b))|(*o,(b.clone(),a.clone()))).collect::<CheckedRowDelta<_,_>>();
+    if incremental.apply_checked_row_delta(&reverse).as_ref()!=Some(&changed)||incremental!=original{
+        return Err("signed delta inverse mismatch".into());
+    }
+    // Coarsen changed weighted coordinates to key consumers, retaining both
+    // signs/weights in the exact support receipt.
+    let keys=changed.iter().map(|(axis,key,_)|(axis.clone(),key.clone())).collect::<BTreeSet<_>>();
+    let changed_supports=changed.iter().map(|c|json!({"axis":c.0,"key":c.1,"multiplicity":c.2,
+        "before":original.owners_for(c).cloned().unwrap_or_default(),
+        "after":expected.owners_for(c).cloned().unwrap_or_default()})).collect::<Vec<_>>();
+    let unchanged_input_pairs=pairs.iter().filter(|(a,b)|before["windows"][*a]["original_input_sha256"]==after["windows"][*b]["original_input_sha256"]).count();
+    Ok(json!({"schema":"slr.native-report-routing-delta-audit.v1","declared_window_pairs":pairs,
+        "removed_before_windows":(0..old_n).filter(|i|!map.contains_key(i)).collect::<Vec<_>>(),
+        "added_after_windows":(0..new_n).filter(|i|!targets.contains(i)).collect::<Vec<_>>(),
+        "changed_owner_rows":delta.keys().collect::<Vec<_>>(),"affected_key_count":keys.len(),
+        "changed_weighted_supports":changed_supports,"changed_key_consumers":keys,
+        "exact_input_digest_equal_declared_pairs":unchanged_input_pairs,
+        "owner_chart":"0=unmatched_before_ordinal;1=after_ordinal_or_declared_transport_target",
+        "full_rebuild_parity":true,"signed_delta_reverse_parity":true,
+        "exact_changed_support_on_declared_chart":true,"unique_original_occurrence_transport_paid":false,
+        "full_source_dependency_closure_paid":false,"incremental_publication_authorized":false,
+        "protected_omission_authorized":false,"world_truth_paid":false}))
+}
+
+/// Read both sealed, digest-pinned projections within one read-only snapshot.
+/// This is an audit endpoint, not a writer or a semantic identity resolver.
+pub fn inspect_native_report_routing_delta(config:&DatabaseConfig,before:&str,after:&str,pairs:&[(usize,usize)])->Result<Value,String>{
+    if pairs.len()>100000{return Err("transport chart exceeds audit budget".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.transaction().map_err(pg)?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'").map_err(pg)?;
+    let load=|tx:&mut Transaction<'_>,pin:&str|->Result<Value,String>{
+        let (h,sealed)=read_header(tx,pin)?;
+        if !sealed||h["projection_version"]!=2{return Err("delta requires sealed weighted projection".into());}
+        let body=reopen_all(tx,pin)?;
+        if digest(&body)?!=pin{return Err("routing delta digest mismatch".into());}
+        Ok(body)
+    };
+    let a=load(&mut tx,before)?;let b=load(&mut tx,after)?;
+    let mut receipt=audit_weighted_route_delta(&a,&b,pairs)?;
+    receipt["before_routing_sha256"]=json!(before);receipt["after_routing_sha256"]=json!(after);
+    receipt["before_source_revision_ref"]=a["header"]["source_revision_ref"].clone();
+    receipt["after_source_revision_ref"]=b["header"]["source_revision_ref"].clone();
+    tx.commit().map_err(pg)?;
+    Ok(receipt)
+}
+
+#[cfg(test)]
+mod weighted_delta_tests{
+    use super::*;
+    fn fixture(weights:Vec<usize>)->Value{
+        let n=weights.len();
+        let axes=AXES.into_iter().map(|axis|(axis.to_owned(),if axis=="name_postings"{
+            BTreeMap::from([("alice".to_owned(),(0..n).collect::<Vec<_>>())])
+        }else{BTreeMap::new()})).collect();
+        let codec=SharedPostingCodec::encode(axes,n).unwrap();
+        json!({"schema":"slr.native-report-routing-projection.v2",
+            "header":{"projection_version":2,"manifest_sha256":"m","index_sha256":"i","source_revision_ref":"rev",
+                "source_sha256":"sha","parser_run_ref":"parser","consumer_ref":"consumer","ordering":"original",
+                "requested_window_regions":1,"total_parser_job_regions":n,"window_count":n},
+            "windows":(0..n).map(|i|json!({"first_region":i,"selected_regions":1,"original_input_sha256":format!("w{i}"),"predicates":0})).collect::<Vec<_>>(),
+            "supports":codec.supports,"axes":codec.axes,"mention_multiplicities":[[weights]]})
+    }
+    #[test]
+    fn weighted_delta_retains_count_change_and_unmatched_windows(){
+        let a=fixture(vec![1,2]);let b=fixture(vec![2,3,1]);
+        let result=audit_weighted_route_delta(&a,&b,&[(0,2),(1,0)]).unwrap();
+        assert_eq!(result["added_after_windows"],json!([1]));
+        assert_eq!(result["removed_before_windows"],json!([]));
+        assert_eq!(result["changed_owner_rows"],json!([[1,1]]));
+        assert_eq!(result["affected_key_count"],1);
+        assert_eq!(result["full_rebuild_parity"],true);
+        assert_eq!(result["unique_original_occurrence_transport_paid"],false);
+        let changed=audit_weighted_route_delta(&a,&b,&[(0,0),(1,2)]).unwrap();
+        assert_eq!(changed["changed_owner_rows"],json!([[1,0],[1,1],[1,2]]));
+        assert!(audit_weighted_route_delta(&a,&b,&[(0,0),(1,0)]).is_err());
+        assert!(audit_weighted_route_delta(&a,&b,&[(2,0)]).is_err());
+    }
 }
