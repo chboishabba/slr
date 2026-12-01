@@ -4425,6 +4425,8 @@ pub(crate) fn edit_whole_factor_correspondence(
         }
     }
     let delta=factor_role_delta(&old_shape,&new_shape)?;
+    let before_crosswalk=edit_relation_crosswalk(tx,old,&a)?;
+    let after_crosswalk=edit_relation_crosswalk(tx,new,&b)?;
     let token_pairs=a.iter().map(|(id,c)|(*c,*id)).collect::<BTreeMap<_,_>>();
     let reverse=b.iter().map(|(id,c)|(*c,*id)).collect::<BTreeMap<_,_>>();
     if token_pairs.len()!=a.len()||reverse.len()!=b.len()||token_pairs.keys().ne(reverse.keys()){
@@ -4436,6 +4438,7 @@ pub(crate) fn edit_whole_factor_correspondence(
         "paired_occurrences":correspondence,"before_raw_factor_rows":ar,"after_raw_factor_rows":br,
         "singleton_structural_candidates":pairs,"structural_residual_fibres":residuals,
         "before_held_factor_ids":ah,"after_held_factor_ids":bh,"represented_shape_delta":delta,
+        "before_original_relation_crosswalk":before_crosswalk,"after_original_relation_crosswalk":after_crosswalk,
         "complete_document_factor_inventory_paid":false,"cross_revision_identity_paid":false,
         "authority_equivalence_paid":false,"consumer_reuse_authorized":false}))
 }
@@ -4464,6 +4467,228 @@ mod edit_factor_signature_tests{
         let (groups,held)=edit_factor_groups(&BTreeMap::from([(1,x.clone()),(2,x)]),&a);
         assert!(held.is_empty());assert_eq!(groups.values().next().unwrap().len(),2);
     }
+}
+
+
+/// Typed, revision-local coordinates. Tags 1,2,4,5,6 are the actual
+/// m091/m094 source kinds used by process_original_native_consumer_horizons.
+/// Other tags below are local to this read-only dependency projection.
+type EditDepNode=(i16,i64);
+type EditDepEdge=(EditDepNode,EditDepNode,String);
+fn edit_dependency_reach(seeds:&BTreeSet<EditDepNode>,edges:&[EditDepEdge])
+    ->BTreeSet<EditDepNode>{
+    let mut outgoing=BTreeMap::<EditDepNode,Vec<EditDepNode>>::new();
+    for (a,b,_) in edges{outgoing.entry(*a).or_default().push(*b);}
+    let mut seen=seeds.clone();
+    let mut work=seeds.iter().copied().collect::<Vec<_>>();
+    while let Some(a)=work.pop(){
+        if let Some(bs)=outgoing.get(&a){
+            for &b in bs{if seen.insert(b){work.push(b);}}
+        }
+    }
+    seen
+}
+
+/// Conservative read-only plan for the existing consumer owner. This is
+/// finite reachability on the explicitly enumerated original SQL relations,
+/// NOT completeness of every possible future producer or authority licence.
+/// Full scoped edge inventory is charged; never silently truncate a graph.
+pub(crate) fn edit_dependency_frontier(
+    tx:&mut postgres::Transaction<'_>,b:&EditNumericBinding,spans:&[(i64,i64)],
+)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::{json,Value};
+    let bad=||NativeNumericAuditError::AdmissionProbeInvariant;
+    if spans.iter().any(|(a,z)|*a<0||z<a){return Err(bad());}
+    if spans.len()>100000{return Ok(json!({"status":"span_budget_exceeded","consumer_reuse_authorized":false}));}
+    let span_packet=json!(spans.iter().map(|(a,z)|json!({"a":a,"z":z})).collect::<Vec<_>>());
+    let installed:bool=tx.query_one("SELECT to_regclass('execution.semantic_pnf_consumer_reverse_dependency') IS NOT NULL
+        AND to_regclass('execution.semantic_pnf_identity_evidence_candidate') IS NOT NULL
+        AND to_regclass('execution.semantic_pnf_factor_derivation_support') IS NOT NULL",&[])?.get(0);
+    if !installed{return Ok(json!({"status":"original_dependency_owner_unavailable","consumer_reuse_authorized":false}));}
+    let rows=tx.query("WITH spans AS (
+        SELECT * FROM jsonb_to_recordset($3) AS s(a bigint,z bigint)
+      ), nodes AS (
+        SELECT 1::smallint AS kind,t.token_id AS id
+        FROM execution.semantic_parser_token t
+        WHERE t.run_ref=$1 AND t.document_ref=$2 AND t.representation_version=2
+          AND EXISTS(SELECT 1 FROM spans s WHERE t.start_char<=s.z AND t.end_char>=s.a)
+        UNION
+        SELECT 4::smallint,r.region_id FROM execution.semantic_pnf_region r
+        WHERE r.run_ref=$1 AND r.document_ref=$2
+          AND EXISTS(SELECT 1 FROM spans s WHERE r.start_char<=s.z AND r.end_char>=s.a)
+      ) SELECT kind,id FROM nodes ORDER BY kind,id LIMIT 100001",&[&b.run,&b.doc,&span_packet])?;
+    if rows.len()>100000{return Ok(json!({"status":"seed_budget_exceeded","consumer_reuse_authorized":false}));}
+    let mut seeds:BTreeSet<EditDepNode>=rows.iter().map(|r|(r.get(0),r.get(1))).collect();
+    // Existing negative/absence interval owner also wakes when the edit is
+    // an insertion into an empty interval (inclusive boundary conservative).
+    let intervals_installed:bool=tx.query_one("SELECT to_regclass('execution.slr_native_consumer_source_interval') IS NOT NULL",&[])?.get(0);
+    let c=&b.packet["comparison"];
+    let revision=c["source_revision_ref"].as_str().ok_or_else(bad)?;
+    let parser=c["parser_run_ref"].as_str().ok_or_else(bad)?;
+    let sha=c["source_sha256"].as_str().ok_or_else(bad)?;
+    let intervals=if intervals_installed{
+        let rows=tx.query("WITH spans AS (SELECT * FROM jsonb_to_recordset($6) AS s(a bigint,z bigint))
+          SELECT d.demand_id,to_jsonb(d) FROM execution.slr_native_consumer_source_interval d
+          JOIN execution.semantic_pnf_demand q ON q.demand_id=d.demand_id
+          JOIN execution.semantic_pnf_region r ON r.region_id=q.source_region_id
+          WHERE d.run_ref=$1 AND d.document_ref=$2 AND r.run_ref=$1 AND r.document_ref=$2
+            AND d.source_revision_ref=$3 AND d.source_sha256=$4 AND d.parser_run_ref=$5
+            AND EXISTS(SELECT 1 FROM spans s WHERE d.start_char<=s.z AND d.end_char>=s.a)
+          ORDER BY d.demand_id,d.consumer_ref,d.query_ref,d.policy_ref LIMIT 100001",
+          &[&b.run,&b.doc,&revision,&sha,&parser,&span_packet])?;
+        if rows.len()>100000{return Ok(json!({"status":"interval_budget_exceeded","consumer_reuse_authorized":false}));}
+        rows.iter().map(|r|{seeds.insert((7,r.get::<_,i64>(0)));r.get::<_,Value>(1)}).collect::<Vec<_>>()
+    }else{Vec::new()};
+    // The finite directed graph reuses original rows. Bidirectional edges
+    // only for incidence/candidate/witness sharing, never infer equality.
+    // Region/interface edges point to dependent demands, not every token.
+    let rows=tx.query("WITH regions AS (
+        SELECT region_id,run_id,document_id FROM execution.semantic_pnf_region WHERE run_ref=$1 AND document_ref=$2
+      ), objects AS (
+        SELECT o.object_id,o.region_id FROM execution.semantic_pnf_object o JOIN regions r USING(region_id)
+      ), factors AS (
+        SELECT f.factor_id,f.region_id FROM execution.semantic_pnf_factor f JOIN regions r USING(region_id)
+      ), demands AS (
+        SELECT d.demand_id,d.source_object_id,d.source_region_id,d.source_interface_id
+        FROM execution.semantic_pnf_demand d JOIN regions r ON r.region_id=d.source_region_id
+      ), candidates AS (
+        SELECT c.candidate_id,c.source_object_id,c.target_object_id
+        FROM execution.semantic_pnf_identity_evidence_candidate c
+        WHERE EXISTS(SELECT 1 FROM regions r WHERE r.run_id=c.run_id AND r.document_id=c.document_id)
+      ), derivations AS (
+        SELECT d.derivation_id FROM execution.semantic_pnf_factor_derivation d
+        JOIN execution.semantic_pnf_interface i ON i.interface_id=d.scope_interface_id
+        JOIN regions r ON r.region_id=i.region_id
+      ), edges(ak,ai,bk,bi,lane,bidi) AS (
+        SELECT 1,s.token_id,2,s.object_id,'object-token',true
+          FROM execution.semantic_pnf_object_token_support s JOIN objects o USING(object_id)
+          JOIN execution.semantic_parser_token t ON t.token_id=s.token_id AND t.run_ref=$1 AND t.document_ref=$2 AND t.representation_version=2
+        UNION ALL SELECT 1,s.token_id,3,s.factor_id,'factor-token',true
+          FROM execution.semantic_pnf_factor_token_support s JOIN factors f USING(factor_id)
+          JOIN execution.semantic_parser_token t ON t.token_id=s.token_id AND t.run_ref=$1 AND t.document_ref=$2 AND t.representation_version=2
+        UNION ALL SELECT 2,e.object_id,3,e.factor_id,'slot-role',true
+          FROM execution.semantic_pnf_hyperedge e JOIN factors f USING(factor_id) JOIN objects o USING(object_id)
+        UNION ALL SELECT 2,c.source_object_id,8,c.candidate_id,'m077-source',true FROM candidates c JOIN objects o ON o.object_id=c.source_object_id
+        UNION ALL SELECT 2,c.target_object_id,8,c.candidate_id,'m077-target',true FROM candidates c JOIN objects o ON o.object_id=c.target_object_id
+        UNION ALL SELECT 8,c.candidate_id,9,p.witness_id,'m080-witness',true
+          FROM candidates c JOIN execution.semantic_pnf_identity_evidence_witness p USING(candidate_id)
+        UNION ALL SELECT 9,p.witness_id,11,w.target_entity_id,'m080-entity',true
+          FROM candidates c JOIN execution.semantic_pnf_identity_evidence_witness p USING(candidate_id)
+          JOIN execution.semantic_pnf_identity_witness w USING(witness_id)
+        UNION ALL SELECT 3,p.factor_id,10,p.derivation_id,'derivation-premise',false
+          FROM execution.semantic_pnf_factor_derivation_premise p JOIN derivations d USING(derivation_id) JOIN factors f USING(factor_id)
+        UNION ALL SELECT 2,s.identity_source_object_id,10,s.derivation_id,'m086-support-source',false
+          FROM execution.semantic_pnf_factor_derivation_support s JOIN derivations d USING(derivation_id) JOIN objects o ON o.object_id=s.identity_source_object_id
+        UNION ALL SELECT 11,s.target_entity_id,10,s.derivation_id,'m086-support-entity',false
+          FROM execution.semantic_pnf_factor_derivation_support s JOIN derivations d USING(derivation_id)
+        UNION ALL SELECT 9,w.id,10,s.derivation_id,'m086-support-witness',false
+          FROM execution.semantic_pnf_factor_derivation_support s JOIN derivations d USING(derivation_id)
+          CROSS JOIN LATERAL unnest(s.identity_witness_ids) w(id)
+        UNION ALL SELECT 2,d.source_object_id,7,d.demand_id,'demand-source-object',false FROM demands d
+        UNION ALL SELECT 4,d.source_region_id,7,d.demand_id,'demand-source-region',false FROM demands d
+        UNION ALL SELECT 5,d.source_interface_id,7,d.demand_id,'demand-source-interface',false FROM demands d
+        UNION ALL SELECT 2,u.target_id,7,u.demand_id,'represented-object-alternative',false
+          FROM execution.semantic_pnf_candidate_universe u JOIN demands d USING(demand_id) WHERE u.target_kind=1
+        UNION ALL SELECT 4,e.source_region_id,6,e.evidence_id,'candidate-evidence-region',false
+          FROM execution.semantic_pnf_candidate_evidence e JOIN demands d USING(demand_id)
+        UNION ALL SELECT 5,e.source_interface_id,6,e.evidence_id,'candidate-evidence-interface',false
+          FROM execution.semantic_pnf_candidate_evidence e JOIN demands d USING(demand_id)
+        UNION ALL SELECT 6,e.evidence_id,7,e.demand_id,'candidate-evidence-demand',false
+          FROM execution.semantic_pnf_candidate_evidence e JOIN demands d USING(demand_id)
+        UNION ALL SELECT p.source_kind,p.source_id,7,p.demand_id,'m094-registered',false
+          FROM execution.semantic_pnf_consumer_reverse_dependency p JOIN demands d USING(demand_id)
+          WHERE p.source_kind IN(1,2,4,5,6)
+      ), directed AS (
+        SELECT ak,ai,bk,bi,lane FROM edges WHERE ai IS NOT NULL AND bi IS NOT NULL
+        UNION ALL SELECT bk,bi,ak,ai,lane FROM edges WHERE bidi AND ai IS NOT NULL AND bi IS NOT NULL
+      ) SELECT DISTINCT ak::smallint,ai::bigint,bk::smallint,bi::bigint,lane FROM directed LIMIT 100001",
+      &[&b.run,&b.doc])?;
+    if rows.len()>100000{return Ok(json!({"status":"edge_budget_exceeded","seed_count":seeds.len(),"consumer_reuse_authorized":false}));}
+    let mut edges:Vec<EditDepEdge>=rows.iter().map(|r|((r.get(0),r.get(1)),(r.get(2),r.get(3)),r.get(4))).collect();
+    edges.sort();
+    let reached=edit_dependency_reach(&seeds,&edges);
+    // Independent fixed-point check: closure includes seeds and no edge
+    // escapes. Minimality follows by worklist path induction (golden owner).
+    if !seeds.is_subset(&reached)||edges.iter().any(|(a,b,_)|reached.contains(a)&&!reached.contains(b)){return Err(bad());}
+    let ids=|k:i16|reached.iter().filter_map(|&(t,id)|(t==k).then_some(id)).collect::<Vec<_>>();
+    let demands=ids(7);let candidate_ids=ids(8);let witness_ids=ids(9);let object_ids=ids(2);let derivation_ids=ids(10);
+    let factors=ids(3);
+    // Preserve complete rows, not just the selected admitted witness.
+    let read=|tx:&mut postgres::Transaction<'_>,sql:&str,ids:&[i64]|->Result<Vec<Value>,NativeNumericAuditError>{
+        let rows=tx.query(sql,&[&ids])?;
+        if rows.len()>100000{return Err(bad());}
+        Ok(rows.iter().map(|r|r.get(0)).collect())
+    };
+    let candidates=read(tx,"SELECT to_jsonb(c) FROM execution.semantic_pnf_identity_evidence_candidate c WHERE candidate_id=ANY($1::bigint[]) ORDER BY candidate_id LIMIT 100001",&candidate_ids)?;
+    let witness_rows=read(tx,"SELECT jsonb_build_object('witness',to_jsonb(w),'admission',to_jsonb(a))
+        FROM execution.semantic_pnf_identity_witness w LEFT JOIN execution.semantic_pnf_identity_witness_admission a USING(witness_id)
+        WHERE w.witness_id=ANY($1::bigint[]) ORDER BY w.witness_id LIMIT 100001",&witness_ids)?;
+    let derivations=read(tx,"SELECT jsonb_build_object('derivation',to_jsonb(d),
+        'premises',COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.premise_ordinal) FROM execution.semantic_pnf_factor_derivation_premise p WHERE p.derivation_id=d.derivation_id),'[]'::jsonb),
+        'arguments',COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY a.slot_ordinal) FROM execution.semantic_pnf_factor_derivation_argument a WHERE a.derivation_id=d.derivation_id),'[]'::jsonb),
+        'support',COALESCE((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.slot_ordinal) FROM execution.semantic_pnf_factor_derivation_support s WHERE s.derivation_id=d.derivation_id),'[]'::jsonb))
+        FROM execution.semantic_pnf_factor_derivation d WHERE d.derivation_id=ANY($1::bigint[]) ORDER BY d.derivation_id LIMIT 100001",&derivation_ids)?;
+    let overflow_rows=tx.query("SELECT to_jsonb(o) FROM execution.semantic_pnf_proper_name_evidence_overflow o
+        WHERE o.source_object_id=ANY($3::bigint[]) AND EXISTS(SELECT 1 FROM execution.semantic_pnf_region r
+          WHERE r.run_ref=$1 AND r.document_ref=$2 AND r.run_id=o.run_id AND r.document_id=o.document_id)
+        ORDER BY o.source_object_id,o.source_token_id,o.family_lemma_symbol_id LIMIT 100001",&[&b.run,&b.doc,&object_ids])?;
+    if overflow_rows.len()>100000{return Err(bad());}
+    let overflow:Vec<Value>=overflow_rows.iter().map(|r|r.get(0)).collect();
+    let registered=read(tx,"SELECT to_jsonb(p) FROM execution.semantic_pnf_consumer_reverse_dependency p
+        WHERE p.demand_id=ANY($1::bigint[]) ORDER BY p.demand_id,p.consumer_ref,p.query_ref,p.policy_ref,p.minimum_horizon,p.source_kind,p.source_id LIMIT 100001",&demands)?;
+    let work=read(tx,"SELECT to_jsonb(w) FROM execution.semantic_pnf_consumer_horizon_work_queue w
+        WHERE w.demand_id=ANY($1::bigint[]) ORDER BY w.demand_id,w.consumer_ref,w.query_ref,w.policy_ref,w.horizon LIMIT 100001",&demands)?;
+    let mut reopened=Vec::new();
+    // Existing native inverse owns current/historical evidence, alternatives,
+    // authority guard, frontier and sufficiency. Defer rather than truncate
+    // the demand inventory; no consumer is silently dropped.
+    for &d in demands.iter().take(8){reopened.push(query_native_demand_fibre_tx(tx,&b.run,&b.doc,sha,d)?);}
+    let selected_edges=edges.iter().filter(|(a,_,_)|reached.contains(a)).collect::<Vec<_>>();
+    Ok(json!({"status":"finite_recorded_dependency_frontier","run":b.run,"document":b.doc,"packet":b.digest,
+        "seed_spans":spans,"seed_nodes":seeds,"scoped_edge_count":edges.len(),"reached_nodes":reached,
+        "reachable_edges":selected_edges,"scoped_edge_sha256":bridge_digest(&edges)?,"closure_checked":true,
+        "factor_ids":factors,"identity_candidates":candidates,"identity_witness_admissions":witness_rows,
+        "derivations":derivations,"proper_name_overflow":overflow,"interval_owner_installed":intervals_installed,
+        "interval_dependencies":intervals,"registered_dependencies":registered,"existing_consumer_work":work,
+        "demand_ids":demands,"reopened_demand_fibres":reopened,"deferred_demand_ids":demands.iter().skip(8).collect::<Vec<_>>(),
+        "all_possible_source_paths_paid":false,"independent_full_rebuild_paid":false,"consumer_reuse_authorized":false,
+        "publication_authorized":false}))
+}
+
+#[cfg(test)]
+#[test]
+fn edit_dependency_reach_preserves_typed_cycles_and_unreachable_nodes(){
+    let a=(1,7);let b=(2,7);let c=(8,9);let d=(7,12);let x=(7,7);
+    let edges=vec![(a,b,"token".into()),(b,c,"candidate".into()),(c,b,"inverse".into()),(c,d,"consumer".into())];
+    assert_eq!(edit_dependency_reach(&BTreeSet::from([a]),&edges),BTreeSet::from([a,b,c,d]));
+    assert_eq!(edit_dependency_reach(&BTreeSet::from([x]),&edges),BTreeSet::from([x]));
+    assert_eq!(edit_dependency_reach(&BTreeSet::new(),&edges),BTreeSet::new());
+}
+
+/// Reuse the exact original root-relation inverse, rather than interpreting
+/// structural shape equality as source-specific relation correspondence.
+fn edit_relation_crosswalk(tx:&mut postgres::Transaction<'_>,b:&EditNumericBinding,chart:&EditTokenChart)
+    ->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let tokens=chart.keys().copied().collect::<Vec<_>>();
+    let rows=tx.query("SELECT p.factor_revision_ref,p.token_ids,r.payload->>'factor_type'
+        FROM execution.slr_native_binding_anchor_projection p
+        JOIN execution.slr_native_relation_reduction r ON r.run_ref=p.run_ref AND r.document_ref=p.document_ref
+          AND r.snapshot_ref=p.snapshot_ref AND r.relation_ref=p.source_key
+        WHERE p.run_ref=$1 AND p.document_ref=$2 AND p.snapshot_ref=$3 AND p.active
+          AND p.token_ids && $4::bigint[] AND r.payload->>'factor_type' IN('semantic.eventuality','semantic.embedded_proposition')
+        ORDER BY p.factor_revision_ref LIMIT 65",&[&b.run,&b.doc,&b.snapshot,&tokens])?;
+    if rows.len()>64{return Ok(json!({"status":"crosswalk_budget_exceeded","consumer_reuse_authorized":false}));}
+    let mut inverses=Vec::new();let mut held=Vec::new();
+    for row in rows{
+        let revision:String=row.get(0);let support:Vec<i64>=row.get(1);let typ:String=row.get(2);
+        if support.is_empty()||support.iter().any(|t|!chart.contains_key(t)){
+            held.push(json!({"factor_revision_ref":revision,"token_ids":support,"reason":"outside_common_occurrence_chart"}));continue;
+        }
+        let typ=if typ=="semantic.eventuality"{"eventuality_reference"}else{"proposition_reference"};
+        inverses.push(reopen_typed_relation_member(tx,&b.run,&b.doc,&b.snapshot,&b.packet,typ,&revision,&support)?);
+    }
+    Ok(json!({"status":"original_root_inverse_readback","inverses":inverses,"held":held,"consumer_reuse_authorized":false}))
 }
 
 /// Reopen the original subject occurrence, its persisted candidate revision

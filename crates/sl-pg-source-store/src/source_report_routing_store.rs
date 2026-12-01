@@ -1050,9 +1050,28 @@ fn inspect_native_report_source_edit_impl(config:&DatabaseConfig,before:&str,aft
     receipt["original_payload_reuse_authorized"]=json!(false);
     receipt["all_original_window_digests_reverified"]=json!(false);
     receipt["formal_dependency_closure_paid"]=json!(false);
+    // Full dirty geometry includes unmatched regions and zero-width insertion
+    // boundaries. Do not derive the wake frontier from matched pages only.
+    use crate::numeric_pnf_identity_audit::{edit_numeric_binding,edit_dependency_frontier};
+    let (ob,ob_receipt)=edit_numeric_binding(&mut tx,&old.manifest.document_ref,&old.manifest.canonical_content_sha256,
+        old.text.as_bytes(),field(ah,"source_revision_ref")?,field(ah,"parser_run_ref")?).map_err(|e|e.to_string())?;
+    let (nb,nb_receipt)=edit_numeric_binding(&mut tx,&new.manifest.document_ref,&new.manifest.canonical_content_sha256,
+        new.text.as_bytes(),field(bh,"source_revision_ref")?,field(bh,"parser_run_ref")?).map_err(|e|e.to_string())?;
+    let dirty_spans=|inventory:&[(i64,i64)],owners:&[usize],dirty:&BTreeSet<usize>,end:usize|->Result<Vec<(i64,i64)>,String>{
+        let mut spans=inventory.iter().zip(owners).filter_map(|(&span,w)|dirty.contains(w).then_some(span)).collect::<BTreeSet<_>>();
+        spans.insert((i64::try_from(start).map_err(|_|"edit coordinate overflow")?,i64::try_from(end).map_err(|_|"edit coordinate overflow")?));
+        Ok(spans.into_iter().collect())
+    };
+    let old_spans=dirty_spans(&old.inventory,&old_owners,&dirty_old,old_end)?;
+    let new_spans=dirty_spans(&new.inventory,&new_owners,&dirty_new,new_end)?;
+    let before_frontier=ob.as_ref().map(|b|edit_dependency_frontier(&mut tx,b,&old_spans)).transpose().map_err(|e|e.to_string())?;
+    let after_frontier=nb.as_ref().map(|b|edit_dependency_frontier(&mut tx,b,&new_spans)).transpose().map_err(|e|e.to_string())?;
+    receipt["original_dependency_frontier"]=json!({"before_binding":ob_receipt,"after_binding":nb_receipt,
+        "before":before_frontier,"after":after_frontier,"before_dirty_spans":old_spans,"after_dirty_spans":new_spans,
+        "consumer_reuse_authorized":false,"publication_authorized":false});
     if let Some((offset,limit))=payload_page{
         receipt["relative_parser_payload_page"]=verify_transported_payload_page(&mut tx,&old,&new,&regions,offset,limit,
-            field(ah,"source_revision_ref")?,field(ah,"parser_run_ref")?,field(bh,"source_revision_ref")?,field(bh,"parser_run_ref")?)?;
+            ob.as_ref(),nb.as_ref())?;
     }
     tx.commit().map_err(pg)?;
     Ok(receipt)
@@ -1091,12 +1110,10 @@ fn contiguous_pair_runs(pairs:&[(usize,usize)])->Vec<(usize,usize,usize)>{
 }
 
 fn verify_transported_payload_page(tx:&mut Transaction<'_>,old:&PreparedOriginalParserSnapshot,new:&PreparedOriginalParserSnapshot,
-    pairs:&[(usize,usize)],offset:usize,limit:usize,old_revision:&str,old_parser:&str,new_revision:&str,new_parser:&str)->Result<Value,String>{
-    use crate::numeric_pnf_identity_audit::{edit_numeric_binding,edit_numeric_region};
-    let (old_binding,old_binding_receipt)=edit_numeric_binding(tx,&old.manifest.document_ref,&old.manifest.canonical_content_sha256,
-        old.text.as_bytes(),old_revision,old_parser).map_err(|e|e.to_string())?;
-    let (new_binding,new_binding_receipt)=edit_numeric_binding(tx,&new.manifest.document_ref,&new.manifest.canonical_content_sha256,
-        new.text.as_bytes(),new_revision,new_parser).map_err(|e|e.to_string())?;
+    pairs:&[(usize,usize)],offset:usize,limit:usize,
+    old_binding:Option<&crate::numeric_pnf_identity_audit::EditNumericBinding>,
+    new_binding:Option<&crate::numeric_pnf_identity_audit::EditNumericBinding>)->Result<Value,String>{
+    use crate::numeric_pnf_identity_audit::edit_numeric_region;
     let page=pairs.iter().skip(offset).take(limit).copied().collect::<Vec<_>>();
     let runs=contiguous_pair_runs(&page);
     let mut out=Vec::new();
@@ -1111,8 +1128,8 @@ fn verify_transported_payload_page(tx:&mut Transaction<'_>,old:&PreparedOriginal
             if (l.start_char,l.end_char)!=old.inventory[a+k]||(r.start_char,r.end_char)!=new.inventory[b+k]{
                 return Err("relative payload region coordinate mismatch".into());
             }
-            let old_numeric=old_binding.as_ref().map(|b|edit_numeric_region(tx,b,&l)).transpose().map_err(|e|e.to_string())?;
-            let new_numeric=new_binding.as_ref().map(|b|edit_numeric_region(tx,b,&r)).transpose().map_err(|e|e.to_string())?;
+            let old_numeric=old_binding.map(|b|edit_numeric_region(tx,b,&l)).transpose().map_err(|e|e.to_string())?;
+            let new_numeric=new_binding.map(|b|edit_numeric_region(tx,b,&r)).transpose().map_err(|e|e.to_string())?;
             let l=relative_payload(l)?;let r=relative_payload(r)?;
             // Coordinate comparison does not inspect lemma, label, POS or
             // other semantic value. Heads are compared as support values.
@@ -1135,7 +1152,7 @@ fn verify_transported_payload_page(tx:&mut Transaction<'_>,old:&PreparedOriginal
                 "before_entity_count":l.entities.len(),"after_entity_count":r.entities.len()}));
         }
     }
-    let whole_factor_correspondence=match (&old_binding,&new_binding){
+    let whole_factor_correspondence=match (old_binding,new_binding){
         (Some(a),Some(b))=>crate::numeric_pnf_identity_audit::edit_whole_factor_correspondence(tx,a,b,&out).map_err(|e|e.to_string())?,
         _=>json!({"status":"numeric_packet_binding_unresolved","consumer_reuse_authorized":false}),
     };
@@ -1145,7 +1162,7 @@ fn verify_transported_payload_page(tx:&mut Transaction<'_>,old:&PreparedOriginal
         "paired_contiguous_read_groups":runs.len(),"original_region_payloads_reopened":out.len()*2,
         "exact_relative_payload_equal_count":out.iter().filter(|v|v["exact_relative_parser_payload_equal"]==true).count(),
         "items":out,"all_transported_payloads_checked":offset==0&&next==pairs.len(),
-        "before_numeric_binding":old_binding_receipt,"after_numeric_binding":new_binding_receipt,
+        "before_numeric_binding_available":old_binding.is_some(),"after_numeric_binding_available":new_binding.is_some(),
         "cross_revision_factor_correspondence_paid":false,
         "whole_factor_correspondence":whole_factor_correspondence,
         "typed_identity_paid":false,"semantic_omission_authorized":false,"world_truth_paid":false}))
