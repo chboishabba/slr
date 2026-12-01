@@ -679,3 +679,99 @@ mod exact_numeric_valuation_tests{
         assert_eq!(x.significand,CenteredBigintFibre::from_i128(3i128<<22));assert_eq!(x.exponent,-23);
     }
 }
+
+
+/// Positional positive/negative weight ledgers, port of
+/// BalancedTernaryIntegerExact.SignedWeight/eval. These are aligned with
+/// the source width, not canonicalized into one signed numeric result.
+/// Keep the packed original carrier to recover provenance.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct PositionalWeightLedger{
+    pub positive:CenteredBigintFibre,
+    pub negative:CenteredBigintFibre,
+}
+impl TritFibre{
+    /// Compute both positional ledgers directly from packed support/sign.
+    /// One scan, one power update per coordinate, no expanded word.
+    pub fn positional_weight_ledger(&self)->Option<PositionalWeightLedger>{
+        self.mass()?;
+        let mut p=Vec::with_capacity(block_count(self.len));
+        let mut n=Vec::with_capacity(block_count(self.len));
+        let mut sign_index=0usize;
+        let mut start=0usize;
+        while start<self.len{
+            let width=(self.len-start).min(BIGINT_TRITS);
+            let (mut a,mut b,mut power)=(0i64,0i64,1i64);
+            for i in 0..width{
+                if bit(&self.support,start+i){
+                    if bit(&self.negative,sign_index){b+=power;}else{a+=power;}
+                    sign_index+=1;
+                }
+                // 3^40 exceeds signed i64; 3^39 and every sum fit.
+                if i+1<width{power*=3;}
+            }
+            p.push(a);n.push(b);
+            start+=width;
+        }
+        Some(PositionalWeightLedger{
+            positive:CenteredBigintFibre{len:self.len,limbs:p},
+            negative:CenteredBigintFibre{len:self.len,limbs:n},
+        })
+    }
+}
+impl PositionalWeightLedger{
+    /// Validate the two ledgers are binary digit masks and disjoint on
+    /// the SAME width. Return the original ordered trits, not just a sum.
+    /// This validation is for externally supplied ledgers.
+    pub fn reopen(&self)->Option<Vec<Trit>>{
+        if self.positive.len!=self.negative.len{return None;}
+        let p=self.positive.decode()?;
+        let n=self.negative.decode()?;
+        p.into_iter().zip(n).map(|(a,b)|match(a,b){
+            (Trit::Pos,Trit::Zero)=>Some(Trit::Pos),
+            (Trit::Zero,Trit::Pos)=>Some(Trit::Neg),
+            (Trit::Zero,Trit::Zero)=>Some(Trit::Zero),
+            _=>None,
+        }).collect()
+    }
+    pub fn antipode(&self)->Self{
+        Self{positive:self.negative.clone(),negative:self.positive.clone()}
+    }
+    pub fn checked_net_value(&self)->Option<CenteredBigintFibre>{
+        // Direct limb difference is valid because both masks are
+        // disjoint binary digits; reject malformed external ledgers.
+        self.reopen()?;
+        let limbs=self.positive.limbs.iter().zip(&self.negative.limbs)
+            .map(|(&p,&n)|p.checked_sub(n)).collect::<Option<Vec<_>>>()?;
+        Some(CenteredBigintFibre{len:self.positive.len,limbs})
+    }
+}
+#[cfg(test)]
+mod positional_weight_ledger_tests{
+    use super::*;
+    #[test]
+    fn packed_ledgers_reopen_and_antipode(){
+        for n in 0..=7{
+            for mut rank in 0..3usize.pow(n as u32){
+                let word:Vec<_>=(0..n).map(|_|{let t=Trit::ALL[rank%3];rank/=3;t}).collect();
+                let ledger=TritFibre::encode(&word).positional_weight_ledger().unwrap();
+                assert_eq!(ledger.reopen(),Some(word.clone()));
+                assert_eq!(ledger.checked_net_value(),Some(CenteredBigintFibre::encode(&word)));
+                let inv:Vec<_>=word.iter().map(|t|t.inv()).collect();
+                assert_eq!(TritFibre::encode(&inv).positional_weight_ledger(),Some(ledger.antipode()));
+            }
+        }
+        for n in [39,40,41,79,80,81,121]{
+            let word:Vec<_>=(0..n).map(|i|Trit::ALL[i%3]).collect();
+            let ledger=TritFibre::encode(&word).positional_weight_ledger().unwrap();
+            assert_eq!(ledger.reopen(),Some(word.clone()));
+            assert_eq!(ledger.checked_net_value(),Some(CenteredBigintFibre::encode(&word)));
+        }
+        let p=CenteredBigintFibre::encode(&[Trit::Pos]);
+        assert!(PositionalWeightLedger{positive:p.clone(),negative:p}.reopen().is_none());
+        assert!(PositionalWeightLedger{
+            positive:CenteredBigintFibre::encode(&[Trit::Neg]),
+            negative:CenteredBigintFibre::encode(&[Trit::Zero])
+        }.reopen().is_none());
+    }
+}

@@ -687,6 +687,11 @@ fn audit_weighted_route_delta(before:&Value,after:&Value,pairs:&[(usize,usize)])
             .all(|((&a,&b),&d)|i128::from(b)-i128::from(a)==i128::from(d)){
             return Err("centered support signed arithmetic mismatch".into());
         }
+        let ledger=chart.positional_weight_ledger().ok_or("invalid packed positional ledger")?;
+        if ledger.checked_net_value().as_ref()!=Some(&centered)
+            ||ledger.reopen().as_ref()!=Some(&word){
+            return Err("positional signed weight ledger mismatch".into());
+        }
         let mass=chart.mass().ok_or("invalid packed signed mass")?;
         if mass.positive!=new.difference(&old).count()
             ||mass.negative!=old.difference(&new).count()
@@ -715,6 +720,8 @@ fn audit_weighted_route_delta(before:&Value,after:&Value,pairs:&[(usize,usize)])
                 "rank5_bytes":dense,"coordinate_count":chart.len,
                 "centered_decimal_limbs":centered.decimal_limbs(),
                 "signed_mass":{"positive":mass.positive,"negative":mass.negative,"zero":mass.zero},
+                "positional_positive_decimal_limbs":ledger.positive.decimal_limbs(),
+                "positional_negative_decimal_limbs":ledger.negative.decimal_limbs(),
                 "first_changed_owner_ordinal_in_order":first_change,
                 "finite_difference_valuation3":first_change}}));
     }
@@ -728,7 +735,7 @@ fn audit_weighted_route_delta(before:&Value,after:&Value,pairs:&[(usize,usize)])
             "minus":"removed","zero":"unchanged","plus":"added","outside_coordinate_universe":"unobserved",
             "cells":ternary_cells,"support_sign_payload_bytes":support_sign_bytes,"rank5_payload_bytes":dense_bytes,
             "centered_bigint_payload_bytes":centered_bytes,
-            "centered_signed_difference_checked":true,"whole_centered_addition_checked":true,"signed_mass_checked":true,"finite_separating_valuation_checked":true,
+            "centered_signed_difference_checked":true,"whole_centered_addition_checked":true,"signed_mass_checked":true,"positional_weight_ledger_checked":true,"finite_separating_valuation_checked":true,
             "both_chart_inverses_checked":true,"forward_reverse_membership_checked":true,
             "physical_pg_budget_paid":false},
         "exact_input_digest_equal_declared_pairs":unchanged_input_pairs,
