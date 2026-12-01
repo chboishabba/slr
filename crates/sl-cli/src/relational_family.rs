@@ -1593,6 +1593,18 @@ pub fn run(args:&[String])->Result<(),String>{
         [mode,family,digest] if mode=="reopen-operator-history"=>{
             print_json(&sensiblaw_pg_source_store::reopen_operator_history(&config,family,digest).map_err(|e|e.to_string())?)
         },
+        [mode,family,query,requests_json,source_pins] if mode=="inspect-operator-workload-acceptance"=>{
+            if requests_json.len()>65536||source_pins.len()>65536{return Err("bounded source and evidence coordinates required".into());}
+            let requests:Vec<sensiblaw_pg_source_store::ViewPairEvidence>=serde_json::from_str(requests_json).map_err(|e|e.to_string())?;
+            let pins:std::collections::BTreeMap<String,String>=serde_json::from_str(source_pins).map_err(|e|e.to_string())?;
+            print_json(&sensiblaw_pg_source_store::inspect_operator_workload_acceptance(&config,family,query,&requests,&pins).map_err(|e|e.to_string())?)
+        },
+        [mode,transition] if mode=="inspect-family-publication-frontier"=>
+            print_json(&sensiblaw_pg_source_store::inspect_family_publication_frontier(&config,transition).map_err(|e|e.to_string())?),
+        [mode,transition,expected,flag] if mode=="publish-guarded-family-revision"=>{
+            if flag!="--commit"{return Err("explicit --commit required".into());}
+            print_json(&sensiblaw_pg_source_store::publish_guarded_family_revision(&config,transition,expected).map_err(|e|e.to_string())?)
+        },
         [mode,family,query,requests_json] if mode=="inspect-operator-family-workbench"=>{
             if requests_json.len()>65536{return Err("workbench evidence request too large".into());}
             let requests:Vec<sensiblaw_pg_source_store::ViewPairEvidence>=

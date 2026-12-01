@@ -1637,7 +1637,48 @@ pub fn prepare_acquired_family_extension(config:&DatabaseConfig,family_ref:&str,
 
 /// A local S29 candidate review can retire an old *family selection*,
 /// without deleting any source, pair, evidence, or governed L3 derivation.
+
+/// Exact candidate-publication frontier, including all original protection
+/// owners, both immutable families, and the actual S29 review history.
+/// This is not a new legal authority or a complete global registry.
+fn revision_publication_frontier_on_tx(tx:&mut postgres::Transaction<'_>,t:&FamilyRevisionTransition,
+    old:&PersistedRelationalFamily,new:&PersistedRelationalFamily)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::json;
+    let old_protection=operator_protection_on_tx(tx,old)?;
+    let new_protection=operator_protection_on_tx(tx,new)?;
+    let body=json!({"schema":"slr.family-publication-frontier.v1","transition":t,
+        "old_family":old,"new_family":new,"old_protection":old_protection,
+        "new_protection":new_protection,"promotion_authorized":false});
+    let digest=context_digest("slr.family-publication-frontier.v1",&body)?;
+    Ok(json!({"frontier":body,"frontier_sha256":digest,"writes_database":false}))
+}
+
+pub fn inspect_family_publication_frontier(config:&DatabaseConfig,transition:&str)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    let mut db=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let t=read_transition(&mut tx,transition)?;
+    let old=read_manifest(&mut tx,&t.old_family_ref)?;
+    let new=read_manifest(&mut tx,&t.new_family_ref)?;
+    let old=read_family_on_client(&mut tx,&old)?;
+    let new=read_family_on_client(&mut tx,&new)?;
+    let result=revision_publication_frontier_on_tx(&mut tx,&t,&old,&new)?;
+    tx.commit()?;Ok(result)
+}
+
+pub fn publish_guarded_family_revision(config:&DatabaseConfig,transition:&str,expected:&str)
+    ->Result<FamilyRevisionTransition,RelationalFamilyError>{
+    publish_relational_family_revision_inner(config,transition,Some(expected))
+}
+
 pub fn publish_relational_family_revision(config:&DatabaseConfig,transition_ref:&str)
+    ->Result<FamilyRevisionTransition,RelationalFamilyError>{
+    publish_relational_family_revision_inner(config,transition_ref,None)
+}
+
+fn publish_relational_family_revision_inner(config:&DatabaseConfig,transition_ref:&str,expected:Option<&str>)
     ->Result<FamilyRevisionTransition,RelationalFamilyError>{
     let mut connection=Client::connect(config.database_url(),NoTls)?;
     let mut tx=connection.transaction()?;
@@ -1669,6 +1710,13 @@ pub fn publish_relational_family_revision(config:&DatabaseConfig,transition_ref:
         tx.commit()?;return Ok(t);
     }
     if successor(&mut tx,&t.new_family_ref)?.is_some(){return Err(RelationalFamilyError::InvalidTransition);}
+    // New guarded callers must bind the complete observed prestate.
+    // Preserve the legacy candidate publication API for existing callers;
+    // it still performs mandatory preservation, not optimistic CAS.
+    if let Some(expected)=expected{
+        let actual=revision_publication_frontier_on_tx(&mut tx,&t,&old_family,&new_family)?;
+        if actual["frontier_sha256"]!=expected{return Err(RelationalFamilyError::ChangedReplay);}
+    }
     // Mandatory historical preservation at the original publication owner,
     // on the same transaction as the successor write and review gate.
     archive_operator_history_on_tx(&mut tx,&old_family,None,"family_revision_before",&t.transition_ref)?;
@@ -2632,6 +2680,67 @@ fn operator_genealogy_retains_duplicate_content_and_unknown_source(){
     assert_eq!(result["unbound_selector_refs"],json!(["c"]));
     assert_eq!(result["source_independence_paid"],false);
     assert!(operator_genealogy_groups(&[a.clone(),a]).is_err());
+}
+
+
+/// Acceptance reads actual persisted source bytes, original factors,
+/// reviewed closure and authenticated pair answers through the existing
+/// workbench. This checks a declared source-pinned slice, not corpus truth.
+pub fn inspect_operator_workload_acceptance(config:&DatabaseConfig,family:&str,query:&str,
+    requests:&[ViewPairEvidence],expected_sources:&BTreeMap<String,String>)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::{json,Value};
+    let mut db=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let packet=operator_family_workbench_on_tx(&mut tx,family,query,requests)?;
+    let w=&packet["workbench"];
+    let bad=||RelationalFamilyError::ChangedReplay;
+    let sources=w["source_views"].as_array().ok_or_else(bad)?;
+    let mut actual=BTreeMap::new();
+    let mut exact_regions=0usize;
+    for row in sources{
+        let selector=row["selector_ref"].as_str().ok_or_else(bad)?;
+        let revision=row["source_revision_ref"].as_str().ok_or_else(bad)?;
+        if actual.insert(selector.to_owned(),revision.to_owned()).is_some(){return Err(bad());}
+        if !row["source_region"].is_null(){exact_regions+=1;}
+    }
+    if &actual!=expected_sources{return Err(bad());}
+    let closure=&w["original_family_closure"];
+    if closure["all_recorded_residuals_retained"]!=true||
+        closure["all_source_occurrences_protected_from_omission"]!=true||
+        closure["semantic_omission_count"]!=0{return Err(bad());}
+    let pairs=w["pair_coverage"].as_array().ok_or_else(bad)?;
+    let mut nonvacuous=Vec::new();let mut held=Vec::new();let mut zero=Vec::new();
+    for p in pairs{
+        let state=p["comparison_state"].as_str().ok_or_else(bad)?;
+        let support=|k:&str|matches!(p[k].as_str(),Some("positive_only"|"negative_only"|"both_supported"));
+        match state{
+            "licence_required"|"answer_unavailable"=>held.push(p.clone()),
+            "bounded_support_preserved"|"bounded_support_asymmetry"|"opposed_recorded_support"=>{
+                if support("left_support_state")||support("right_support_state"){nonvacuous.push(p.clone());}
+                else{zero.push(p.clone());}
+            },
+            _=>return Err(bad())
+        }
+    }
+    let genealogy=w["source_genealogy"]["sources"].as_array().ok_or_else(bad)?;
+    let exact_bytes=genealogy.iter().filter(|r|r["status"]=="canonical_bytes_reverified").count();
+    let protection=&w["protected_inventory"]["inventory"];
+    let formal_present=protection["consumer_formal_frontier"]["formal_store_present"]==true
+        &&protection["consumer_formal_frontier"]["obligation_store_present"]==true;
+    let global_present=protection["global_formal_open_owner_commitment"]["complete_open_owner_scan"]==true;
+    let observed=json!({"schema":"slr.operator-workload-acceptance.v1","family_ref":family,"query_ref":query,
+        "source_pins":actual,"source_count":sources.len(),"exact_source_region_count":exact_regions,
+        "canonical_byte_reverified_count":exact_bytes,"recorded_pair_count":pairs.len(),
+        "nonvacuous_authenticated_pairs":nonvacuous,"checked_zero_pairs":zero,"held_pairs":held,
+        "all_source_pins_match":true,"original_residuals_retained":true,
+        "formal_owner_present":formal_present,"global_formal_owner_scan_present":global_present,
+        "declared_slice_ready_for_operator_review":exact_regions==sources.len()&&exact_bytes==sources.len()
+            &&formal_present&&global_present&&!nonvacuous.is_empty(),
+        "workbench":packet,"full_workload_acceptance_paid":false,"coverage_omission_established":false,
+        "publication_authorized":false,"world_truth_paid":false,"writes_database":false});
+    tx.commit()?;Ok(observed)
 }
 
 /// One bounded source-centric workbench. Original protected source regions,
