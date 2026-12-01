@@ -1,0 +1,6522 @@
+{
+  "schema": "slr.jmd.all-property-source-census.v1",
+  "scope": "connector-side independent recorded inventory census, not golden proof receipt or production semantic implementation",
+  "qid": "Q207",
+  "revision": 2575571605,
+  "source": {
+    "repository": "chboishabba/slr",
+    "commit": "e3306122e07764809e3b864676a5f76b679b3236",
+    "path": "artifacts/gwb/multiview-native/acquired/Q207-EntityData.json",
+    "blob": "e7001104681f98a1829654506a22711ec1c8afd9"
+  },
+  "golden_runner": {
+    "repository": "chboishabba/dashi_lean4",
+    "commit": "46cbd255ad27ee34509365e1cb12a1e721b49306",
+    "path": "tools/JmdAllPropertiesRunner.lean",
+    "executed": false
+  },
+  "summary": {
+    "properties": 288,
+    "statements": 399,
+    "recorded_shape_checks_passed": 399,
+    "casefolded_unique_statement_ids": 399,
+    "ranks": {
+      "normal": 397,
+      "preferred": 1,
+      "deprecated": 1
+    },
+    "main_datatypes": {
+      "wikibase-item": 136,
+      "external-id": 246,
+      "commonsMedia": 4,
+      "string": 3,
+      "time": 2,
+      "monolingualtext": 2,
+      "quantity": 3,
+      "url": 2,
+      "wikibase-lexeme": 1
+    },
+    "best_rank_rows": 396,
+    "best_rank_snak_projection": {
+      "item": 134,
+      "string_payload": 253,
+      "value_exists_only": 8,
+      "novalue": 1
+    },
+    "nondeprecated_item_proof_demands": 136,
+    "item_property_count": 42,
+    "distinct_item_targets": 130,
+    "properties_with_existing_jmd_cache_locator": 38,
+    "item_targets_with_existing_jmd_cache_locator": [
+      "Q30",
+      "Q5",
+      "Q1860"
+    ],
+    "best_rank_no_value_conflicts": 0,
+    "qualifier_snaks": 136,
+    "reference_blocks": 153,
+    "reference_snaks": 328
+  },
+  "property_rows": [
+    {
+      "property": "P10",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "commonsMedia": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P18",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "commonsMedia": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 3,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P18.json",
+        "blob": "96a0ba641d6262beb3d681b9d2e647845cdf56bc"
+      }
+    },
+    {
+      "property": "P19",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 3,
+      "reference_blocks": 3,
+      "reference_snaks": 13,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P21",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 3,
+      "reference_snaks": 7,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P22",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 2,
+      "reference_snaks": 4,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P25",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 2,
+      "reference_snaks": 4,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P26",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 1,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P27",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P31",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 3,
+      "reference_snaks": 9,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P39",
+      "statement_count": 4,
+      "ranks": {
+        "normal": 4
+      },
+      "datatypes": {
+        "wikibase-item": 4
+      },
+      "snak_types": {
+        "value": 4
+      },
+      "best_rank_count": 4,
+      "best_rank_snak_projection": {
+        "item": 4
+      },
+      "nondeprecated_item_proof_demands": 4,
+      "qualifier_snaks": 18,
+      "reference_blocks": 2,
+      "reference_snaks": 8,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P40",
+      "statement_count": 2,
+      "ranks": {
+        "normal": 2
+      },
+      "datatypes": {
+        "wikibase-item": 2
+      },
+      "snak_types": {
+        "value": 2
+      },
+      "best_rank_count": 2,
+      "best_rank_snak_projection": {
+        "item": 2
+      },
+      "nondeprecated_item_proof_demands": 2,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P53",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P69",
+      "statement_count": 6,
+      "ranks": {
+        "normal": 6
+      },
+      "datatypes": {
+        "wikibase-item": 6
+      },
+      "snak_types": {
+        "value": 6
+      },
+      "best_rank_count": 6,
+      "best_rank_snak_projection": {
+        "item": 6
+      },
+      "nondeprecated_item_proof_demands": 6,
+      "qualifier_snaks": 11,
+      "reference_blocks": 6,
+      "reference_snaks": 11,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P102",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P103",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 1,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P106",
+      "statement_count": 10,
+      "ranks": {
+        "normal": 10
+      },
+      "datatypes": {
+        "wikibase-item": 10
+      },
+      "snak_types": {
+        "value": 10
+      },
+      "best_rank_count": 10,
+      "best_rank_snak_projection": {
+        "item": 10
+      },
+      "nondeprecated_item_proof_demands": 10,
+      "qualifier_snaks": 0,
+      "reference_blocks": 6,
+      "reference_snaks": 17,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P109",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "commonsMedia": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P140",
+      "statement_count": 3,
+      "ranks": {
+        "preferred": 1,
+        "normal": 2
+      },
+      "datatypes": {
+        "wikibase-item": 3
+      },
+      "snak_types": {
+        "value": 3
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 3,
+      "qualifier_snaks": 2,
+      "reference_blocks": 5,
+      "reference_snaks": 7,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P166",
+      "statement_count": 35,
+      "ranks": {
+        "normal": 35
+      },
+      "datatypes": {
+        "wikibase-item": 35
+      },
+      "snak_types": {
+        "value": 35
+      },
+      "best_rank_count": 35,
+      "best_rank_snak_projection": {
+        "item": 35
+      },
+      "nondeprecated_item_proof_demands": 35,
+      "qualifier_snaks": 17,
+      "reference_blocks": 30,
+      "reference_snaks": 61,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P213",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P214",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 3,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P227",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 2,
+      "reference_snaks": 2,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P227.json",
+        "blob": "29c6d2c1309b0a8ff810811227024d0d88cb85ca"
+      }
+    },
+    {
+      "property": "P241",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P244",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 11,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P244.json",
+        "blob": "610742271654347f57132a53240b50d9bb5d97c6"
+      }
+    },
+    {
+      "property": "P268",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P268.json",
+        "blob": "05cacd9a23643ec578e12da52c8daa07ec92f4fc"
+      }
+    },
+    {
+      "property": "P269",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P269.json",
+        "blob": "67757b3b2ef8937fbd6908652b232e80f96c7f84"
+      }
+    },
+    {
+      "property": "P271",
+      "statement_count": 2,
+      "ranks": {
+        "normal": 2
+      },
+      "datatypes": {
+        "external-id": 2
+      },
+      "snak_types": {
+        "value": 2
+      },
+      "best_rank_count": 2,
+      "best_rank_snak_projection": {
+        "string_payload": 2
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 2,
+      "reference_snaks": 6,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P345",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P349",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P349.json",
+        "blob": "9675e304a582fb7e98d4a571544f18e740a7f1c0"
+      }
+    },
+    {
+      "property": "P373",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "string": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P373.json",
+        "blob": "97bbcfb895db3c75556257e767f4167c38574680"
+      }
+    },
+    {
+      "property": "P396",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P409",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P410",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P434",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P443",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "commonsMedia": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P463",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P512",
+      "statement_count": 2,
+      "ranks": {
+        "normal": 2
+      },
+      "datatypes": {
+        "wikibase-item": 2
+      },
+      "snak_types": {
+        "value": 2
+      },
+      "best_rank_count": 2,
+      "best_rank_snak_projection": {
+        "item": 2
+      },
+      "nondeprecated_item_proof_demands": 2,
+      "qualifier_snaks": 0,
+      "reference_blocks": 2,
+      "reference_snaks": 4,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P551",
+      "statement_count": 2,
+      "ranks": {
+        "normal": 2
+      },
+      "datatypes": {
+        "wikibase-item": 2
+      },
+      "snak_types": {
+        "value": 2
+      },
+      "best_rank_count": 2,
+      "best_rank_snak_projection": {
+        "item": 2
+      },
+      "nondeprecated_item_proof_demands": 2,
+      "qualifier_snaks": 2,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P552",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P569",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "time": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "value_exists_only": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 8,
+      "reference_snaks": 27,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P607",
+      "statement_count": 6,
+      "ranks": {
+        "normal": 6
+      },
+      "datatypes": {
+        "wikibase-item": 6
+      },
+      "snak_types": {
+        "value": 6
+      },
+      "best_rank_count": 6,
+      "best_rank_snak_projection": {
+        "item": 6
+      },
+      "nondeprecated_item_proof_demands": 6,
+      "qualifier_snaks": 0,
+      "reference_blocks": 5,
+      "reference_snaks": 10,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P641",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P646",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P646.json",
+        "blob": "6d533f7c7c660cabe8f354cd450e5a14448d697f"
+      }
+    },
+    {
+      "property": "P648",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P691",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P691.json",
+        "blob": "2161bb73007895e632cfca70678313ab80cdcc13"
+      }
+    },
+    {
+      "property": "P734",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P735",
+      "statement_count": 2,
+      "ranks": {
+        "normal": 2
+      },
+      "datatypes": {
+        "wikibase-item": 2
+      },
+      "snak_types": {
+        "value": 2
+      },
+      "best_rank_count": 2,
+      "best_rank_snak_projection": {
+        "item": 2
+      },
+      "nondeprecated_item_proof_demands": 2,
+      "qualifier_snaks": 2,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P856",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "url": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P856.json",
+        "blob": "527e56cfa7662fa60b423a71169ed5c2f15c2bb6"
+      }
+    },
+    {
+      "property": "P906",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P910",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P935",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "string": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P935.json",
+        "blob": "efd31de92a16889ba114eb368db295818de021f1"
+      }
+    },
+    {
+      "property": "P937",
+      "statement_count": 2,
+      "ranks": {
+        "normal": 2
+      },
+      "datatypes": {
+        "wikibase-item": 2
+      },
+      "snak_types": {
+        "value": 2
+      },
+      "best_rank_count": 2,
+      "best_rank_snak_projection": {
+        "item": 2
+      },
+      "nondeprecated_item_proof_demands": 2,
+      "qualifier_snaks": 0,
+      "reference_blocks": 2,
+      "reference_snaks": 4,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P945",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P949",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P950",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P950.json",
+        "blob": "db3319e2cde57ee9c298e55caed38b8db80a8b3c"
+      }
+    },
+    {
+      "property": "P1005",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1006",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1015",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1038",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 1,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1151",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1157",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "novalue": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "novalue": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1185",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1187",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1207",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1225",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1258",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1263",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1266",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1280",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1284",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1296",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P1296.json",
+        "blob": "acfe98228de89a58d3249e095eed1de17570b877"
+      }
+    },
+    {
+      "property": "P1309",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1315",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1343",
+      "statement_count": 3,
+      "ranks": {
+        "normal": 3
+      },
+      "datatypes": {
+        "wikibase-item": 3
+      },
+      "snak_types": {
+        "value": 3
+      },
+      "best_rank_count": 3,
+      "best_rank_snak_projection": {
+        "item": 3
+      },
+      "nondeprecated_item_proof_demands": 3,
+      "qualifier_snaks": 8,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1344",
+      "statement_count": 2,
+      "ranks": {
+        "normal": 2
+      },
+      "datatypes": {
+        "wikibase-item": 2
+      },
+      "snak_types": {
+        "value": 2
+      },
+      "best_rank_count": 2,
+      "best_rank_snak_projection": {
+        "item": 2
+      },
+      "nondeprecated_item_proof_demands": 2,
+      "qualifier_snaks": 2,
+      "reference_blocks": 2,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1368",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P1368.json",
+        "blob": "216a766156c36801afebde991eba2a317d83de63"
+      }
+    },
+    {
+      "property": "P1375",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1412",
+      "statement_count": 2,
+      "ranks": {
+        "normal": 2
+      },
+      "datatypes": {
+        "wikibase-item": 2
+      },
+      "snak_types": {
+        "value": 2
+      },
+      "best_rank_count": 2,
+      "best_rank_snak_projection": {
+        "item": 2
+      },
+      "nondeprecated_item_proof_demands": 2,
+      "qualifier_snaks": 0,
+      "reference_blocks": 3,
+      "reference_snaks": 6,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1417",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 2,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P1417.json",
+        "blob": "8d95f0372bc71d966e9aa55d2bae515e6922c063"
+      }
+    },
+    {
+      "property": "P1430",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1472",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "string": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1477",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "monolingualtext": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "value_exists_only": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1559",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "monolingualtext": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "value_exists_only": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1580",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1617",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P1617.json",
+        "blob": "b3105dfe986773039d0d3f6b60dc8ad4432fcad7"
+      }
+    },
+    {
+      "property": "P1670",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1695",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1711",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1741",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1816",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1819",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1839",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1853",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1890",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1902",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1938",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1953",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1971",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "quantity": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "value_exists_only": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P1977",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2003",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2013",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2019",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2031",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "time": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "value_exists_only": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2048",
+      "statement_count": 2,
+      "ranks": {
+        "normal": 2
+      },
+      "datatypes": {
+        "quantity": 2
+      },
+      "snak_types": {
+        "value": 2
+      },
+      "best_rank_count": 2,
+      "best_rank_snak_projection": {
+        "value_exists_only": 2
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2163",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P2163.json",
+        "blob": "d1ad499925892c96a8bef7fd1cee6ca691617eaa"
+      }
+    },
+    {
+      "property": "P2168",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2190",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2267",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2387",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2390",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 2,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2435",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2456",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2519",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2581",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P2581.json",
+        "blob": "1d6df409405245e980281705b6ecb8b47f768bc9"
+      }
+    },
+    {
+      "property": "P2600",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2605",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2626",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2924",
+      "statement_count": 2,
+      "ranks": {
+        "normal": 1,
+        "deprecated": 1
+      },
+      "datatypes": {
+        "external-id": 2
+      },
+      "snak_types": {
+        "value": 2
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 2,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P2924.json",
+        "blob": "853a967f32753682e48bd1d7f26016996bda1c12"
+      }
+    },
+    {
+      "property": "P2949",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P2963",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 3,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3065",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3106",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3183",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3219",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3221",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3222",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3280",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3348",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3365",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3368",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3373",
+      "statement_count": 5,
+      "ranks": {
+        "normal": 5
+      },
+      "datatypes": {
+        "wikibase-item": 5
+      },
+      "snak_types": {
+        "value": 5
+      },
+      "best_rank_count": 5,
+      "best_rank_snak_projection": {
+        "item": 5
+      },
+      "nondeprecated_item_proof_demands": 5,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3388",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3390",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3417",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P3417.json",
+        "blob": "73d4f320a3d3ffd6da511a9bb1544268c4343f08"
+      }
+    },
+    {
+      "property": "P3430",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3438",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3479",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3553",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P3553.json",
+        "blob": "c1963fc535bf67567bbc1d20bc6d3524505785f7"
+      }
+    },
+    {
+      "property": "P3602",
+      "statement_count": 4,
+      "ranks": {
+        "normal": 4
+      },
+      "datatypes": {
+        "wikibase-item": 4
+      },
+      "snak_types": {
+        "value": 4
+      },
+      "best_rank_count": 4,
+      "best_rank_snak_projection": {
+        "item": 4
+      },
+      "nondeprecated_item_proof_demands": 4,
+      "qualifier_snaks": 1,
+      "reference_blocks": 3,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3630",
+      "statement_count": 2,
+      "ranks": {
+        "normal": 2
+      },
+      "datatypes": {
+        "external-id": 2
+      },
+      "snak_types": {
+        "value": 2
+      },
+      "best_rank_count": 2,
+      "best_rank_snak_projection": {
+        "string_payload": 2
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3762",
+      "statement_count": 2,
+      "ranks": {
+        "normal": 2
+      },
+      "datatypes": {
+        "external-id": 2
+      },
+      "snak_types": {
+        "value": 2
+      },
+      "best_rank_count": 2,
+      "best_rank_snak_projection": {
+        "string_payload": 2
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P3846",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P4112",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P4159",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P4223",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 4,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P4223.json",
+        "blob": "7590c75c532d673ff9a8b208e625f4333bdfd4b7"
+      }
+    },
+    {
+      "property": "P4293",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 3,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P4342",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P4342.json",
+        "blob": "70fd2cb9673e6de01b41d1d49990cc0102ab055c"
+      }
+    },
+    {
+      "property": "P4521",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P4527",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P4619",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P4629",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P4638",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P4666",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P4789",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P4839",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P4985",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P4997",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "url": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5007",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5008",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 1,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5019",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5034",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5063",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5247",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5298",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5361",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5404",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5421",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5534",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5587",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5617",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5648",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P5905",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P6058",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P6058.json",
+        "blob": "1e85d00d716c5bca03775e57b6ac99aabe8810c1"
+      }
+    },
+    {
+      "property": "P6104",
+      "statement_count": 21,
+      "ranks": {
+        "normal": 21
+      },
+      "datatypes": {
+        "wikibase-item": 21
+      },
+      "snak_types": {
+        "value": 21
+      },
+      "best_rank_count": 21,
+      "best_rank_snak_projection": {
+        "item": 21
+      },
+      "nondeprecated_item_proof_demands": 21,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P6200",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P6262",
+      "statement_count": 3,
+      "ranks": {
+        "normal": 3
+      },
+      "datatypes": {
+        "external-id": 3
+      },
+      "snak_types": {
+        "value": 3
+      },
+      "best_rank_count": 3,
+      "best_rank_snak_projection": {
+        "string_payload": 3
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 8,
+      "reference_blocks": 2,
+      "reference_snaks": 4,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P6262.json",
+        "blob": "0df72b8d7a024d742514a3db2ec2ce6b9a8b6b23"
+      }
+    },
+    {
+      "property": "P6385",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P6385.json",
+        "blob": "536596f95aa254a36ae250e4e19603b4ef451e4b"
+      }
+    },
+    {
+      "property": "P6394",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P6404",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 2,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P6553",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-lexeme": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "value_exists_only": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P6578",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P6621",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P6640",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P6844",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P6886",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P6900",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P6900.json",
+        "blob": "562982fd2f95b0d11abd27043dbc3983ff8108a2"
+      }
+    },
+    {
+      "property": "P7026",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7029",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7039",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7050",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7184",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7214",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7293",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7305",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P7305.json",
+        "blob": "60c11dd91a737495c241c80b26cfef14354c66ed"
+      }
+    },
+    {
+      "property": "P7311",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7369",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7520",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7553",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7666",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P7666.json",
+        "blob": "2e9b5906a9e3cf0de596be7177b4ea811719ca5c"
+      }
+    },
+    {
+      "property": "P7686",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7699",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7700",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7902",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7929",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P7982",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P8094",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P8125",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P8168",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P8179",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P8189",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P8189.json",
+        "blob": "4df98481a0a5e8b2da506230937fbe16d24706ae"
+      }
+    },
+    {
+      "property": "P8234",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P8286",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P8309",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P8313",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P8313.json",
+        "blob": "c7d78187bb323ecec5db7bae1d97de0dd3fae27d"
+      }
+    },
+    {
+      "property": "P8349",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P8445",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P8462",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P8568",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P8814",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 2,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P8814.json",
+        "blob": "3b5263e4e529458d9a75bce8386a1d9dbc8df5ee"
+      }
+    },
+    {
+      "property": "P9102",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P9171",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P9322",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P9322.json",
+        "blob": "3e9cbcc1a0ab21633b1b077f418cce75545f41d7"
+      }
+    },
+    {
+      "property": "P9346",
+      "statement_count": 2,
+      "ranks": {
+        "normal": 2
+      },
+      "datatypes": {
+        "external-id": 2
+      },
+      "snak_types": {
+        "value": 2
+      },
+      "best_rank_count": 2,
+      "best_rank_snak_projection": {
+        "string_payload": 2
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P9371",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P9493",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "wikibase-item": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "item": 1
+      },
+      "nondeprecated_item_proof_demands": 1,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P9629",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P9802",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P9807",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P9815",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P9918",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P9964",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P9984",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 2,
+      "reference_snaks": 4,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P9995",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10006",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10021",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10227",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 3,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10242",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10266",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10291",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10297",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10328",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10387",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10400",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10553",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10565",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10632",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10660",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 2,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10757",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P10832",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P11180",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P11182",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P11194",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P11249",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P11386",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P11408",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P11496",
+      "statement_count": 2,
+      "ranks": {
+        "normal": 2
+      },
+      "datatypes": {
+        "external-id": 2
+      },
+      "snak_types": {
+        "value": 2
+      },
+      "best_rank_count": 2,
+      "best_rank_snak_projection": {
+        "string_payload": 2
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P11514",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P11514.json",
+        "blob": "c6d70ad493d2095b3a963c38c7142dc5c9758761"
+      }
+    },
+    {
+      "property": "P11615",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P11686",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P11924",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P12086",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P12098",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P12153",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P12385",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P12385.json",
+        "blob": "cb07ea281674f12ca7f11116487366cd0e4a6744"
+      }
+    },
+    {
+      "property": "P12451",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 2,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P12458",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P12800",
+      "statement_count": 3,
+      "ranks": {
+        "normal": 3
+      },
+      "datatypes": {
+        "external-id": 3
+      },
+      "snak_types": {
+        "value": 3
+      },
+      "best_rank_count": 3,
+      "best_rank_snak_projection": {
+        "string_payload": 3
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P12800.json",
+        "blob": "815751670c81cf9fdc8b3bb35274cab36e9f4855"
+      }
+    },
+    {
+      "property": "P12854",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 4,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P13049",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P13204",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P13240",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P13591",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P13591.json",
+        "blob": "7772e8e7ad7a6ec0a68bb80fe4a3fd68d2fd9f8e"
+      }
+    },
+    {
+      "property": "P13613",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": {
+        "path": "DASHI/output-final_aristotle/.wikidata-cache/P13613.json",
+        "blob": "9d052a09e68d3cbbae533ffc05971312b1296fb8"
+      }
+    },
+    {
+      "property": "P13772",
+      "statement_count": 3,
+      "ranks": {
+        "normal": 3
+      },
+      "datatypes": {
+        "external-id": 3
+      },
+      "snak_types": {
+        "value": 3
+      },
+      "best_rank_count": 3,
+      "best_rank_snak_projection": {
+        "string_payload": 3
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P13797",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P13906",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 2,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P13951",
+      "statement_count": 5,
+      "ranks": {
+        "normal": 5
+      },
+      "datatypes": {
+        "external-id": 5
+      },
+      "snak_types": {
+        "value": 5
+      },
+      "best_rank_count": 5,
+      "best_rank_snak_projection": {
+        "string_payload": 5
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P13974",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P14134",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P14177",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P14178",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P14225",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 1,
+      "reference_snaks": 1,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P14419",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P14470",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 1,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P14541",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 2,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P14750",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P14771",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    },
+    {
+      "property": "P14974",
+      "statement_count": 1,
+      "ranks": {
+        "normal": 1
+      },
+      "datatypes": {
+        "external-id": 1
+      },
+      "snak_types": {
+        "value": 1
+      },
+      "best_rank_count": 1,
+      "best_rank_snak_projection": {
+        "string_payload": 1
+      },
+      "nondeprecated_item_proof_demands": 0,
+      "qualifier_snaks": 0,
+      "reference_blocks": 0,
+      "reference_snaks": 0,
+      "cached_property_definition": null
+    }
+  ],
+  "other_subject": {
+    "qid": "Q23505",
+    "raw_original_snapshot_acquired": false,
+    "reason": "No raw snapshot located in inspected SLR/Lean/SensibLaw/ITIR repository trees; public HTML is not original EntityData."
+  },
+  "article_alignment_paid": false,
+  "world_truth_paid": false,
+  "kernel_accepted": false
+}
