@@ -1051,7 +1051,8 @@ fn inspect_native_report_source_edit_impl(config:&DatabaseConfig,before:&str,aft
     receipt["all_original_window_digests_reverified"]=json!(false);
     receipt["formal_dependency_closure_paid"]=json!(false);
     if let Some((offset,limit))=payload_page{
-        receipt["relative_parser_payload_page"]=verify_transported_payload_page(&mut tx,&old,&new,&regions,offset,limit)?;
+        receipt["relative_parser_payload_page"]=verify_transported_payload_page(&mut tx,&old,&new,&regions,offset,limit,
+            field(ah,"source_revision_ref")?,field(ah,"parser_run_ref")?,field(bh,"source_revision_ref")?,field(bh,"parser_run_ref")?)?;
     }
     tx.commit().map_err(pg)?;
     Ok(receipt)
@@ -1090,7 +1091,12 @@ fn contiguous_pair_runs(pairs:&[(usize,usize)])->Vec<(usize,usize,usize)>{
 }
 
 fn verify_transported_payload_page(tx:&mut Transaction<'_>,old:&PreparedOriginalParserSnapshot,new:&PreparedOriginalParserSnapshot,
-    pairs:&[(usize,usize)],offset:usize,limit:usize)->Result<Value,String>{
+    pairs:&[(usize,usize)],offset:usize,limit:usize,old_revision:&str,old_parser:&str,new_revision:&str,new_parser:&str)->Result<Value,String>{
+    use crate::numeric_pnf_identity_audit::{edit_numeric_binding,edit_numeric_region};
+    let (old_binding,old_binding_receipt)=edit_numeric_binding(tx,&old.manifest.document_ref,&old.manifest.canonical_content_sha256,
+        old.text.as_bytes(),old_revision,old_parser).map_err(|e|e.to_string())?;
+    let (new_binding,new_binding_receipt)=edit_numeric_binding(tx,&new.manifest.document_ref,&new.manifest.canonical_content_sha256,
+        new.text.as_bytes(),new_revision,new_parser).map_err(|e|e.to_string())?;
     let page=pairs.iter().skip(offset).take(limit).copied().collect::<Vec<_>>();
     let runs=contiguous_pair_runs(&page);
     let mut out=Vec::new();
@@ -1105,6 +1111,8 @@ fn verify_transported_payload_page(tx:&mut Transaction<'_>,old:&PreparedOriginal
             if (l.start_char,l.end_char)!=old.inventory[a+k]||(r.start_char,r.end_char)!=new.inventory[b+k]{
                 return Err("relative payload region coordinate mismatch".into());
             }
+            let old_numeric=old_binding.as_ref().map(|b|edit_numeric_region(tx,b,&l)).transpose().map_err(|e|e.to_string())?;
+            let new_numeric=new_binding.as_ref().map(|b|edit_numeric_region(tx,b,&r)).transpose().map_err(|e|e.to_string())?;
             let l=relative_payload(l)?;let r=relative_payload(r)?;
             // Coordinate comparison does not inspect lemma, label, POS or
             // other semantic value. Heads are compared as support values.
@@ -1119,6 +1127,9 @@ fn verify_transported_payload_page(tx:&mut Transaction<'_>,old:&PreparedOriginal
                 "ordered_token_coordinate_chart_equal":token_chart,"ordered_entity_coordinate_chart_equal":entity_chart,
                 "exact_relative_parser_payload_equal":equal,"same_parser_producer":producer_same,
                 "relative_product_reuse_candidate":equal&&producer_same,
+                "before_numeric_occurrences":old_numeric,"after_numeric_occurrences":new_numeric,
+                "numeric_occurrence_pairing_candidate":token_chart&&producer_same,
+                "cross_revision_numeric_identity_paid":false,
                 "original_factor_or_proof_reuse_authorized":false,
                 "before_token_count":l.tokens.len(),"after_token_count":r.tokens.len(),
                 "before_entity_count":l.entities.len(),"after_entity_count":r.entities.len()}));
@@ -1130,6 +1141,8 @@ fn verify_transported_payload_page(tx:&mut Transaction<'_>,old:&PreparedOriginal
         "paired_contiguous_read_groups":runs.len(),"original_region_payloads_reopened":out.len()*2,
         "exact_relative_payload_equal_count":out.iter().filter(|v|v["exact_relative_parser_payload_equal"]==true).count(),
         "items":out,"all_transported_payloads_checked":offset==0&&next==pairs.len(),
+        "before_numeric_binding":old_binding_receipt,"after_numeric_binding":new_binding_receipt,
+        "cross_revision_factor_correspondence_paid":false,
         "typed_identity_paid":false,"semantic_omission_authorized":false,"world_truth_paid":false}))
 }
 

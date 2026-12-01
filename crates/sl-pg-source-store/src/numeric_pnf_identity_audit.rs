@@ -4154,6 +4154,133 @@ pub fn reopen_native_original_relation_packet_with_focus(
     }))
 }
 
+/// Current persisted source-packet binding for a declared revision/parser.
+/// Absence and multiple matching runs remain explicit residuals. The
+/// active anchor is a discovery index; the packet digest and source inverse
+/// are independently verified before using any atom/token mapping.
+pub(crate) struct EditNumericBinding{
+    pub(crate) run:String,
+    pub(crate) doc:String,
+    pub(crate) snapshot:String,
+    pub(crate) digest:String,
+    pub(crate) packet:serde_json::Value,
+}
+pub(crate) fn edit_numeric_binding(
+    tx:&mut postgres::Transaction<'_>,doc:&str,sha:&str,bytes:&[u8],revision:&str,parser:&str,
+)->Result<(Option<EditNumericBinding>,serde_json::Value),NativeNumericAuditError>{
+    use serde_json::json;
+    let installed:bool=tx.query_one("SELECT to_regclass('execution.slr_native_binding_anchor_projection') IS NOT NULL
+        AND to_regclass('execution.slr_native_relation_reduction') IS NOT NULL",&[])?.get(0);
+    if !installed{return Ok((None,json!({"status":"owner_unavailable"})));}
+    if hex(&Sha256::digest(bytes))!=sha{return Err(NativeNumericAuditError::ForeignSource);}
+    let rows=tx.query("SELECT DISTINCT r.run_ref,r.snapshot_ref,r.relation_ref,r.payload
+        FROM execution.slr_native_relation_reduction r
+        WHERE r.document_ref=$1 AND r.relation_ref LIKE 'native-original-relation-packet:%'
+          AND r.payload->'comparison'->>'source_revision_ref'=$2
+          AND r.payload->'comparison'->>'parser_run_ref'=$3
+          AND EXISTS(SELECT 1 FROM execution.slr_native_binding_anchor_projection p
+            WHERE p.run_ref=r.run_ref AND p.document_ref=r.document_ref AND p.snapshot_ref=r.snapshot_ref AND p.active)
+        LIMIT 65",&[&doc,&revision,&parser])?;
+    if rows.len()>64{return Ok((None,json!({"status":"binding_budget_exceeded","observed_at_least":65})));}
+    let mut candidates=Vec::new();
+    for row in rows{
+        let run:String=row.get(0);let snapshot:String=row.get(1);let key:String=row.get(2);
+        let packet:serde_json::Value=row.get(3);
+        let digest=original_relation_digest(&packet)?;
+        if key!=format!("native-original-relation-packet:{digest}"){return Err(NativeNumericAuditError::ForeignSource);}
+        validate_reopened_relation_packet(&packet,doc,sha,bytes)?;
+        let source=tx.query("SELECT encode(content_sha256,'hex') FROM execution.semantic_parser_source
+            WHERE run_ref=$1 AND document_ref=$2",&[&run,&doc])?;
+        if source.len()!=1||source[0].get::<_,String>(0)!=sha{return Err(NativeNumericAuditError::ForeignSource);}
+        candidates.push(EditNumericBinding{run,doc:doc.to_owned(),snapshot,digest,packet});
+    }
+    if candidates.len()!=1{
+        return Ok((None,json!({"status":if candidates.is_empty(){"unbound"}else{"ambiguous"},
+            "candidates":candidates.iter().map(|c|json!({"run":c.run,"snapshot":c.snapshot,"digest":c.digest})).collect::<Vec<_>>()})));
+    }
+    let c=candidates.pop().ok_or(NativeNumericAuditError::ForeignSource)?;
+    let receipt=json!({"status":"unique_current_packet","numeric_run_ref":c.run,"document_ref":c.doc,
+        "snapshot_ref":c.snapshot,"packet_sha256":c.digest,"prefix_end_char":c.packet["comparison"]["prefix_end_char"]});
+    Ok((Some(c),receipt))
+}
+
+/// Reopen the declared region's original occurrence-to-token inverse and
+/// actual object/factor/role incidence. No identity follows from incidence.
+/// Uncovered or ambiguous source coordinates remain in the receipt.
+pub(crate) fn edit_numeric_region(
+    tx:&mut postgres::Transaction<'_>,binding:&EditNumericBinding,
+    region:&crate::OriginalNumericSentenceFibre,
+)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::{json,Value};
+    let atoms=binding.packet["comparison"]["bundle"]["atoms"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?;
+    let inverse=binding.packet["atom_token_inverse"].as_object().ok_or(NativeNumericAuditError::ForeignSource)?;
+    let mut by_span=BTreeMap::<(i64,i64),Vec<&Value>>::new();
+    for atom in atoms{
+        let a=atom["span"][0].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?;
+        let b=atom["span"][1].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?;
+        if a>=region.start_char&&b<=region.end_char{by_span.entry((a,b)).or_default().push(atom);}
+    }
+    let mut selected=BTreeMap::<i64,&crate::OriginalNumericRawToken>::new();
+    let mut holds=Vec::new();
+    for t in &region.tokens{
+        let matches=by_span.get(&(t.start_char,t.end_char)).map(Vec::as_slice).unwrap_or(&[]);
+        if matches.len()!=1{
+            holds.push(json!({"ordinal":t.original_token_ordinal,"span":[t.start_char,t.end_char],
+                "reason":if matches.is_empty(){"outside_or_missing_packet_atom"}else{"ambiguous_packet_atom"}}));
+            continue;
+        }
+        let a=matches[0];
+        if a["text"]!=t.surface{
+            holds.push(json!({"ordinal":t.original_token_ordinal,"reason":"source_atom_payload_mismatch"}));continue;
+        }
+        let id=a["id"].as_str().ok_or(NativeNumericAuditError::ForeignSource)?;
+        let token=inverse.get(id).and_then(Value::as_i64).ok_or(NativeNumericAuditError::ForeignSource)?;
+        if selected.insert(token,t).is_some(){return Err(NativeNumericAuditError::ForeignSource);}
+    }
+    let ids=selected.keys().copied().collect::<Vec<_>>();
+    let rows=tx.query("SELECT t.token_id,t.start_char,t.end_char,o.symbol_text
+        FROM execution.semantic_parser_token t JOIN execution.semantic_symbol o ON o.symbol_id=t.orth_symbol_id
+        WHERE t.run_ref=$1 AND t.document_ref=$2 AND t.representation_version=2 AND t.token_id=ANY($3::bigint[])",
+        &[&binding.run,&binding.doc,&ids])?;
+    let mut checked=BTreeSet::new();
+    for r in rows{
+        let id:i64=r.get(0);let t=selected.get(&id).ok_or(NativeNumericAuditError::ForeignSource)?;
+        if r.get::<_,i64>(1)!=t.start_char||r.get::<_,i64>(2)!=t.end_char||r.get::<_,String>(3)!=t.surface
+            ||!checked.insert(id){return Err(NativeNumericAuditError::ForeignSource);}
+    }
+    if checked.len()!=selected.len(){return Err(NativeNumericAuditError::ForeignSource);}
+    // Preserve every support edge, even objects that have no factor slot.
+    // Lateral slot lookup is scoped to the same numeric run/document.
+    let support=tx.query("SELECT s.token_id,o.object_id,r.region_id,e.factor_id,e.slot_ordinal::bigint,e.role_symbol_id
+        FROM execution.semantic_pnf_object_token_support s
+        JOIN execution.semantic_pnf_object o ON o.object_id=s.object_id
+        JOIN execution.semantic_pnf_region r ON r.region_id=o.region_id
+        LEFT JOIN LATERAL (
+          SELECT h.factor_id,h.slot_ordinal,h.role_symbol_id
+          FROM execution.semantic_pnf_hyperedge h JOIN execution.semantic_pnf_factor f ON f.factor_id=h.factor_id
+          JOIN execution.semantic_pnf_region fr ON fr.region_id=f.region_id
+          WHERE h.object_id=o.object_id AND fr.run_ref=$1 AND fr.document_ref=$2
+        ) e ON TRUE
+        WHERE r.run_ref=$1 AND r.document_ref=$2 AND s.token_id=ANY($3::bigint[])
+        ORDER BY s.token_id,o.object_id,e.factor_id,e.slot_ordinal LIMIT 100001",
+        &[&binding.run,&binding.doc,&ids])?;
+    if support.len()>100000{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    let mut incidence=BTreeMap::<i64,Vec<Value>>::new();
+    for row in support{
+        let id:i64=row.get(0);
+        let factor:Option<i64>=row.get(3);
+        let slot:Option<i64>=row.get(4);
+        incidence.entry(id).or_default().push(json!({"object_id":row.get::<_,i64>(1),"region_id":row.get::<_,i64>(2),
+            "factor_id":factor,"slot_ordinal":slot,"role_symbol_id":row.get::<_,Option<i64>>(5)}));
+    }
+    let mut tokens=selected.iter().map(|(id,t)|json!({"ordinal":t.original_token_ordinal,"span":[t.start_char,t.end_char],
+        "numeric_token_id":id,"object_factor_incidence":incidence.remove(id).unwrap_or_default()})).collect::<Vec<_>>();
+    tokens.sort_by_key(|v|v["ordinal"].as_i64());
+    Ok(json!({"region_ref":region.region_ref,"numeric_run_ref":binding.run,"snapshot_ref":binding.snapshot,
+        "packet_sha256":binding.digest,"tokens":tokens,"unmatched":holds,"all_region_tokens_bound":selected.len()==region.tokens.len(),
+        "semantic_role_equivalence_paid":false,"complete_dependency_paid":false}))
+}
+
 /// Reopen the original subject occurrence, its persisted candidate revision
 /// and actual numeric demand/argument in the SAME read-only snapshot.
 /// A matching token is necessary, never sufficient for a numeric role weld.
