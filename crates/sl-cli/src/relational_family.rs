@@ -1518,6 +1518,14 @@ pub fn run(args:&[String])->Result<(),String>{
             print_json(&sensiblaw_pg_source_store::read_query_context_capsule(
                 &config,family,query,&requests,Some(expected)).map_err(|e|e.to_string())?)
         },
+        [mode,family,left,right,query,evidence,repo,sha,path,thread,requests_json,expected,commit] if mode=="pay-guarded-operator-reciprocal-query"=>{
+            if commit!="--commit"||requests_json.len()>65536{return Err("explicit --commit and bounded evidence request required".into());}
+            let requests:Vec<sensiblaw_pg_source_store::ViewPairEvidence>=serde_json::from_str(requests_json).map_err(|e|e.to_string())?;
+            let locator=sensiblaw_pg_source_store::RefereeReceiptLocator{
+                repo:repo.clone(),sha:sha.clone(),path:path.clone(),canonical_thread_id:thread.clone()};
+            print_json(&sensiblaw_pg_source_store::pay_guarded_operator_reciprocal_query(
+                &config,family,left,right,query,evidence,&locator,&requests,expected).map_err(|e|e.to_string())?)
+        },
         [mode,family,left,right,query,evidence,repo,sha,path,thread,commit] if mode=="pay-authenticated-reciprocal-query"=>{
             if commit!="--commit"{return Err("explicit --commit required".into());}
             let locator=sensiblaw_pg_source_store::RefereeReceiptLocator{

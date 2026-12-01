@@ -1832,15 +1832,42 @@ pub fn pay_authenticated_reciprocal_query(config:&DatabaseConfig,family_ref:&str
     left:&str,right:&str,query:&str,evidence_ref:&str,
     locator:&sensiblaw_formal_proof_bridge::RefereeReceiptLocator)
     ->Result<serde_json::Value,RelationalFamilyError>{
-    use serde_json::{json,Value};
-    use sensiblaw_formal_proof_bridge::{read_source_bound_referee_receipt,FormalEvidenceReceiptInput,
-        persist_authenticated_formal_evidence_tx};
     let mut connection=Client::connect(config.database_url(),NoTls)?;
     let mut tx=connection.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='5000ms'")?;
-    let manifest=read_manifest(&mut tx,family_ref)?;
-    let family=read_family_on_client(&mut tx,&manifest)?;
-    let referee:Value=serde_json::from_str(&read_source_bound_referee_receipt(&mut tx,locator)?)?;
+    let result=pay_authenticated_reciprocal_on_tx(&mut tx,family_ref,left,right,query,evidence_ref,locator)?;
+    tx.commit()?;Ok(result)
+}
+
+/// Guard the scoped operator frontier in the actual original payment
+/// transaction. Other callers retain their original API; this is not yet
+/// a universal/global referee protection protocol.
+pub fn pay_guarded_operator_reciprocal_query(config:&DatabaseConfig,family_ref:&str,
+    left:&str,right:&str,query:&str,evidence_ref:&str,
+    locator:&sensiblaw_formal_proof_bridge::RefereeReceiptLocator,
+    requests:&[ViewPairEvidence],expected_workbench:&str)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    let mut connection=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=connection.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='5000ms'")?;
+    tx.query_one("SELECT family_ref FROM semantic.itir_relational_family WHERE family_ref=$1 FOR UPDATE",&[&family_ref])?;
+    let before=operator_family_workbench_on_tx(&mut tx,family_ref,query,requests)?;
+    if before["workbench_sha256"]!=expected_workbench{return Err(RelationalFamilyError::ChangedReplay);}
+    let payment=pay_authenticated_reciprocal_on_tx(&mut tx,family_ref,left,right,query,evidence_ref,locator)?;
+    let result=serde_json::json!({"schema":"slr.guarded-operator-reciprocal-payment.v1",
+        "checked_pre_payment_workbench_sha256":expected_workbench,"same_serializable_transaction":true,
+        "payment":payment,"global_protection_inventory_complete":false,"creates_legal_authority":false,"world_truth_paid":false});
+    tx.commit()?;Ok(result)
+}
+
+fn pay_authenticated_reciprocal_on_tx(tx:&mut postgres::Transaction<'_>,family_ref:&str,left:&str,right:&str,
+    query:&str,evidence_ref:&str,locator:&sensiblaw_formal_proof_bridge::RefereeReceiptLocator)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::{json,Value};
+    use sensiblaw_formal_proof_bridge::{read_source_bound_referee_receipt,FormalEvidenceReceiptInput,persist_authenticated_formal_evidence_tx};
+    let manifest=read_manifest(tx,family_ref)?;
+    let family=read_family_on_client(tx,&manifest)?;
+    let referee:Value=serde_json::from_str(&read_source_bound_referee_receipt(tx,locator)?)?;
     let p=&referee["slr_premise_binding"];
     let answer=&referee["slr_reciprocal_query_answer"];
     signed_view_answer(answer,query)?;
@@ -1860,15 +1887,15 @@ pub fn pay_authenticated_reciprocal_query(config:&DatabaseConfig,family_ref:&str
         source_revision:field("source_revision")?,result_kind:field("result_kind")?,
         certification_state:"kernel-certified".into(),dependencies,establishes_formal_premise:true,
         creates_legal_authority:false,applicability_promoted:false,claim_truth_promoted:false};
-    let payment=persist_authenticated_formal_evidence_tx(&mut tx,&evidence,locator)?;
+    let payment=persist_authenticated_formal_evidence_tx(tx,&evidence,locator)?;
     // Reopen through the same authenticated receiver before committing.
-    let readback=authenticated_reciprocal_on_tx(&mut tx,&family,left,right,query,evidence_ref,locator)?;
+    let readback=authenticated_reciprocal_on_tx(tx,&family,left,right,query,evidence_ref,locator)?;
     let result=json!({"schema":"slr.authenticated-reciprocal-payment.v1","family_ref":family_ref,
         "query_ref":query,"evidence_ref":evidence_ref,"formal_premise_paid":payment.payment().formal_premise_paid,
         "reopen_refs":payment.payment().reopen_refs,"authenticated_pair":readback,
         "creates_semantic_authority":false,"creates_legal_authority":false,"world_truth_paid":false,
         "writes_database":true});
-    tx.commit()?;Ok(result)
+    Ok(result)
 }
 
 pub fn read_authenticated_reciprocal_query(
@@ -2273,17 +2300,141 @@ fn operator_pair_coverage(cohort:&serde_json::Value,selectors:&BTreeSet<String>)
     Ok(out)
 }
 
+
+/// The existing canonical source owner establishes byte identity, not
+/// editorial identity. Group only exact recorded coordinates; preserve
+/// every selector in the inverse. Missing coordinates are never grouped.
+fn operator_genealogy_groups(rows:&[serde_json::Value])->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::json;
+    let bad=||RelationalFamilyError::ChangedReplay;
+    let mut seen=BTreeSet::new();
+    let mut groups=BTreeMap::<(&str,String),Vec<String>>::new();
+    let mut unbound=Vec::new();
+    for row in rows{
+        let selector=row["selector_ref"].as_str().ok_or_else(bad)?;
+        if !seen.insert(selector){return Err(bad());}
+        if row["status"]=="source_owner_unbound"{unbound.push(selector);continue;}
+        if row["status"]!="canonical_bytes_reverified"{return Err(bad());}
+        for (kind,key) in [("source_revision","source_revision_ref"),("source","source_ref"),
+            ("canonical_bytes","content_digest_ref"),("acquisition_receipt","acquisition_receipt_ref"),
+            ("provider","provider_ref")]{
+            let v=row["canonical_source"][key].as_str().filter(|s|!s.is_empty()).ok_or_else(bad)?;
+            groups.entry((kind,v.to_owned())).or_default().push(selector.to_owned());
+        }
+        if let Some(raw)=row["opening"]["raw_sha256"].as_str(){
+            if raw.is_empty(){return Err(bad());}
+            groups.entry(("recorded_raw_archive_digest",raw.to_owned())).or_default().push(selector.to_owned());
+        }
+    }
+    Ok(json!({"coordinate_groups":groups.into_iter().map(|((kind,value),mut selectors)|{
+        selectors.sort();
+        json!({"coordinate_kind":kind,"coordinate_ref":value,"selector_refs":selectors})
+    }).collect::<Vec<_>>(),"unbound_selector_refs":unbound,"source_independence_paid":false,
+    "syndication_direction_paid":false,"publisher_ownership_paid":false,"publisher_bias_paid":false}))
+}
+
+fn operator_source_genealogy(tx:&mut postgres::Transaction<'_>,sources:&[serde_json::Value])
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::{json,Value};
+    use crate::generic_source_content_store::{load_generic_text_source_on_client,generic_opening_digest,
+        canonical_opened_source_revision_ref};
+    let bad=||RelationalFamilyError::ChangedReplay;
+    let opening_exists:bool=tx.query_one("SELECT to_regclass('ingest.generic_source_opening') IS NOT NULL",&[])?.get(0);
+    let generic_exists:bool=tx.query_one("SELECT to_regclass('ingest.generic_source_revision') IS NOT NULL",&[])?.get(0);
+    let mut cache=BTreeMap::<String,Value>::new();
+    let mut out=Vec::new();
+    for item in sources{
+        let selector=item["selector_ref"].as_str().ok_or_else(bad)?;
+        let rev=item["observation"]["source_revision_ref"].as_str().ok_or_else(bad)?;
+        if !cache.contains_key(rev){
+            let exists=if generic_exists{tx.query_one("SELECT EXISTS(SELECT 1 FROM ingest.generic_source_revision WHERE source_revision_ref=$1)",&[&rev])?.get::<_,bool>(0)}else{false};
+            let v=if !exists{
+                json!({"status":"source_owner_unbound","source_revision_ref":rev})
+            }else{
+                let (source,text)=load_generic_text_source_on_client(tx,rev).map_err(PersistedRelationalObservationError::from)?;
+                let opening=if opening_exists{
+                    match tx.query_opt("SELECT opening_digest,opening_receipt FROM ingest.generic_source_opening WHERE source_revision_ref=$1",&[&rev])?{
+                        None=>Value::Null,
+                        Some(r)=>{
+                            let digest:String=r.get(0);let body:Value=r.get(1);
+                            if generic_opening_digest(&body).map_err(PersistedRelationalObservationError::from)?!=digest
+                                ||body["canonical_sha256"]!=source.content_digest_ref
+                                ||body["canonical_utf8_bytes"].as_u64()!=Some(text.len() as u64)
+                                ||canonical_opened_source_revision_ref(&source.source_ref,&source.provider_ref,&source.acquisition_receipt_ref,&body)
+                                    .map_err(PersistedRelationalObservationError::from)?!=rev{return Err(bad());}
+                            body
+                        }
+                    }
+                }else{Value::Null};
+                json!({"status":"canonical_bytes_reverified","canonical_source":source,"opening":opening,
+                    "raw_archive_bytes_reverified":false})
+            };
+            cache.insert(rev.to_owned(),v);
+        }
+        let mut row=cache.get(rev).ok_or_else(bad)?.clone();
+        if row["status"]=="canonical_bytes_reverified"{
+            // A revision ID is not sufficient: the PNF source-region owner
+            // or original observation provenance must bind the digest.
+            let digest=&row["canonical_source"]["content_digest_ref"];
+            let provenance=item["observation"]["provenance_refs"].as_array().ok_or_else(bad)?;
+            if item["source_region"]["content_digest_ref"]!=*digest&&!provenance.contains(digest){
+                row["status"]=json!("source_owner_unbound");
+                row["reason"]=json!("observation_digest_binding_unavailable");
+            }
+        }
+        row["selector_ref"]=json!(selector);
+        row["source_revision_ref"]=json!(rev);
+        out.push(row);
+    }
+    let groups=operator_genealogy_groups(&out)?;
+    Ok(json!({"sources":out,"groups":groups,"editorial_genealogy_complete":false,
+        "publication_count_is_independent_witness_count":false}))
+}
+
+#[cfg(test)]
+#[test]
+fn operator_genealogy_retains_duplicate_content_and_unknown_source(){
+    use serde_json::json;
+    let a=json!({"status":"canonical_bytes_reverified","selector_ref":"a","canonical_source":{
+        "source_revision_ref":"r1","source_ref":"s1","content_digest_ref":"d","acquisition_receipt_ref":"q1","provider_ref":"p"}});
+    let mut b=a.clone();b["selector_ref"]=json!("b");b["canonical_source"]["source_revision_ref"]=json!("r2");
+    b["canonical_source"]["source_ref"]=json!("s2");b["canonical_source"]["acquisition_receipt_ref"]=json!("q2");
+    let u=json!({"status":"source_owner_unbound","selector_ref":"c"});
+    let result=operator_genealogy_groups(&[a.clone(),b,u]).unwrap();
+    let groups=result["coordinate_groups"].as_array().unwrap();
+    let g=groups.iter().find(|g|g["coordinate_kind"]=="canonical_bytes").unwrap();
+    assert_eq!(g["selector_refs"],json!(["a","b"]));
+    assert_eq!(result["unbound_selector_refs"],json!(["c"]));
+    assert_eq!(result["source_independence_paid"],false);
+    assert!(operator_genealogy_groups(&[a.clone(),a]).is_err());
+}
+
 /// One bounded source-centric workbench. Original protected source regions,
 /// typed observations, review history and exact pair support remain in the
 /// existing family closure. No view can accept a caller-supplied proof answer.
 pub fn inspect_operator_family_workbench(config:&DatabaseConfig,family_ref:&str,query:&str,
     requests:&[ViewPairEvidence])->Result<serde_json::Value,RelationalFamilyError>{
-    use serde_json::{json,Value};
     let mut connection=Client::connect(config.database_url(),NoTls)?;
     let mut tx=connection.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
-    let closure=family_closure_on_tx(&mut tx,family_ref,query,requests,false,None)?;
+    let result=operator_family_workbench_on_tx(&mut tx,family_ref,query,requests)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+fn operator_family_workbench_on_tx(tx:&mut postgres::Transaction<'_>,family_ref:&str,query:&str,
+    requests:&[ViewPairEvidence])->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::json;
+    let closure=family_closure_on_tx(tx,family_ref,query,requests,false,None)?;
     let bad=||RelationalFamilyError::ChangedReplay;
+    let genealogy=operator_source_genealogy(tx,closure["sources"].as_array().ok_or_else(bad)?)?;
+    // Reuse the signed query frontier; the capsule's current digest binds
+    // all original source, acquisition and review coordinates, not a count.
+    let manifest=read_manifest(tx,family_ref)?;
+    let family=read_family_on_client(tx,&manifest)?;
+    let capsule=context_capsule(&family,&closure["authenticated_cohort"],requests)?;
+    let digest=capsule["capsule_digest"].as_str().ok_or_else(bad)?;
+    let signed_frontier=signed_query_frontier_projection(family_ref,query,digest,&capsule["capsule"],&closure["authenticated_cohort"])?;
     let mut selector_refs=BTreeSet::new();
     let mut time_index=BTreeMap::<String,Vec<String>>::new();
     let mut undated=Vec::new();
@@ -2323,13 +2474,13 @@ pub fn inspect_operator_family_workbench(config:&DatabaseConfig,family_ref:&str,
         "source_views":source_views,"time_coordinate_index":time_index,"without_time_coordinate":undated,
         "chronological_order_paid":false,"pair_coverage":pair_coverage,"review_status_index":review_index,
         "original_family_closure":closure,
+        "source_genealogy":genealogy,"query_context_capsule":capsule,"signed_query_frontier":signed_frontier,
         "selected_observation_scope_only":true,"outside_cohort_unsearched":true,
         "publisher_ownership_inventory_paid":false,"publisher_bias_inventory_paid":false,
         "source_independence_paid":false,"coverage_omission_established":false,
         "operator_review_required":true,"legal_sufficiency_paid":false,
         "world_truth_paid":false,"creates_semantic_authority":false,"writes_database":false});
     let digest=context_digest("slr.operator-family-workbench.v1",&view)?;
-    tx.commit()?;
     Ok(json!({"workbench":view,"workbench_sha256":digest}))
 }
 
