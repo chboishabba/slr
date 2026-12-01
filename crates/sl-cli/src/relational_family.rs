@@ -1586,6 +1586,10 @@ pub fn run(args:&[String])->Result<(),String>{
             let requests:Vec<sensiblaw_pg_source_store::ViewPairEvidence>=serde_json::from_str(requests_json).map_err(|e|e.to_string())?;
             print_json(&sensiblaw_pg_source_store::archive_operator_workbench(&config,family,query,&requests,expected).map_err(|e|e.to_string())?)
         },
+        [mode,family,after,limit] if mode=="list-operator-history"=>{
+            let limit=limit.parse::<usize>().map_err(|e|e.to_string())?;
+            print_json(&sensiblaw_pg_source_store::list_operator_history(&config,family,after,limit).map_err(|e|e.to_string())?)
+        },
         [mode,family,digest] if mode=="reopen-operator-history"=>{
             print_json(&sensiblaw_pg_source_store::reopen_operator_history(&config,family,digest).map_err(|e|e.to_string())?)
         },

@@ -560,8 +560,11 @@ CREATE TABLE IF NOT EXISTS semantic.itir_relational_operator_publication (
   event_ref TEXT PRIMARY KEY,
   archive_sha256 TEXT NOT NULL REFERENCES semantic.itir_relational_operator_history(archive_sha256),
   operation_ref TEXT NOT NULL,
+  source_event_ref TEXT NOT NULL,
   family_ref TEXT NOT NULL REFERENCES semantic.itir_relational_family(family_ref)
 );
+CREATE INDEX IF NOT EXISTS itir_relational_operator_publication_family_idx
+  ON semantic.itir_relational_operator_publication(family_ref,source_event_ref,event_ref);
 "#;
 const OPERATOR_ARCHIVE_MAX_BYTES:usize=128*1024*1024;
 const OPERATOR_PROTECTION_MAX_ROWS:usize=4096;
@@ -657,10 +660,10 @@ fn archive_operator_history_on_tx(tx:&mut postgres::Transaction<'_>,family:&Pers
     // Events are scoped to the actual pre-state digest. An idempotent
     // repeat cannot overwrite a prior event's archived pre-state.
     let event_ref=context_digest("slr.operator-publication-event.v1",&json!([operation,event,&family.family_ref,&digest]))?;
-    tx.execute("INSERT INTO semantic.itir_relational_operator_publication(event_ref,archive_sha256,operation_ref,family_ref)
-        VALUES($1,$2,$3,$4) ON CONFLICT(event_ref) DO NOTHING",&[&event_ref,&digest,&operation,&family.family_ref])?;
-    let row=tx.query_one("SELECT archive_sha256,operation_ref,family_ref FROM semantic.itir_relational_operator_publication WHERE event_ref=$1",&[&event_ref])?;
-    if row.get::<_,String>(0)!=digest||row.get::<_,String>(1)!=operation||row.get::<_,String>(2)!=family.family_ref{return Err(RelationalFamilyError::ChangedReplay);}
+    tx.execute("INSERT INTO semantic.itir_relational_operator_publication(event_ref,archive_sha256,operation_ref,source_event_ref,family_ref)
+        VALUES($1,$2,$3,$4,$5) ON CONFLICT(event_ref) DO NOTHING",&[&event_ref,&digest,&operation,&event,&family.family_ref])?;
+    let row=tx.query_one("SELECT archive_sha256,operation_ref,source_event_ref,family_ref FROM semantic.itir_relational_operator_publication WHERE event_ref=$1",&[&event_ref])?;
+    if row.get::<_,String>(0)!=digest||row.get::<_,String>(1)!=operation||row.get::<_,String>(2)!=event||row.get::<_,String>(3)!=family.family_ref{return Err(RelationalFamilyError::ChangedReplay);}
     Ok(digest)
 }
 
@@ -702,6 +705,38 @@ pub fn reopen_operator_history(config:&DatabaseConfig,family_ref:&str,digest:&st
     Ok(json!({"archive_sha256":digest,"archive":archive,"exact_archived_readback":true,
         "current_frontier_checked":false,"historical_authority_reactivated":false,
         "promotion_authorized":false,"writes_database":false}))
+}
+
+
+/// Bounded historical event navigation. The returned digest is a locator,
+/// not authority; reopen_operator_history verifies the actual archived body.
+pub fn list_operator_history(config:&DatabaseConfig,family_ref:&str,after:&str,limit:usize)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::json;
+    if !(1..=100).contains(&limit)||after.len()>71{return Err(RelationalFamilyError::ChangedReplay);}
+    let mut connection=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=connection.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    read_manifest(&mut tx,family_ref)?;
+    let installed:bool=tx.query_one("SELECT to_regclass('semantic.itir_relational_operator_publication') IS NOT NULL",&[])?.get(0);
+    let mut entries=Vec::new();
+    if installed{
+        let rows=tx.query("SELECT event_ref,archive_sha256,operation_ref,source_event_ref
+            FROM semantic.itir_relational_operator_publication WHERE family_ref=$1 AND event_ref COLLATE \"C\">$2 COLLATE \"C\"
+            ORDER BY event_ref COLLATE \"C\" LIMIT $3",&[&family_ref,&after,&((limit+1) as i64)])?;
+        for row in rows{
+            let event:String=row.get(0);let digest:String=row.get(1);let operation:String=row.get(2);let original:String=row.get(3);
+            if context_digest("slr.operator-publication-event.v1",&json!([operation,original,family_ref,digest]))?!=event{
+                return Err(RelationalFamilyError::ChangedReplay);}
+            entries.push(json!({"event_ref":event,"archive_sha256":digest,"operation_ref":operation,"source_event_ref":original}));
+        }
+    }
+    let more=entries.len()>limit;
+    entries.truncate(limit);
+    let next=if more{entries.last().and_then(|r|r["event_ref"].as_str()).map(str::to_owned)}else{None};
+    tx.commit()?;
+    Ok(json!({"schema":"slr.operator-history-index.v1","family_ref":family_ref,"history_owner_installed":installed,
+        "entries":entries,"next_after":next,"historical_authority_reactivated":false,"promotion_authorized":false,"writes_database":false}))
 }
 
 #[cfg(test)]
