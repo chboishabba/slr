@@ -2212,6 +2212,151 @@ fn family_closure_on_tx(tx:&mut postgres::Transaction<'_>,family_ref:&str,query:
     Ok(packet)
 }
 
+
+/// Operator projection over the existing authenticated pair cohort and
+/// original family closure. Mary fact-review and comparative media coverage
+/// are consumer views, not new canonical fact stores. Never infer a denial
+/// from missing coverage, or a publication's politics from the proposition.
+fn operator_pair_coverage(cohort:&serde_json::Value,selectors:&BTreeSet<String>)
+    ->Result<Vec<serde_json::Value>,RelationalFamilyError>{
+    use serde_json::{json,Value};
+    let bad=||RelationalFamilyError::ChangedReplay;
+    let mut seen=BTreeSet::new();
+    let mut out=Vec::new();
+    for p in cohort["pairs"].as_array().ok_or_else(bad)?{
+        let l=p["left_selector_ref"].as_str().ok_or_else(bad)?;
+        let r=p["right_selector_ref"].as_str().ok_or_else(bad)?;
+        if l>=r||!selectors.contains(l)||!selectors.contains(r)||!seen.insert((l,r)){return Err(bad());}
+        let forward=&p["forward"];let backward=&p["backward"];
+        let status=forward["status"].as_str().ok_or_else(bad)?;
+        if backward["status"]!=status||forward["left_support"]!=backward["right_support"]
+            ||forward["right_support"]!=backward["left_support"]{return Err(bad());}
+        let classify=|support:&Value|->Result<&'static str,RelationalFamilyError>{
+            if support.is_null(){return Ok("unavailable");}
+            let pos=support["positive"].as_bool().ok_or_else(bad)?;
+            let neg=support["negative"].as_bool().ok_or_else(bad)?;
+            Ok(match(pos,neg){(true,true)=>"both_supported",(true,false)=>"positive_only",
+                (false,true)=>"negative_only",(false,false)=>"checked_zero"})
+        };
+        let (left,right,kind)=match status{
+            "missing_authenticated_pair"=>{
+                if !p["authenticated_pair"].is_null()||!forward["left_support"].is_null()||!forward["right_support"].is_null(){return Err(bad());}
+                ("unlicensed","unlicensed","licence_required")
+            },
+            "unavailable_answer"=>{
+                if p["authenticated_pair"].is_null(){return Err(bad());}
+                let l=classify(&forward["left_support"])?;let r=classify(&forward["right_support"])?;
+                if l!="unavailable"&&r!="unavailable"{return Err(bad());}
+                (l,r,"answer_unavailable")
+            },
+            "preserved"|"different"=>{
+                if p["authenticated_pair"].is_null(){return Err(bad());}
+                let l=classify(&forward["left_support"])?;let r=classify(&forward["right_support"])?;
+                if l=="unavailable"||r=="unavailable"||(l==r)!=(status=="preserved")
+                    ||forward["lost"]!=backward["gained"]||forward["gained"]!=backward["lost"]{return Err(bad());}
+                let kind=if status=="preserved"{"bounded_support_preserved"}
+                    else if forward["opposed_signs"]==true{"opposed_recorded_support"}
+                    else{"bounded_support_asymmetry"};
+                (l,r,kind)
+            },
+            _=>return Err(bad())
+        };
+        out.push(json!({"pair_ref":p["pair_ref"],"left_selector_ref":l,"right_selector_ref":r,
+            "left_support_state":left,"right_support_state":right,"comparison_state":kind,
+            "forward_comparison_ref":p["forward_comparison_ref"],"backward_comparison_ref":p["backward_comparison_ref"],
+            "forward":forward,"backward":backward,
+            "coverage_omission_established":false,"publisher_bias_inferred":false,
+            "source_independence_paid":false}));
+    }
+    let n=selectors.len();
+    if seen.len()!=n.saturating_mul(n.saturating_sub(1))/2{return Err(bad());}
+    Ok(out)
+}
+
+/// One bounded source-centric workbench. Original protected source regions,
+/// typed observations, review history and exact pair support remain in the
+/// existing family closure. No view can accept a caller-supplied proof answer.
+pub fn inspect_operator_family_workbench(config:&DatabaseConfig,family_ref:&str,query:&str,
+    requests:&[ViewPairEvidence])->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::{json,Value};
+    let mut connection=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=connection.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let closure=family_closure_on_tx(&mut tx,family_ref,query,requests,false,None)?;
+    let bad=||RelationalFamilyError::ChangedReplay;
+    let mut selector_refs=BTreeSet::new();
+    let mut time_index=BTreeMap::<String,Vec<String>>::new();
+    let mut undated=Vec::new();
+    let mut source_views=Vec::new();
+    for s in closure["sources"].as_array().ok_or_else(bad)?{
+        let selector=s["selector_ref"].as_str().ok_or_else(bad)?;
+        if !selector_refs.insert(selector.to_owned()){return Err(bad());}
+        let o=&s["observation"];
+        let revision=o["source_revision_ref"].as_str().ok_or_else(bad)?;
+        let span=o["source_span_ref"].as_str().ok_or_else(bad)?;
+        let time=&o["context"]["time_ref"];
+        match time.as_str().filter(|s|!s.is_empty()){
+            Some(t)=>time_index.entry(t.to_owned()).or_default().push(selector.to_owned()),
+            None=>undated.push(selector.to_owned())
+        }
+        source_views.push(json!({"selector_ref":selector,"source_revision_ref":revision,"source_span_ref":span,
+            "source_family":o["source_family"],"observation_ref":o["observation_ref"],"provenance_refs":o["provenance_refs"],
+            "predicate_candidate_ref":o["predicate_candidate_ref"],"role_bindings":o["role_bindings"],
+            "role_type_hypotheses":o["role_type_hypotheses"],"candidate_type_refs":o["candidate_type_refs"],
+            "context":o["context"],"polarity":o["polarity"],"source_region":s["source_region"],
+            "claim_authority_promoted":false,"publisher_ownership_metadata":null,"publisher_bias_metadata":null}));
+    }
+    let pair_coverage=operator_pair_coverage(&closure["authenticated_cohort"],&selector_refs)?;
+    let mut review_index=BTreeMap::<String,Vec<String>>::new();
+    let mut seen_review=BTreeSet::new();
+    for row in closure["review_rows"].as_array().ok_or_else(bad)?{
+        let status=row["review_status"].as_str().ok_or_else(bad)?;
+        let id=row["review_item_ref"].as_str().ok_or_else(bad)?;
+        if !seen_review.insert(id){return Err(bad());}
+        review_index.entry(status.to_owned()).or_default().push(id.to_owned());
+    }
+    // Time references are opaque typed coordinates. Lexical sort does not
+    // establish chronology; distinguish missing coordinates without inventing
+    // dates or promoting chronology into causation.
+    let view=json!({"schema":"slr.operator-family-workbench.v1","family_ref":family_ref,"query_ref":query,
+        "consumer_ref":closure["consumer_ref"],"scope_digest":closure["scope_digest"],
+        "source_views":source_views,"time_coordinate_index":time_index,"without_time_coordinate":undated,
+        "chronological_order_paid":false,"pair_coverage":pair_coverage,"review_status_index":review_index,
+        "original_family_closure":closure,
+        "selected_observation_scope_only":true,"outside_cohort_unsearched":true,
+        "publisher_ownership_inventory_paid":false,"publisher_bias_inventory_paid":false,
+        "source_independence_paid":false,"coverage_omission_established":false,
+        "operator_review_required":true,"legal_sufficiency_paid":false,
+        "world_truth_paid":false,"creates_semantic_authority":false,"writes_database":false});
+    let digest=context_digest("slr.operator-family-workbench.v1",&view)?;
+    tx.commit()?;
+    Ok(json!({"workbench":view,"workbench_sha256":digest}))
+}
+
+#[cfg(test)]
+#[test]
+fn operator_coverage_does_not_convert_unknown_into_denial(){
+    use serde_json::json;
+    let selectors=BTreeSet::from(["a".to_owned(),"b".to_owned()]);
+    let missing=json!({"status":"missing_authenticated_pair","left_support":null,"right_support":null});
+    let c=json!({"pairs":[{"left_selector_ref":"a","right_selector_ref":"b","authenticated_pair":null,
+        "forward":missing,"backward":missing}]});
+    let out=operator_pair_coverage(&c,&selectors).unwrap();
+    assert_eq!(out[0]["left_support_state"],"unlicensed");
+    assert_eq!(out[0]["coverage_omission_established"],false);
+    let zero=Some(SignedViewSupport{positive:false,negative:false});
+    let both=Some(SignedViewSupport{positive:true,negative:true});
+    let c=json!({"pairs":[{"left_selector_ref":"a","right_selector_ref":"b","authenticated_pair":{},
+        "forward":signed_pair_delta(zero,both),"backward":signed_pair_delta(both,zero)}]});
+    let out=operator_pair_coverage(&c,&selectors).unwrap();
+    assert_eq!(out[0]["left_support_state"],"checked_zero");
+    assert_eq!(out[0]["right_support_state"],"both_supported");
+    assert_eq!(out[0]["comparison_state"],"bounded_support_asymmetry");
+    let mut bad=c.clone();bad["pairs"][0]["backward"]["left_support"]=json!(null);
+    assert!(operator_pair_coverage(&bad,&selectors).is_err());
+    assert!(operator_pair_coverage(&json!({"pairs":[]}),&selectors).is_err());
+}
+
 pub fn family_name_participant_role(role:&str)->bool{
     matches!(role,"syntax:nsubj"|"syntax:nsubjpass"|"syntax:nsubj:pass"|"syntax:obj"|
         "syntax:dobj"|"syntax:iobj"|"syntax:pobj"|"syntax:agent"|"syntax:obl:agent"|"syntax:obl"|"syntax:nmod")
