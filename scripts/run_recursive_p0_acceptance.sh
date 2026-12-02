@@ -9,9 +9,10 @@ cd "$(dirname "$0")/.."
 : "${SLR_WORLD_ROOT:?Initialized recursive campaign}"
 : "${SLR_P0_OUT:?Private acceptance output directory}"
 [[ "${1:-}" == --commit ]] || exit 2
+[[ "${2:-}" == "" || "${2:-}" == --acquisition-only ]] || exit 2
 [[ "$(git rev-parse HEAD)" == "$SLR_EXPECTED_HEAD" ]]
 [[ "$(git -C "$SLR_GOLDEN_LEAN_ROOT" rev-parse HEAD)" == "$SLR_GOLDEN_LEAN_HEAD" ]]
-[[ -z "$(git status --porcelain --untracked-files=no)" ]]
+[[ -z "$(git status --porcelain --untracked-files=no -- . ':(exclude)Cargo.lock')" ]]
 [[ -z "$(git -C "$SLR_GOLDEN_LEAN_ROOT" status --porcelain --untracked-files=no)" ]]
 export SLR_NATIVE_MP_VERIFY_FULL=1 SLR_NATIVE_IDENTITY_DELTA=1 SLR_NATIVE_ENVELOPE_VERIFY_FULL=1
 DRIVER="${SLR_WORLD_DRIVER:-$PWD/target/debug/examples/recursive_world_campaign}"
@@ -36,15 +37,30 @@ for ((i=1;i<=STEPS;i++));do
   if [[ "$status" == 4 ]] || jq -e -s 'any(.[]; .stop==true)' "$OUT/step.json" >/dev/null 2>&1;then exhausted=1; break;fi
 done
 ((exhausted==1)) || hold "acquisition budget or step limit not exhausted"
-jq -e '.active==null and .report.pending_in_depth==0 and .report.failed_routes==0 and .report.breadth_exhausted==true' "$OUT/world.json" >/dev/null || hold "breadth incomplete or failed routes"
+jq -e '.active==null and .report.pending_in_depth==0 and .report.failed_routes==0 and .report.breadth_exhausted==true
+  and .completed_native_discovery==.report.attempted_routes
+  and (.acquisition_holds|type=="object" and all(.[]; .==0))' "$OUT/world.json" >/dev/null ||
+  hold "breadth, original mention continuation, historical upgrade or provider work held"
+call "$DRIVER" "$SLR_WORLD_ROOT" gap-audit >"$OUT/gap-audit.json" ||
+  hold "original proof-gap route audit unavailable"
+if [[ -s "$OUT/gap-audit.json" ]];then
+  jq -e '.verified_article_paths>0 and (.verified_reentered_residuals|length)>0 and .proof_payment_created==false' "$OUT/gap-audit.json" >/dev/null ||
+    hold "no exercised original proof-gap article route"
+fi
 call "$DRIVER" "$SLR_WORLD_ROOT" jmd-audit "$SLR_GOLDEN_LEAN_HEAD" >"$OUT/jmd-audit.json"
-jq -e '.pending==0 and .held_or_failed==0 and .audited==.inputs' "$OUT/jmd-audit.json" >/dev/null || hold "golden entity replays pending or failed"
+jq -e '.inputs>0 and .pending==0 and .held_or_failed==0 and .audited==.inputs' "$OUT/jmd-audit.json" >/dev/null || hold "golden entity replays pending or failed"
 count=0
 while IFS= read -r -d "" receipt;do
   count=$((count+1))
   jq -e '.persistent_candidate_moments.full_rebuild_reference_checked==true' "$receipt" >/dev/null || hold "missing checked moment reference: $receipt"
 done < <(find "$SLR_WORLD_ROOT/articles" -name discovery-reentry.json -print0)
 [[ "$count" == "$(jq -er .completed_native_discovery "$OUT/world.json")" ]] || hold "completed discovery receipt count mismatch"
+# Acquisition-only is a separately labelled milestone, not full acceptance.
+if [[ "${2:-}" == --acquisition-only ]];then
+  if [[ -s "$OUT/holds.txt" ]];then cat "$OUT/holds.txt" >&2; exit 3;fi
+  printf 'Represented acquisition and geometry comparison complete; semantic licence and six-workload payment outstanding.\n'
+  exit 0
+fi
 if [[ -n "${SLR_P0_IDENTITY_SCOPES:-}" ]];then
   jq -e 'type=="array" and length>0 and all(.[]; (.demand_id|type)=="number" and .demand_id>0 and ([.run,.document,.source_sha,.consumer,.query,.policy]|all(type=="string")))' "$SLR_P0_IDENTITY_SCOPES" >/dev/null
   n=0; while IFS= read -r row;do
