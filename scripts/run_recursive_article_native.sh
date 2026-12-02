@@ -15,6 +15,8 @@ LIMIT="${SLR_TIMEOUT_SECONDS:-90}"
 [[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] && ((LIMIT<=90))
 BATCH_SIZE="${SLR_PARSER_BATCH_SIZE:-16}"
 [[ "$BATCH_SIZE" =~ ^[1-9][0-9]*$ ]] && ((BATCH_SIZE<=256))
+NUMERIC_SENTENCE_BUDGET="${SLR_NUMERIC_SENTENCE_BUDGET:-16}"
+[[ "$NUMERIC_SENTENCE_BUDGET" =~ ^[1-9][0-9]*$ ]] && ((NUMERIC_SENTENCE_BUDGET<=64))
 [[ "${1:-}" == --commit ]] || exit 2
 [[ -x "$DRIVER" && -x "$WORKER" && -x "$BIN" ]]
 SLR_WORLD_ROOT="$(realpath "$SLR_WORLD_ROOT")"
@@ -94,7 +96,7 @@ source scripts/lib/slr_checkpoint_progress.sh
 slr_checkpoint_begin
 ready=0
 for ((i=0;i<${SLR_NUMERIC_MAX_STEPS:-32};i++));do
-  call "$BIN" numeric-pnf-native compile-prefix "$rev" "$parser" "$start" 64 --commit >"$dir/compile.json.tmp"
+  call "$BIN" numeric-pnf-native compile-prefix "$rev" "$parser" "$start" "$NUMERIC_SENTENCE_BUDGET" --commit >"$dir/compile.json.tmp"
   mv "$dir/compile.json.tmp" "$dir/compile.json"
   slr_checkpoint_observe "$dir/compile.json" || true
   if jq -e '.sentence_jobs_remaining==0 and .exact_parser_sentence_receipts' "$dir/compile.json" >/dev/null;then ready=1;break;fi
