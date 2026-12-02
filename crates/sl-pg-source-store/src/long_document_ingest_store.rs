@@ -855,6 +855,15 @@ fn write_compilation_partition_tx(tx:&mut postgres::Transaction<'_>,document:&Lo
         return Err(LongDocumentIngestStoreError::PartitionNotCurrent);
     }
 
+    let stored=tx.query("SELECT region_ref,parent_region_ref,region_kind,start_char,end_char,source_ref
+        FROM ingest.long_document_region WHERE source_revision_ref=$1",&[&compilation.source_revision_ref])?
+        .into_iter().map(|r|(r.get::<_,String>(0),r.get::<_,Option<String>>(1),r.get::<_,String>(2),
+            r.get::<_,i64>(3),r.get::<_,i64>(4),r.get::<_,String>(5))).collect::<BTreeSet<_>>();
+    let expected=document.regions.iter().map(|r|(r.region_ref.clone(),r.parent_region_ref.clone(),
+        region_kind_db(r.kind).to_owned(),r.start_char as i64,r.end_char as i64,
+        document.ingest.source_ref.clone())).collect::<BTreeSet<_>>();
+    if stored!=expected{return Err(LongDocumentIngestStoreError::PartitionNotCurrent);}
+
     // A complete partition is a set of original coordinates. Persist it
     // set-wise rather than issuing one network roundtrip per region.
     let region_refs=compilation.assignments.iter().map(|a|a.region_ref.as_str()).collect::<Vec<_>>();
@@ -863,7 +872,7 @@ fn write_compilation_partition_tx(tx:&mut postgres::Transaction<'_>,document:&Lo
     let statements=parts.iter().map(|p|p.1).collect::<Vec<_>>();
     let parsers=parts.iter().map(|p|p.2).collect::<Vec<_>>();
     let errors=parts.iter().map(|p|p.3).collect::<Vec<_>>();
-    let legacy_sql = "INSERT INTO ingest.region_compilation_assignment (
+    let legacy_sql = "INSERT INTO ingest.region_compilation_assignment AS existing (
         source_revision_ref,region_ref,disposition,statement_ref,parser_receipt_ref,error_ref,
         source_region_preserved,semantic_authority_created,claim_truth_promoted)
         SELECT $1,u.region_ref,u.disposition,u.statement_ref,u.parser_receipt_ref,u.error_ref,TRUE,FALSE,FALSE
@@ -872,7 +881,11 @@ fn write_compilation_partition_tx(tx:&mut postgres::Transaction<'_>,document:&Lo
         ON CONFLICT (source_revision_ref,region_ref) DO UPDATE SET
         disposition=EXCLUDED.disposition,statement_ref=EXCLUDED.statement_ref,
         parser_receipt_ref=EXCLUDED.parser_receipt_ref,error_ref=EXCLUDED.error_ref,
-        source_region_preserved=TRUE,semantic_authority_created=FALSE,claim_truth_promoted=FALSE";
+        source_region_preserved=TRUE,semantic_authority_created=FALSE,claim_truth_promoted=FALSE
+        WHERE (existing.disposition,existing.statement_ref,existing.parser_receipt_ref,existing.error_ref,
+            existing.source_region_preserved,existing.semantic_authority_created,existing.claim_truth_promoted)
+        IS DISTINCT FROM (EXCLUDED.disposition,EXCLUDED.statement_ref,EXCLUDED.parser_receipt_ref,EXCLUDED.error_ref,
+            TRUE,FALSE,FALSE)";
     let mut params:Vec<&(dyn postgres::types::ToSql+Sync)>=vec![
         &compilation.source_revision_ref,&region_refs,&dispositions,&statements,&parsers,&errors];
     if let Some(partition)=&current {
@@ -886,7 +899,7 @@ fn write_compilation_partition_tx(tx:&mut postgres::Transaction<'_>,document:&Lo
         tx.execute(legacy_sql,&params)?;
     }
 
-    let legacy_sql = "INSERT INTO ingest.lossless_compilation_receipt (
+    let legacy_sql = "INSERT INTO ingest.lossless_compilation_receipt AS existing (
             source_revision_ref, source_ref, exact_region_count,
             semantic_candidate_region_count, compiled_statement_count,
             parser_residual_count, candidate_pnf_count,
@@ -912,7 +925,16 @@ fn write_compilation_partition_tx(tx:&mut postgres::Transaction<'_>,document:&Lo
             creates_semantic_authority = FALSE,
             applicability_promoted = FALSE,
             claim_truth_promoted = FALSE,
-            parse_failure_deletes_source = FALSE";
+            parse_failure_deletes_source = FALSE
+         WHERE (existing.source_ref,existing.exact_region_count,existing.semantic_candidate_region_count,
+            existing.compiled_statement_count,existing.parser_residual_count,existing.candidate_pnf_count,
+            existing.transport_or_nonsemantic_region_count,existing.source_region_accounted_count,existing.source_region_loss_count,
+            existing.candidate_only,existing.creates_semantic_authority,existing.applicability_promoted,
+            existing.claim_truth_promoted,existing.parse_failure_deletes_source)
+         IS DISTINCT FROM (EXCLUDED.source_ref,EXCLUDED.exact_region_count,EXCLUDED.semantic_candidate_region_count,
+            EXCLUDED.compiled_statement_count,EXCLUDED.parser_residual_count,EXCLUDED.candidate_pnf_count,
+            EXCLUDED.transport_or_nonsemantic_region_count,EXCLUDED.source_region_accounted_count,EXCLUDED.source_region_loss_count,
+            TRUE,FALSE,FALSE,FALSE,FALSE)";
     let exact_count = compilation.exact_region_count as i64;
     let semantic_count = compilation.semantic_candidate_region_count as i64;
     let compiled_count = compilation.compiled_statement_count as i64;
