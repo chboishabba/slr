@@ -483,39 +483,32 @@ fn bounded_pair_refs(
     let rows = client.query(
         r#"
         WITH touched AS (
-          SELECT observation_ref
-          FROM semantic.scale1_auto_observation_candidate
+          SELECT observation_ref FROM semantic.scale1_auto_observation_candidate
           WHERE source_revision_ref=$1
-        ),
-        pair_signal AS (
-          SELECT LEAST(a.observation_ref, b.observation_ref) AS left_ref,
-                 GREATEST(a.observation_ref, b.observation_ref) AS right_ref,
-                 a.signal_kind_ref
-          FROM semantic.scale1_auto_observation_signal a
-          JOIN semantic.scale1_auto_observation_signal b
-            ON a.signal_kind_ref=b.signal_kind_ref
-           AND a.signal_ref=b.signal_ref
-           AND a.observation_ref < b.observation_ref
-          JOIN semantic.scale1_auto_observation_candidate oa
-            ON oa.observation_ref=a.observation_ref
-          JOIN semantic.scale1_auto_observation_candidate ob
-            ON ob.observation_ref=b.observation_ref
-          WHERE oa.source_family_ref <> ob.source_family_ref
-            AND (
-              a.observation_ref IN (SELECT observation_ref FROM touched)
-              OR b.observation_ref IN (SELECT observation_ref FROM touched)
-            )
+        ), temporal_pairs AS (
+          SELECT DISTINCT LEAST(a.observation_ref,b.observation_ref) AS left_ref,
+                          GREATEST(a.observation_ref,b.observation_ref) AS right_ref
+          FROM touched t
+          JOIN semantic.scale1_auto_observation_signal a ON a.observation_ref=t.observation_ref
+            AND a.signal_kind_ref='temporal'
+          JOIN semantic.scale1_auto_observation_signal b ON b.signal_kind_ref='temporal'
+            AND b.signal_ref=a.signal_ref AND b.observation_ref<>a.observation_ref
+          JOIN semantic.scale1_auto_observation_candidate oa ON oa.observation_ref=a.observation_ref
+          JOIN semantic.scale1_auto_observation_candidate ob ON ob.observation_ref=b.observation_ref
+          WHERE oa.source_family_ref<>ob.source_family_ref
             AND oa.candidate_only AND ob.candidate_only
             AND NOT oa.creates_event_identity AND NOT ob.creates_event_identity
-            AND NOT oa.creates_semantic_authority
-            AND NOT ob.creates_semantic_authority
+            AND NOT oa.creates_semantic_authority AND NOT ob.creates_semantic_authority
         )
-        SELECT left_ref, right_ref
-        FROM pair_signal
-        GROUP BY left_ref, right_ref
-        HAVING COUNT(DISTINCT signal_kind_ref) >= 2
-           AND BOOL_OR(signal_kind_ref = 'temporal')
-        ORDER BY left_ref, right_ref
+        SELECT p.left_ref,p.right_ref FROM temporal_pairs p
+        WHERE EXISTS (
+          SELECT 1 FROM semantic.scale1_auto_observation_signal a
+          JOIN semantic.scale1_auto_observation_signal b
+            ON a.signal_kind_ref=b.signal_kind_ref AND a.signal_ref=b.signal_ref
+          WHERE a.observation_ref=p.left_ref AND b.observation_ref=p.right_ref
+            AND a.signal_kind_ref<>'temporal'
+        )
+        ORDER BY p.left_ref,p.right_ref
         "#,
         &[&source_revision_ref],
     )?;
@@ -682,11 +675,17 @@ pub fn discover_scale1_auto_event_proposals(
     let mut proposal_refs = BTreeSet::new();
     let mut review_item_refs = BTreeSet::new();
 
-    for (left_ref, right_ref) in &pairs {
-        let observations = vec![
-            load_observation(&mut client, left_ref)?,
-            load_observation(&mut client, right_ref)?,
-        ];
+    let progress=sensiblaw_core::progress::Progress::new("auto-event-pairs","pairs",Some(pairs.len()));
+    // Load a given original observation only once per run, not once per
+    // incident candidate pair. Candidate ordering and detector stay intact.
+    let mut observations_by_ref=std::collections::BTreeMap::new();
+    for (index,(left_ref,right_ref)) in pairs.iter().enumerate(){
+        for reference in [left_ref,right_ref]{
+            if !observations_by_ref.contains_key(reference){
+                observations_by_ref.insert(reference.clone(),load_observation(&mut client,reference)?);
+            }
+        }
+        let observations=vec![observations_by_ref[left_ref].clone(),observations_by_ref[right_ref].clone()];
         let proposals = discover_event_join_proposals(&observations, &policy)
             .map_err(|_| Scale1AutoEventError::Detector)?;
         for proposal in proposals {
@@ -699,7 +698,9 @@ pub fn discover_scale1_auto_event_proposals(
             proposal_refs.insert(persisted.proposal_ref);
             review_item_refs.insert(review.review_item_ref);
         }
+        progress.update(index+1,"candidate pair checked and existing persistence returned");
     }
+    progress.finish("complete","candidate event pair work checked");
 
     let receipt = Scale1AutoEventReceipt {
         source_revision_ref: source_revision_ref.to_owned(),
