@@ -222,13 +222,8 @@ fn candidate_product_context<C: GenericClient>(
     {
         return Err(CandidatePnfStoreError::ExistingBatchConflict);
     }
-    let digest = digest_parts(&[
-        "candidate-semantic-product:v1",
-        &parser_product_key,
-        CANDIDATE_PNF_COMPILER_REF,
-    ]);
     Ok(Some(CandidateProductContext {
-        product_ref: format!("candidate-semantic-product:sha256:{}", hex(&digest)),
+        product_ref: candidate_product_ref_from_key(&parser_product_key),
         parser_product_key,
         parser_run_ref: row.get(1),
         compilation_key: row.get(2),
@@ -250,13 +245,18 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 pub fn canonical_candidate_pnf_batch_ref(candidate: &StatementCandidatePnf) -> String {
-    let digest = digest_parts(&[
-        "statement-candidate-pnf:v1",
-        &candidate.statement.statement_ref,
-        &candidate.statement.span.span_ref,
-        &candidate.parser_receipt_ref,
-    ]);
-    format!("candidate-pnf-batch:sha256:{}", hex(&digest))
+    candidate_batch_ref_from_coordinates(&candidate.statement.statement_ref,
+        &candidate.statement.span.span_ref,&candidate.parser_receipt_ref)
+}
+
+pub(crate) fn candidate_batch_ref_from_coordinates(statement:&str,span:&str,parser_receipt:&str)->String{
+    let digest=digest_parts(&["statement-candidate-pnf:v1",statement,span,parser_receipt]);
+    format!("candidate-pnf-batch:sha256:{}",hex(&digest))
+}
+
+pub(crate) fn candidate_product_ref_from_key(parser_product_key:&str)->String{
+    let digest=digest_parts(&["candidate-semantic-product:v1",parser_product_key,CANDIDATE_PNF_COMPILER_REF]);
+    format!("candidate-semantic-product:sha256:{}",hex(&digest))
 }
 
 fn role_db(role: CandidatePnfRole) -> &'static str {
@@ -280,8 +280,8 @@ fn role_from_db(value: &str) -> Result<CandidatePnfRole, CandidatePnfStoreError>
     }
 }
 
-pub(crate) fn load_candidate_persistence_stage_receipt_with_client(
-    client: &mut Client,
+pub(crate) fn load_candidate_persistence_stage_receipt_with_client<C: GenericClient>(
+    client: &mut C,
     source_revision_ref: &str,
     parser_run_ref: &str,
 ) -> Result<Option<CandidatePersistenceStageReceipt>, CandidatePnfStoreError> {
