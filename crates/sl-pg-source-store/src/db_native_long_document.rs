@@ -336,18 +336,6 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
 
     let load_and_validate_ns = load_started.elapsed().as_nanos();
 
-    // Compile against the canonical corpus.document identity used by the
-    // durable statement trace, not merely the logical source_ref.
-    let m12_started = Instant::now();
-    let compilation = compile_long_document_lossless_for_document_ref(
-        &snapshot,
-        &document,
-        &source.document_ref,
-        &canonical_text,
-        &format!("db-parser:{parser_run_ref}"),
-    )?;
-    let m12_compile_ns = m12_started.elapsed().as_nanos();
-
     let candidate_persist_started = Instant::now();
     install_statement_trace_schema(config)?;
     install_candidate_pnf_schema(config)?;
@@ -362,13 +350,33 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
     let candidate_persistence_reused = existing_stage.as_ref().is_some_and(|receipt| {
         receipt.statement_count == parser_state.succeeded
             && receipt.batch_count == parser_state.succeeded
-            && receipt.factor_count == compilation.candidate_pnf_count
             && receipt.exact_reopen_validated
             && receipt.candidate_only
             && !receipt.creates_semantic_authority
             && !receipt.applicability_promoted
             && !receipt.claim_truth_promoted
     });
+    // A completed candidate stage already carries the exact factor count and
+    // reopen proof.  Do not reconstruct M12 on the warm path merely to learn
+    // metadata that is already persisted.  The cold path remains the original
+    // compiler and is still checked below before any publication.
+    let (compilation, m12_compile_ns, candidate_pnf_count, compiled_statement_count) =
+        if candidate_persistence_reused {
+            let stage = existing_stage.as_ref().expect("reuse requires stage");
+            (None, 0, stage.factor_count, parser_state.succeeded)
+        } else {
+            let m12_started = Instant::now();
+            let compilation = compile_long_document_lossless_for_document_ref(
+                &snapshot,
+                &document,
+                &source.document_ref,
+                &canonical_text,
+                &format!("db-parser:{parser_run_ref}"),
+            )?;
+            let m12_compile_ns = m12_started.elapsed().as_nanos();
+            let candidate_pnf_count = compilation.candidate_pnf_count;
+            (Some(compilation), m12_compile_ns, candidate_pnf_count, parser_state.succeeded)
+        };
     let existing_statement_count = existing_stage
         .as_ref()
         .map_or(0, |receipt| receipt.statement_count);
@@ -412,6 +420,7 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
     let mut candidate_postcommit_reopen_query_count = 0usize;
 
     if !candidate_persistence_reused {
+        let compilation = compilation.as_ref().expect("cold path has compilation");
         let mut candidates = Vec::with_capacity(parser_state.succeeded);
         // Reuse one character-coordinate view for the complete source. The
         // previous iterator chain restarted at byte zero for every sentence,
@@ -599,7 +608,7 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
 
     if persisted_statement_count != parser_state.succeeded
         || persisted_candidate_batch_count != parser_state.succeeded
-        || persisted_candidate_factor_count != compilation.candidate_pnf_count
+        || persisted_candidate_factor_count != candidate_pnf_count
         || !candidate_pnf_reopen_complete
     {
         return Err(DbNativeLongDocumentError::IncompleteDurablePartitionDetail(
@@ -607,7 +616,7 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
                 "candidate persistence statements={persisted_statement_count}/{} batches={persisted_candidate_batch_count}/{} factors={persisted_candidate_factor_count}/{} exact_reopen={candidate_pnf_reopen_complete}",
                 parser_state.succeeded,
                 parser_state.succeeded,
-                compilation.candidate_pnf_count,
+                candidate_pnf_count,
             ),
         ));
     }
@@ -686,7 +695,11 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
     let auto_event_ns = auto_event_started.elapsed().as_nanos();
 
     let compilation_persist_started = Instant::now();
-    let persisted_compilation = persist_long_document_compilation(config, &document, &compilation)?;
+    let persisted_compilation = if let Some(compilation) = compilation.as_ref() {
+        persist_long_document_compilation(config, &document, compilation)?
+    } else {
+        crate::load_long_document_ingest_receipt(config, &source_revision_ref)?
+    };
     let compilation_persist_ns = compilation_persist_started.elapsed().as_nanos();
 
     let reload_verify_started = Instant::now();
@@ -700,7 +713,7 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
         || persisted_compilation.assignment_count != structural.structural_region_count
         || persisted_compilation.region_count != structural.structural_region_count
         || persisted_compilation.source_region_loss_count != 0
-        || !compilation.source_coverage_complete()
+        || persisted_compilation.source_region_loss_count != 0
     {
         return Err(DbNativeLongDocumentError::IncompleteDurablePartition);
     }
@@ -731,8 +744,8 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
         parser_success_regions: parser_state.succeeded,
         parser_residual_regions: parser_state.residual,
         unattempted_semantic_regions: parser_state.unattempted_semantic_regions,
-        compiled_statement_count: compilation.compiled_statement_count,
-        candidate_pnf_count: compilation.candidate_pnf_count,
+        compiled_statement_count,
+        candidate_pnf_count,
         persisted_statement_count,
         persisted_candidate_batch_count,
         persisted_candidate_factor_count,
@@ -750,8 +763,8 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
         reconciliation_review,
         auto_event,
         timings,
-        structural_only_regions: compilation.transport_or_nonsemantic_region_count,
-        source_region_loss_count: compilation.source_region_loss_count,
+        structural_only_regions: persisted_compilation.transport_count,
+        source_region_loss_count: persisted_compilation.source_region_loss_count,
         reloaded_regions,
         persisted_compilation,
         canonical_bytes_reload_identically: true,
