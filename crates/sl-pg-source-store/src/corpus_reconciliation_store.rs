@@ -728,7 +728,9 @@ fn bind_l2_product_occurrences(
     source_revision_ref: &str,
     work: &mut CorpusReconciliationWork,
 ) -> Result<ProductBindingResult, CorpusReconciliationError> {
+    use serde_json::json;
     let mut out = ProductBindingResult::default();
+    let mut entity_payload=Vec::new();
 
     let entity_rows = tx.query(
         r#"
@@ -776,32 +778,30 @@ fn bind_l2_product_occurrences(
                 &[&statement_ref, &batch_ref, &candidate_ref],
             )
         );
-        work.entity_mention_rows_inserted += tx.execute(
-            r#"
-            INSERT INTO semantic.entity_mention_candidate
-              (mention_ref, entity_fingerprint_ref, statement_ref, candidate_ref,
-               role_ref, surface, lemma, source_start_char, source_end_char,
-               detector_ref, candidate_only, creates_entity_identity,
-               creates_semantic_authority, claim_truth_promoted)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,TRUE,FALSE,FALSE,FALSE)
-            ON CONFLICT (mention_ref) DO NOTHING
-            "#,
-            &[
-                &mention_ref,
-                &entity_fingerprint_ref,
-                &statement_ref,
-                &candidate_ref,
-                &row.get::<_, String>(9),
-                &row.get::<_, String>(10),
-                &row.get::<_, String>(11),
-                &start,
-                &end,
-                &DETECTOR_REF,
-            ],
-        )? as usize;
+        entity_payload.push(json!({"mention":mention_ref,"fingerprint":entity_fingerprint_ref,
+            "statement":statement_ref,"candidate":candidate_ref,
+            "role":row.get::<_,String>(9),"surface":row.get::<_,String>(10),"lemma":row.get::<_,String>(11),
+            "start_at":start,"end_at":end}));
         out.entity_mention_count += 1;
         out.entity_fingerprints.insert(entity_fingerprint_ref);
     }
+
+    for chunk in entity_payload.chunks(512){
+        let payload=json!(chunk);
+        work.entity_mention_rows_inserted+=tx.execute(r#"
+            INSERT INTO semantic.entity_mention_candidate
+              (mention_ref,entity_fingerprint_ref,statement_ref,candidate_ref,role_ref,surface,lemma,
+               source_start_char,source_end_char,detector_ref,candidate_only,creates_entity_identity,
+               creates_semantic_authority,claim_truth_promoted)
+            SELECT x.mention,x.fingerprint,x.statement,x.candidate,x.role,x.surface,x.lemma,
+                x.start_at,x.end_at,$1,TRUE,FALSE,FALSE,FALSE
+            FROM jsonb_to_recordset($2) AS x(mention text,fingerprint text,statement text,candidate text,
+                role text,surface text,lemma text,start_at bigint,end_at bigint)
+            ON CONFLICT(mention_ref) DO NOTHING
+        "#,&[&DETECTOR_REF,&payload])? as usize;
+    }
+    let mut proposition_payload=Vec::new();
+    let mut event_payload=Vec::new();
 
     let batch_rows = tx.query(
         r#"
@@ -834,35 +834,8 @@ fn bind_l2_product_occurrences(
             "proposition-fingerprint:{}",
             digest_ref("proposition-fingerprint:v1", &[&base, &polarity])
         );
-        work.proposition_fingerprint_rows_inserted += tx.execute(
-            r#"
-            INSERT INTO semantic.proposition_fingerprint_candidate
-              (proposition_fingerprint_ref, base_signature_ref, polarity_ref,
-               detector_ref, candidate_only, creates_proposition_identity,
-               creates_semantic_authority, applicability_promoted, claim_truth_promoted)
-            VALUES ($1,$2,$3,$4,TRUE,FALSE,FALSE,FALSE,FALSE)
-            ON CONFLICT (proposition_fingerprint_ref) DO NOTHING
-            "#,
-            &[&proposition_fingerprint_ref, &base, &polarity, &DETECTOR_REF],
-        )? as usize;
-        work.proposition_occurrence_rows_inserted += tx.execute(
-            r#"
-            INSERT INTO semantic.proposition_candidate_occurrence
-              (proposition_fingerprint_ref, statement_ref, batch_ref,
-               source_revision_ref, exact_span_ref, literal_text,
-               candidate_only, creates_semantic_authority, claim_truth_promoted)
-            VALUES ($1,$2,$3,$4,$5,$6,TRUE,FALSE,FALSE)
-            ON CONFLICT DO NOTHING
-            "#,
-            &[
-                &proposition_fingerprint_ref,
-                &statement_ref,
-                &batch_ref,
-                &source_revision_ref,
-                &exact_span_ref,
-                &literal_text,
-            ],
-        )? as usize;
+        proposition_payload.push(json!({"fingerprint":proposition_fingerprint_ref,"base":base,"polarity":polarity,
+            "statement":statement_ref,"batch":batch_ref,"span":exact_span_ref,"literal":literal_text}));
         out.proposition_occurrence_count += 1;
         out.proposition_fingerprints
             .insert(proposition_fingerprint_ref.clone());
@@ -873,38 +846,50 @@ fn bind_l2_product_occurrences(
                 "event-fingerprint:{}",
                 digest_ref("event-fingerprint:v1", &[&base, &polarity])
             );
-            work.event_fingerprint_rows_inserted += tx.execute(
-                r#"
-                INSERT INTO semantic.event_fingerprint_candidate
-                  (event_fingerprint_ref, base_signature_ref, polarity_ref,
-                   detector_ref, candidate_only, creates_event_identity,
-                   creates_semantic_authority, claim_truth_promoted)
-                VALUES ($1,$2,$3,$4,TRUE,FALSE,FALSE,FALSE)
-                ON CONFLICT (event_fingerprint_ref) DO NOTHING
-                "#,
-                &[&event_fingerprint_ref, &base, &polarity, &DETECTOR_REF],
-            )? as usize;
-            work.event_occurrence_rows_inserted += tx.execute(
-                r#"
-                INSERT INTO semantic.event_candidate_occurrence
-                  (event_fingerprint_ref, statement_ref, batch_ref,
-                   source_revision_ref, exact_span_ref, candidate_only,
-                   creates_event_identity, creates_semantic_authority,
-                   claim_truth_promoted)
-                VALUES ($1,$2,$3,$4,$5,TRUE,FALSE,FALSE,FALSE)
-                ON CONFLICT DO NOTHING
-                "#,
-                &[
-                    &event_fingerprint_ref,
-                    &statement_ref,
-                    &batch_ref,
-                    &source_revision_ref,
-                    &exact_span_ref,
-                ],
-            )? as usize;
+            event_payload.push(json!({"fingerprint":event_fingerprint_ref,"base":base,"polarity":polarity,
+                "statement":statement_ref,"batch":batch_ref,"span":exact_span_ref}));
             out.event_occurrence_count += 1;
             out.event_fingerprints.insert(event_fingerprint_ref);
         }
+    }
+
+    for chunk in proposition_payload.chunks(512){
+        let payload=json!(chunk);
+        work.proposition_fingerprint_rows_inserted+=tx.execute(r#"
+            INSERT INTO semantic.proposition_fingerprint_candidate
+              (proposition_fingerprint_ref,base_signature_ref,polarity_ref,detector_ref,
+               candidate_only,creates_proposition_identity,creates_semantic_authority,applicability_promoted,claim_truth_promoted)
+            SELECT DISTINCT x.fingerprint,x.base,x.polarity,$1,TRUE,FALSE,FALSE,FALSE,FALSE
+            FROM jsonb_to_recordset($2) AS x(fingerprint text,base text,polarity text)
+            ON CONFLICT(proposition_fingerprint_ref) DO NOTHING
+        "#,&[&DETECTOR_REF,&payload])? as usize;
+        work.proposition_occurrence_rows_inserted+=tx.execute(r#"
+            INSERT INTO semantic.proposition_candidate_occurrence
+              (proposition_fingerprint_ref,statement_ref,batch_ref,source_revision_ref,exact_span_ref,literal_text,
+               candidate_only,creates_semantic_authority,claim_truth_promoted)
+            SELECT x.fingerprint,x.statement,x.batch,$1,x.span,x.literal,TRUE,FALSE,FALSE
+            FROM jsonb_to_recordset($2) AS x(fingerprint text,statement text,batch text,span text,literal text)
+            ON CONFLICT DO NOTHING
+        "#,&[&source_revision_ref,&payload])? as usize;
+    }
+    for chunk in event_payload.chunks(512){
+        let payload=json!(chunk);
+        work.event_fingerprint_rows_inserted+=tx.execute(r#"
+            INSERT INTO semantic.event_fingerprint_candidate
+              (event_fingerprint_ref,base_signature_ref,polarity_ref,detector_ref,candidate_only,
+               creates_event_identity,creates_semantic_authority,claim_truth_promoted)
+            SELECT DISTINCT x.fingerprint,x.base,x.polarity,$1,TRUE,FALSE,FALSE,FALSE
+            FROM jsonb_to_recordset($2) AS x(fingerprint text,base text,polarity text)
+            ON CONFLICT(event_fingerprint_ref) DO NOTHING
+        "#,&[&DETECTOR_REF,&payload])? as usize;
+        work.event_occurrence_rows_inserted+=tx.execute(r#"
+            INSERT INTO semantic.event_candidate_occurrence
+              (event_fingerprint_ref,statement_ref,batch_ref,source_revision_ref,exact_span_ref,
+               candidate_only,creates_event_identity,creates_semantic_authority,claim_truth_promoted)
+            SELECT x.fingerprint,x.statement,x.batch,$1,x.span,TRUE,FALSE,FALSE,FALSE
+            FROM jsonb_to_recordset($2) AS x(fingerprint text,statement text,batch text,span text)
+            ON CONFLICT DO NOTHING
+        "#,&[&source_revision_ref,&payload])? as usize;
     }
 
     Ok(out)
