@@ -217,6 +217,87 @@ pub fn persist_event_join_proposal(
     Ok(persisted)
 }
 
+/// Set-wise original proposal and review persistence. A chunk is committed
+/// by its caller together with pair completion records; no per-pair schema
+/// installation, connection, transaction or postcommit reload is needed.
+pub(crate) fn persist_event_join_proposals_batch_on_tx(
+    tx:&mut postgres::Transaction<'_>,proposals:&[CandidateEventJoinProposal],consumers:&[String],
+)->Result<(),EventDiscoveryStoreError>{
+    use std::collections::{BTreeMap,BTreeSet};
+    use serde_json::json;
+    let mut expected=BTreeMap::new();
+    for p in proposals{
+        p.validate().map_err(|_|EventDiscoveryStoreError::InvalidProposal)?;
+        if let Some(old)=expected.insert(p.proposal_ref.clone(),p){
+            if old!=p{return Err(EventDiscoveryStoreError::ExistingProposalConflict);}
+        }
+    }
+    if expected.is_empty(){return Ok(());}
+    let refs=expected.keys().cloned().collect::<Vec<_>>();
+    let policies=expected.values().map(|p|p.policy_ref.clone()).collect::<Vec<_>>();
+    tx.execute(r#"INSERT INTO semantic.event_join_proposal
+        (proposal_ref,policy_ref,candidate_only,requires_review,creates_event_identity,
+         creates_semantic_authority,applicability_promoted,claim_truth_promoted)
+        SELECT id,policy,TRUE,TRUE,FALSE,FALSE,FALSE,FALSE
+        FROM unnest($1::text[],$2::text[]) AS x(id,policy)
+        ON CONFLICT(proposal_ref) DO NOTHING"#,&[&refs,&policies])?;
+    let rows=tx.query("SELECT proposal_ref,policy_ref,candidate_only,requires_review,
+        creates_event_identity,creates_semantic_authority,applicability_promoted,claim_truth_promoted
+        FROM semantic.event_join_proposal WHERE proposal_ref=ANY($1)
+        ORDER BY proposal_ref FOR UPDATE",&[&refs])?;
+    if rows.len()!=expected.len(){return Err(EventDiscoveryStoreError::ExistingProposalConflict);}
+    for row in rows{
+        let p=expected.get(&row.get::<_,String>(0)).ok_or(EventDiscoveryStoreError::ExistingProposalConflict)?;
+        if row.get::<_,String>(1)!=p.policy_ref||!row.get::<_,bool>(2)||!row.get::<_,bool>(3)
+            ||row.get::<_,bool>(4)||row.get::<_,bool>(5)||row.get::<_,bool>(6)||row.get::<_,bool>(7){
+            return Err(EventDiscoveryStoreError::ExistingProposalConflict);
+        }
+    }
+    for (table,column,lane) in [
+        ("semantic.event_join_proposal_observation","observation_ref",0),
+        ("semantic.event_join_proposal_statement","statement_ref",1),
+        ("semantic.event_join_proposal_source_family","source_family_ref",2)]{
+        let mut wanted=BTreeSet::new();let mut ids=Vec::new();let mut values=Vec::new();let mut ords=Vec::new();
+        for p in expected.values(){
+            let vs=match lane{0=>&p.observation_refs,1=>&p.statement_refs,_=>&p.source_family_refs};
+            for (ordinal,v) in vs.iter().enumerate(){
+                let ord=i32::try_from(ordinal).map_err(|_|EventDiscoveryStoreError::InvalidProposal)?;
+                wanted.insert((p.proposal_ref.clone(),v.clone(),ord));
+                ids.push(p.proposal_ref.clone());values.push(v.clone());ords.push(ord);
+            }
+        }
+        tx.execute(&format!("INSERT INTO {table}(proposal_ref,{column},ordinal)
+            SELECT * FROM unnest($1::text[],$2::text[],$3::integer[]) ON CONFLICT DO NOTHING"),&[&ids,&values,&ords])?;
+        let actual=tx.query(&format!("SELECT proposal_ref,{column},ordinal FROM {table}
+            WHERE proposal_ref=ANY($1)"),&[&refs])?.into_iter()
+            .map(|r|(r.get::<_,String>(0),r.get::<_,String>(1),r.get::<_,i32>(2))).collect::<BTreeSet<_>>();
+        if actual!=wanted{return Err(EventDiscoveryStoreError::ExistingProposalConflict);}
+    }
+    let mut wanted=BTreeSet::new();let mut signals=Vec::new();
+    for p in expected.values(){
+        for (ordinal,s) in p.signals.iter().enumerate(){
+            let ord=i32::try_from(ordinal).map_err(|_|EventDiscoveryStoreError::InvalidProposal)?;
+            let kind=signal_kind_as_db(s.kind);
+            wanted.insert((p.proposal_ref.clone(),kind.to_owned(),s.evidence_ref.clone(),s.detector_ref.clone(),ord));
+            signals.push(json!({"id":p.proposal_ref,"kind":kind,"evidence":s.evidence_ref,"detector":s.detector_ref,"ord":ord}));
+        }
+    }
+    let payload=json!(signals);
+    tx.execute(r#"INSERT INTO semantic.event_join_proposal_signal
+        (proposal_ref,signal_kind,evidence_ref,detector_ref,ordinal)
+        SELECT x.id,x.kind,x.evidence,x.detector,x.ord
+        FROM jsonb_to_recordset($1) AS x(id text,kind text,evidence text,detector text,ord integer)
+        ON CONFLICT DO NOTHING"#,&[&payload])?;
+    let actual=tx.query("SELECT proposal_ref,signal_kind,evidence_ref,detector_ref,ordinal
+        FROM semantic.event_join_proposal_signal WHERE proposal_ref=ANY($1)",&[&refs])?.into_iter()
+        .map(|r|(r.get::<_,String>(0),r.get::<_,String>(1),r.get::<_,String>(2),r.get::<_,String>(3),r.get::<_,i32>(4)))
+        .collect::<BTreeSet<_>>();
+    if actual!=wanted{return Err(EventDiscoveryStoreError::ExistingProposalConflict);}
+    let reviews=expected.values().map(|p|p.to_review_item(consumers.to_vec())).collect::<Vec<_>>();
+    crate::review_workstation_store::persist_review_projections_batch_on_tx(tx,&reviews)?;
+    Ok(())
+}
+
 pub fn persist_event_join_proposal_with_review(
     config: &DatabaseConfig,
     proposal: &CandidateEventJoinProposal,
