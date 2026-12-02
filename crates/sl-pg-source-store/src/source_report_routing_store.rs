@@ -543,7 +543,7 @@ fn withdraw_recursive_query_licence_tx(tx:&mut Transaction<'_>,consumer:&str,lic
 fn record_guarded_query_licence_tx(tx:&mut Transaction<'_>,wake:&Value,outcome:&Value,referee:&Value)
     ->Result<Value,String>{
     let delta=&outcome["identity_delta"];
-    if delta["envelope_recomposition"]["cold_parity"]!=true{
+    if delta["envelope_recomposition"]["signed_recomposition_checked"]!=true{
         return Ok(json!({"status":"held_recorded_envelope","durable_admission_paid":false}));
     }
     let transport=crate::numeric_pnf_identity_audit::native_identity_transport_binding_tx(tx,delta)
