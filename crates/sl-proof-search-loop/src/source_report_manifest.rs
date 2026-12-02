@@ -1240,6 +1240,27 @@ mod tests{
         assert!(postings(&p,"name_postings","a",2).is_err());
     }
     #[test]
+    fn cached_mp_matches_original_after_signed_revision_and_rank_change(){
+        use sensiblaw_core::shared_incidence::{CheckedRowDelta,IncrementalBinaryMoments};
+        use crate::world_observation::source_mp_incremental_diagnostic;
+        fn row(s:&[&str])->BTreeSet<String>{s.iter().map(|x|(*x).to_owned()).collect()}
+        let old=BTreeMap::from([(0,row(&["a","b"])),(1,row(&["a"])),
+            (2,row(&["a","c"])),(3,row(&["b"]))]);
+        let new=BTreeMap::from([(0,row(&["a","b"])),(1,row(&["b","d"])),
+            (2,row(&["a","c"])),(3,row(&["b"])),(4,row(&[]))]);
+        let mut index=IncrementalBinaryMoments::new(SharedIncidence::from_rows(old.clone()).unwrap(),32);
+        let delta=CheckedRowDelta::from([
+            (1,(Some(old[&1].clone()),Some(new[&1].clone()))),
+            (4,(None,Some(new[&4].clone())))]);
+        assert_eq!(index.apply_checked_row_delta(&delta),Some(true));
+        let full=SharedIncidence::from_rows(new).unwrap();
+        assert_eq!(source_mp_incremental_diagnostic(&index),source_mp_incidence_diagnostic(&full));
+        // Unselected features and original owners stay available, irrespective
+        // of numerical ranking or a zero/degenerate spectral panel.
+        assert_eq!(index.incidence(),&full);
+        assert_eq!(source_mp_incremental_diagnostic(&index)["rows_hidden"],0);
+    }
+    #[test]
     fn global_binary_moments_match_existing_dense_candidate_mp(){
         use crate::world_observation::source_mp_candidate_diagnostic;
         let rows=vec![BTreeSet::from(["a".to_owned(),"b".to_owned()]),BTreeSet::from(["a".to_owned()]),
