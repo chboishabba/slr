@@ -1224,7 +1224,7 @@ pub fn reconcile_source_candidate_semantics(
         r#"
         SELECT e.entity_ordinal, e.start_char, e.end_char, e.surface, e.label_ref,
                j.region_ref, s.statement_ref
-        FROM ingest.parser_entity e
+        FROM ingest.parser_entity_effective e
         JOIN ingest.parser_job j ON j.compilation_key=e.compilation_key
         JOIN corpus.source_statement s
           ON s.source_revision_ref=j.source_revision_ref
