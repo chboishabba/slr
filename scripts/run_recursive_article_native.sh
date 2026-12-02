@@ -20,6 +20,30 @@ exec 9>"$SLR_WORLD_ROOT/runner.lock"
 flock -n 9 || { echo "campaign runner already active" >&2; exit 2; }
 tmp="$SLR_WORLD_ROOT/operation.json"
 call(){ timeout --kill-after=5s "$LIMIT" "$@"; }
+# Drain one revision-bound proof obligation before further acquisition.
+# The golden checkout is a runtime input, never a replacement JMD engine.
+if [[ -n "${SLR_GOLDEN_LEAN_ROOT:-}" ]];then
+  golden="$(realpath "$SLR_GOLDEN_LEAN_ROOT")"
+  expected="${SLR_GOLDEN_LEAN_HEAD:-46cbd255ad27ee34509365e1cb12a1e721b49306}"
+  [[ "$(git -C "$golden" rev-parse HEAD)" == "$expected" ]]
+  [[ -z "$(git -C "$golden" status --porcelain --untracked-files=normal)" ]]
+  call "$DRIVER" "$SLR_WORLD_ROOT" jmd-next "$expected" >"$tmp"
+  if jq -e '.next!=null' "$tmp" >/dev/null;then
+    qid="$(jq -er '.next.qid' "$tmp")"
+    input="$(jq -er '.next.path' "$tmp")"
+    digest="$(jq -er '.next.digest' "$tmp")"
+    work="$(mktemp -d "$SLR_WORLD_ROOT/jmd-run.XXXXXX")"
+    status=0
+    (cd "$golden" && call lake env lean --run tools/JmdAllPropertiesRunner.lean "$qid" "$input" "$digest" "$work/report.json") >"$work/runner.log" 2>&1 || status=$?
+    artifact="$work/runner.log"
+    if [[ "$status" == 0 || "$status" == 3 ]];then artifact="$work/report.json";fi
+    call "$DRIVER" "$SLR_WORLD_ROOT" jmd-record "$expected" "$qid" "$status" "$artifact"
+    call "$DRIVER" "$SLR_WORLD_ROOT" jmd-next "$expected"
+    # One bounded proof unit per invocation. Explicit nonzero continuation.
+    exit 3
+  fi
+  cat "$tmp"
+fi
 call "$DRIVER" "$SLR_WORLD_ROOT" next --acquire >"$tmp"
 if jq -e '.stop==true' "$tmp" >/dev/null; then cat "$tmp"; exit 0; fi
 if ! jq -e '.active|type=="string"' "$tmp" >/dev/null; then cat "$tmp"; exit 3; fi
@@ -68,7 +92,4 @@ for mode in search entity jmd-input;do
   if ! jq -e '.remaining==0' "$tmp" >/dev/null;then cat "$tmp";exit 3;fi
 done
 call "$DRIVER" "$SLR_WORLD_ROOT" reenter "$dir/publication.json" --commit
-# Original golden runner is a separate proof receipt lane, no automatic payment.
-if [[ -s "$SLR_WORLD_ROOT/jmd-input.tsv" && -n "${SLR_GOLDEN_LEAN_ROOT:-}" ]];then
-  JMD_TIMEOUT_SECONDS="$LIMIT" bash "$SLR_GOLDEN_LEAN_ROOT/scripts/run_jmd_all_properties.sh" "$SLR_WORLD_ROOT/jmd-input.tsv" "$SLR_WORLD_ROOT/jmd-proof"
-fi
+# Pending original JMD input is replayed before the next acquisition invocation.

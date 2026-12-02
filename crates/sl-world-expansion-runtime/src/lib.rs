@@ -6,6 +6,7 @@
 //! performs only the reviewed projections between those established surfaces.
 
 pub mod recursive_article_campaign;
+pub mod recursive_jmd_replay;
 pub mod recursive_mention_bridge;
 pub mod gwb_ambiguity_campaign;
 pub mod gwb_review;

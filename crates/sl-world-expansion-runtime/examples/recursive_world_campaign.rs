@@ -3,6 +3,7 @@
 //! routing are deliberately distinct. No fixture or acquisition pays a proof.
 use sensiblaw_world_expansion_runtime::recursive_article_campaign::*;
 use sensiblaw_world_expansion_runtime::recursive_mention_bridge::*;
+use sensiblaw_world_expansion_runtime::recursive_jmd_replay::validate_report;
 use sensiblaw_proof_search_loop::frontier::{ProofFrontier,ProofResidual};
 use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph};
 use sensiblaw_wikimedia_candidate_provider::{AcquiredEntityRdf,fetch_selected_article_rendering,fetch_exact_entity_json,parse_exact_entity_json};
@@ -39,6 +40,7 @@ struct State{
     residuals:Vec<ProofResidual>,
     active:Option<String>,completed:BTreeSet<String>,
     entity_json:BTreeMap<String,Value>,
+    #[serde(default)] jmd_replays:BTreeMap<String,Value>,
 }
 impl State{
     fn campaign(&self)->Campaign{Campaign{origins:self.origins.clone(),outcomes:self.outcomes.clone(),
@@ -80,6 +82,18 @@ fn source_files(root:&Path,s:&State)->Res<(PathBuf,Vec<u8>,Value)>{
     let dir=active_dir(root,s)?;
     Ok((dir.clone(),fs::read(dir.join("render.html"))?,value(&dir.join("prepared.json"))?))
 }
+// Bind each result to the exact golden checkout, QID, revision and input digest.
+fn jmd_key(head:&str,qid:&str,rev:u64,digest:&str)->String{format!("{head}:{qid}:{rev}:{digest}")}
+fn head_valid(head:&str)->bool{head.len()==40&&head.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
+fn jmd_source(root:&Path,s:&State,qid:&str)->Res<(PathBuf,u64,String,Value)>{
+    let v=s.entity_json.get(qid).ok_or("unknown entity input")?;
+    let receipt=&v["receipt"];let rev=receipt["revision_id"].as_u64().ok_or("missing revision")?;
+    let path=root.join("entities").join(required(v,"file")?);
+    let raw=fs::read(&path)?;
+    let reopened=parse_exact_entity_json(qid,rev,&raw)?;
+    if &reopened!=receipt{return Err("original JMD input changed".into());}
+    Ok((fs::canonicalize(path)?,rev,required(receipt,"entity_sha256")?.into(),serde_json::from_slice(&raw)?))
+}
 fn main()->Res<()>{
     let a:Vec<String>=std::env::args().skip(1).collect();
     if a.len()<2{return Err("usage: recursive_world_campaign ROOT init|next|prepare|search|entity|jmd-input|reenter|frontier|report ...".into());}
@@ -91,7 +105,7 @@ fn main()->Res<()>{
         let s=State{schema:"slr.recursive-world-checkpoint.v1".into(),consumer:a[2].clone(),
             bounds:Bounds{article_depth:a[3].parse()?,max_attempts:a[4].parse()?,graph_hops:a[5].parse()?},
             origins:c.origins,outcomes:c.outcomes,packets:vec![],associations:vec![],searches:vec![],entities:vec![],
-            residuals:vec![],active:None,completed:BTreeSet::new(),entity_json:BTreeMap::new()};
+            residuals:vec![],active:None,completed:BTreeSet::new(),entity_json:BTreeMap::new(),jmd_replays:BTreeMap::new()};
         if s.consumer.trim().is_empty()||s.bounds.max_attempts==0{return Err("invalid campaign bounds".into());}
         save(root,&s)?;return emit(json!({"initialized":true}));
     }
@@ -201,6 +215,48 @@ fn main()->Res<()>{
             write_atomic(&root.join("jmd-input.tsv"),manifest.as_bytes())?;
             progress.finish("bounded","proof inputs only");emit(json!({"attempted":n,"remaining":pending.len()-n,"proof_inputs":manifest.lines().count()}))
         }
+        "jmd-next"=>{
+            if a.len()!=3||!head_valid(&a[2]){return Err("jmd-next GOLDEN_HEAD".into());}
+            let head=&a[2];let mut pending=0usize;let mut next=Value::Null;
+            let mut checked=0usize;let mut held=0usize;let mut failed=0usize;
+            for (qid,v) in &s.entity_json{
+                if v["file"].as_str().is_none(){continue;}
+                let rev=v["receipt"]["revision_id"].as_u64().ok_or("missing revision")?;
+                let digest=required(&v["receipt"],"entity_sha256")?;
+                let key=jmd_key(head,qid,rev,digest);
+                match s.jmd_replays.get(&key).and_then(|v|v["status"].as_str()){
+                    Some("checked")=>checked+=1,Some("held")=>held+=1,Some("execution_failed")=>failed+=1,
+                    Some(_)=>return Err("unknown replay status".into()),
+                    None=>{pending+=1;if next.is_null(){
+                        let (path,_,_,_)=jmd_source(root,&s,qid)?;
+                        next=json!({"qid":qid,"path":path,"revision":rev,"digest":digest,"key":key});
+                    }}
+                }
+            }
+            emit(json!({"next":next,"pending":pending,"checked":checked,"held":held,"execution_failed":failed,
+                "input_failures":s.entity_json.values().filter(|v|v["file"].as_str().is_none()).count(),
+                "independent_referee_paid":false}))
+        }
+        "jmd-record"=>{
+            if a.len()!=6||!head_valid(&a[2]){return Err("jmd-record GOLDEN_HEAD QID EXIT_CODE REPORT_OR_LOG".into());}
+            let head=&a[2];let qid=&a[3];let status:i32=a[4].parse()?;
+            let (_,rev,digest,raw)=jmd_source(root,&s,qid)?;
+            let key=jmd_key(head,qid,rev,&digest);let bytes=fs::read(&a[5])?;
+            let mut receipt=if status==0||status==3{
+                let report:Value=serde_json::from_slice(&bytes)?;
+                let checked=validate_report(&raw,&report,qid,rev,&digest)?;
+                if (status==0)!=(checked["status"]=="checked"){return Err("runner status mismatch".into());}
+                checked
+            }else{json!({"status":"execution_failed","independent_referee_paid":false,"world_truth_paid":false})};
+            receipt["golden_head"]=json!(head);receipt["qid"]=json!(qid);receipt["revision"]=json!(rev);
+            receipt["input_sha256"]=json!(digest);receipt["artifact_sha256"]=json!(sha(&bytes));
+            receipt["exit_code"]=json!(status);
+            let artifact=root.join("entities").join(format!("jmd-{}",sha(key.as_bytes())));
+            if let Some(old)=s.jmd_replays.get(&key){
+                if old!=&receipt||fs::read(&artifact)?!=bytes{return Err("conflicting replay; retain original receipt".into());}
+            }else{write_atomic(&artifact,&bytes)?;s.jmd_replays.insert(key,receipt.clone());save(root,&s)?;}
+            emit(receipt)
+        }
         "reenter"=>{
             if a.len()!=4||a[3]!="--commit"{return Err("reenter PUBLICATION_JSON --commit".into());}
             let (dir,html,p)=source_files(root,&s)?;let pubn=value(Path::new(&a[2]))?;
@@ -232,7 +288,7 @@ fn main()->Res<()>{
             s.residuals=merged.into_values().collect();save(root,&s)?;emit(json!({"open":s.residuals.len()}))
         }
         "report"=>emit(json!({"active":s.active,"completed_native_discovery":s.completed.len(),
-            "report":s.campaign().report(s.bounds,&s.frontier()),"golden_proof_reentry_paid":false})),
+            "report":s.campaign().report(s.bounds,&s.frontier()),"golden_local_replays":s.jmd_replays,"golden_proof_reentry_paid":false})),
         _=>Err("unknown operation".into())
     }
 }
