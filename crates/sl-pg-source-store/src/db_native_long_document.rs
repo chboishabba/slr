@@ -443,6 +443,10 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
             reloaded_regions,persisted_compilation,canonical_bytes_reload_identically:true,every_region_reloaded:true,
             candidate_only:true,creates_semantic_authority:false,applicability_promoted:false,claim_truth_promoted:false});
     }
+    if std::env::var("SLR_FINALIZER_REQUIRE_REUSE").as_deref()==Ok("1"){
+        return Err(DbNativeLongDocumentError::IncompleteDurablePartitionDetail(
+            "warm resume requires a complete exact-reopened residual-free candidate stage; refusing full compilation".into()));
+    }
     progress.phase("finalizer-full-compiler","regions",Some(parser_state.succeeded+parser_state.residual),0,"original full compiler path");
     let snapshot=DbNativeParserSnapshot::load(config,parser_run_ref)?;
     if snapshot.source_revision_ref()!=source_revision_ref||
