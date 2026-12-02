@@ -157,13 +157,38 @@ impl<O:Ord+Clone,C:Ord+Clone> IncrementalBinaryMoments<O,C>{
     pub fn incidence(&self)->&SharedIncidence<O,C>{&self.incidence}
     pub fn panel(&self)->&BinaryPanelMoments<C>{&self.panel}
     /// None means stale old support (no mutation); Some(true) means the
-    /// ranked column identities/order changed and the bounded panel refreshed.
+    /// ranked column identities/order changed; surviving pairs are transported.
     /// Some(false) means only supplied row contributions changed.
     pub fn apply_checked_row_delta(&mut self,delta:&CheckedRowDelta<O,C>)->Option<bool>{
         self.incidence.apply_checked_row_delta(delta)?;
         let (eligible,columns)=BinaryPanelMoments::selection(&self.incidence,self.cap);
         if !columns.iter().map(|x|&x.0).eq(self.panel.columns.iter().map(|x|&x.0)){
-            self.panel=BinaryPanelMoments::from_selection(&self.incidence,eligible,columns);
+            // Reordering is a coordinate permutation, not loss of evidence.
+            // Only pairs touching a newly selected column need a posting join.
+            let previous=self.panel.columns.iter().enumerate()
+                .map(|(i,(c,_))|(c.clone(),i)).collect::<BTreeMap<_,_>>();
+            let p=columns.len();
+            let mut pairs=vec![vec![0;p];p];
+            for a in 0..p{
+                for b in a..p{
+                    let ca=&columns[a].0;let cb=&columns[b].0;
+                    let value=match (previous.get(ca),previous.get(cb)){
+                        (Some(&i),Some(&j))=>{
+                            let mut count=self.panel.pairs[i][j];
+                            for (before,_) in delta.values(){
+                                if before.as_ref().is_some_and(|r|r.contains(ca)&&r.contains(cb)){count-=1;}
+                            }
+                            for (_,after) in delta.values(){
+                                if after.as_ref().is_some_and(|r|r.contains(ca)&&r.contains(cb)){count+=1;}
+                            }
+                            count
+                        },
+                        _=>self.incidence.coordinates()[ca].intersection(&self.incidence.coordinates()[cb]).count(),
+                    };
+                    pairs[a][b]=value;pairs[b][a]=value;
+                }
+            }
+            self.panel=BinaryPanelMoments{n:self.incidence.owners().len(),eligible,columns,pairs};
             return Some(true);
         }
         // Remove every old contribution before adding any new one. This
