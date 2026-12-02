@@ -241,6 +241,7 @@ pub fn attach_mentions(campaign:&mut Campaign,graph:&mut GapWorldGraph,packet:&A
     validate_inventory(panel,&chart.canonical_text)?;
     let mut staged=campaign.clone();
     let mut associations=Vec::new();
+    let mut nominations=Vec::new();
     let mut rows=Vec::new();
     // Shared retrieval products are decoded once per literal/QID, while
     // occurrence-local mention edges and route witnesses stay distinct.
@@ -301,7 +302,7 @@ pub fn attach_mentions(campaign:&mut Campaign,graph:&mut GapWorldGraph,packet:&A
                                         entity_routes.insert(qid.into(),retained);
                                     }
                                     for (target,ref_id) in entity_routes.get(qid).ok_or("missing shared RDF routes")?{
-                                        staged.nominate(&chart.parent,target.clone(),format!("{id}:{ref_id}"))?;
+                                        nominations.push((target.clone(),format!("{id}:{ref_id}")));
                                         routes.push(target.clone());
                                     }
                                     state=if routes.is_empty(){"no_recorded_sitelinks"}else{"candidate_sitelinks"};
@@ -317,6 +318,7 @@ pub fn attach_mentions(campaign:&mut Campaign,graph:&mut GapWorldGraph,packet:&A
         }
         rows.push(json!({"demand_ref":id,"status":status,"continuation":continuation,"alternatives":alternatives}));
     }
+    staged.nominate_many(&chart.parent,nominations)?;
     let next=graph.extended(associations).map_err(|e|format!("{e:?}"))?;
     *campaign=staged;*graph=next;
     Ok(json!({"schema":"slr.recursive-mention-bridge.v1","source_revision_ref":panel["source_revision_ref"],
