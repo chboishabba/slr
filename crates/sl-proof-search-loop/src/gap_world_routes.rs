@@ -54,8 +54,22 @@ impl Association {
 /// remain separate nodes; an event incidence is not a cross-source event match.
 /// No QID or page title is guessed here. The existing governed identity provider
 /// may later add an explicit candidate association to an entity/page node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeNameEventInventory {
+    /// Includes names without participant incidence; breadth is independent of gaps.
+    pub breadth_roots: Vec<Node>,
+    pub original_names: Vec<Value>,
+    pub associations: Vec<Association>,
+}
+
 pub fn native_name_event_associations(overlap: &Value, names: &Value)
     -> Result<Vec<Association>, RouteError>
+{
+    Ok(native_name_event_inventory(overlap, names)?.associations)
+}
+
+pub fn native_name_event_inventory(overlap: &Value, names: &Value)
+    -> Result<NativeNameEventInventory, RouteError>
 {
     let bad = || RouteError::InvalidNativeIncidence;
     let panel = attach_source_name_event_incidence(overlap, names).map_err(|_| bad())?;
@@ -65,9 +79,13 @@ pub fn native_name_event_associations(overlap: &Value, names: &Value)
         || !digest.bytes().all(|b| b.is_ascii_hexdigit()) { return Err(bad()); }
     let atoms = overlap["book_participant_entity_demands"].as_array().ok_or_else(bad)?;
     let mut out = Vec::new();
+    let mut breadth_roots = Vec::new();
+    let original_names = names["demands"].as_array().ok_or_else(bad)?.clone();
     for name in panel["names"].as_array().ok_or_else(bad)? {
         let demand = name["demand_ref"].as_str().ok_or_else(bad)?;
+        if demand.trim().is_empty() { return Err(bad()); }
         let right = Node { kind: NodeKind::Mention, reference: demand.to_owned() };
+        breadth_roots.push(right.clone());
         for idx in name["participant_atom_indices"].as_array().ok_or_else(bad)? {
             let i = usize::try_from(idx.as_u64().ok_or_else(bad)?).map_err(|_| bad())?;
             let atom = atoms.get(i).ok_or_else(bad)?;
@@ -91,7 +109,9 @@ pub fn native_name_event_associations(overlap: &Value, names: &Value)
             }
         }
     }
-    Ok(out)
+    breadth_roots.sort();
+    breadth_roots.dedup();
+    Ok(NativeNameEventInventory { breadth_roots, original_names, associations: out })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +220,24 @@ impl GapWorldGraph {
                     (edge.left == pair[0] && edge.right == pair[1])
                     || (edge.right == pair[0] && edge.left == pair[1]))
             })
+    }
+
+    /// Independently bind the selected route back to the *live* residual;
+    /// a structurally valid path for a different proposition is not a payment.
+    pub fn verify_gap_route(&self, gap: &GapRoute, residual: &ProofResidual,
+        target: &Node, max_hops: usize) -> bool
+    {
+        residual.status == ResidualStatus::Open
+            && gap.residual_ref == residual.residual_ref
+            && gap.proposition_ref == residual.proposition_ref
+            && gap.producer_class_ref == residual.producer_class_ref
+            && gap.jurisdiction_ref == residual.jurisdiction_ref
+            && gap.authority_requirement_ref == residual.authority_requirement_ref
+            && gap.route.nodes.first().is_some_and(|n|
+                residual.dependency_refs.contains(&n.coordinate()))
+            && gap.route.nodes.last() == Some(target)
+            && target.is_target()
+            && self.verify_route(&gap.route, max_hops)
     }
 
     /// One bounded routing wave. Page-acquisition depth k is a separate outer
@@ -382,6 +420,10 @@ mod tests {
         let mut forged=plan.targets[0].gaps[0].route.clone();
         forged.observation_refs[0]="b".into();
         assert!(!graph.verify_route(&forged,1));
+        let mut wrong=plan.targets[0].gaps[0].clone();
+        assert!(graph.verify_gap_route(&wrong,&residuals[0],&plan.targets[0].target,1));
+        wrong.proposition_ref="prop:other".into();
+        assert!(!graph.verify_gap_route(&wrong,&residuals[0],&plan.targets[0].target,1));
     }
 
     #[test]

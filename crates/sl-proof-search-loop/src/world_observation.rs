@@ -2165,6 +2165,27 @@ mod heterogeneous_overlap_tests {
         let joined=attach_source_name_event_incidence(&out,&names).unwrap();
         assert_eq!(joined["participant_atom_inverse"][0]["containing_name_indices"],json!([0,1]));
         assert_eq!(joined["names"][2]["event_incidence_available"],false);
+        // Native full-source breadth does not disappear just because Bob has
+        // no participant/event incidence. The two containing name alternatives
+        // both remain bound to the original source event, without guessing QIDs.
+        use crate::gap_world_routes::{native_name_event_inventory,GapWorldGraph,NodeKind};
+        let inventory=native_name_event_inventory(&out,&names).unwrap();
+        assert_eq!(inventory.breadth_roots.len(),3);
+        assert_eq!(inventory.original_names,names["demands"].as_array().unwrap().clone());
+        assert_eq!(inventory.associations.len(),2);
+        let event=inventory.associations[0].left.clone();
+        let graph=GapWorldGraph::from_associations(inventory.associations).unwrap();
+        let residual=ProofResidual{residual_ref:"gap:native".into(),proposition_ref:"prop:native".into(),
+            producer_class_ref:"producer:wikimedia".into(),jurisdiction_ref:None,authority_requirement_ref:None,
+            salience:1,dependency_refs:vec![event.coordinate()],status:ResidualStatus::Open};
+        let plan=graph.plan(&inventory.breadth_roots,&[residual.clone()],&std::collections::BTreeSet::new(),1).unwrap();
+        assert_eq!(plan.targets.len(),3);
+        assert_eq!(plan.targets.iter().filter(|t|t.distinct_gap_count()==1).count(),2);
+        let bob=plan.targets.iter().find(|t|t.target.kind==NodeKind::Mention&&t.target.reference=="other").unwrap();
+        assert!(bob.breadth.is_some()&&bob.gaps.is_empty());
+        for t in &plan.targets {
+            for gap in &t.gaps { assert!(graph.verify_gap_route(gap,&residual,&t.target,1)); }
+        }
         names["demands"][0]["candidate_search_literal"]=json!("Wrong Smith");
         names["demands"][0]["original_coordinate"]["literal"]=json!("Wrong Smith");
         assert!(attach_source_name_event_incidence(&out,&names).is_err());
