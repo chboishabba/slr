@@ -16,6 +16,8 @@
 //! crate cannot execute it.  A live selection returns a typed requirement for a
 //! separately governed adapter.
 
+pub mod karp_cut;
+
 use sensiblaw_legal_follow_plan::{LegalSourcePlan, PlanState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
