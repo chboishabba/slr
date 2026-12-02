@@ -5624,13 +5624,42 @@ fn query_complete_persisted_pnf_relations(
     url:&str, numeric_run:&str, parser_run:&str, doc:&str, snapshot:&str, packet_digest:&str,
     source_revision:&str, source_sha:&str,
 ) -> Result<serde_json::Value,NativeNumericAuditError> {
-    let bad=||NativeNumericAuditError::ForeignSource;
-    if doc!=format!("document:sha256:{source_sha}")||packet_digest.len()!=64||
-        !packet_digest.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()){return Err(bad());}
     let mut client=Client::connect(url,NoTls)?;
     let mut tx=client.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='300000ms'")?;
-    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,source_revision)
+    let packet=query_complete_persisted_pnf_relations_on_tx(&mut tx,numeric_run,parser_run,doc,snapshot,packet_digest,source_revision,source_sha)?;
+    tx.commit()?;
+    Ok(packet)
+}
+
+/// Native recursive acquisition reuses the exact complete recorded
+/// source producer and writes its derived feature delta before commit.
+/// No external packet or caller-supplied row inventory is trusted here.
+pub fn query_native_original_predicates_with_moments(
+    url:&str,numeric_run:&str,parser_run:&str,doc:&str,snapshot:&str,packet_digest:&str,
+    source_revision:&str,source_sha:&str,consumer:&str,
+    feature:&dyn Fn(&serde_json::Value)->Option<BTreeSet<String>>,
+    diagnostic:&dyn Fn(&crate::native_batch_moments::NativeBatchMomentIndex)->serde_json::Value,
+    verify_full:bool,
+)->Result<(serde_json::Value,serde_json::Value),NativeNumericAuditError>{
+    let mut db=Client::connect(url,NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='10000ms'")?;
+    let packet=query_complete_persisted_pnf_relations_on_tx(&mut tx,numeric_run,parser_run,doc,snapshot,packet_digest,source_revision,source_sha)?;
+    let moments=crate::native_batch_moments::apply_native_batch_moments_tx(
+        &mut tx,consumer,&packet,feature,diagnostic,verify_full)?;
+    tx.commit()?;
+    Ok((packet,moments))
+}
+
+fn query_complete_persisted_pnf_relations_on_tx(
+    tx:&mut postgres::Transaction<'_>, numeric_run:&str, parser_run:&str, doc:&str, snapshot:&str, packet_digest:&str,
+    source_revision:&str, source_sha:&str,
+) -> Result<serde_json::Value,NativeNumericAuditError> {
+    let bad=||NativeNumericAuditError::ForeignSource;
+    if doc!=format!("document:sha256:{source_sha}")||packet_digest.len()!=64||
+        !packet_digest.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()){return Err(bad());}
+    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut *tx,source_revision)
         .map_err(|_|bad())?;
     if source.document_ref!=doc||source.content_digest_ref!=format!("sha256:{source_sha}"){return Err(bad());}
     // Authenticate the historical packet anchor in this same read snapshot.
@@ -5645,9 +5674,8 @@ fn query_complete_persisted_pnf_relations(
         anchor["comparison"]["parser_run_ref"]!=parser_run{return Err(bad());}
     validate_reopened_relation_packet(&anchor,doc,source_sha,text.as_bytes())?;
     drop(anchor);
-    let packet=complete_recorded_source_predicates_on_tx(&mut tx,source_revision,parser_run,
+    let packet=complete_recorded_source_predicates_on_tx(tx,source_revision,parser_run,
         doc,source_sha,&text,Some((numeric_run,snapshot,packet_digest)))?;
-    tx.commit()?;
     Ok(packet)
 }
 
