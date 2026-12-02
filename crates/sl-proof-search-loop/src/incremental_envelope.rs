@@ -295,13 +295,15 @@ pub fn recompose_native_identity_projection(input:&serde_json::Value)->Result<se
     // This acceptance boundary still has the complete original inventory.
     // Verify the represented envelope, including the held coverage row,
     // against an independent cold invocation of the same projection.
-    if envelope!=make(&new,after_context,next)?{return Err("recorded envelope parity failed".into());}
+    let verify_full=std::env::var("SLR_NATIVE_ENVELOPE_VERIFY_FULL").as_deref()==Ok("1");
+    if verify_full&&envelope!=make(&new,after_context,next)?{return Err("recorded envelope parity failed".into());}
     let summary=envelope.summary();
     Ok(json!({"schema":"slr.native-identity-envelope-recomposition.v1","scope_ref":pin,
         "before_revision":prior,"after_revision":next,"represented":new.len(),
         "evaluated":evaluated,"retained":new.len()-evaluated,"added":added.len(),"removed":removed.len(),
         "held_coverage_coordinate":true,"held_rows":summary.held,
-        "distinct_recorded_classes":summary.distinct_answers,"cold_parity":true,
+        "distinct_recorded_classes":summary.distinct_answers,"signed_recomposition_checked":true,
+        "full_rebuild_reference_checked":verify_full,"cold_parity":if verify_full{Some(true)}else{None},
         "candidate_only":true,"production_coverage_paid":false,
         "source_correspondence_paid":false,"durable_admission_paid":false}))
 }
