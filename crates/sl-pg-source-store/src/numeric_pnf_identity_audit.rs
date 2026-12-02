@@ -2625,15 +2625,16 @@ fn project_original_source_name_demands_with_policy(evidence:&crate::OriginalNat
     }
     progress.update(evidence.parser_regions.len(),"original name inventory scanned");
     progress.finish("complete",&format!("candidate_names={}",demands.len()));
-    Ok(json!({"schema":"slr.original-source-name-demands.v1","source_revision_ref":revision,
+    let mut result=json!({"schema":"slr.original-source-name-demands.v1","source_revision_ref":revision,
         "source_sha256":sha,"parser_run_ref":parser_run,"consumer_ref":consumer,
         "original_region_count":evidence.original_region_count,
         "original_token_count":evidence.original_token_count,
         "full_document_parser_coverage":evidence.full_document_coverage_paid,
         "coverage_residuals":evidence.residuals,"demands":demands,
         "candidate_only":true,"identity_paid":false,"writes_database":false,
-        "world_truth_paid":false,"provider_acquisition_executed":false,
-        "lexical_noun_page_candidates_included":include_lexical_nouns}))
+        "world_truth_paid":false,"provider_acquisition_executed":false});
+    if include_lexical_nouns{result["lexical_noun_page_candidates_included"]=json!(true);}
+    Ok(result)
 }
 
 /// Measure the original ordered token/gap inverse, without introducing a
