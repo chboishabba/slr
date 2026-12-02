@@ -6149,7 +6149,20 @@ pub fn query_native_demand_fibre_tx(tx:&mut postgres::Transaction<'_>,run:&str,d
 type RecordedFactorCache=BTreeMap<String,(String,String,serde_json::Value)>;
 
 fn recorded_factor_cache_digest(v:&serde_json::Value)->Result<String,NativeNumericAuditError>{
-    Ok(hex(&Sha256::digest(serde_json::to_vec(v).map_err(|_|NativeNumericAuditError::ForeignSource)?)))
+    // PostgreSQL JSONB may reorder object keys. Arrays, including repeated
+    // constraint occurrences, retain their order and are not normalised away.
+    fn canonical(v:&serde_json::Value)->serde_json::Value{
+        use serde_json::Value;
+        match v{
+            Value::Object(m)=>{
+                let ordered=m.iter().map(|(k,v)|(k.clone(),canonical(v))).collect::<BTreeMap<_,_>>();
+                Value::Object(ordered.into_iter().collect())
+            },
+            Value::Array(a)=>Value::Array(a.iter().map(canonical).collect()),
+            _=>v.clone(),
+        }
+    }
+    Ok(hex(&Sha256::digest(serde_json::to_vec(&canonical(v)).map_err(|_|NativeNumericAuditError::ForeignSource)?)))
 }
 
 fn recorded_factor_consumer_projection(native:&serde_json::Value,axis:&str)
@@ -6322,7 +6335,7 @@ pub fn query_native_recorded_factor_consumer_incremental(
         removed.push(id.clone());
     }
     for (id,(input,hash,row)) in &next{
-        if prior.get(id)==Some(&(input.clone(),hash.clone(),row.clone())){continue;}
+        if prior.get(id).is_some_and(|(i,h,r)|i==input&&h==hash&&r==row){continue;}
         tx.execute("INSERT INTO execution.slr_recorded_factor_projection_cache
             (run_ref,document_ref,consumer_axis,factor_ref,input_sha256,row_sha256,projected_row)
             VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(run_ref,document_ref,consumer_axis,factor_ref)
