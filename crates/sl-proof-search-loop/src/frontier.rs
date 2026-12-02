@@ -1,7 +1,7 @@
 use sensiblaw_proof_search_scheduler::{dominates, CandidateMove, ProofGap};
 use std::collections::BTreeSet;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum ResidualStatus {
     Open,
     SatisfiedCandidate,
@@ -10,7 +10,7 @@ pub enum ResidualStatus {
     Underidentified,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct ProofResidual {
     pub residual_ref: String,
     pub proposition_ref: String,
@@ -22,7 +22,7 @@ pub struct ProofResidual {
     pub status: ResidualStatus,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProofFrontier {
     pub consumer_ref: String,
     pub frontier_ref: String,
@@ -30,7 +30,14 @@ pub struct ProofFrontier {
     pub satisfied_payment_refs: Vec<String>,
     pub contested_coordinate_refs: Vec<String>,
     pub authority_blocked_refs: Vec<String>,
+    #[serde(deserialize_with = "candidate_authority")]
     pub authority: &'static str,
+}
+
+fn candidate_authority<'de,D: serde::Deserializer<'de>>(d:D)->Result<&'static str,D::Error>{
+    let value = <String as serde::Deserialize>::deserialize(d)?;
+    if value == "experimental_candidate_only" { Ok("experimental_candidate_only") }
+    else { Err(serde::de::Error::custom("factory snapshot must be candidate-only")) }
 }
 
 impl ProofFrontier {
@@ -51,7 +58,7 @@ impl ProofFrontier {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FrontierCandidateMove {
     pub target_residual_refs: Vec<String>,
     pub move_: CandidateMove,
