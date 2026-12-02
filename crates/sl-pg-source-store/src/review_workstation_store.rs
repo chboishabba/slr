@@ -330,6 +330,69 @@ pub(crate) fn persist_review_projection_on_tx(
     Ok(stored)
 }
 
+/// Bulk counterpart of the existing projection writer. Keep the same
+/// canonical review shape and preserve any independently changed status.
+/// All checks occur before the caller commits its proposal/checkpoint batch.
+pub(crate) fn persist_review_projections_batch_on_tx(
+    tx:&mut impl GenericClient,items:&[ReviewItem],
+)->Result<(),ReviewWorkstationStoreError>{
+    use std::collections::{BTreeMap,BTreeSet};
+    use serde_json::json;
+    let mut expected=BTreeMap::new();
+    for item in items{
+        let item=canonical_review_item_for_persistence(item.clone());
+        item.validate().map_err(|_|ReviewWorkstationStoreError::InvalidDomainObject)?;
+        if let Some(old)=expected.insert(item.review_item_ref.clone(),item.clone()){
+            if !same_review_projection_shape(&old,&item){return Err(ReviewWorkstationStoreError::ExistingRowConflict);}
+        }
+    }
+    if expected.is_empty(){return Ok(());}
+    let refs=expected.keys().cloned().collect::<Vec<_>>();
+    let payload=json!(expected.values().map(|i|json!({"id":i.review_item_ref,"semantic":i.semantic_ref,
+        "kind":kind_db(i.item_kind),"reason":i.reason,"status":status_db(i.current_status)})).collect::<Vec<_>>());
+    tx.execute(r#"INSERT INTO semantic.review_item
+        (review_item_ref,semantic_ref,item_kind_ref,reason,current_status_ref,candidate_only,
+         creates_semantic_authority,applicability_promoted,claim_truth_promoted)
+        SELECT x.id,x.semantic,x.kind,x.reason,x.status,TRUE,FALSE,FALSE,FALSE
+        FROM jsonb_to_recordset($1) AS x(id text,semantic text,kind text,reason text,status text)
+        ON CONFLICT(review_item_ref) DO NOTHING"#,&[&payload])?;
+    // Lock headers before child writes/verification, as review commands do.
+    let rows=tx.query("SELECT review_item_ref,semantic_ref,item_kind_ref,reason,current_status_ref,
+        candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted
+        FROM semantic.review_item WHERE review_item_ref=ANY($1) ORDER BY review_item_ref FOR UPDATE",&[&refs])?;
+    if rows.len()!=expected.len(){return Err(ReviewWorkstationStoreError::ExistingRowConflict);}
+    for row in rows{
+        let id:String=row.get(0);let i=expected.get(&id).ok_or(ReviewWorkstationStoreError::ExistingRowConflict)?;
+        status_from_db(&row.get::<_,String>(4))?;
+        if row.get::<_,String>(1)!=i.semantic_ref||row.get::<_,String>(2)!=kind_db(i.item_kind)
+            ||row.get::<_,String>(3)!=i.reason||!row.get::<_,bool>(5)||row.get::<_,bool>(6)
+            ||row.get::<_,bool>(7)||row.get::<_,bool>(8){
+            return Err(ReviewWorkstationStoreError::ExistingRowConflict);
+        }
+    }
+    for (table,column,lane) in [
+        ("semantic.review_item_provenance","provenance_ref",0),
+        ("semantic.review_item_source","source_ref",1),
+        ("semantic.review_item_action","action_ref",2),
+        ("semantic.review_item_consumer","consumer_ref",3)]{
+        let mut wanted=BTreeSet::new();
+        for i in expected.values(){
+            let values=match lane{0=>i.provenance_refs.clone(),1=>i.source_refs.clone(),
+                2=>i.available_actions.iter().map(|a|action_db(*a).to_owned()).collect(),
+                _=>i.affected_consumer_refs.clone()};
+            wanted.extend(values.into_iter().map(|v|(i.review_item_ref.clone(),v)));
+        }
+        let (ids,values):(Vec<_>,Vec<_>)=wanted.iter().cloned().unzip();
+        tx.execute(&format!("INSERT INTO {table}(review_item_ref,{column})
+            SELECT * FROM unnest($1::text[],$2::text[]) ON CONFLICT DO NOTHING"),&[&ids,&values])?;
+        let actual=tx.query(&format!("SELECT review_item_ref,{column} FROM {table}
+            WHERE review_item_ref=ANY($1)"),&[&refs])?.into_iter()
+            .map(|r|(r.get::<_,String>(0),r.get::<_,String>(1))).collect::<BTreeSet<_>>();
+        if actual!=wanted{return Err(ReviewWorkstationStoreError::ExistingRowConflict);}
+    }
+    Ok(())
+}
+
 pub fn persist_review_item(
     config: &DatabaseConfig,
     item: &ReviewItem,
