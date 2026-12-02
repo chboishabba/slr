@@ -420,10 +420,12 @@ mod tests {
             last_feedback:None},history:vec![],fail_at:None}
     }
     struct Ports { calls:usize, reconciles:usize, fail_first:bool, unknown:bool,
-        wrong_artifact:bool, self_check:bool, incomplete_context:bool, feedback_seen:bool }
+        wrong_artifact:bool, self_check:bool, incomplete_context:bool, feedback_seen:bool,
+        async_launch:bool, wrong_operation:bool, reconcile_unknown:bool }
     impl Default for Ports {
         fn default()->Self{Self{calls:0,reconciles:0,fail_first:false,unknown:false,
-            wrong_artifact:false,self_check:false,incomplete_context:false,feedback_seen:false}}
+            wrong_artifact:false,self_check:false,incomplete_context:false,feedback_seen:false,
+            async_launch:false,wrong_operation:false,reconcile_unknown:false}}
     }
     fn observe(p:&Prepared)->Observation {
         Observation{operation:None,key:p.key.clone(),artifact_ref:"mesh-or-code:revision".into(),
@@ -455,10 +457,17 @@ mod tests {
         fn dispatch(&mut self,p:&Prepared)->EffectResult{
             self.calls+=1;
             if self.unknown {EffectResult::Unknown("commit_unknown".into())}
+            else if self.async_launch {EffectResult::Started(OperationBinding{key:p.key.clone(),
+                executor_ref:p.proposal.executor_ref.clone(),project_ref:"project".into(),
+                thread_ref:"thread".into(),run_ref:"run".into()})}
             else {EffectResult::Observed(observe(p))}
         }
-        fn reconcile(&mut self,p:&Prepared,_:Option<&OperationBinding>)->EffectResult {
-            self.reconciles+=1; EffectResult::Observed(observe(p))
+        fn reconcile(&mut self,p:&Prepared,operation:Option<&OperationBinding>)->EffectResult {
+            self.reconciles+=1;
+            if self.reconcile_unknown {return EffectResult::Unknown("read unavailable".into());}
+            let mut o=observe(p);o.operation=operation.cloned();
+            if self.wrong_operation {if let Some(op)=o.operation.as_mut(){op.run_ref="foreign".into();}}
+            EffectResult::Observed(o)
         }
         fn verify(&mut self,p:&Prepared,o:&Observation)->Result<ScopedCheck,String>{
             let mut observation=o.clone();
@@ -526,6 +535,26 @@ mod tests {
         let mut altered=serde_json::to_value(&j.state).unwrap();
         altered["frontier"]["authority"]=serde_json::json!("verified");
         assert!(serde_json::from_value::<Campaign>(altered).is_err());
+    }
+
+
+    #[test]
+    fn asynchronous_launch_is_not_acceptance_and_exact_binding_survives_unknown_read(){
+        let mut j=initial(1);let mut p=Ports{async_launch:true,..Ports::default()};
+        assert!(matches!(step(&mut j,&mut p),Ok(Stop::Held(_))));
+        let Phase::Held{operation:Some(ref op),..}=j.state.phase else {panic!("missing operation")};
+        let original=op.clone();
+        assert_eq!(j.state.accepted_cycles,0);
+        let wire=serde_json::to_vec(&j.state).unwrap();
+        j.state=serde_json::from_slice(&wire).unwrap();
+        p.reconcile_unknown=true;
+        assert!(matches!(step(&mut j,&mut p),Ok(Stop::Held(_))));
+        p.reconcile_unknown=false;p.wrong_operation=true;
+        assert!(matches!(step(&mut j,&mut p),Ok(Stop::Held(_))));
+        assert!(matches!(&j.state.phase,Phase::Held{operation:Some(op),..} if op==&original));
+        p.wrong_operation=false;
+        assert_eq!(run(&mut j,&mut p,10),Ok(Stop::Frontier(ResearchTermination::ClosedCandidate)));
+        assert_eq!((p.calls,p.reconciles,j.state.accepted_cycles),(1,3,1));
     }
 
     #[test]
