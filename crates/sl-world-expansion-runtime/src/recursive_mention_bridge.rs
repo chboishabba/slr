@@ -5,7 +5,7 @@
 use crate::recursive_article_campaign::{ArticleKey,ArticlePacket,Campaign};
 use sensiblaw_core::source_ingest::SourceFamily;
 use sensiblaw_pg_source_store::{DatabaseConfig,prepare_db_native_long_source,
-    load_generic_text_source,inspect_original_source_name_demands,query_native_original_predicates_with_moments};
+    load_generic_text_source,inspect_original_source_page_demands,query_native_original_predicates_with_moments};
 use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph,Node,NodeKind,native_predicate_name_inventory};
 use sensiblaw_proof_search_loop::world_observation::{WorldObservation,GetterBackend,
     FreshnessStatus,RetrievalStatus,ProvenanceClass};
@@ -66,7 +66,7 @@ pub fn load_article_mentions(db:&DatabaseConfig,packet:&ArticlePacket,html:&[u8]
         text!=chart.canonical_text||stored.content_digest_ref!=format!("sha256:{}",digest(text.as_bytes())){
         return Err("foreign native article chart".into());
     }
-    let panel=inspect_original_source_name_demands(db,revision,parser_run,consumer).map_err(|e|e.to_string())?;
+    let panel=inspect_original_source_page_demands(db,revision,parser_run,consumer).map_err(|e|e.to_string())?;
     validate_inventory(&panel,&text)?;
     Ok(panel)
 }
@@ -87,16 +87,21 @@ pub fn reenter_article_discovery(db:&DatabaseConfig,campaign:&mut Campaign,graph
     if native["source_revision_ref"]!=revision||native["parser_run_ref"]!=parser_run||
         native["exact_persisted_packet_readback"]!=true{return Err("foreign native relation packet".into());}
     let inventory=native_predicate_name_inventory(&native,&names).map_err(|e|format!("{e:?}"))?;
-    let event_refs: BTreeSet<_>=inventory.associations.iter().map(|a|a.left.coordinate()).collect();
     let chart=article_chart(packet,html)?;
     let route=string(&packet.receipt,"candidate_route")?;
     let article=node(NodeKind::Article,route);
     let hash=format!("sha256:{}",digest(chart.canonical_text.as_bytes()));
     let mut associations=inventory.associations;
     let mut seen_events=BTreeSet::new();
+    // Even a predicate with no named participant remains a source-local
+    // event anchor. The exact original packet contains the inverse.
+    for answer in native["answers"].as_array().ok_or("missing native predicate inventory")?{
+        seen_events.insert(Node::event(revision,string(answer,"relation_ref")?));
+    }
     for a in &associations{
         if a.left.kind==NodeKind::Event{seen_events.insert(a.left.clone());}
     }
+    let event_refs=seen_events.iter().map(Node::coordinate).collect::<BTreeSet<_>>();
     for event in seen_events{
         associations.push(edge(article.clone(),event.clone(),"candidate:article-recorded-event",
             revision,&hash,json!({"source_revision_ref":revision,"event_coordinate":event.coordinate(),
