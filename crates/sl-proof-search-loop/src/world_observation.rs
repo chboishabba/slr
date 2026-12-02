@@ -1428,7 +1428,7 @@ impl<'a> PreparedNativeSourceReport<'a>{
 
 /// Common exact binary feature chart for both prepared and cross-window
 /// candidate MP. No semantic promotion or feature selection occurs here.
-pub(crate) fn source_report_batch_feature_row(batch:&serde_json::Value)->Option<std::collections::BTreeSet<String>>{
+pub fn source_report_batch_feature_row(batch:&serde_json::Value)->Option<std::collections::BTreeSet<String>>{
     batch["atoms"].as_object()?.values().map(|atom|
         serde_json::to_string(&(&atom["pos"],&atom["dependency"],&atom["lemma"])).ok()).collect()
 }
@@ -1466,8 +1466,8 @@ pub fn source_mp_incidence_diagnostic(incidence:&sensiblaw_core::shared_incidenc
 /// Use the exact cached moments after a checked row delta. Ranking and the
 /// eigensystem can change globally even when only one source row changed.
 /// Scores are recomputed as diagnostic output, never semantic evaluation.
-pub fn source_mp_incremental_diagnostic(
-    index:&sensiblaw_core::shared_incidence::IncrementalBinaryMoments<usize,String>)
+pub fn source_mp_incremental_diagnostic<O:Ord+Clone>(
+    index:&sensiblaw_core::shared_incidence::IncrementalBinaryMoments<O,String>)
     ->serde_json::Value{
     // Preserve the original fixed 32-feature diagnostic policy; a caller
     // using a different panel cap cannot silently substitute its result.
@@ -1478,8 +1478,8 @@ pub fn source_mp_incremental_diagnostic(
     source_mp_from_moments(index.incidence(),panel)
 }
 
-fn source_mp_from_moments(
-    incidence:&sensiblaw_core::shared_incidence::SharedIncidence<usize,String>,
+fn source_mp_from_moments<O:Ord+Clone>(
+    incidence:&sensiblaw_core::shared_incidence::SharedIncidence<O,String>,
     panel:&sensiblaw_core::shared_incidence::BinaryPanelMoments<String>)
     ->serde_json::Value{
     use serde_json::json;
