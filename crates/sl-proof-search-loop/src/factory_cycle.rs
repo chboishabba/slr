@@ -473,6 +473,18 @@ mod tests {
         }
     }
     #[test]
+    fn serialized_pending_roundtrip_and_candidate_authority_boundary(){
+        let mut j=initial(1);let mut p=Ports::default();j.fail_at=Some(2);
+        assert_eq!(step(&mut j,&mut p),Err(FactoryError::StaleOrUnknownCommit));
+        let wire=serde_json::to_vec(&j.state).unwrap();
+        let decoded:Campaign=serde_json::from_slice(&wire).unwrap();
+        assert_eq!(decoded,j.state);
+        let mut altered=serde_json::to_value(&j.state).unwrap();
+        altered["frontier"]["authority"]=serde_json::json!("verified");
+        assert!(serde_json::from_value::<Campaign>(altered).is_err());
+    }
+
+    #[test]
     fn dropped_context_residual_refuses_before_effect(){
         let mut j=initial(2);let mut p=Ports{incomplete_context:true,..Ports::default()};
         assert_eq!(step(&mut j,&mut p),Err(FactoryError::Invalid("invalid proposal or context coverage")));
