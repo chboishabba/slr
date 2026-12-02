@@ -1,5 +1,6 @@
-//! Generic exact finite set-incidence transpose. A coordinate is stored once;
-//! owner restrictions preserve original occurrence keys. This is not a
+//! Generic exact finite set-incidence with forward and transposed postings.
+//! Owner restrictions preserve original occurrence keys; only incidence keys,
+//! not original observation payloads, are duplicated between directions. This is not a
 //! multiset codec: callers must include occurrence identity where needed.
 use std::collections::{BTreeMap,BTreeSet};
 

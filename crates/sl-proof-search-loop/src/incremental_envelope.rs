@@ -33,6 +33,8 @@ pub struct EnvelopeSummary<A> {
     pub distinct_answers:usize,
     pub constant_candidate:Option<A>,
     pub candidate_only:bool,
+    pub production_coverage_paid:bool,
+    pub source_correspondence_paid:bool,
 }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
@@ -102,12 +104,12 @@ impl<C:Ord+Clone,A:Ord+Clone> ProjectedEnvelope<C,A> {
 
     pub fn summary(&self)->EnvelopeSummary<A>{
         let held=self.answers.owners_for(&None).map_or(0,|s|s.len());
-        let distinct_answers=self.answers.coordinates().len()-usize::from(held>0);
+        let distinct_answers=self.answers.coordinates().len()-if held>0{1}else{0};
         let constant_candidate=if held==0 && distinct_answers==1 {
             self.answers.coordinates().keys().next().cloned().flatten()
         }else{None};
         EnvelopeSummary{rows:self.refs.len(),held,distinct_answers,
-            constant_candidate,candidate_only:true}
+            constant_candidate,candidate_only:true,production_coverage_paid:false,source_correspondence_paid:false}
     }
 
     /// Reverse closure on the retained topology. Additions/removals and
@@ -274,4 +276,48 @@ mod tests {
         assert_eq!(r.affected,BTreeSet::from([1,2,9]));
         assert_eq!(r.summary.constant_candidate,Some(2));
     }
+    #[test]
+    fn exhaustive_three_row_signed_membership_and_answer_delta_parity(){
+        // Each coordinate is absent, held, answer 0 or answer 1.
+        // Enumerate every pair of 3-coordinate snapshots. The original
+        // independently rebuilt envelope is the differential referee.
+        fn states(mut code:u32)->[u32;3] {
+            let mut out=[0;3];
+            for x in &mut out{*x=code%4;code/=4;}
+            out
+        }
+        fn rows(state:[u32;3])->BTreeMap<u32,ProjectedRow<u32,i32>>{
+            state.into_iter().enumerate().filter_map(|(i,x)|{
+                let c=i as u32;
+                match x {
+                    0=>None,
+                    _=>Some((c,row(if x==1{None}else{Some((x-2) as i32)},
+                         [source(&format!("source:{c}"))],&format!("receipt:{c}:{x}"))))
+                }
+            }).collect()
+        }
+        for before in 0..64{
+            for after in 0..64{
+                let a=states(before);let b=states(after);
+                let original=rows(a);let successor=rows(b);
+                let mut e=E::new(scope(),"s0".into(),original.clone()).unwrap();
+                let added=(0..3u32).filter(|c|a[*c as usize]==0&&b[*c as usize]!=0).collect();
+                let removed=(0..3u32).filter(|c|a[*c as usize]!=0&&b[*c as usize]==0).collect();
+                let changed=(0..3u32).filter(|c|a[*c as usize]!=b[*c as usize])
+                    .map(|c|source(&format!("source:{c}"))).collect();
+                let expected=(0..3u32).filter(|c|a[*c as usize]!=b[*c as usize]&&b[*c as usize]!=0)
+                    .collect::<BTreeSet<_>>();
+                let mut seen=BTreeSet::new();
+                let report=e.update(&scope(),"s0","s1".into(),&changed,&added,&removed,|c|{
+                    assert!(seen.insert(*c));Ok(successor[c].clone())
+                }).unwrap();
+                assert_eq!(seen,expected);
+                assert_eq!(report.evaluated,expected.len());
+                assert_eq!(e,E::new(scope(),"s1".into(),successor).unwrap());
+                assert!(!report.summary.production_coverage_paid);
+                assert!(!report.summary.source_correspondence_paid);
+            }
+        }
+    }
+
 }
