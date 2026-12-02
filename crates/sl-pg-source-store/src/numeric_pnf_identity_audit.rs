@@ -1068,7 +1068,7 @@ pub(crate) fn record_native_identity_projection_tx(tx:&mut postgres::Transaction
         return Err(NativeNumericAuditError::WitnessNotCurrent);
     }
     let (horizons,classes)=observe_original_resolution_fibre(tx,demand,run,doc)?;
-    let rows=identity_projection_rows(&horizons,&classes)?;
+    let mut rows=identity_projection_rows(&horizons,&classes)?;
     let keys=packet["represented_universe"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?
         .iter().map(|v|Ok((v["target_kind"].as_i64().and_then(|k|i16::try_from(k).ok()).ok_or(NativeNumericAuditError::ForeignSource)?,
             v["target_id"].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?)))
@@ -1076,15 +1076,38 @@ pub(crate) fn record_native_identity_projection_tx(tx:&mut postgres::Transaction
     if keys!=rows.keys().copied().collect(){return Err(NativeNumericAuditError::ForeignSource);}
     let scope=json!({"schema":"slr.native-identity-projection-scope.v1","run":run,"document":doc,
         "source_sha256":source_sha,"demand_id":demand,"consumer":consumer,"query":query,"policy":policy});
-    // All other original input lanes are conservatively held as a common
-    // dependency. Hashing is a cache identity, not source transport proof.
+    // Keep candidate-local inputs local. Demand-level atoms, original
+    // source object, unknown evidence/constraint support and global gates
+    // are common dependencies. No semantic refutation is inferred here.
+    let mut local=BTreeMap::<(i16,i64),Vec<serde_json::Value>>::new();
+    let mut common=Vec::new();
+    for lane in ["represented_universe","candidates","historical_evidence","current_evidence","signed_horizon_tallies"]{
+        for v in packet[lane].as_array().ok_or(NativeNumericAuditError::ForeignSource)?{
+            let key=v["target_kind"].as_i64().and_then(|k|i16::try_from(k).ok())
+                .zip(v["target_id"].as_i64());
+            let entry=json!([lane,v]);
+            if let Some(k)=key.filter(|k|rows.contains_key(k)){
+                local.entry(k).or_default().push(entry);
+            }else{common.push(entry);}
+        }
+    }
+    let source_id=packet["original_demand"]["source_object_id"].as_i64();
+    for v in packet["object_token_inverse"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?{
+        let id=v["object"]["object_id"].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?;
+        if Some(id)!=source_id&&rows.contains_key(&(1,id)){
+            local.entry((1,id)).or_default().push(json!(["object_token_inverse",v]));
+        }else{common.push(json!(["object_token_inverse",v]));}
+    }
+    for (key,row) in &mut rows{
+        row["original_input_sha256"]=json!(recorded_factor_cache_digest(&json!(local.remove(key).unwrap_or_default()))?);
+    }
+    if !local.is_empty(){return Err(NativeNumericAuditError::ForeignSource);}
     let context=json!({"source_binding":packet["original_source_binding"],
         "authority_usable":packet["current_authority_guard_usable"],
         "outside_model_state":packet["open_world_state"],
         "common_input_sha256":recorded_factor_cache_digest(&json!([
             packet["original_demand"],packet["original_region"],packet["constraints"],
-            packet["historical_evidence"],packet["current_evidence"],packet["object_token_inverse"],
-            packet["frontier_resolution"],packet["proper_name_overflow"]
+            packet["frontier_resolution"],packet["proper_name_overflow"],common
         ]))?});
     persist_identity_projection_delta_tx(tx,&scope,&context,&rows)
 }
