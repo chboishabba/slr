@@ -6,6 +6,7 @@ use std::collections::{BTreeMap,BTreeSet};
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct SharedIncidence<Owner:Ord,Coordinate:Ord>{
     owners:BTreeSet<Owner>,
+    rows:BTreeMap<Owner,BTreeSet<Coordinate>>,
     coordinates:BTreeMap<Coordinate,BTreeSet<Owner>>,
 }
 
@@ -18,11 +19,13 @@ impl<Owner:Ord+Clone,Coordinate:Ord+Clone> SharedIncidence<Owner,Coordinate>{
     pub fn from_rows(rows:impl IntoIterator<Item=(Owner,BTreeSet<Coordinate>)>)->Option<Self>{
         let mut owners=BTreeSet::new();
         let mut coordinates=BTreeMap::<Coordinate,BTreeSet<Owner>>::new();
+        let mut forward=BTreeMap::new();
         for (owner,row) in rows{
             if !owners.insert(owner.clone()){return None;}
-            for c in row{coordinates.entry(c).or_default().insert(owner.clone());}
+            for c in &row{coordinates.entry(c.clone()).or_default().insert(owner.clone());}
+            forward.insert(owner,row);
         }
-        Some(Self{owners,coordinates})
+        Some(Self{owners,rows:forward,coordinates})
     }
     pub fn owners(&self)->&BTreeSet<Owner>{&self.owners}
     pub fn coordinates(&self)->&BTreeMap<Coordinate,BTreeSet<Owner>>{&self.coordinates}
@@ -47,24 +50,15 @@ impl<Owner:Ord+Clone,Coordinate:Ord+Clone> SharedIncidence<Owner,Coordinate>{
         selected.unwrap_or_else(||self.owners.clone())
     }
     pub fn row(&self,owner:&Owner)->Option<BTreeSet<Coordinate>>{
-        if !self.owners.contains(owner){return None;}
-        Some(self.coordinates.iter().filter(|(_,os)|os.contains(owner))
-            .map(|(c,_)|c.clone()).collect())
+        self.rows.get(owner).cloned()
     }
     /// Apply the signed support difference, retaining every unaffected
-    /// coordinate and empty owner. The checked inverse scans the current
-    /// incidence once; only changed memberships are subsequently mutated.
+    /// coordinate and empty owner. The private forward inverse is maintained
+    /// with the transpose; validation visits only supplied old rows.
     /// It does not establish correspondence between distinct source revisions.
     pub fn apply_checked_row_delta(&mut self,delta:&CheckedRowDelta<Owner,Coordinate>)->Option<BTreeSet<Coordinate>>{
-        let mut actual=delta.keys().filter(|o|self.owners.contains(*o))
-            .map(|o|(o.clone(),BTreeSet::<Coordinate>::new())).collect::<BTreeMap<_,_>>();
-        for (coordinate,support) in &self.coordinates{
-            for owner in support{
-                if let Some(row)=actual.get_mut(owner){row.insert(coordinate.clone());}
-            }
-        }
         for (owner,(before,_)) in delta{
-            if actual.get(owner)!=before.as_ref(){return None;}
+            if self.rows.get(owner)!=before.as_ref(){return None;}
         }
         let empty=BTreeSet::new();
         let mut changed=BTreeSet::new();
@@ -81,7 +75,13 @@ impl<Owner:Ord+Clone,Coordinate:Ord+Clone> SharedIncidence<Owner,Coordinate>{
                 self.coordinates.entry(coordinate.clone()).or_default().insert(owner.clone());
                 changed.insert(coordinate.clone());
             }
-            if after.is_some(){self.owners.insert(owner.clone());}else{self.owners.remove(owner);}
+            if let Some(row)=after{
+                self.owners.insert(owner.clone());
+                self.rows.insert(owner.clone(),row.clone());
+            }else{
+                self.owners.remove(owner);
+                self.rows.remove(owner);
+            }
         }
         Some(changed)
     }
@@ -90,11 +90,7 @@ impl<Owner:Ord+Clone,Coordinate:Ord+Clone> SharedIncidence<Owner,Coordinate>{
     /// owner rows are retained; no coordinate with empty support survives.
     pub fn restrict(&self,owners:&BTreeSet<Owner>)->Option<Self>{
         if !owners.is_subset(&self.owners){return None;}
-        let coordinates=self.coordinates.iter().filter_map(|(c,os)|{
-            let support=os.intersection(owners).cloned().collect::<BTreeSet<_>>();
-            (!support.is_empty()).then(||(c.clone(),support))
-        }).collect();
-        Some(Self{owners:owners.clone(),coordinates})
+        Self::from_rows(owners.iter().map(|o|(o.clone(),self.rows[o].clone())))
     }
 }
 
