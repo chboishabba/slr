@@ -40,6 +40,7 @@ struct State{
     residuals:Vec<ProofResidual>,
     active:Option<String>,completed:BTreeSet<String>,
     entity_json:BTreeMap<String,Value>,
+    #[serde(default)] discovery_v2_completed:BTreeSet<String>,
     #[serde(default)] jmd_replays:BTreeMap<String,Value>,
     #[serde(default)] formal_wake_observations:BTreeMap<String,Value>,
 }
@@ -152,7 +153,7 @@ fn main()->Res<()>{
         let s=State{schema:"slr.recursive-world-checkpoint.v1".into(),consumer:a[2].clone(),
             bounds:Bounds{article_depth:a[3].parse()?,max_attempts:a[4].parse()?,graph_hops:a[5].parse()?},
             origins:c.origins,outcomes:c.outcomes,packets:vec![],associations:vec![],searches:vec![],entities:vec![],
-            residuals:vec![],active:None,completed:BTreeSet::new(),entity_json:BTreeMap::new(),jmd_replays:BTreeMap::new(),formal_wake_observations:BTreeMap::new()};
+            residuals:vec![],active:None,completed:BTreeSet::new(),entity_json:BTreeMap::new(),discovery_v2_completed:BTreeSet::new(),jmd_replays:BTreeMap::new(),formal_wake_observations:BTreeMap::new()};
         if s.consumer.trim().is_empty()||s.bounds.max_attempts==0{return Err("invalid campaign bounds".into());}
         save(root,&s)?;return emit(json!({"initialized":true}));
     }
@@ -179,6 +180,18 @@ fn main()->Res<()>{
         "next"=>{
             if a.get(2).map(String::as_str)!=Some("--acquire"){return Err("explicit --acquire required".into());}
             if s.active.is_none(){
+                // Upgrade previously completed discovery with the original
+                // native receipts. Do not reacquire or regenerate parsing.
+                let upgrade=s.completed.difference(&s.discovery_v2_completed).next().cloned();
+                if let Some(route)=upgrade{
+                    let dir=root.join("articles").join(sha(route.as_bytes()));
+                    for name in ["prepared.json","final.json","publication.json","render.html","discovery-reentry.json"]{
+                        if !dir.join(name).is_file(){return Err(format!("historical discovery lacks {name}").into());}
+                    }
+                    s.active=Some(route);save(root,&s)?;
+                    return emit(json!({"active":s.active,"historical_discovery_upgrade":true,
+                        "report":s.campaign().report(s.bounds,&s.frontier())}));
+                }
                 let c=s.campaign();let g=s.graph()?;
                 let mut routing=s.frontier();
                 if !s.associations.is_empty(){
@@ -387,7 +400,7 @@ fn main()->Res<()>{
             }
             write_atomic(&receipt_path,&serde_json::to_vec(&receipt)?)?;
             s.update_campaign(c);s.associations=g.original_associations().cloned().collect();
-            if let Some(route)=s.active.take(){s.completed.insert(route);}
+            if let Some(route)=s.active.take(){s.discovery_v2_completed.insert(route.clone());s.completed.insert(route);}
             save(root,&s)?;emit(json!({"completed":s.completed.len(),"report":s.campaign().report(s.bounds,&s.frontier()),
                 "proof_reentry_paid":false}))
         }
@@ -485,7 +498,7 @@ fn main()->Res<()>{
             let entity_failures=s.entities.iter().filter(|(_,r)|r.is_err()).count();
             let jmd_input_failures=s.entity_json.values().filter(|v|v["file"].as_str().is_none()).count();
             emit(json!({"active":s.active,"completed_native_discovery":s.completed.len(),
-            "acquisition_holds":{"search_failures":search_failures,"continuation_pending":continuation_pending,
+            "acquisition_holds":{"historical_discovery_upgrade_pending":s.completed.difference(&s.discovery_v2_completed).count(),"search_failures":search_failures,"continuation_pending":continuation_pending,
                 "continuation_failed":continuation_failed,"entity_failures":entity_failures,"jmd_input_failures":jmd_input_failures},
             "report":s.campaign().report(s.bounds,&s.frontier()),"golden_local_replays":s.jmd_replays,"historical_formal_wake_observations":s.formal_wake_observations,"golden_proof_reentry_paid":false}))
         }
