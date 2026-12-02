@@ -152,6 +152,8 @@ pub enum Scale1AutoEventError {
     PromotionBoundary,
     #[error("AUTO observation has no source family")]
     MissingSourceFamily,
+    #[error("another native event checkpoint runner owns this scope")]
+    PairScopeBusy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -714,14 +716,19 @@ pub fn discover_scale1_auto_event_proposals(
         return Ok(receipt);
     }
 
-    let observations_materialized =
-        materialize_source_observations(config, source_revision_ref, parser_run_ref)?;
+    client.batch_execute("SET statement_timeout='90000ms'; SET lock_timeout='10000ms'")?;
     client.batch_execute(AUTO_PAIR_CHECKPOINT_SQL)?;
     let scope=digest_ref("scale1-auto-pair-scope:v1",
         &[source_revision_ref,parser_run_ref,DETECTOR_REF,POLICY_REF,&consumer_scope_ref]);
     // Serialize new runners for this scope. The old executable does not
     // observe this lock, so operators should not run both concurrently.
-    client.query_one("SELECT pg_advisory_lock(hashtext('scale1-auto-pair-v1'),hashtext($1))",&[&scope])?;
+    let locked:bool=client.query_one("SELECT pg_try_advisory_lock(hashtext('scale1-auto-pair-v1'),hashtext($1))",&[&scope])?.get(0);
+    if !locked{return Err(Scale1AutoEventError::PairScopeBusy);}
+    if let Some(receipt)=load_auto_stage_receipt(&mut client,source_revision_ref,parser_run_ref,&consumer_scope_ref)?{
+        return Ok(receipt);
+    }
+    let observations_materialized =
+        materialize_source_observations(config, source_revision_ref, parser_run_ref)?;
     let mut snapshot=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
         .read_only(true).start()?;
     let pairs=bounded_pair_refs(&mut snapshot,source_revision_ref)?;
@@ -918,6 +925,27 @@ mod tests {
             consumer_scope_ref(&a),
             consumer_scope_ref(&["consumer:c".to_owned()])
         );
+    }
+
+    fn observed(id:&str,family:&str)->EventJoinObservation{
+        EventJoinObservation{observation_ref:id.into(),statement_refs:vec![format!("statement:{id}")],
+            source_family_ref:family.into(),qid_refs:vec![],entity_refs:vec!["entity:a".into()],
+            temporal_bucket_refs:vec!["date:2000".into()],fingerprint_refs:vec![],
+            explicit_cross_reference_refs:vec![],user_declared_same_incident_refs:vec![]}
+    }
+
+    #[test]
+    fn pair_checkpoint_key_changes_only_when_observed_inputs_or_policy_change(){
+        let left=observed("left","wiki");let right=observed("right","book");
+        let policy=EventDiscoveryPolicy::default();
+        let key=pair_input_ref(&left,&right,&policy);
+        assert_eq!(key,pair_input_ref(&left.clone(),&right.clone(),&policy));
+        let mut changed=right.clone();changed.temporal_bucket_refs.push("date:2001".into());
+        assert_ne!(key,pair_input_ref(&left,&changed,&policy));
+        let mut changed=policy.clone();changed.min_independent_signal_kinds+=1;
+        assert_ne!(key,pair_input_ref(&left,&right,&changed));
+        let mut changed=right.clone();changed.statement_refs.clear();
+        assert_ne!(key,pair_input_ref(&left,&changed,&policy));
     }
 
     #[test]
