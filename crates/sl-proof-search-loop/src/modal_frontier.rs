@@ -66,7 +66,7 @@ pub fn modal_frontier(
             let status=if let Some(t)=indexed.get(context.as_str()) {
                 dependencies.push(t.source_or_object_ref.clone());
                 dependencies.push(t.discovery_parent_ref.clone());
-                bound.insert(residual_ref.clone(),(*t).clone());
+                bound.insert(residual_ref.clone(),(**t).clone());
                 routes.push(ResidualRouting {residual_ref:residual_ref.clone(),
                     residual_class:ResidualClass::Context,
                     routing_reason_ref:"modal:missing-qualified-context".into()});
@@ -99,4 +99,39 @@ pub fn select_modal_candidate<'a>(p:&ModalFrontierProjection,residual_ref:&str,
     let selected=select_for_proof_residual(residual,ResidualClass::Context,&copies,minimum)?;
     let index=copies.iter().position(|c|c==selected)?;
     Some(eligible[index].1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use sensiblaw_core::canonical_evidence::{EvidenceObservation,EvidenceSpan};
+    use sensiblaw_core::modal_consumer::{ModalScope,ContextValuation,evaluate_modal_candidates,modal_auxiliary_readout};
+    fn scope()->ModalScope{ModalScope{claim_ref:"p".into(),logical_negation_ref:"not-p".into(),
+        scope_ref:"scope".into(),accessibility_ref:"R".into(),snapshot_ref:"s1".into()}}
+    fn row(k:&str,p:bool,n:bool)->ContextValuation{ContextValuation{scope:scope(),context_ref:k.into(),
+        supports:p,countersupports:n,qualification_ref:format!("q:{k}"),observations:vec![
+        EvidenceObservation{observation_ref:format!("obs:{k}"),source_revision_ref:"rev".into(),
+        span:EvidenceSpan::text("rev",format!("span:{k}"),0,1).unwrap(),predicate_ref:"p".into(),
+        value_ref:"candidate".into(),candidate_only:true,creates_semantic_authority:false,
+        applicability_promoted:false,claim_truth_promoted:false}]}}
+    #[test]
+    fn consumer_closure_retains_world_gap(){
+        let domain:BTreeSet<String>=["a","b","c"].into_iter().map(String::from).collect();
+        let first=evaluate_modal_candidates(&scope(),&domain,"domain",[row("a",true,false)]).unwrap();
+        let target=ModalAcquisitionTarget{context_ref:"b".into(),source_or_object_ref:"Rice".into(),discovery_parent_ref:"Bush".into()};
+        let p=modal_frontier(&first,"modal:p","f1",&[target],1).unwrap();
+        assert_eq!(p.frontier.open_residuals().count(),1);
+        assert_eq!(p.unbound_contexts,vec![String::from("c")]);
+        assert!(!p.candidate_consumer_closed);
+        let next=evaluate_modal_candidates(&scope(),&domain,"domain",[row("a",true,false),row("b",false,true)]).unwrap();
+        let p2=modal_frontier(&next,"modal:p","f2",&[],1).unwrap();
+        assert!(p2.candidate_consumer_closed);
+        assert!(p2.frontier.residuals.is_empty());
+        assert!(p2.frontier.satisfied_payment_refs.is_empty());
+        let aux=modal_auxiliary_readout(&next).unwrap();
+        assert_eq!(aux.valuation_mask,3);
+        assert_eq!(aux.missing_contexts,vec![String::from("c")]);
+        assert!(!aux.semantic_promotion);
+    }
 }

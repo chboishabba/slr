@@ -45,3 +45,27 @@ Learner must consume as auxiliary evidence, not a mandatory generation dependenc
 - No new tables, dependencies, Python semantics or Cargo.lock modifications.
   Persisted source qualification producer, live DB replay, native ITIR binding
   and actual learner integration still unpaid. No kernel/Rust runtime claim.
+
+## Explicit review and native CLI
+
+Revised admission: original statement-observation links are immutable and must
+not be rewritten. A modal qualification digest is the semantic ref of a new
+existing-workstation ClaimContestation ReviewItem. The prepare command creates
+pending items only; operator Qualify is required. The read command checks the
+current qualified item and an explicit persisted qualify receipt, then reopens
+the original source/span/observation links in one repeatable-read transaction.
+No new evidence schema; source/claim review is not truth or authority.
+
+Native ABI: sensiblaw indexed-modal prepare REQUEST.json (explicit mutation:
+creates pending review items); sensiblaw indexed-modal read REQUEST.json
+(read-only, schema slr.indexed-modal-receipt.v1). Request schema
+slr.indexed-modal-request.v1. JSON input has scope, declared_contexts,
+domain_receipt_ref, bindings (context_ref, supports, countersupports, evidence
+list with statement_ref, observation_ref, source_revision_ref, exact_span_ref),
+consumer_ref, frontier_ref, targets (context_ref, source_or_object_ref,
+discovery_parent_ref), salience. Output retains qualification and operator
+receipt IDs, valuation witnesses, exact residuals and auxiliary coverage.
+No Python semantics. Tests source-written, no live DB or compiler run.
+Open: actual ITIR caller, live source-backed acceptance, automatic recursive
+candidate discovery and active unified learner training. The explicit operator
+gate is intentional, not an automated truth decision.
