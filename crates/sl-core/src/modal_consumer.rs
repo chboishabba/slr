@@ -168,3 +168,30 @@ mod tests {
             Err(ModalError::InvalidObservation(EvidenceSubstrateError::RevisionMismatch)));
     }
 }
+
+// Learner-facing auxiliary readout: missing contexts stay visible even when
+// the diversity consumer already closes. No truth label or training loss.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModalAuxiliaryReadout {
+    pub valuation_mask: u8,
+    pub observed_contexts: usize,
+    pub declared_contexts: usize,
+    pub missing_contexts: Vec<String>,
+    pub candidate_consumer_closed: bool,
+    pub semantic_promotion: bool,
+}
+
+pub fn modal_auxiliary_readout(receipt: &ModalCandidateReceipt)
+    -> Result<ModalAuxiliaryReadout, ModalError> {
+    let checked=evaluate_modal_candidates(&receipt.scope,&receipt.declared_contexts,
+        &receipt.domain_receipt_ref,receipt.valuations.values().cloned())?;
+    if &checked != receipt {return Err(ModalError::ScopeMismatch);}
+    Ok(ModalAuxiliaryReadout {
+        valuation_mask:receipt.mask, observed_contexts:receipt.valuations.len(),
+        declared_contexts:receipt.declared_contexts.len(),
+        missing_contexts:receipt.declared_contexts.iter()
+            .filter(|c|!receipt.valuations.contains_key(*c)).cloned().collect(),
+        candidate_consumer_closed:!matches!(&receipt.outcome,ModalCandidateOutcome::Undetermined{..}),
+        semantic_promotion:false,
+    })
+}

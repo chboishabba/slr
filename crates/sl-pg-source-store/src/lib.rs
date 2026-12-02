@@ -513,3 +513,5 @@ mod public_gwb_capstone_manifest_api_tests {
         let _ = std::any::TypeId::of::<GwbTemporalForm>();
     }
 }
+
+pub mod modal_world;
