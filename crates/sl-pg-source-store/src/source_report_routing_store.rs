@@ -564,7 +564,7 @@ fn record_guarded_query_licence_tx(tx:&mut Transaction<'_>,wake:&Value,outcome:&
         "proposition_ref":wake["proposition_ref"],"evidence_ref":wake["evidence_ref"],
         "referee_locator":wake["referee_locator"],"numeric_binding":outcome["probe"]["binding"],
         "transport_binding":transport});
-    let licence=digest(&binding)?;
+    let licence=format!("sha256:{}",crate::numeric_pnf_identity_audit::recorded_factor_cache_digest(&binding).map_err(|e|e.to_string())?);
     let consumer=field(wake,"consumer_ref")?;
     let scope=field(&transport,"scope_ref")?;
     let revision=transport["after_revision"].as_i64().ok_or("invalid projection revision")?;
@@ -596,13 +596,19 @@ pub fn revalidate_recursive_query_licence(config:&DatabaseConfig,consumer:&str,l
     let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='10000ms'").map_err(pg)?;
+    // Same lock order as the original journal producer: scope before
+    // licence row. A concurrent changed snapshot must serialize or refuse.
+    let scope:String=tx.query_opt("SELECT scope_ref FROM execution.slr_recursive_query_licence
+        WHERE consumer_ref=$1 AND licence_ref=$2",&[&consumer,&licence]).map_err(pg)?
+        .ok_or("unknown consumer licence")?.get(0);
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1))",&[&scope]).map_err(pg)?;
     let row=tx.query_opt("SELECT binding,withdrawn_at IS NOT NULL FROM execution.slr_recursive_query_licence
         WHERE consumer_ref=$1 AND licence_ref=$2 FOR UPDATE",&[&consumer,&licence]).map_err(pg)?
         .ok_or("unknown consumer licence")?;
     let binding:Value=row.get(0);
     if row.get::<_,bool>(1){tx.commit().map_err(pg)?;
         return Ok(json!({"status":"withdrawn","licence_ref":licence,"current_in_checked_snapshot":false,"durable_admission_paid":false}));}
-    if digest(&binding)?!=licence{return Err("corrupt guarded licence".into());}
+    if format!("sha256:{}",crate::numeric_pnf_identity_audit::recorded_factor_cache_digest(&binding).map_err(|e|e.to_string())?)!=licence{return Err("corrupt guarded licence".into());}
     let result:Result<(),String>={
         let mut local=tx.transaction().map_err(pg)?;
         let checked=(||->Result<(),String>{
