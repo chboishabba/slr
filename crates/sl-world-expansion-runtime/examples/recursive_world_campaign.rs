@@ -346,6 +346,17 @@ fn main()->Res<()>{
                 &db,&s.consumer,&residual.residual_ref,&residual.proposition_ref,
                 required(&prior,"evidence_ref")?,&locator,Some(&sensiblaw_proof_search_loop::incremental_envelope::recompose_native_identity_projection))?)
         }
+        "proof-use"=>{
+            if a.len()!=3{return Err("proof-use LICENCE_REF".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::revalidate_recursive_query_licence(&db,&s.consumer,&a[2],
+                &sensiblaw_proof_search_loop::incremental_envelope::recompose_native_identity_projection)?)
+        }
+        "proof-withdraw"=>{
+            if a.len()!=4{return Err("proof-withdraw LICENCE_REF REASON".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::withdraw_recursive_query_licence(&db,&s.consumer,&a[2],&a[3])?)
+        }
         "proof-wakes"=>{
             if a.len()!=2{return Err("proof-wakes takes no arguments".into());}
             let db=load_database_config(None)?;
