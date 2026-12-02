@@ -330,6 +330,22 @@ fn main()->Res<()>{
                 &db,&s.consumer,&residual.residual_ref,&residual.proposition_ref,&a[3],&locator)?;
             emit(receipt)
         }
+        "proof-retry"=>{
+            if a.len()!=3{return Err("proof-retry WAKE_REF".into());}
+            let db=load_database_config(None)?;
+            let prior=sensiblaw_pg_source_store::inspect_recursive_formal_wake(&db,&s.consumer,&a[2])?;
+            let residual=s.residuals.iter().find(|r|Some(r.residual_ref.as_str())==prior["residual_ref"].as_str()
+                && Some(r.proposition_ref.as_str())==prior["proposition_ref"].as_str()
+                && r.status==sensiblaw_proof_search_loop::frontier::ResidualStatus::Open)
+                .ok_or("wake no longer belongs to an open original residual")?;
+            let v=&prior["referee_locator"];
+            let locator=sensiblaw_pg_source_store::RefereeReceiptLocator{
+                repo:required(v,"repo")?.into(),sha:required(v,"sha")?.into(),
+                path:required(v,"path")?.into(),canonical_thread_id:required(v,"canonical_thread_id")?.into()};
+            emit(sensiblaw_pg_source_store::record_recursive_formal_wake(
+                &db,&s.consumer,&residual.residual_ref,&residual.proposition_ref,
+                required(&prior,"evidence_ref")?,&locator)?)
+        }
         "proof-wakes"=>{
             if a.len()!=2{return Err("proof-wakes takes no arguments".into());}
             let db=load_database_config(None)?;
