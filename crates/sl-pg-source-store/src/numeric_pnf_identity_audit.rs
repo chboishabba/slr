@@ -4118,13 +4118,21 @@ pub fn reopen_native_original_relation_packet(
 pub fn reopen_native_original_relation_packet_with_focus(
     url:&str,run:&str,doc:&str,snapshot:&str,digest:&str,focus:Option<(i64,i64)>,
 )->Result<serde_json::Value,NativeNumericAuditError>{
+    let mut db=Client::connect(url,NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let result=reopen_native_original_relation_packet_on_tx(&mut tx,run,doc,snapshot,digest,focus)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+fn reopen_native_original_relation_packet_on_tx(
+    tx:&mut postgres::Transaction<'_>,run:&str,doc:&str,snapshot:&str,digest:&str,focus:Option<(i64,i64)>,
+)->Result<serde_json::Value,NativeNumericAuditError>{
     if run.is_empty()||doc.is_empty()||snapshot.is_empty()||digest.len()!=64
         ||!digest.bytes().all(|x|x.is_ascii_hexdigit()&&!x.is_ascii_uppercase()){
         return Err(NativeNumericAuditError::ForeignSource);
     }
-    let mut db=Client::connect(url,NoTls)?;
-    let mut tx=db.transaction()?;
-    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
     let key=format!("native-original-relation-packet:{digest}");
     let row=tx.query_one("SELECT payload FROM execution.slr_native_relation_reduction
         WHERE run_ref=$1 AND document_ref=$2 AND snapshot_ref=$3 AND relation_ref=$4",
@@ -4141,8 +4149,7 @@ pub fn reopen_native_original_relation_packet_with_focus(
     }
     validate_reopened_relation_packet(&packet,doc,&sha,&bytes)?;
     let focus_correspondence=focus.map(|(start,end)|
-        reopen_focus_relation_correspondence(&mut tx,run,doc,snapshot,&packet,start,end)).transpose()?;
-    tx.commit()?;
+        reopen_focus_relation_correspondence(tx,run,doc,snapshot,&packet,start,end)).transpose()?;
     Ok(serde_json::json!({
         "schema":"slr-reopened-original-relation-packet-v1",
         "focus_correspondence":focus_correspondence,"numeric_run_ref":run,
@@ -6137,8 +6144,21 @@ pub fn query_native_demand_fibre_tx(tx:&mut postgres::Transaction<'_>,run:&str,d
 /// The full product is a conservative upper envelope of any later
 /// admissible subset of these recorded alternatives. No semantic claim
 /// about omitted readings, existence of admissible readings or world truth.
+// Cache entries contain the exact original projection, not a semantic
+// certificate. A matching input digest is only an evaluation reuse key.
+type RecordedFactorCache=BTreeMap<String,(String,String,serde_json::Value)>;
+
+fn recorded_factor_cache_digest(v:&serde_json::Value)->Result<String,NativeNumericAuditError>{
+    Ok(hex(&Sha256::digest(serde_json::to_vec(v).map_err(|_|NativeNumericAuditError::ForeignSource)?)))
+}
+
 fn recorded_factor_consumer_projection(native:&serde_json::Value,axis:&str)
     ->Result<serde_json::Value,NativeNumericAuditError>{
+    Ok(recorded_factor_consumer_cached(native,axis,&BTreeMap::new())?.0)
+}
+
+fn recorded_factor_consumer_cached(native:&serde_json::Value,axis:&str,cache:&RecordedFactorCache)
+    ->Result<(serde_json::Value,RecordedFactorCache,usize),NativeNumericAuditError>{
     use serde_json::{Value,json};
     if !matches!(axis,"type_ref"|"referential_type"|"role"|"value"){
         return Err(NativeNumericAuditError::SourcePolicy);
@@ -6163,19 +6183,25 @@ fn recorded_factor_consumer_projection(native:&serde_json::Value,axis:&str)
     }
     let mut incidence=BTreeMap::<String,BTreeSet<String>>::new();
     let mut constraints_seen=BTreeSet::new();
+    let mut incident_payloads=BTreeMap::<String,Vec<&Value>>::new();
     for edge in constraints{
         let key=required(&edge["constraint_ref"])?;
         // The original reduction can retain repeated constraint occurrences.
         // Index by ref for navigation; retain every occurrence in the packet.
         constraints_seen.insert(key.clone());
+        let mut endpoints=BTreeSet::new();
         for axis in ["source_factor_refs","target_factor_refs"]{
             for endpoint in edge[axis].as_array().ok_or(NativeNumericAuditError::ForeignSource)?{
                 let id=required(endpoint)?;
                 if !by_ref.contains_key(&id){return Err(NativeNumericAuditError::ForeignSource);}
+                endpoints.insert(id.clone());
                 incidence.entry(id).or_default().insert(key.clone());
             }
         }
+        for id in endpoints{incident_payloads.entry(id).or_default().push(edge);}
     }
+    let mut next_cache=RecordedFactorCache::new();
+    let mut retained=0usize;
     let mut rows=Vec::with_capacity(factors.len());
     let mut widths=BTreeMap::<usize,usize>::new();
     for f in factors{
@@ -6183,13 +6209,33 @@ fn recorded_factor_consumer_projection(native:&serde_json::Value,axis:&str)
         let alts=f["alternatives"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?;
         if alts.is_empty(){return Err(NativeNumericAuditError::ForeignSource);}
         *widths.entry(alts.len()).or_default()+=1;
+        // Membership and global alternative uniqueness are checked even
+        // on a cache hit. Do not infer coverage from a cached answer.
+        for a in alts{
+            if !alternatives_seen.insert(required(&a["alternative_ref"])?){
+                return Err(NativeNumericAuditError::ForeignSource);
+            }
+        }
+        let input=recorded_factor_cache_digest(&json!({
+            "policy":"slr-recorded-factor-projection-cache-v1","axis":axis,
+            "numeric_run_ref":native["numeric_run_ref"],"document_ref":native["document_ref"],
+            "source_revision_ref":c["source_revision_ref"],"parser_run_ref":c["parser_run_ref"],
+            "producer_revision":c["producer_revision"],"factor":f,
+            "incident_constraint_occurrences":incident_payloads.get(&id)
+        }))?;
+        if let Some((old,row_digest,row))=cache.get(&id){
+            if old==&input{
+                if recorded_factor_cache_digest(row)?!=*row_digest||row["factor_ref"]!=id{
+                    return Err(NativeNumericAuditError::ForeignSource);
+                }
+                next_cache.insert(id.clone(),(input,row_digest.clone(),row.clone()));
+                rows.push(row.clone());retained+=1;continue;
+            }
+        }
         let mut choices=Vec::with_capacity(alts.len());
         let mut outcomes=Vec::<Value>::new();
         for a in alts{
             let alternative_ref=required(&a["alternative_ref"])?;
-            if !alternatives_seen.insert(alternative_ref.clone()){
-                return Err(NativeNumericAuditError::ForeignSource);
-            }
             let selected=match axis{
                 "type_ref"=>a.get("type_ref"),
                 "value"=>a.get("value"),
@@ -6206,16 +6252,19 @@ fn recorded_factor_consumer_projection(native:&serde_json::Value,axis:&str)
         let first=&choices[0];
         let separator=choices.iter().find(|a|a["outcome"]!=first["outcome"])
             .map(|other|json!({"left":first,"right":other})).unwrap_or(Value::Null);
-        rows.push(json!({
+        let projected=json!({
             "factor_ref":id,"factor_type":f["factor_type"],"closure_state":f["closure_state"],
             "source_metadata":f["metadata"],"choices":choices,"outcomes":outcomes,
             "recorded_product_constant":outcomes.len()==1,"represented_separator":separator,
             "incident_constraint_refs":incidence.get(&id).cloned().unwrap_or_default(),
             "embedded_constraints":f["constraints"],"residuals":f["residuals"],
             "admissible_separator_proven":false
-        }));
+        });
+        let row_digest=recorded_factor_cache_digest(&projected)?;
+        next_cache.insert(id,(input,row_digest,projected.clone()));
+        rows.push(projected);
     }
-    Ok(json!({"schema":"slr.recorded-factor-consumer.v1","numeric_run_ref":native["numeric_run_ref"],
+    Ok((json!({"schema":"slr.recorded-factor-consumer.v1","numeric_run_ref":native["numeric_run_ref"],
         "document_ref":native["document_ref"],"snapshot_ref":native["snapshot_ref"],
         "packet_sha256":native["packet_sha256"],"source_revision_ref":c["source_revision_ref"],
         "parser_run_ref":c["parser_run_ref"],"consumer_axis":axis,
@@ -6225,7 +6274,7 @@ fn recorded_factor_consumer_projection(native:&serde_json::Value,axis:&str)
         "prefix_uncovered_nonwhitespace":packet["prefix_uncovered_nonwhitespace"],
         "represented_product_projection_exact":true,"outside_model_possible":true,
         "semantic_coverage_paid":false,"source_meaning_correspondence_paid":false,
-        "governed_identity_paid":false,"level_three_paid":false,"world_truth_paid":false}))
+        "governed_identity_paid":false,"level_three_paid":false,"world_truth_paid":false}),next_cache,retained))
 }
 
 pub fn query_native_recorded_factor_consumer(
@@ -6233,6 +6282,60 @@ pub fn query_native_recorded_factor_consumer(
 )->Result<serde_json::Value,NativeNumericAuditError>{
     let native=reopen_native_original_relation_packet(url,run,doc,snapshot,digest)?;
     recorded_factor_consumer_projection(&native,axis)
+}
+
+const RECORDED_FACTOR_CACHE_SQL:&str=r#"
+CREATE TABLE IF NOT EXISTS execution.slr_recorded_factor_projection_cache (
+    run_ref text NOT NULL, document_ref text NOT NULL, consumer_axis text NOT NULL,
+    factor_ref text NOT NULL, input_sha256 text NOT NULL, row_sha256 text NOT NULL,
+    projected_row jsonb NOT NULL,
+    PRIMARY KEY(run_ref,document_ref,consumer_axis,factor_ref),
+    CHECK ((projected_row->>'factor_ref'=factor_ref) IS TRUE),
+    CHECK (projected_row @> '{"admissible_separator_proven":false}'::jsonb)
+);
+"#;
+
+/// Same original recorded-factor query with persistent, exact-input reuse.
+/// The entire packet is reopened as the inventory/referee boundary. Only
+/// changed factor inputs execute the original projection; all rows remain
+/// candidate-only. This does not prove cross-revision occurrence transport.
+pub fn query_native_recorded_factor_consumer_incremental(
+    url:&str,run:&str,doc:&str,snapshot:&str,digest:&str,axis:&str,
+)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::{Value,json};
+    let mut db=Client::connect(url,NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='10000ms'")?;
+    let native=reopen_native_original_relation_packet_on_tx(&mut tx,run,doc,snapshot,digest,None)?;
+    tx.batch_execute(RECORDED_FACTOR_CACHE_SQL)?;
+    let mut prior=RecordedFactorCache::new();
+    for row in tx.query("SELECT factor_ref,input_sha256,row_sha256,projected_row FROM execution.slr_recorded_factor_projection_cache
+        WHERE run_ref=$1 AND document_ref=$2 AND consumer_axis=$3 ORDER BY factor_ref",&[&run,&doc,&axis])?{
+        let id:String=row.get(0);let input:String=row.get(1);let hash:String=row.get(2);let value:Value=row.get(3);
+        if prior.insert(id,(input,hash,value)).is_some(){return Err(NativeNumericAuditError::ForeignSource);}
+    }
+    let (report,next,retained)=recorded_factor_consumer_cached(&native,axis,&prior)?;
+    let mut removed=Vec::new();let mut refreshed=Vec::new();
+    for id in prior.keys().filter(|id|!next.contains_key(*id)){
+        tx.execute("DELETE FROM execution.slr_recorded_factor_projection_cache
+            WHERE run_ref=$1 AND document_ref=$2 AND consumer_axis=$3 AND factor_ref=$4",&[&run,&doc,&axis,id])?;
+        removed.push(id.clone());
+    }
+    for (id,(input,hash,row)) in &next{
+        if prior.get(id)==Some(&(input.clone(),hash.clone(),row.clone())){continue;}
+        tx.execute("INSERT INTO execution.slr_recorded_factor_projection_cache
+            (run_ref,document_ref,consumer_axis,factor_ref,input_sha256,row_sha256,projected_row)
+            VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(run_ref,document_ref,consumer_axis,factor_ref)
+            DO UPDATE SET input_sha256=EXCLUDED.input_sha256,row_sha256=EXCLUDED.row_sha256,projected_row=EXCLUDED.projected_row",
+            &[&run,&doc,&axis,id,input,hash,row])?;
+        refreshed.push(id.clone());
+    }
+    tx.commit()?;
+    Ok(json!({"schema":"slr.incremental-recorded-factor-consumer.v1","report":report,
+        "retained":retained,"evaluated":next.len()-retained,"refreshed_factor_refs":refreshed,
+        "removed_factor_refs":removed,"full_inventory_reopened":true,"candidate_only":true,
+        "semantic_coverage_paid":false,"source_meaning_correspondence_paid":false,
+        "independent_transport_paid":false,"durable_admission_paid":false}))
 }
 
 #[cfg(test)]
@@ -6261,6 +6364,33 @@ mod recorded_factor_consumer_tests{
         assert_eq!(varying["rows"][0]["represented_separator"]["right"]["outcome"]["present"],true);
         assert_eq!(varying["rows"][0]["admissible_separator_proven"],false);
         assert_eq!(varying["semantic_coverage_paid"],false);
+    }
+    #[test]
+    fn cached_original_factor_projection_matches_cold_after_constraint_and_payload_changes(){
+        let mut before=packet();
+        let mut factor=before["packet"]["comparison"]["reduction_projection"]["factors"][0].clone();
+        factor["factor_ref"]=json!("g");
+        factor["alternatives"][0]["alternative_ref"]=json!("ga");
+        factor["alternatives"][1]["alternative_ref"]=json!("gb");
+        before["packet"]["comparison"]["reduction_projection"]["factors"].as_array_mut().unwrap().push(factor);
+        fn repin(v:&mut serde_json::Value){v["packet_sha256"]=json!(original_relation_digest(&v["packet"]).unwrap());}
+        repin(&mut before);
+        let (_,cache,retained)=recorded_factor_consumer_cached(&before,"role",&BTreeMap::new()).unwrap();
+        assert_eq!(retained,0);
+        let (warm,_,retained)=recorded_factor_consumer_cached(&before,"role",&cache).unwrap();
+        assert_eq!(retained,2);assert_eq!(warm,recorded_factor_consumer_projection(&before,"role").unwrap());
+        let mut after=before.clone();
+        after["packet"]["comparison"]["reduction_projection"]["factors"][0]["alternatives"][0]["value"]["role"]=json!("object");
+        repin(&mut after);
+        let (result,next,retained)=recorded_factor_consumer_cached(&after,"role",&cache).unwrap();
+        assert_eq!(retained,1);assert_eq!(result,recorded_factor_consumer_projection(&after,"role").unwrap());
+        after["packet"]["comparison"]["reduction_projection"]["constraints"]=json!([
+            {"constraint_ref":"edge","source_factor_refs":["f"],"target_factor_refs":["g"],"kind":"scope"}]);
+        repin(&mut after);
+        let (result,_,retained)=recorded_factor_consumer_cached(&after,"role",&next).unwrap();
+        assert_eq!(retained,0);assert_eq!(result,recorded_factor_consumer_projection(&after,"role").unwrap());
+        let mut bad=cache.clone();bad.get_mut("f").unwrap().2["factor_ref"]=json!("foreign");
+        assert!(recorded_factor_consumer_cached(&before,"role",&bad).is_err());
     }
     #[test]
     fn recorded_factor_consumer_rejects_changed_original(){
