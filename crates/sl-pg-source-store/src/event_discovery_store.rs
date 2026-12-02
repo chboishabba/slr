@@ -692,6 +692,51 @@ mod tests {
         CandidateEventJoinProposal, EventJoinSignal, EventJoinSignalKind,
     };
 
+    // Requires the installed S28/S29 schemas in a disposable or existing
+    // native test DB. All fixture writes roll back; no external review action.
+    #[test]
+    #[ignore = "requires SLR_TEST_DATABASE_URL and installed event/review schemas"]
+    fn bulk_event_proposal_exact_reopen_and_status_preservation_pg(){
+        let url=std::env::var("SLR_TEST_DATABASE_URL").expect("explicit native test DB");
+        let mut db=Client::connect(&url,NoTls).unwrap();
+        let mut tx=db.transaction().unwrap();
+        let nonce=format!("slr-bulk-test:{}:{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let proposal=CandidateEventJoinProposal{
+            proposal_ref:format!("{nonce}:proposal"),policy_ref:"policy:fixture".into(),
+            observation_refs:vec![format!("{nonce}:o1"),format!("{nonce}:o2")],
+            statement_refs:vec![format!("{nonce}:s1"),format!("{nonce}:s2")],
+            source_family_refs:vec!["book".into(),"wiki".into()],
+            signals:vec![EventJoinSignal{kind:EventJoinSignalKind::SharedEntity,evidence_ref:"entity:fixture".into(),detector_ref:"detector:fixture".into()},
+                EventJoinSignal{kind:EventJoinSignalKind::SharedTemporalBucket,evidence_ref:"date:fixture".into(),detector_ref:"detector:fixture".into()}],
+            candidate_only:true,requires_review:true,creates_event_identity:false,
+            creates_semantic_authority:false,applicability_promoted:false,claim_truth_promoted:false,
+        };
+        let consumers=vec![format!("{nonce}:consumer")];
+        persist_event_join_proposals_batch_on_tx(&mut tx,&[proposal.clone(),proposal.clone()],&consumers).unwrap();
+        let review=format!("review-item:{}",proposal.proposal_ref);
+        // Simulate an existing independently set status to check replay never
+        // writes it back to pending. This is a rolled-back fixture only.
+        tx.execute("UPDATE semantic.review_item SET current_status_ref='rejected' WHERE review_item_ref=$1",&[&review]).unwrap();
+        persist_event_join_proposals_batch_on_tx(&mut tx,&[proposal.clone()],&consumers).unwrap();
+        let status:String=tx.query_one("SELECT current_status_ref FROM semantic.review_item WHERE review_item_ref=$1",&[&review]).unwrap().get(0);
+        assert_eq!(status,"rejected");
+        let mut foreign=proposal.clone();foreign.observation_refs.swap(0,1);
+        {
+            let mut savepoint=tx.transaction().unwrap();
+            assert!(persist_event_join_proposals_batch_on_tx(&mut savepoint,&[foreign],&consumers).is_err());
+            savepoint.rollback().unwrap();
+        }
+        let refs=tx.query("SELECT observation_ref FROM semantic.event_join_proposal_observation
+            WHERE proposal_ref=$1 ORDER BY ordinal",&[&proposal.proposal_ref]).unwrap()
+            .into_iter().map(|r|r.get::<_,String>(0)).collect::<Vec<_>>();
+        assert_eq!(refs,proposal.observation_refs);
+        tx.rollback().unwrap();
+        let absent:bool=db.query_one("SELECT NOT EXISTS(SELECT 1 FROM semantic.event_join_proposal WHERE proposal_ref=$1)",
+            &[&proposal.proposal_ref]).unwrap().get(0);
+        assert!(absent);
+    }
+
     #[test]
     fn assembly_ref_is_deterministic_and_does_not_equal_proposal() {
         let reference =
