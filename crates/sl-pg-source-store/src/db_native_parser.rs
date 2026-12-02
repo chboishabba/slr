@@ -1737,37 +1737,45 @@ impl DbNativeParserSnapshot {
             &[&parser_run_ref],
         )?;
 
+        // Read the effective shared-payload chart in one set-wise query.
+        // Initialise every succeeded region, including zero-token jobs.
         let mut by_region = BTreeMap::new();
+        let mut keys = BTreeMap::new();
         for job in succeeded_jobs {
             let region_ref: String = job.get(0);
             let key: String = job.get(1);
+            if keys.insert(key,region_ref.clone()).is_some()
+                || by_region.insert(region_ref,Vec::new()).is_some() {
+                return Err(DbNativeParserError::InvalidRegionSpan);
+            }
+        }
+        let compilation_keys=keys.keys().cloned().collect::<Vec<_>>();
+        if !compilation_keys.is_empty() {
             let token_rows = client.query(
-                "SELECT token_ordinal, start_char, end_char, surface, lemma,
-                        pos, dependency_ref
+                "SELECT compilation_key, token_ordinal, start_char, end_char,
+                        surface, lemma, pos, dependency_ref
                  FROM ingest.parser_token_effective
-                 WHERE compilation_key = $1
-                 ORDER BY token_ordinal",
-                &[&key],
+                 WHERE compilation_key=ANY($1)
+                 ORDER BY compilation_key, token_ordinal",
+                &[&compilation_keys],
             )?;
-            let mut tokens = Vec::with_capacity(token_rows.len());
             for row in token_rows {
-                let ordinal = row.get::<_, i32>(0);
-                let start = row.get::<_, i64>(1);
-                let end = row.get::<_, i64>(2);
-                if ordinal < 0 || start < 0 || end < 0 {
+                let key:String=row.get(0);
+                let region=keys.get(&key).ok_or(DbNativeParserError::InvalidRegionSpan)?;
+                let ordinal:i32=row.get(1);
+                let start:i64=row.get(2);
+                let end:i64=row.get(3);
+                let tokens=by_region.get_mut(region).ok_or(DbNativeParserError::InvalidRegionSpan)?;
+                if ordinal<0 || start<0 || end<0
+                    || start>i64::from(u32::MAX) || end>i64::from(u32::MAX)
+                    || tokens.last().is_some_and(|t:&PersistedParserToken| t.ordinal>=ordinal as u32) {
                     return Err(DbNativeParserError::InvalidRegionSpan);
                 }
                 tokens.push(PersistedParserToken {
-                    ordinal: ordinal as u32,
-                    start_char: start as u32,
-                    end_char: end as u32,
-                    surface: row.get(3),
-                    lemma: row.get(4),
-                    pos: row.get(5),
-                    dependency_ref: row.get(6),
+                    ordinal:ordinal as u32,start_char:start as u32,end_char:end as u32,
+                    surface:row.get(4),lemma:row.get(5),pos:row.get(6),dependency_ref:row.get(7),
                 });
             }
-            by_region.insert(region_ref, tokens);
         }
 
         let residual_rows = client.query(
