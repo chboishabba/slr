@@ -118,6 +118,19 @@ fn main()->Res<()>{
     let mut s:State=serde_json::from_slice(&fs::read(root.join("state.json"))?)?;
     if s.schema!="slr.recursive-world-checkpoint.v1"{return Err("unsupported checkpoint".into());}
     match op{
+        "extend-bounds"=>{
+            if a.len()!=6||a[5]!="--commit"{return Err("extend-bounds DEPTH ATTEMPTS GRAPH_HOPS --commit".into());}
+            let b=Bounds{article_depth:a[2].parse()?,max_attempts:a[3].parse()?,graph_hops:a[4].parse()?};
+            if b.article_depth<s.bounds.article_depth||b.max_attempts<s.bounds.max_attempts||b.graph_hops<s.bounds.graph_hops{
+                return Err("cannot shrink original campaign bounds".into());
+            }
+            s.bounds=b;save(root,&s)?;emit(json!({"bounds":s.bounds}))
+        }
+        "add-seed"=>{
+            if a.len()!=4||a[3]!="--commit"{return Err("add-seed URL --commit".into());}
+            let mut c=s.campaign();c.seed(a[2].clone());s.update_campaign(c);save(root,&s)?;
+            emit(json!({"seed":a[2],"candidate_only":true}))
+        }
         "next"=>{
             if a.get(2).map(String::as_str)!=Some("--acquire"){return Err("explicit --acquire required".into());}
             if s.active.is_none(){
@@ -147,6 +160,20 @@ fn main()->Res<()>{
                 save(root,&s)?;
             }
             emit(json!({"active":s.active,"report":s.campaign().report(s.bounds,&s.frontier())}))
+        }
+        "reopen-discovery"=>{
+            if a.len()!=4||a[3]!="--commit"{return Err("reopen-discovery ACQUIRED_ROUTE --commit".into());}
+            if s.active.is_some(){return Err("finish active acquisition first".into());}
+            let route=&a[2];
+            if !s.completed.contains(route)||!matches!(s.outcomes.get(route),Some(Outcome::Acquired(_))){
+                return Err("not a completed original acquisition".into());
+            }
+            let dir=root.join("articles").join(sha(route.as_bytes()));
+            for name in ["prepared.json","final.json","publication.json","render.html","discovery-reentry.json"]{
+                if !dir.join(name).is_file(){return Err(format!("missing original {name}").into());}
+            }
+            s.active=Some(route.clone());
+            save(root,&s)?;emit(json!({"active":s.active,"reuses_completed_native_parse":true}))
         }
         "prepare"=>{
             if a.len()!=7||a[6]!="--commit"{return Err("prepare PARSER VERSION MODEL CONFIG_JSON --commit".into());}
@@ -187,17 +214,24 @@ fn main()->Res<()>{
             for d in panel["demands"].as_array().ok_or("missing demands")?{
                 if d["page_search_candidate"]==true{keys.insert(SearchKey{literal:required(d,"candidate_search_literal")?.into(),language:a[2].clone()});}
             }
-            let pending:Vec<_>=keys.into_iter().filter(|k|!l.searches.contains_key(k)).collect();
+            let pending:Vec<_>=keys.into_iter().filter(|k|match l.searches.get(k){
+                None=>true,Some(Ok(search))=>search.needs_page(),Some(Err(_))=>false
+            }).collect();
             let budget:usize=a[3].parse()?;let progress=sensiblaw_core::progress::Progress::new("recursive-name-search","keys",Some(pending.len()));
             let mut n=0;for key in pending.iter().take(budget){l.search(key.clone(),true)?;s.update_ledger(l.clone());save(root,&s)?;n+=1;progress.update(n,"durable search attempt");}
-            progress.finish("bounded","candidate search only");emit(json!({"attempted":n,"remaining":pending.len()-n}))
+            let remaining=pending.iter().filter(|k|match l.searches.get(*k){
+                None=>true,Some(Ok(search))=>search.needs_page(),Some(Err(_))=>false
+            }).count();
+            progress.finish("bounded","candidate search pages only");emit(json!({"attempted":n,"remaining":remaining}))
         }
         "entity"=>{
             if a.len()!=4||a[3]!="--acquire"{return Err("entity MAX_NEW_ENTITIES --acquire".into());}
             let mut l=s.ledger();let mut candidates=BTreeMap::new();
             for (key,result) in &l.searches{if let Ok(r)=result{
-                for hit in r.receipt["candidates"].as_array().ok_or("missing candidates")?{
-                    candidates.entry(required(hit,"qid_candidate")?.to_owned()).or_insert_with(||key.clone());
+                for (page,_) in r.checked_pages(key)?{
+                    for hit in page["candidates"].as_array().ok_or("missing candidates")?{
+                        candidates.entry(required(hit,"qid_candidate")?.to_owned()).or_insert_with(||key.clone());
+                    }
                 }
             }}
             // Include every acquired article subject, even if its own name
@@ -387,8 +421,17 @@ fn main()->Res<()>{
             emit(json!({"audited":n,"inputs":total,"pending":total-n,"held_or_failed":held,
                 "independent_referee_paid":false,"world_truth_paid":false}))
         }
-        "report"=>emit(json!({"active":s.active,"completed_native_discovery":s.completed.len(),
-            "report":s.campaign().report(s.bounds,&s.frontier()),"golden_local_replays":s.jmd_replays,"historical_formal_wake_observations":s.formal_wake_observations,"golden_proof_reentry_paid":false})),
+        "report"=>{
+            let search_failures=s.searches.iter().filter(|(_,r)|r.is_err()).count();
+            let continuation_pending=s.searches.iter().filter(|(_,r)|r.as_ref().ok().is_some_and(|v|v.needs_page())).count();
+            let continuation_failed=s.searches.iter().filter(|(_,r)|r.as_ref().ok().is_some_and(|v|v.continuation_error.is_some())).count();
+            let entity_failures=s.entities.iter().filter(|(_,r)|r.is_err()).count();
+            let jmd_input_failures=s.entity_json.values().filter(|v|v["file"].as_str().is_none()).count();
+            emit(json!({"active":s.active,"completed_native_discovery":s.completed.len(),
+            "acquisition_holds":{"search_failures":search_failures,"continuation_pending":continuation_pending,
+                "continuation_failed":continuation_failed,"entity_failures":entity_failures,"jmd_input_failures":jmd_input_failures},
+            "report":s.campaign().report(s.bounds,&s.frontier()),"golden_local_replays":s.jmd_replays,"historical_formal_wake_observations":s.formal_wake_observations,"golden_proof_reentry_paid":false}))
+        }
         _=>Err("unknown operation".into())
     }
 }
