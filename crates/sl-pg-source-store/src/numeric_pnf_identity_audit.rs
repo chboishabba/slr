@@ -2481,9 +2481,26 @@ pub fn inspect_original_source_name_demands(config:&crate::DatabaseConfig,
     tx.commit()?;
     Ok(packet)
 }
+/// Recursive page acquisition additionally retains the original licensed
+/// common-noun lexical spans. This is a retrieval superset, not a change to
+/// the identity/name-demand policy or a claim every noun denotes a page.
+pub fn inspect_original_source_page_demands(config:&crate::DatabaseConfig,
+    revision:&str,parser_run:&str,consumer:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let packet=inspect_original_source_name_demands_with_policy_on_client(&mut tx,revision,parser_run,consumer,true)?;
+    tx.commit()?;
+    Ok(packet)
+}
+
 /// Same original numeric/parser owner, usable within a family transaction.
 pub(crate) fn inspect_original_source_name_demands_on_client(db:&mut impl postgres::GenericClient,
     revision:&str,parser_run:&str,consumer:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    inspect_original_source_name_demands_with_policy_on_client(db,revision,parser_run,consumer,false)
+}
+fn inspect_original_source_name_demands_with_policy_on_client(db:&mut impl postgres::GenericClient,
+    revision:&str,parser_run:&str,consumer:&str,include_lexical_nouns:bool)->Result<serde_json::Value,NativeNumericAuditError>{
     if consumer.trim().is_empty(){return Err(NativeNumericAuditError::SourcePolicy);}
     let (evidence,_)=crate::numeric_pnf_source_bridge::load_exact_native_numeric_evidence_on_client(db,revision,parser_run,"slr-strict-numeric-pnf-v1",None,None)
         .map_err(|_|NativeNumericAuditError::ForeignSource)?;
@@ -2493,7 +2510,8 @@ pub(crate) fn inspect_original_source_name_demands_on_client(db:&mut impl postgr
     if source.content_digest_ref!=format!("sha256:{sha}")||hex(&Sha256::digest(text.as_bytes()))!=*sha{
         return Err(NativeNumericAuditError::ForeignSource);
     }
-    project_original_source_name_demands(&evidence,&text,revision,parser_run,consumer)
+    let bounds=crate::numeric_pnf_source_bridge::byte_boundaries(&text);
+    project_original_source_name_demands_with_policy(&evidence,&text,&bounds,revision,parser_run,consumer,include_lexical_nouns)
 }
 
 /// Reopen only the original selected parser region, retaining the exact
@@ -2541,6 +2559,10 @@ fn project_original_source_name_demands(evidence:&crate::OriginalNativeNumericEv
 
 fn project_original_source_name_demands_indexed(evidence:&crate::OriginalNativeNumericEvidence,text:&str,
     bounds:&[usize],revision:&str,parser_run:&str,consumer:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    project_original_source_name_demands_with_policy(evidence,text,bounds,revision,parser_run,consumer,false)
+}
+fn project_original_source_name_demands_with_policy(evidence:&crate::OriginalNativeNumericEvidence,text:&str,
+    bounds:&[usize],revision:&str,parser_run:&str,consumer:&str,include_lexical_nouns:bool)->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::{json,Value};
     if consumer.trim().is_empty(){return Err(NativeNumericAuditError::SourcePolicy);}
     let sha=&evidence.manifest.canonical_content_sha256;
@@ -2558,7 +2580,8 @@ fn project_original_source_name_demands_indexed(evidence:&crate::OriginalNativeN
             lemma:0,head:None,morph:vec![]}).collect();
         let mut spans=BTreeMap::<(i64,i64),Vec<Value>>::new();
         for ((a,b),licenses) in nominal_span_indices(&tokens){
-            if !licenses.contains(&"named_entity_shape") && tokens[a].pos!="PROPN"{continue;}
+            if !licenses.contains(&"named_entity_shape") && tokens[a].pos!="PROPN"
+                && !(include_lexical_nouns && tokens[a].pos=="NOUN" && licenses.contains(&"lexical_token")){continue;}
             spans.entry((tokens[a].start,tokens[b-1].end)).or_default().push(json!({
                 "kind":"original_nominal_span","licenses":licenses,
                 "original_token_ordinals":r.tokens[a..b].iter().map(|t|t.original_token_ordinal).collect::<Vec<_>>()}));
@@ -2609,7 +2632,8 @@ fn project_original_source_name_demands_indexed(evidence:&crate::OriginalNativeN
         "full_document_parser_coverage":evidence.full_document_coverage_paid,
         "coverage_residuals":evidence.residuals,"demands":demands,
         "candidate_only":true,"identity_paid":false,"writes_database":false,
-        "world_truth_paid":false,"provider_acquisition_executed":false}))
+        "world_truth_paid":false,"provider_acquisition_executed":false,
+        "lexical_noun_page_candidates_included":include_lexical_nouns}))
 }
 
 /// Measure the original ordered token/gap inverse, without introducing a
