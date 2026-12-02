@@ -1,8 +1,8 @@
 //! Embodied reasoning ingress to the existing native proof frontier.
 //! Candidate requests only: no new semantic parser or proof authority.
 //! Golden: Agda EmbodiedProofSideStreamExact, ConsumerFamilyRefinementKernelExact.
-use sl_proof_search_loop::frontier::{ProofResidual, ResidualStatus, ProofFrontier};
-use sl_proof_search_loop::world_observation::WorldObservation;
+use sensiblaw_proof_search_loop::frontier::{ProofResidual, ResidualStatus, ProofFrontier};
+use sensiblaw_proof_search_loop::world_observation::WorldObservation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::{self, Read};
