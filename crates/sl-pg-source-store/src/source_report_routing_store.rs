@@ -407,10 +407,18 @@ pub fn inspect_authenticated_consumer_formal_payment(config:&DatabaseConfig,cons
     let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable)
         .read_only(true).start().map_err(pg)?;
+    let receipt=authenticated_consumer_formal_payment_tx(&mut tx,consumer,residual,proposition,evidence,locator)?;
+    tx.commit().map_err(pg)?;
+    Ok(receipt)
+}
+
+fn authenticated_consumer_formal_payment_tx(tx:&mut Transaction<'_>,consumer:&str,
+    residual:&str,proposition:&str,evidence:&str,locator:&crate::RefereeReceiptLocator)
+    ->Result<Value,String>{
     let checked=sensiblaw_formal_proof_bridge::reopen_authenticated_formal_evidence_tx(
-        &mut tx,evidence,locator).map_err(|e|e.to_string())?;
+        tx,evidence,locator).map_err(|e|e.to_string())?;
     let paid=checked.payment();
-    let demand=sensiblaw_formal_proof_bridge::load_open_demand_tx(&mut tx,&paid.demand_ref)
+    let demand=sensiblaw_formal_proof_bridge::load_open_demand_tx(tx,&paid.demand_ref)
         .map_err(|e|e.to_string())?;
     if demand.consumer_ref!=consumer||demand.residual_ref!=residual||
         demand.proposition_ref.as_deref()!=Some(proposition)||!paid.formal_premise_paid||
@@ -429,9 +437,140 @@ pub fn inspect_authenticated_consumer_formal_payment(config:&DatabaseConfig,cons
         "formal_premise_observed_authenticated":true,"consumer_re_evaluation_required":true,
         "same_snapshot_consumer_admission_paid":false,"coverage_paid":false,
         "world_truth_paid":false,"semantic_identity_paid":false});
-    tx.commit().map_err(pg)?;
     Ok(receipt)
 }
+
+/// Durable candidate wake history. No source payload is copied, no residual
+/// is closed, and no authority is issued by this table. A prior observation
+/// is never accepted as a current authenticated premise on retry.
+const RECURSIVE_FORMAL_WAKE_SQL:&str=r#"
+CREATE TABLE IF NOT EXISTS execution.slr_recursive_formal_wake (
+    wake_ref text NOT NULL,
+    attempt_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    consumer_ref text NOT NULL,
+    residual_ref text NOT NULL,
+    evidence_ref text NOT NULL,
+    observation jsonb NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CHECK (observation->>'same_snapshot_consumer_admission_paid' = 'false'),
+    CHECK (observation->>'coverage_paid' = 'false')
+);
+CREATE INDEX IF NOT EXISTS slr_recursive_formal_wake_consumer_idx
+    ON execution.slr_recursive_formal_wake(consumer_ref,wake_ref,attempt_id DESC);
+"#;
+
+/// Select only an independently issued numeric domain binding. A missing
+/// binding is an explicit hold, not a reason to infer a numeric demand ID
+/// from an article or a human-readable proposition.
+fn numeric_probe_coordinates(binding:&Value,wake:&Value)
+    ->Result<(String,String,String,i64,String,i16),String>{
+    if binding["schema"]!="slr-native-query-sufficiency-binding-v1"
+        ||binding["consumer_ref"]!=wake["consumer_ref"]
+        ||binding["formal_demand_ref"]!=wake["demand_ref"]
+        ||binding["obligation_ref"]!=wake["obligation_ref"]
+        ||binding["evidence_ref"]!=wake["evidence_ref"]
+        ||binding["statement_digest"]!=wake["statement_digest"]
+        ||binding["policy_ref"]!=""
+        ||!wake["source_revision_refs"].as_array().is_some_and(|xs|xs.contains(&binding["source_revision_ref"])){
+        return Err("foreign numeric query binding".into());
+    }
+    let id=binding["demand_id"].as_i64().filter(|n|*n>0).ok_or("invalid numeric demand")?;
+    let horizon=binding["horizon"].as_i64().filter(|n|matches!(n,3|6|9)).ok_or("invalid horizon")? as i16;
+    let sha=field(binding,"source_sha256")?;
+    if sha.len()!=64||!sha.bytes().all(|b|b.is_ascii_hexdigit()){return Err("invalid source digest".into());}
+    Ok((field(binding,"numeric_run_ref")?.into(),field(binding,"document_ref")?.into(),
+        sha.into(),id,field(binding,"query_ref")?.into(),horizon))
+}
+
+/// Reopen the actual original formal premise and, where the independent
+/// referee supplied the exact numeric consumer binding, execute the existing
+/// domain stop/withdrawal rollback probe. Persist the wake and its outcome in
+/// the same serializable transaction. The domain probe never publishes a
+/// persistent certificate; withdrawal/currentness is still an open weld.
+pub fn record_recursive_formal_wake(config:&DatabaseConfig,consumer:&str,
+    residual:&str,proposition:&str,evidence:&str,locator:&crate::RefereeReceiptLocator)
+    ->Result<Value,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable)
+        .start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='10000ms'").map_err(pg)?;
+    let mut wake=authenticated_consumer_formal_payment_tx(&mut tx,consumer,residual,proposition,evidence,locator)?;
+    let wake_ref=digest(&wake)?;
+    let raw=sensiblaw_formal_proof_bridge::read_source_bound_referee_receipt(&mut tx,locator)
+        .map_err(|e|e.to_string())?;
+    let referee:Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
+    let outcome=match referee.get("slr_numeric_query_binding"){
+        None=>json!({"status":"held_missing_numeric_domain_binding"}),
+        Some(binding)=>match numeric_probe_coordinates(binding,&wake){
+            Err(reason)=>json!({"status":"held_invalid_numeric_domain_binding","reason":reason}),
+            Ok((run,doc,sha,id,query,horizon))=>{
+                // Savepoint rolls back trial writes even if the native probe
+                // errors. The parent transaction keeps the authenticated wake.
+                match crate::numeric_pnf_identity_audit::probe_authenticated_native_query_admission_tx(
+                    &mut tx,&run,&doc,&sha,id,consumer,&query,horizon,evidence,locator){
+                    Ok(probe)=>json!({"status":"domain_rollback_probe_observed","probe":probe}),
+                    Err(e)=>json!({"status":"held_domain_probe","reason":e.to_string()}),
+                }
+            }
+        }
+    };
+    wake["wake_ref"]=json!(wake_ref);
+    wake["domain_evaluation"]=outcome;
+    wake["consumer_re_evaluation_required"]=json!(true);
+    wake["durable_admission_paid"]=json!(false);
+    tx.batch_execute(RECURSIVE_FORMAL_WAKE_SQL).map_err(pg)?;
+    let attempt:i64=tx.query_one("INSERT INTO execution.slr_recursive_formal_wake
+        (wake_ref,consumer_ref,residual_ref,evidence_ref,observation) VALUES ($1,$2,$3,$4,$5)
+        RETURNING attempt_id",&[&wake_ref,&consumer,&residual,&evidence,&wake]).map_err(pg)?.get(0);
+    tx.commit().map_err(pg)?;
+    wake["attempt_id"]=json!(attempt);
+    Ok(wake)
+}
+
+/// Bounded readback of latest observations; history is retained in the
+/// original table. All entries remain pending until a durable domain owner
+/// implements independently checked completion and withdrawal.
+pub fn inspect_recursive_formal_wakes(config:&DatabaseConfig,consumer:&str)->Result<Value,String>{
+    if consumer.trim().is_empty(){return Err("missing consumer".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start().map_err(pg)?;
+    let installed:bool=tx.query_one("SELECT to_regclass('execution.slr_recursive_formal_wake') IS NOT NULL",&[]).map_err(pg)?.get(0);
+    let rows=if installed{tx.query("SELECT DISTINCT ON (wake_ref) observation,attempt_id
+        FROM execution.slr_recursive_formal_wake WHERE consumer_ref=$1
+        ORDER BY wake_ref,attempt_id DESC LIMIT 4097",&[&consumer]).map_err(pg)?}else{Vec::new()};
+    if rows.len()>4096{return Err("wake inventory exceeds bounded scope".into());}
+    let pending=rows.into_iter().map(|r|{
+        let mut v:Value=r.get(0);let attempt:i64=r.get(1);v["attempt_id"]=json!(attempt);v
+    }).collect::<Vec<_>>();
+    tx.commit().map_err(pg)?;
+    Ok(json!({"consumer_ref":consumer,"store_installed":installed,"pending_count":pending.len(),
+        "pending":pending,"durable_admission_paid":false}))
+}
+
+#[cfg(test)]
+mod recursive_formal_wake_tests{
+    use super::*;
+    #[test]
+    fn numeric_binding_requires_exact_original_scope(){
+        let wake=json!({"consumer_ref":"c","demand_ref":"d","obligation_ref":"o","evidence_ref":"e",
+            "statement_digest":"s","source_revision_refs":["r"]});
+        let binding=json!({"schema":"slr-native-query-sufficiency-binding-v1","consumer_ref":"c",
+            "formal_demand_ref":"d","obligation_ref":"o","evidence_ref":"e","statement_digest":"s",
+            "source_revision_ref":"r","policy_ref":"","demand_id":1,"horizon":6,
+            "source_sha256":"a".repeat(64),"numeric_run_ref":"run","document_ref":"doc","query_ref":"q"});
+        assert!(numeric_probe_coordinates(&binding,&wake).is_ok());
+        for (k,v) in [("consumer_ref",json!("other")),("source_revision_ref",json!("foreign")),
+            ("formal_demand_ref",json!("foreign")),("evidence_ref",json!("other")),
+            ("statement_digest",json!("other")),("policy_ref",json!("other")),
+            ("demand_id",json!(0)),("horizon",json!(4))]{
+            let mut bad=binding.clone();bad[k]=v;
+            assert!(numeric_probe_coordinates(&bad,&wake).is_err());
+        }
+        assert!(numeric_probe_coordinates(&Value::Null,&wake).is_err());
+    }
+}
+
 fn observed_formal_frontier_scope(tx:&mut Transaction<'_>,revision:Option<&str>,consumer:&str)->Result<Value,String>{
     let row=tx.query_one("SELECT to_regclass('legal_controversy.proof_obligation') IS NOT NULL,
         to_regclass('formal_bridge.demand') IS NOT NULL,to_regclass('formal_bridge.route_receipt') IS NOT NULL,
