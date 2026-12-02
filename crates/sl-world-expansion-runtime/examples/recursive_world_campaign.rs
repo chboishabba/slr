@@ -5,7 +5,7 @@ use sensiblaw_world_expansion_runtime::recursive_article_campaign::*;
 use sensiblaw_world_expansion_runtime::recursive_mention_bridge::*;
 use sensiblaw_world_expansion_runtime::recursive_jmd_replay::validate_report;
 use sensiblaw_proof_search_loop::frontier::{ProofFrontier,ProofResidual};
-use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph,NodeKind,bind_original_event_dependencies};
+use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph,GapRoute,Route,Node,NodeKind,bind_original_event_dependencies};
 use sensiblaw_wikimedia_candidate_provider::{AcquiredEntityRdf,fetch_selected_article_rendering,fetch_exact_entity_json,parse_exact_entity_json,reopen_discovery_page_subject,fetch_latest_entity_rdf_revision_receipt};
 use sensiblaw_pg_source_store::load_database_config;
 use serde::{Serialize,Deserialize};
@@ -116,7 +116,7 @@ fn search_workset(root:&Path,s:&State,language:&str)->Res<BTreeSet<SearchKey>>{
     let prepared=value(&dir.join("prepared.json"))?;
     let identity=json!({"source_revision_ref":required(&prepared,"source_revision_ref")?,
         "parser_run_ref":required(&prepared,"parser_run_ref")?,"consumer_ref":s.consumer,
-        "language":language,"article":s.packet()?.receipt["original_revision_ref"]});
+        "language":language,"retrieval_policy":"original-page-spans-v2","article":s.packet()?.receipt["original_revision_ref"]});
     let path=dir.join(format!("search-workset-{}.json",sha(language.as_bytes())));
     if path.exists(){
         let stored=value(&path)?;
@@ -470,6 +470,25 @@ fn main()->Res<()>{
                             required(w,"proposition_ref")?.to_owned(),
                             serde_json::to_string(&w["nodes"])?,
                             serde_json::to_string(&w["observation_refs"])?));
+                        // Check the exact historical path independently, not
+                        // just whichever shortest path the expanded graph
+                        // now chooses. New edges must not erase prior exercise.
+                        let original=GapRoute{residual_ref:required(w,"residual_ref")?.into(),
+                            proposition_ref:required(w,"proposition_ref")?.into(),
+                            producer_class_ref:required(w,"producer_class_ref")?.into(),
+                            jurisdiction_ref:serde_json::from_value(w["jurisdiction_ref"].clone())?,
+                            authority_requirement_ref:serde_json::from_value(w["authority_requirement_ref"].clone())?,
+                            route:Route{nodes:serde_json::from_value(w["nodes"].clone())?,
+                                observation_refs:serde_json::from_value(w["observation_refs"].clone())?}};
+                        let target=Node{kind:NodeKind::Article,reference:route.into()};
+                        let anchor=original.route.nodes.first().filter(|n|n.kind==NodeKind::Event)
+                            .and_then(|n|serde_json::from_str::<Vec<String>>(&n.reference).ok())
+                            .and_then(|v|v.first().cloned());
+                        if anchor.as_ref().zip(reentered_sources.get(route)).is_some_and(|(a,b)|a!=b)
+                            &&routing.residuals.iter().any(|r|g.verify_gap_route(&original,r,&target,s.bounds.graph_hops)){
+                            completed.insert(original.residual_ref.clone());
+                        }
+
                     }
                 }
             }
@@ -489,7 +508,7 @@ fn main()->Res<()>{
                         gap.proposition_ref.clone(),serde_json::to_string(&gap.route.nodes)?,
                         serde_json::to_string(&gap.route.observation_refs)?));
                     if discovered{nominated.insert(gap.residual_ref.clone());}
-                    if read&&cross_source&&selected_for_gap{completed.insert(gap.residual_ref.clone());}
+                    
                     verified.push(json!({"residual_ref":gap.residual_ref,"proposition_ref":gap.proposition_ref,
                         "target":t.target.reference,"nodes":gap.route.nodes,"observation_refs":gap.route.observation_refs,
                         "nominated":discovered,"acquired":acquired,"native_discovery_complete":read,
