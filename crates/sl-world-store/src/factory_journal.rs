@@ -91,3 +91,38 @@ impl WorldStore {
         Ok(true)
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DatabaseConfig;
+
+    #[test]
+    #[ignore = "requires an explicitly configured disposable PostgreSQL test database"]
+    fn factory_journal_exact_cas_two_connections() {
+        let url = std::env::var("SLR_FACTORY_TEST_DATABASE_URL")
+            .expect("disposable factory PG test database required");
+        let config = DatabaseConfig { database_url:url };
+        let mut a=WorldStore::connect(&config).unwrap();
+        let mut b=WorldStore::connect(&config).unwrap();
+        a.ensure_factory_journal_schema().unwrap();
+        let ref_=format!("factory-test:{}:{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        assert!(a.initialize_factory_campaign(&ref_,b"ready").unwrap());
+        assert!(!b.initialize_factory_campaign(&ref_,b"overwrite").unwrap());
+        assert_eq!(b.load_factory_campaign(&ref_).unwrap(),Some((0,b"ready".to_vec())));
+        assert!(!b.compare_and_swap_factory_campaign(&ref_,0,b"wrong",b"pending").unwrap());
+        assert!(a.compare_and_swap_factory_campaign(&ref_,0,b"ready",b"pending").unwrap());
+        assert!(!b.compare_and_swap_factory_campaign(&ref_,0,b"ready",b"duplicate").unwrap());
+        assert_eq!(b.load_factory_campaign(&ref_).unwrap(),Some((1,b"pending".to_vec())));
+        assert!(b.compare_and_swap_factory_campaign(&ref_,1,b"pending",b"held").unwrap());
+        let rows=a.client.query("SELECT sequence,snapshot FROM slr_factory_transition
+            WHERE objective_ref=$1 ORDER BY sequence",&[&ref_]).unwrap();
+        let history:Vec<(i64,Vec<u8>)>=rows.iter().map(|r|(r.get(0),r.get(1))).collect();
+        assert_eq!(history,vec![(0,b"ready".to_vec()),(1,b"pending".to_vec()),(2,b"held".to_vec())]);
+        // Test-owned rows only, in the disposable test database.
+        a.client.execute("DELETE FROM slr_factory_transition WHERE objective_ref=$1",&[&ref_]).unwrap();
+        a.client.execute("DELETE FROM slr_factory_campaign WHERE objective_ref=$1",&[&ref_]).unwrap();
+    }
+}
