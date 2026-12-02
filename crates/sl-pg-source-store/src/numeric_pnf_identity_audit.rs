@@ -1153,7 +1153,11 @@ pub fn record_native_identity_projection_checked(url:&str,run:&str,doc:&str,sour
     let mut db=Client::connect(url,NoTls)?;
     let mut tx=db.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='10000ms'")?;
-    let result=record_native_identity_projection_checked_tx(&mut tx,run,doc,source_sha,demand,consumer,query,policy,checker)?;
+    let mut result=record_native_identity_projection_checked_tx(&mut tx,run,doc,source_sha,demand,consumer,query,policy,checker)?;
+    if checker.is_some(){
+        let binding=native_identity_transport_binding_tx(&mut tx,&result)?;
+        result["expected_transport_binding"]=binding;
+    }
     tx.commit()?;
     Ok(result)
 }
