@@ -23,13 +23,18 @@ pub struct CommandPort {
     pub timeout_seconds:u64,
 }
 impl CommandPort {
-    fn call<T:serde::de::DeserializeOwned>(&self,request:&Value)->Result<T,String>{
+    pub(crate) fn call<T:serde::de::DeserializeOwned>(&self,request:&Value)->Result<T,String>{
+        let payload=serde_json::to_vec(request).map_err(|_|"request encoding failed")?;
+        let bytes=self.call_bytes(&payload)?;
+        serde_json::from_slice(&bytes).map_err(|_|"invalid typed port response".into())
+    }
+    pub fn call_bytes(&self,payload:&[u8])->Result<Vec<u8>,String>{
         if !self.executable.is_absolute() || !self.executable.is_file()
             || !self.cwd.is_absolute() || !self.cwd.is_dir()
             || !(1..=90).contains(&self.timeout_seconds) {
             return Err("invalid operator command port".into());
         }
-        let payload=serde_json::to_vec(request).map_err(|_|"request encoding failed")?;
+        let payload=payload.to_vec();
         if payload.len() as u64>MAX_WIRE {return Err("oversized port request".into());}
         let mut cmd=Command::new(&self.executable);
         cmd.args(&self.args).current_dir(&self.cwd).env_clear()
@@ -65,7 +70,7 @@ impl CommandPort {
         let bytes=rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|_|"port output deadline")?.map_err(|_|"port output failed")?;
         if bytes.len() as u64>MAX_WIRE{return Err("oversized port output".into());}
-        serde_json::from_slice(&bytes).map_err(|_|"invalid typed port response".into())
+        Ok(bytes)
     }
 }
 
@@ -100,8 +105,8 @@ impl FactoryPorts for CommandPorts {
     fn dispatch(&mut self,p:&Prepared)->EffectResult{
         self.dispatch.call(&request("dispatch",p)).unwrap_or_else(EffectResult::Unknown)
     }
-    fn reconcile(&mut self,p:&Prepared)->EffectResult{
-        self.reconcile.call(&request("reconcile",p)).unwrap_or_else(EffectResult::Unknown)
+    fn reconcile(&mut self,p:&Prepared,operation:Option<&OperationBinding>)->EffectResult{
+        self.reconcile.call(&request("reconcile",&json!({"prepared":p,"operation":operation}))).unwrap_or_else(EffectResult::Unknown)
     }
     fn verify(&mut self,p:&Prepared,o:&Observation)->Result<ScopedCheck,String>{
         let check:ScopedCheck=self.verify.call(&request("verify",&json!({"prepared":p,"observation":o})))?;
