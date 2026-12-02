@@ -1,0 +1,40 @@
+@startuml
+title Incremental consumer contraction — source, proof and diagnostic boundaries
+skinparam monochrome true
+skinparam shadowing false
+left to right direction
+rectangle "Original source acquisition\nImmutable revision and occurrence keys" as source
+rectangle "Native SLR" {
+  rectangle "Signed source delta\nPositive, absent and discovery dependencies" as delta
+  rectangle "Reverse dependency restriction" as wake
+  rectangle "Refresh affected rows\nOriginal successor evaluator" as refresh
+  rectangle "Retain unaffected rows\nTransport witness required" as retain
+  rectangle "Recorded answer support\nSubtract old, add new" as envelope
+  rectangle "Exact binary moments\nTransport surviving pairs; join new pairs" as moments
+  rectangle "MP candidate ranking\nNever hides or pays evidence" as mp
+}
+rectangle "Golden proof boundary\nIndependent coverage, factorisation,\nnonempty live witness and source correspondence" as golden
+rectangle "Original source query licence" as licence
+database "Native PostgreSQL\nCanonical source and dependency lineage\nTransactional campaign weld outstanding" as db
+source --> delta
+delta --> wake
+wake --> refresh
+wake --> retain
+refresh --> envelope
+retain --> envelope
+delta --> moments
+moments --> mp
+mp ..> source : prioritise only
+envelope ..> golden : candidate support
+golden --> licence : proof constructor
+db ..> delta : checked snapshot
+db ..> wake : dirty coordinate persistence pending
+note bottom of envelope
+  Complete recorded support does not prove
+  complete production coverage.
+end note
+note bottom of moments
+  Global diagnostic output may change;
+  this does not reopen unrelated semantic rows.
+end note
+@enduml
