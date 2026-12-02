@@ -106,6 +106,16 @@ pub struct BinaryPanelMoments<C:Ord>{
     columns:Vec<(C,usize)>,
     pairs:Vec<Vec<usize>>,
 }
+/// Persisted integer panel owned by a trusted native transaction. This
+/// contains no semantic proof. Checkpoint restoration validates shape and
+/// the exact selected posting marginals, not every intersection.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct BinaryPanelCheckpoint<C:Ord>{
+    pub n:usize,
+    pub eligible:usize,
+    pub columns:Vec<(C,usize)>,
+    pub pairs:Vec<Vec<usize>>,
+}
 impl<C:Ord+Clone> BinaryPanelMoments<C>{
     fn selection<O:Ord+Clone>(i:&SharedIncidence<O,C>,cap:usize)->(usize,Vec<(C,usize)>){
         let n=i.owners().len();
@@ -131,6 +141,9 @@ impl<C:Ord+Clone> BinaryPanelMoments<C>{
         }
         Self{n:i.owners().len(),eligible,columns,pairs}
     }
+    pub fn checkpoint(&self)->BinaryPanelCheckpoint<C>{
+        BinaryPanelCheckpoint{n:self.n,eligible:self.eligible,columns:self.columns.clone(),pairs:self.pairs.clone()}
+    }
     pub fn n(&self)->usize{self.n}
     pub fn eligible(&self)->usize{self.eligible}
     pub fn columns(&self)->&[(C,usize)]{&self.columns}
@@ -153,6 +166,24 @@ impl<O:Ord+Clone,C:Ord+Clone> IncrementalBinaryMoments<O,C>{
     pub fn new(incidence:SharedIncidence<O,C>,cap:usize)->Self{
         let panel=BinaryPanelMoments::from_incidence(&incidence,cap);
         Self{incidence,panel,cap}
+    }
+    /// Restore a previous trusted producer checkpoint, then apply exact
+    /// signed deltas. The caller must authenticate its own durable state;
+    /// structural checks alone do not prove pair-intersection equality.
+    pub fn restore_recorded(incidence:SharedIncidence<O,C>,cap:usize,
+        saved:BinaryPanelCheckpoint<C>)->Option<Self>{
+        let (eligible,columns)=BinaryPanelMoments::selection(&incidence,cap);
+        let n=incidence.owners().len();let p=columns.len();
+        if saved.n!=n||saved.eligible!=eligible||saved.columns!=columns
+            ||saved.pairs.len()!=p||saved.pairs.iter().any(|row|row.len()!=p){return None;}
+        for i in 0..p{
+            for j in 0..p{
+                let v=saved.pairs[i][j];let a=columns[i].1;let b=columns[j].1;
+                if v!=saved.pairs[j][i]||v>a.min(b)||v<a.saturating_sub(n-b)
+                    ||(i==j&&v!=a){return None;}
+            }
+        }
+        Some(Self{incidence,cap,panel:BinaryPanelMoments{n,eligible,columns,pairs:saved.pairs}})
     }
     pub fn incidence(&self)->&SharedIncidence<O,C>{&self.incidence}
     pub fn panel(&self)->&BinaryPanelMoments<C>{&self.panel}
@@ -240,6 +271,16 @@ mod tests{
                 assert_eq!(index,IncrementalBinaryMoments::new(SharedIncidence::from_rows(new).unwrap(),cap));
             }}
         }
+    }
+    #[test]
+    fn recorded_moment_checkpoint_reopens_ranked_support_and_refuses_invalid_marginals(){
+        let i=SharedIncidence::from_rows([(0,BTreeSet::from(["a","b"])),(1,BTreeSet::from(["a"])),
+            (2,BTreeSet::from(["b"])),(3,BTreeSet::new())]).unwrap();
+        let original=IncrementalBinaryMoments::new(i.clone(),32);
+        let saved=original.panel().checkpoint();
+        assert_eq!(IncrementalBinaryMoments::restore_recorded(i.clone(),32,saved.clone()),Some(original));
+        let mut bad=saved;bad.pairs[0][0]=0;
+        assert!(IncrementalBinaryMoments::restore_recorded(i,32,bad).is_none());
     }
     #[test]
     fn stale_binary_moment_delta_refuses_without_mutation(){
