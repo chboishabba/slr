@@ -102,6 +102,9 @@ pub struct Campaign {
     pub used_attempts: BTreeSet<String>,
     pub accepted_cycles: u64,
     pub rejected_cycles: u64,
+    // Last scoped feedback is also in the append-only journal. It is exposed
+    // to orientation so rejection is not forgotten when returning to Ready.
+    pub last_feedback: Option<ScopedCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,10 +291,14 @@ pub fn step<J: FactoryJournal, P: FactoryPorts>(journal: &mut J, ports: &mut P)
             let check = ports.verify(&p,&o).map_err(FactoryError::Port)?;
             if !exact_check(&p,&o,&check) { return Err(FactoryError::Invalid("independent check mismatch")); }
             let mut next = state.clone();
+            next.last_feedback = Some(check.clone());
             next.phase = match check.status {
                 CheckStatus::Verified => Phase::Accepted { prepared:p,check },
                 CheckStatus::Refuted => Phase::Rejected { prepared:p,check },
-                CheckStatus::Unresolved | CheckStatus::OutOfDomain => return Ok(Stop::NeedsVerification),
+                CheckStatus::Unresolved | CheckStatus::OutOfDomain => {
+                    commit(journal,&state,next)?;
+                    return Ok(Stop::NeedsVerification);
+                },
             };
             commit(journal,&state,next)?;
             Ok(Stop::Progress)
@@ -337,4 +344,137 @@ pub fn run<J: FactoryJournal,P: FactoryPorts>(journal:&mut J,ports:&mut P,max_st
         if outcome != Stop::Progress { return Ok(outcome); }
     }
     Ok(Stop::Budget)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frontier::{ProofResidual, ResidualStatus};
+    use sensiblaw_proof_search_scheduler::{CandidateMove, ExecutionStrategy,
+        ExecutionCostVector, ProofValueVector};
+
+    struct Journal { state: Campaign, history: Vec<Campaign>, fail_at: Option<u64> }
+    impl FactoryJournal for Journal {
+        fn load(&mut self)->Result<Campaign,String>{ Ok(self.state.clone()) }
+        fn compare_and_swap(&mut self, expected:&Campaign,next:&Campaign)->Result<bool,String>{
+            if &self.state != expected || self.fail_at == Some(next.sequence) { return Ok(false); }
+            self.history.push(next.clone()); self.state=next.clone(); Ok(true)
+        }
+    }
+    fn initial(n:usize)->Journal{
+        Journal { state:Campaign { objective_ref:"smii".into(),policy_ref:"protected-policy".into(),
+            sequence:0,frontier:ProofFrontier {consumer_ref:"consumer:smii".into(),
+                frontier_ref:"initial".into(),residuals:(0..n).map(|i|ProofResidual{
+                    residual_ref:format!("r:{i}"),proposition_ref:format!("p:{i}"),
+                    producer_class_ref:"geometry-or-code".into(),jurisdiction_ref:None,
+                    authority_requirement_ref:None,salience:1,dependency_refs:vec!["source:spec".into()],
+                    status:ResidualStatus::Open
+                }).collect(),satisfied_payment_refs:vec![],contested_coordinate_refs:vec![],
+                authority_blocked_refs:vec![],authority:"experimental_candidate_only"},
+            phase:Phase::Ready,used_attempts:BTreeSet::new(),accepted_cycles:0,rejected_cycles:0,
+            last_feedback:None},history:vec![],fail_at:None}
+    }
+    struct Ports { calls:usize, reconciles:usize, fail_first:bool, unknown:bool,
+        wrong_artifact:bool, self_check:bool, incomplete_context:bool, feedback_seen:bool }
+    impl Default for Ports {
+        fn default()->Self{Self{calls:0,reconciles:0,fail_first:false,unknown:false,
+            wrong_artifact:false,self_check:false,incomplete_context:false,feedback_seen:false}}
+    }
+    fn observe(p:&Prepared)->Observation {
+        Observation{key:p.key.clone(),artifact_ref:"mesh-or-code:revision".into(),
+            observation_ref:"actual-observation".into(),artifact_digest:"digest".into(),
+            environment_ref:"matched-frame-and-toolchain".into()}
+    }
+    impl FactoryPorts for Ports {
+        fn orient(&mut self,s:&Campaign)->Result<Vec<WorkProposal>,String>{
+            self.feedback_seen |= s.last_feedback.as_ref().map(|c|c.status==CheckStatus::Refuted).unwrap_or(false);
+            let Some(r)=s.frontier.open_residuals().next() else {return Ok(vec![])};
+            let retained=if self.incomplete_context {vec![]} else {
+                s.frontier.residuals.iter().map(|r|r.residual_ref.clone()).collect()
+            };
+            Ok(vec![WorkProposal {candidate:FrontierCandidateMove{
+                target_residual_refs:vec![r.residual_ref.clone()],move_:CandidateMove{
+                    move_ref:format!("move:{}",s.sequence),strategy:ExecutionStrategy::LocalFixture,
+                    source_ref:Some("source:spec".into()),provider_operation_ref:"tool:fixture".into(),
+                    cost:ExecutionCostVector::default(),value:ProofValueVector::default(),
+                    admissible:true,calibration_ref:"golden:contract".into()},
+                expected_whole_frontier_reduction:1,shared_dependency_gain:1},
+                context:ContextSlice{context_ref:format!("context:{}",s.sequence),
+                    source_refs:vec!["source:spec".into()],proof_refs:vec!["golden:contract".into()],
+                    retained_residual_refs:retained,reopening_refs:vec!["historic:ogre".into()]},
+                kind:if self.calls % 2==0 {WorkKind::Test} else {WorkKind::Think},
+                actor_ref:"actor".into(),executor_ref:"executor".into(),scope_ref:"approved".into(),
+                input_artifact_ref:"source:body".into(),acceptance_ref:"protected-policy".into()}])
+        }
+        fn admit(&mut self,_:&AttemptKey,_:&WorkProposal)->Result<String,String>{Ok("admission".into())}
+        fn dispatch(&mut self,p:&Prepared)->EffectResult{
+            self.calls+=1;
+            if self.unknown {EffectResult::Unknown("commit_unknown".into())}
+            else {EffectResult::Observed(observe(p))}
+        }
+        fn reconcile(&mut self,p:&Prepared)->EffectResult {
+            self.reconciles+=1; EffectResult::Observed(observe(p))
+        }
+        fn verify(&mut self,p:&Prepared,o:&Observation)->Result<ScopedCheck,String>{
+            let mut observation=o.clone();
+            if self.wrong_artifact {observation.artifact_digest="stale".into();}
+            let rejected=self.fail_first && self.calls==1;
+            Ok(ScopedCheck{observation,acceptance_ref:p.proposal.acceptance_ref.clone(),
+                verifier_ref:if self.self_check {"actor"}else{"referee"}.into(),
+                receipt_ref:format!("check:{}",p.key.attempt),
+                status:if rejected {CheckStatus::Refuted}else{CheckStatus::Verified},
+                satisfied_targets:if rejected {vec![]}else{p.proposal.candidate.target_residual_refs.clone()}})
+        }
+    }
+    #[test]
+    fn five_candidate_advances_and_repair_reuse_frontier(){
+        let mut j=initial(5);let mut p=Ports{fail_first:true,..Ports::default()};
+        assert_eq!(run(&mut j,&mut p,50),Ok(Stop::Frontier(ResearchTermination::ClosedCandidate)));
+        assert_eq!((j.state.accepted_cycles,j.state.rejected_cycles,p.calls),(5,1,6));
+        assert!(p.feedback_seen);
+        assert_eq!(j.state.used_attempts.len(),6);
+        assert_eq!(j.history.iter().filter(|s|matches!(&s.phase,Phase::Pending(_))).count(),6);
+        assert!(j.state.frontier.residuals.iter().all(|r|r.status==ResidualStatus::SatisfiedCandidate));
+        assert_eq!(j.state.frontier.authority,"experimental_candidate_only");
+    }
+    #[test]
+    fn uncertain_effect_reconciles_without_second_dispatch(){
+        let mut j=initial(1);let mut p=Ports{unknown:true,..Ports::default()};
+        assert!(matches!(step(&mut j,&mut p),Ok(Stop::Held(_))));
+        assert_eq!(p.calls,1);
+        assert_eq!(run(&mut j,&mut p,10),Ok(Stop::Frontier(ResearchTermination::ClosedCandidate)));
+        assert_eq!((p.calls,p.reconciles),(1,1));
+    }
+    #[test]
+    fn failed_preparation_never_dispatches(){
+        let mut j=initial(1);j.fail_at=Some(1);let mut p=Ports::default();
+        assert_eq!(step(&mut j,&mut p),Err(FactoryError::StaleOrUnknownCommit));
+        assert_eq!(p.calls,0);
+    }
+    #[test]
+    fn failed_post_effect_commit_leaves_pending_and_never_resends(){
+        let mut j=initial(1);j.fail_at=Some(2);let mut p=Ports::default();
+        assert_eq!(step(&mut j,&mut p),Err(FactoryError::StaleOrUnknownCommit));
+        assert!(matches!(&j.state.phase,Phase::Pending(_)));
+        j.fail_at=None;
+        assert!(matches!(step(&mut j,&mut p),Ok(Stop::Held(_))));
+        assert_eq!(run(&mut j,&mut p,10),Ok(Stop::Frontier(ResearchTermination::ClosedCandidate)));
+        assert_eq!((p.calls,p.reconciles),(1,1));
+    }
+    #[test]
+    fn wrong_artifact_or_actor_cannot_advance(){
+        for wrong in [true,false]{
+            let mut j=initial(1);let mut p=Ports{wrong_artifact:wrong,self_check:!wrong,..Ports::default()};
+            assert_eq!(step(&mut j,&mut p),Ok(Stop::Progress));
+            assert_eq!(step(&mut j,&mut p),Err(FactoryError::Invalid("independent check mismatch")));
+            assert_eq!(j.state.accepted_cycles,0);
+            assert!(matches!(&j.state.phase,Phase::Observed{..}));
+        }
+    }
+    #[test]
+    fn dropped_context_residual_refuses_before_effect(){
+        let mut j=initial(2);let mut p=Ports{incomplete_context:true,..Ports::default()};
+        assert_eq!(step(&mut j,&mut p),Err(FactoryError::Invalid("invalid proposal or context coverage")));
+        assert_eq!(p.calls,0);
+    }
 }
