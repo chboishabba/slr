@@ -456,6 +456,15 @@ pub fn run(args:&[String])->Result<(),String>{
                 &url,run,doc,source_sha,id,consumer,query,horizon,evidence,&locator
             ).map_err(|e|e.to_string())?)
         }
+        [subcommand,run,doc,source_sha,demand,consumer,query,policy] if subcommand=="identity-projection-incremental"=>{
+            let url=env::var("SENSIBLAW_DATABASE_URL").map_err(|_|"numeric identity projection requires SENSIBLAW_DATABASE_URL")?;
+            let id=demand.parse::<i64>().map_err(|_|"invalid demand id")?;
+            let result=sensiblaw_pg_source_store::record_native_identity_projection_checked(
+                &url,run,doc,source_sha,id,consumer,query,policy,
+                Some(&sensiblaw_proof_search_loop::incremental_envelope::recompose_native_identity_projection))
+                .map_err(|e|e.to_string())?;
+            print_json(&result)
+        }
         [subcommand,run,doc,source_sha,demand] if subcommand=="demand-fibre"=>{
             let url=env::var("SENSIBLAW_DATABASE_URL").map_err(|_|"numeric demand fibre requires SENSIBLAW_DATABASE_URL")?;
             let id=demand.parse::<i64>().map_err(|_|"invalid demand id")?;
