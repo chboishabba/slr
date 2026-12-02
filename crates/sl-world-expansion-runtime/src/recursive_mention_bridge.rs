@@ -242,6 +242,10 @@ pub fn attach_mentions(campaign:&mut Campaign,graph:&mut GapWorldGraph,packet:&A
     let mut staged=campaign.clone();
     let mut associations=Vec::new();
     let mut rows=Vec::new();
+    // Shared retrieval products are decoded once per literal/QID, while
+    // occurrence-local mention edges and route witnesses stay distinct.
+    let mut checked_searches=BTreeMap::<SearchKey,Vec<(&Value,String)>>::new();
+    let mut entity_routes=BTreeMap::<String,Vec<(String,String)>>::new();
     for d in panel["demands"].as_array().ok_or("missing demands")?{
         let id=string(d,"demand_ref")?;
         let key=SearchKey{literal:string(d,"candidate_search_literal")?.into(),language:language.into()};
@@ -254,42 +258,51 @@ pub fn attach_mentions(campaign:&mut Campaign,graph:&mut GapWorldGraph,packet:&A
                 match result{
                     Err(_)=>status="search_failed",
                     Ok(search)=>{
-                        let pages=search.checked_pages(&key)?;
+                        if !checked_searches.contains_key(&key){
+                            let pages=search.checked_pages(&key)?.into_iter()
+                                .map(|(v,raw)|(v,format!("sha256:{}",digest(raw)))).collect();
+                            checked_searches.insert(key.clone(),pages);
+                        }
+                        let pages=checked_searches.get(&key).ok_or("missing checked search")?;
                         continuation=json!(search.next_offset());
                         status=if search.continuation_error.is_some(){"continuation_failed"}
                             else if search.next_offset().is_some(){"continuation_pending"}
                             else if pages.iter().all(|(p,_)|p["candidates"].as_array().is_some_and(|h|h.is_empty())){
                                 "no_recorded_hits"
                             }else{"candidate_hits"};
-                        for (checked,raw_page) in pages{
+                        for (checked,h) in pages{
                         let hits=checked["candidates"].as_array().ok_or("missing hits")?;
                         for hit in hits{
                             let qid=string(hit,"qid_candidate")?;
                             let mention=node(NodeKind::Mention,id);
                             let entity=node(NodeKind::Entity,qid);
-                            let h=format!("sha256:{}",digest(raw_page));
                             associations.push(edge(mention,entity.clone(),"candidate:mention-search",
-                                &format!("wikidata-search:{h}"),&h,json!({"demand":d,"search_hit":hit,"search_receipt":checked}))?);
+                                &format!("wikidata-search:{h}"),h,json!({"demand":d,"search_hit":hit,"search_receipt":checked}))?);
                             let mut routes=Vec::new();
                             let mut state="entity_pending";
                             match ledger.entities.get(qid){
                                 Some(Err(_))=>state="entity_failed",
                                 Some(Ok(raw))=>{
-                                    let reopened=entity_revision_receipt_from_rdf(qid,raw.revision_id,raw.rdf_bytes.clone()).map_err(|e|e.to_string())?;
-                                    if &reopened!=raw{return Err("entity receipt mismatch".into());}
-                                    let mut wire=Vec::new();
-                                    emit_multilingual_wikipedia_candidates_from_rdf(qid,raw.rdf_bytes.as_slice(),&mut wire).map_err(|e|e.to_string())?;
-                                    let mut cursor=std::io::Cursor::new(wire);
-                                    while let Some(r)=decode_route_candidate(&mut cursor).map_err(|e|e.to_string())?{
-                                        if r.source_ref!=qid{return Err("foreign sitelink".into());}
-                                        let target=node(NodeKind::Article,&r.target_ref);
-                                        let association=edge(entity.clone(),target,"candidate:rdf-sitelink",
-                                            &raw.source_revision_ref,&raw.content_digest_ref,
-                                            json!({"candidate_id":r.candidate_id,"source_ref":r.source_ref,"target_ref":r.target_ref}))?;
-                                        staged.nominate(&chart.parent,r.target_ref.clone(),
-                                            format!("{id}:{}",association.observation.request_ref))?;
-                                        associations.push(association);
-                                        routes.push(r.target_ref);
+                                    if !entity_routes.contains_key(qid){
+                                        let reopened=entity_revision_receipt_from_rdf(qid,raw.revision_id,raw.rdf_bytes.clone()).map_err(|e|e.to_string())?;
+                                        if &reopened!=raw{return Err("entity receipt mismatch".into());}
+                                        let mut wire=Vec::new();
+                                        emit_multilingual_wikipedia_candidates_from_rdf(qid,raw.rdf_bytes.as_slice(),&mut wire).map_err(|e|e.to_string())?;
+                                        let mut cursor=std::io::Cursor::new(wire);
+                                        let mut retained=Vec::new();
+                                        while let Some(r)=decode_route_candidate(&mut cursor).map_err(|e|e.to_string())?{
+                                            if r.source_ref!=qid{return Err("foreign sitelink".into());}
+                                            let association=edge(entity.clone(),node(NodeKind::Article,&r.target_ref),"candidate:rdf-sitelink",
+                                                &raw.source_revision_ref,&raw.content_digest_ref,
+                                                json!({"candidate_id":r.candidate_id,"source_ref":r.source_ref,"target_ref":r.target_ref}))?;
+                                            retained.push((r.target_ref,association.observation.request_ref.clone()));
+                                            associations.push(association);
+                                        }
+                                        entity_routes.insert(qid.into(),retained);
+                                    }
+                                    for (target,ref_id) in entity_routes.get(qid).ok_or("missing shared RDF routes")?{
+                                        staged.nominate(&chart.parent,target.clone(),format!("{id}:{ref_id}"))?;
+                                        routes.push(target.clone());
                                     }
                                     state=if routes.is_empty(){"no_recorded_sitelinks"}else{"candidate_sitelinks"};
                                 }
