@@ -24,7 +24,7 @@ call(){ timeout --kill-after=5s "$LIMIT" "$@"; }
 # The golden checkout is a runtime input, never a replacement JMD engine.
 if [[ -n "${SLR_GOLDEN_LEAN_ROOT:-}" ]];then
   golden="$(realpath "$SLR_GOLDEN_LEAN_ROOT")"
-  expected="${SLR_GOLDEN_LEAN_HEAD:-46cbd255ad27ee34509365e1cb12a1e721b49306}"
+  expected="${SLR_GOLDEN_LEAN_HEAD:-cf2285fb617c9241039dd0056349b1f2f5ff7fa9}"
   [[ "$(git -C "$golden" rev-parse HEAD)" == "$expected" ]]
   [[ -z "$(git -C "$golden" status --porcelain --untracked-files=normal)" ]]
   call "$DRIVER" "$SLR_WORLD_ROOT" jmd-next "$expected" >"$tmp"
@@ -65,8 +65,12 @@ parser="$(jq -er .prepared.parser_run_ref "$tmp")"
 # Durable lease/checkpoint owner reopens previous work on every invocation.
 if [[ ! -s "$dir/final.json" ]];then
   call "$WORKER" worker "$parser" "worker:recursive-local" 16 "$SLR_PARSER_SCRIPT" >"$dir/worker.json.tmp"
-  jq -e --arg p "$parser" '.parser_run_ref==$p and .queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$dir/worker.json.tmp" >/dev/null
+  jq -e --arg p "$parser" '.parser_run_ref==$p and ([.queued,.leased,.unattempted_semantic_regions]|all(type=="number" and .>=0))' "$dir/worker.json.tmp" >/dev/null
   mv "$dir/worker.json.tmp" "$dir/worker.json"
+  if ! jq -e '.queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$dir/worker.json" >/dev/null;then
+    cat "$dir/worker.json"
+    exit 3
+  fi
   call "$WORKER" finalize "$parser" >"$dir/final.json.tmp"
   jq -e '.canonical_bytes_reload_identically and .every_region_reloaded and .candidate_pnf_reopen_complete' "$dir/final.json.tmp" >/dev/null
   mv "$dir/final.json.tmp" "$dir/final.json"
