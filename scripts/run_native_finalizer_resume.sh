@@ -26,7 +26,7 @@ start=$SECONDS
 status=0
 # The default path uses the original completed candidate stage. Never enable
 # the full-factor referee accidentally during ordinary restart.
-SLR_FINALIZER_VERIFY_FULL=0 timeout --kill-after=5s "$limit" "$worker" finalize "$run" \
+SLR_FINALIZER_REQUIRE_REUSE=1 SLR_FINALIZER_VERIFY_FULL=0 timeout --kill-after=5s "$limit" "$worker" finalize "$run" \
   >"$out/final.json.tmp" 2> >(tee -a "$out/finalizer.stderr" >&2) || status=$?
 printf 'finalizer exit=%s elapsed=%ss\n' "$status" "$((SECONDS-start))" >&2
 if [[ "$status" != 0 ]];then
