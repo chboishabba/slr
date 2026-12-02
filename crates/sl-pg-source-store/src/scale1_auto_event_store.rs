@@ -518,72 +518,81 @@ fn bounded_pair_refs(
         .collect())
 }
 
-fn load_observation(
+fn load_observations(
     client: &mut Client,
-    observation_ref: &str,
-) -> Result<EventJoinObservation, Scale1AutoEventError> {
-    let row = client.query_one(
+    observation_refs: &[String],
+) -> Result<std::collections::BTreeMap<String, EventJoinObservation>, Scale1AutoEventError> {
+    if observation_refs.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let rows = client.query(
         r#"
-        SELECT statement_ref, source_family_ref, candidate_only,
+        SELECT observation_ref, statement_ref, source_family_ref, candidate_only,
                creates_observation_identity, creates_event_identity,
                creates_semantic_authority, applicability_promoted,
                claim_truth_promoted
         FROM semantic.scale1_auto_observation_candidate
-        WHERE observation_ref=$1
+        WHERE observation_ref=ANY($1::TEXT[])
+        ORDER BY observation_ref
         "#,
-        &[&observation_ref],
+        &[&observation_refs],
     )?;
-    if !row.get::<_, bool>(2)
-        || row.get::<_, bool>(3)
-        || row.get::<_, bool>(4)
-        || row.get::<_, bool>(5)
-        || row.get::<_, bool>(6)
-        || row.get::<_, bool>(7)
-    {
-        return Err(Scale1AutoEventError::PromotionBoundary);
+    let mut observations = std::collections::BTreeMap::new();
+    for row in rows {
+        if !row.get::<_, bool>(3)
+            || row.get::<_, bool>(4)
+            || row.get::<_, bool>(5)
+            || row.get::<_, bool>(6)
+            || row.get::<_, bool>(7)
+            || row.get::<_, bool>(8)
+        {
+            return Err(Scale1AutoEventError::PromotionBoundary);
+        }
+        let observation_ref: String = row.get(0);
+        observations.insert(
+            observation_ref.clone(),
+            EventJoinObservation {
+                observation_ref,
+                statement_refs: vec![row.get(1)],
+                source_family_ref: row.get(2),
+                qid_refs: vec![],
+                entity_refs: vec![],
+                temporal_bucket_refs: vec![],
+                fingerprint_refs: vec![],
+                explicit_cross_reference_refs: vec![],
+                user_declared_same_incident_refs: vec![],
+            },
+        );
     }
-    let statement_ref: String = row.get(0);
-    let source_family_ref: String = row.get(1);
 
     let signal_rows = client.query(
         r#"
-        SELECT signal_kind_ref, signal_ref
+        SELECT observation_ref, signal_kind_ref, signal_ref
         FROM semantic.scale1_auto_observation_signal
-        WHERE observation_ref=$1
+        WHERE observation_ref=ANY($1::TEXT[])
           AND candidate_only
           AND NOT creates_event_identity
           AND NOT creates_semantic_authority
           AND NOT claim_truth_promoted
-        ORDER BY signal_kind_ref, signal_ref
+        ORDER BY observation_ref, signal_kind_ref, signal_ref
         "#,
-        &[&observation_ref],
+        &[&observation_refs],
     )?;
-
-    let mut entity_refs = Vec::new();
-    let mut temporal_bucket_refs = Vec::new();
-    let mut fingerprint_refs = Vec::new();
     for signal in signal_rows {
-        let kind: String = signal.get(0);
-        let reference: String = signal.get(1);
+        let observation_ref: String = signal.get(0);
+        let kind: String = signal.get(1);
+        let reference: String = signal.get(2);
+        let observation = observations
+            .get_mut(&observation_ref)
+            .ok_or(Scale1AutoEventError::PromotionBoundary)?;
         match kind.as_str() {
-            "entity" => entity_refs.push(reference),
-            "temporal" => temporal_bucket_refs.push(reference),
-            "fingerprint" => fingerprint_refs.push(reference),
+            "entity" => observation.entity_refs.push(reference),
+            "temporal" => observation.temporal_bucket_refs.push(reference),
+            "fingerprint" => observation.fingerprint_refs.push(reference),
             _ => return Err(Scale1AutoEventError::PromotionBoundary),
         }
     }
-
-    Ok(EventJoinObservation {
-        observation_ref: observation_ref.to_owned(),
-        statement_refs: vec![statement_ref],
-        source_family_ref,
-        qid_refs: vec![],
-        entity_refs,
-        temporal_bucket_refs,
-        fingerprint_refs,
-        explicit_cross_reference_refs: vec![],
-        user_declared_same_incident_refs: vec![],
-    })
+    Ok(observations)
 }
 
 fn consumer_scope_ref(affected_consumer_refs: &[String]) -> String {
@@ -676,16 +685,22 @@ pub fn discover_scale1_auto_event_proposals(
     let mut review_item_refs = BTreeSet::new();
 
     let progress=sensiblaw_core::progress::Progress::new("auto-event-pairs","pairs",Some(pairs.len()));
-    // Load a given original observation only once per run, not once per
-    // incident candidate pair. Candidate ordering and detector stay intact.
-    let mut observations_by_ref=std::collections::BTreeMap::new();
+    // Load the complete persisted observation fibre once. The previous
+    // implementation still performed two SQL reads per pair despite caching
+    // the Rust values, turning the 11k-pair warm path into an N+1 database
+    // workload. Candidate ordering and detector semantics stay intact.
+    let pair_observation_refs = pairs
+        .iter()
+        .flat_map(|(left_ref, right_ref)| [left_ref.clone(), right_ref.clone()])
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let observations_by_ref = load_observations(&mut client, &pair_observation_refs)?;
     for (index,(left_ref,right_ref)) in pairs.iter().enumerate(){
-        for reference in [left_ref,right_ref]{
-            if !observations_by_ref.contains_key(reference){
-                observations_by_ref.insert(reference.clone(),load_observation(&mut client,reference)?);
-            }
-        }
-        let observations=vec![observations_by_ref[left_ref].clone(),observations_by_ref[right_ref].clone()];
+        let observations=vec![
+            observations_by_ref.get(left_ref).ok_or(Scale1AutoEventError::PromotionBoundary)?.clone(),
+            observations_by_ref.get(right_ref).ok_or(Scale1AutoEventError::PromotionBoundary)?.clone(),
+        ];
         let proposals = discover_event_join_proposals(&observations, &policy)
             .map_err(|_| Scale1AutoEventError::Detector)?;
         for proposal in proposals {
