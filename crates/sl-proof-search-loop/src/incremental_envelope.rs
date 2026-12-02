@@ -192,6 +192,145 @@ impl<C:Ord+Clone,A:Ord+Clone> ProjectedEnvelope<C,A> {
     }
 }
 
+
+// Original native identity-demand projection adapter. The PG producer owns
+// typed row membership, original observed horizons, and common dependencies.
+// The envelope consumes those rows; it does not derive or admit identity.
+pub fn recompose_native_identity_projection(input:&serde_json::Value)->Result<serde_json::Value,String>{
+    use serde_json::{json,Value};
+    use sha2::{Digest,Sha256};
+    type K=(i16,i64);
+    type E=ProjectedEnvelope<K,i64>;
+    type D=EnvelopeDependency<K>;
+    fn text<'a>(v:&'a Value,k:&str)->Result<&'a str,String>{
+        v[k].as_str().filter(|s|!s.trim().is_empty()).ok_or_else(||format!("missing {k}"))
+    }
+    fn key(v:&Value)->Result<K,String>{
+        let k=v["target_kind"].as_i64().and_then(|x|i16::try_from(x).ok()).filter(|x|*x>0)
+            .ok_or("invalid target kind")?;
+        let id=v["target_id"].as_i64().filter(|x|*x>0).ok_or("invalid target id")?;
+        Ok((k,id))
+    }
+    fn rows(v:&Value)->Result<BTreeMap<K,Value>,String>{
+        let mut m=BTreeMap::new();
+        for r in v.as_array().ok_or("missing producer rows")?{
+            let k=key(r)?;
+            if m.insert(k,r.clone()).is_some(){return Err("duplicate candidate".into());}
+        }
+        Ok(m)
+    }
+    fn receipt(row:&Value,context:&Value)->Result<String,String>{
+        Ok(format!("recorded-identity-observation:sha256:{:x}",
+            Sha256::digest(serde_json::to_vec(&json!([row,context])).map_err(|e|e.to_string())?)))
+    }
+    fn project(k:K,r:&Value,context:&Value,common:&str)->Result<ProjectedRow<K,i64>,String>{
+        let outcome=&r["outcome"];
+        let answer=match outcome["kind"].as_str(){
+            Some("original_recorded_class")=>{
+                let id=outcome["entity_id"].as_i64().filter(|id|*id>0).ok_or("invalid recorded class")?;
+                if context["authority_usable"]==true{Some(id)}else{None}
+            },
+            Some("unresolved"|"conflicting"|"reported_refuted")=>None,
+            _ if k==(0,0)=>None,
+            _=>return Err("unknown original candidate outcome".into())
+        };
+        Ok(ProjectedRow{dependencies:BTreeSet::from([D::DiscoveryScope(common.into()),D::Projected(k)]),
+            answer,original_receipt_ref:receipt(r,context)?})
+    }
+    if input["schema"]!="slr.native-identity-envelope-input.v1"{return Err("foreign producer schema".into());}
+    let pin=text(input,"scope_ref")?;
+    let s=&input["scope"];
+    let demand=s["demand_id"].as_i64().filter(|n|*n>0).ok_or("invalid demand")?;
+    let policy=s["policy"].as_str().ok_or("missing policy")?;
+    let scope=ConsumerFibreKey{demand_ref:format!("{pin}:{demand}"),
+        consumer_ref:text(s,"consumer")?.into(),query_ref:text(s,"query")?.into(),
+        policy_ref:format!("original-policy:{policy}")};
+    let prior=input["before_revision"].as_i64().filter(|n|*n>=0).ok_or("invalid prior revision")?;
+    let next=input["after_revision"].as_i64().filter(|n|*n>=0).ok_or("invalid successor revision")?;
+    let before_context=&input["before_context"];let after_context=&input["after_context"];
+    let common_changed=before_context!=after_context;
+    let old=rows(&input["before_rows"])?;let new=rows(&input["after_rows"])?;
+    let mut declared=BTreeMap::new();
+    for change in input["changes"].as_array().ok_or("missing signed changes")?{
+        let k=key(change)?;
+        if declared.insert(k,change).is_some(){return Err("duplicate signed coordinate".into());}
+        if old.get(&k).unwrap_or(&Value::Null)!=&change["before"]
+            ||new.get(&k).unwrap_or(&Value::Null)!=&change["after"]{
+            return Err("signed coordinate does not invert original rows".into());
+        }
+    }
+    let expected=old.keys().chain(new.keys()).copied().collect::<BTreeSet<_>>().into_iter()
+        .filter(|k|common_changed||old.get(k)!=new.get(k)).collect::<BTreeSet<_>>();
+    if expected!=declared.keys().copied().collect(){return Err("incomplete signed recorded delta".into());}
+    let changed_revision=common_changed||!expected.is_empty();
+    if (changed_revision&&prior.checked_add(1)!=Some(next))||(!changed_revision&&prior!=next){
+        return Err("nonconsecutive recorded revision".into());
+    }
+    // An extra held coordinate explicitly represents unpaid outside-model
+    // coverage. A constant recorded class is not a complete source answer.
+    let sentinel=json!({"kind":"unpaid_coverage"});
+    let common=format!("identity-discovery:{pin}");
+    let make=|data:&BTreeMap<K,Value>,ctx:&Value,rev:i64|->Result<E,String>{
+        let mut rs=data.iter().map(|(k,r)|Ok((*k,project(*k,r,ctx,&common)?)))
+            .collect::<Result<Vec<_>,String>>()?;
+        rs.push(((0,0),project((0,0),&sentinel,ctx,&common)?));
+        E::new(scope.clone(),format!("{pin}:{rev}"),rs)
+    };
+    let mut envelope=make(&old,before_context,prior)?;
+    let added=new.keys().filter(|k|!old.contains_key(*k)).copied().collect::<BTreeSet<_>>();
+    let removed=old.keys().filter(|k|!new.contains_key(*k)).copied().collect::<BTreeSet<_>>();
+    let mut evaluated=0;
+    let mut held_rechecked=0;
+    if changed_revision{
+        let mut deps=expected.iter().copied().map(D::Projected).collect::<BTreeSet<_>>();
+        if common_changed{deps.insert(D::DiscoveryScope(common.clone()));}
+        let update=envelope.update(&scope,&format!("{pin}:{prior}"),format!("{pin}:{next}"),
+            &deps,&added,&removed,|k|{
+                if *k==(0,0){held_rechecked+=1;return project(*k,&sentinel,after_context,&common);}
+                evaluated+=1;
+                project(*k,new.get(k).ok_or("missing successor candidate")?,after_context,&common)
+            })?;
+        if update.evaluated!=evaluated+held_rechecked{return Err("envelope count mismatch".into());}
+    }
+    // This acceptance boundary still has the complete original inventory.
+    // Verify the represented envelope, including the held coverage row,
+    // against an independent cold invocation of the same projection.
+    if envelope!=make(&new,after_context,next)?{return Err("recorded envelope parity failed".into());}
+    let summary=envelope.summary();
+    Ok(json!({"schema":"slr.native-identity-envelope-recomposition.v1","scope_ref":pin,
+        "before_revision":prior,"after_revision":next,"represented":new.len(),
+        "evaluated":evaluated,"retained":new.len()-evaluated,"added":added.len(),"removed":removed.len(),
+        "held_coverage_coordinate":true,"held_rows":summary.held,
+        "distinct_recorded_classes":summary.distinct_answers,"cold_parity":true,
+        "candidate_only":true,"production_coverage_paid":false,
+        "source_correspondence_paid":false,"durable_admission_paid":false}))
+}
+
+#[cfg(test)]
+mod native_identity_adapter_tests{
+    use super::*;
+    use serde_json::json;
+    fn row(id:i64,entity:i64)->serde_json::Value{
+        json!({"target_kind":1,"target_id":id,"outcome":{"kind":"original_recorded_class","entity_id":entity}})
+    }
+    #[test]
+    fn original_signed_membership_recomposes_and_coverage_stays_held(){
+        let a=row(1,9);let b=row(2,9);let c=row(3,7);
+        let mut input=json!({"schema":"slr.native-identity-envelope-input.v1","scope_ref":"s",
+            "scope":{"demand_id":1,"consumer":"c","query":"q","policy":""},
+            "before_revision":1,"after_revision":2,
+            "before_context":{"authority_usable":true},"after_context":{"authority_usable":true},
+            "before_rows":[a,b],"after_rows":[b,c],
+            "changes":[{"target_kind":1,"target_id":1,"before":a,"after":null},
+                {"target_kind":1,"target_id":3,"before":null,"after":c}]});
+        let r=recompose_native_identity_projection(&input).unwrap();
+        assert_eq!(r["evaluated"],1);assert_eq!(r["retained"],1);
+        assert_eq!(r["held_rows"],1);assert_eq!(r["durable_admission_paid"],false);
+        input["changes"].as_array_mut().unwrap().pop();
+        assert!(recompose_native_identity_projection(&input).is_err());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
