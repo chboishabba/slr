@@ -22,10 +22,10 @@ pub struct AttemptKey {
     pub attempt: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkKind { Think, Look, Test, Act }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextSlice {
     pub context_ref: String,
     pub source_refs: Vec<String>,
@@ -34,7 +34,7 @@ pub struct ContextSlice {
     pub reopening_refs: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkProposal {
     pub candidate: FrontierCandidateMove,
     pub context: ContextSlice,
@@ -46,7 +46,7 @@ pub struct WorkProposal {
     pub acceptance_ref: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prepared {
     pub key: AttemptKey,
     pub proposal: WorkProposal,
@@ -62,16 +62,16 @@ pub struct Observation {
     pub environment_ref: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectResult {
     Observed(Observation),
     Unknown(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CheckStatus { Verified, Refuted, Unresolved, OutOfDomain }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScopedCheck {
     pub observation: Observation,
     pub acceptance_ref: String,
@@ -82,7 +82,7 @@ pub struct ScopedCheck {
     pub satisfied_targets: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     Ready,
     Pending(Prepared),
@@ -92,7 +92,7 @@ pub enum Phase {
     Accepted { prepared: Prepared, check: ScopedCheck },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Campaign {
     pub objective_ref: String,
     pub policy_ref: String,
@@ -230,7 +230,8 @@ fn same_coordinates(state: &Campaign, p: &Prepared) -> bool {
 pub fn step<J: FactoryJournal, P: FactoryPorts>(journal: &mut J, ports: &mut P)
     -> Result<Stop, FactoryError> {
     let state = journal.load().map_err(FactoryError::Journal)?;
-    if !nonempty(&state.objective_ref) || !nonempty(&state.policy_ref)
+    if state.frontier.authority != "experimental_candidate_only"
+        || !nonempty(&state.objective_ref) || !nonempty(&state.policy_ref)
         || !nonempty(&state.frontier.frontier_ref)
         || !unique_refs(&state.frontier.residuals.iter().map(|r| r.residual_ref.clone()).collect::<Vec<_>>()) {
         return Err(FactoryError::Invalid("invalid campaign coordinate"));
