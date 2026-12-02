@@ -912,6 +912,209 @@ fn observe_original_resolution_fibre(
     Ok((horizons,classes))
 }
 
+// Exact producer-side journal of the original identity consumer's recorded
+// rows. All three horizon observations and the original witness-class
+// projection survive. This is a derived index, never an identity licence.
+const IDENTITY_PROJECTION_JOURNAL_SQL:&str=r#"
+CREATE TABLE IF NOT EXISTS execution.slr_identity_projection_head(
+    scope_ref text PRIMARY KEY, scope jsonb NOT NULL,
+    revision bigint NOT NULL CHECK(revision>=0),
+    observation_context jsonb NOT NULL
+);
+CREATE TABLE IF NOT EXISTS execution.slr_identity_projection_row(
+    scope_ref text NOT NULL REFERENCES execution.slr_identity_projection_head(scope_ref),
+    target_kind smallint NOT NULL, target_id bigint NOT NULL,
+    row_value jsonb NOT NULL,
+    PRIMARY KEY(scope_ref,target_kind,target_id),
+    CHECK(target_kind>0 AND target_id>0)
+);
+CREATE TABLE IF NOT EXISTS execution.slr_identity_projection_delta(
+    scope_ref text NOT NULL REFERENCES execution.slr_identity_projection_head(scope_ref),
+    revision bigint NOT NULL CHECK(revision>0),
+    before_context jsonb NOT NULL, after_context jsonb NOT NULL,
+    changes jsonb NOT NULL,
+    PRIMARY KEY(scope_ref,revision)
+);
+"#;
+
+type IdentityProjectionRows=BTreeMap<(i16,i64),serde_json::Value>;
+
+fn identity_projection_rows(
+    horizons:&[NativeNumericHorizonObservation],
+    classes:&[NativeNumericDocumentIdentityObservation],
+)->Result<IdentityProjectionRows,NativeNumericAuditError>{
+    use serde_json::{Value,json};
+    let mut groups=BTreeMap::<(i16,i64),BTreeMap<i16,&NativeNumericHorizonObservation>>::new();
+    for h in horizons{
+        if h.target_kind<=0||h.target_id<=0||!matches!(h.horizon,3|6|9)
+            ||groups.entry((h.target_kind,h.target_id)).or_default().insert(h.horizon,h).is_some(){
+            return Err(NativeNumericAuditError::ForeignSource);
+        }
+    }
+    let mut by_object=BTreeMap::new();
+    for c in classes{
+        if !groups.contains_key(&(1,c.object_id))||by_object.insert(c.object_id,c).is_some(){
+            return Err(NativeNumericAuditError::ForeignSource);
+        }
+    }
+    let mut rows=IdentityProjectionRows::new();
+    for (key,hs) in groups{
+        if hs.len()!=3{return Err(NativeNumericAuditError::ForeignSource);}
+        let values=hs.values().copied().cloned().collect::<Vec<_>>();
+        let class=if key.0==1{by_object.get(&key.1).copied()}else{None};
+        // Reuse the original consumer projection, not signed pressure as
+        // identity. Unknown and conflicting candidates remain represented.
+        let singleton=class.into_iter().cloned().collect::<Vec<_>>();
+        let projection=project_original_identity_fibre(&values,&singleton,true);
+        let outcome=if !projection.refuted_keys.is_empty(){json!({"kind":"reported_refuted"})}
+            else if !projection.conflicting_objects.is_empty(){json!({"kind":"conflicting"})}
+            else if let Some(entity)=projection.admitted_classes.keys().next(){
+                json!({"kind":"original_recorded_class","entity_id":entity})
+            }else{json!({"kind":"unresolved"})};
+        rows.insert(key,json!({"target_kind":key.0,"target_id":key.1,
+            "horizons":values,"original_class":class.map(|c|json!(c)).unwrap_or(Value::Null),
+            "outcome":outcome}));
+    }
+    Ok(rows)
+}
+
+fn signed_identity_projection_delta(old:&IdentityProjectionRows,new:&IdentityProjectionRows,
+    context_changed:bool)->Vec<serde_json::Value>{
+    use serde_json::json;
+    old.keys().chain(new.keys()).copied().collect::<BTreeSet<_>>().into_iter()
+        .filter_map(|(k,id)|{
+            let before=old.get(&(k,id));let after=new.get(&(k,id));
+            if before==after&&!context_changed{return None;}
+            Some(json!({"target_kind":k,"target_id":id,"before":before,"after":after}))
+        }).collect()
+}
+
+/// Emit signed changes from the actual producer in its own transaction.
+/// Full original recorded horizon rows are already observed by that caller;
+/// this operation never reruns that producer or admits a new identity.
+fn persist_identity_projection_delta_tx(tx:&mut postgres::Transaction<'_>,
+    scope:&serde_json::Value,context:&serde_json::Value,
+    rows:&IdentityProjectionRows)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::{Value,json};
+    let scope_ref=recorded_factor_cache_digest(scope)?;
+    // Existing producer holds a run/document advisory lock. Also serialize
+    // the derived journal itself, including initial empty snapshots.
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1))",&[&scope_ref])?;
+    tx.batch_execute(IDENTITY_PROJECTION_JOURNAL_SQL)?;
+    tx.execute("INSERT INTO execution.slr_identity_projection_head(scope_ref,scope,revision,observation_context)
+        VALUES($1,$2,0,'null'::jsonb) ON CONFLICT DO NOTHING",&[&scope_ref,scope])?;
+    let head=tx.query_one("SELECT scope,revision,observation_context
+        FROM execution.slr_identity_projection_head WHERE scope_ref=$1 FOR UPDATE",&[&scope_ref])?;
+    let stored:Value=head.get(0);let prior:i64=head.get(1);let before_context:Value=head.get(2);
+    if stored!=*scope{return Err(NativeNumericAuditError::ForeignSource);}
+    let mut old=IdentityProjectionRows::new();
+    for r in tx.query("SELECT target_kind,target_id,row_value FROM execution.slr_identity_projection_row
+        WHERE scope_ref=$1 ORDER BY target_kind,target_id LIMIT 100001",&[&scope_ref])?{
+        let k:i16=r.get(0);let id:i64=r.get(1);let v:Value=r.get(2);
+        if v["target_kind"].as_i64()!=Some(i64::from(k))||v["target_id"].as_i64()!=Some(id)
+            ||old.insert((k,id),v).is_some(){return Err(NativeNumericAuditError::ForeignSource);}
+    }
+    if old.len()>100000||rows.len()>100000{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    let context_changed=before_context!=*context;
+    let changes=signed_identity_projection_delta(&old,rows,context_changed);
+    let revision=if changes.is_empty()&&!context_changed{prior}else{
+        let rev=prior.checked_add(1).ok_or(NativeNumericAuditError::AdmissionProbeInvariant)?;
+        for c in &changes{
+            let k=c["target_kind"].as_i64().and_then(|x|i16::try_from(x).ok()).ok_or(NativeNumericAuditError::ForeignSource)?;
+            let id=c["target_id"].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?;
+            if c["after"].is_null(){
+                if tx.execute("DELETE FROM execution.slr_identity_projection_row
+                    WHERE scope_ref=$1 AND target_kind=$2 AND target_id=$3",&[&scope_ref,&k,&id])?!=1{
+                    return Err(NativeNumericAuditError::AdmissionProbeInvariant);
+                }
+            }else if c["before"]!=c["after"]{
+                tx.execute("INSERT INTO execution.slr_identity_projection_row(scope_ref,target_kind,target_id,row_value)
+                    VALUES($1,$2,$3,$4) ON CONFLICT(scope_ref,target_kind,target_id)
+                    DO UPDATE SET row_value=EXCLUDED.row_value",&[&scope_ref,&k,&id,&c["after"]])?;
+            }
+        }
+        let change_value=json!(changes);
+        tx.execute("INSERT INTO execution.slr_identity_projection_delta
+            (scope_ref,revision,before_context,after_context,changes) VALUES($1,$2,$3,$4,$5)",
+            &[&scope_ref,&rev,&before_context,context,&change_value])?;
+        if tx.execute("UPDATE execution.slr_identity_projection_head SET revision=$2,observation_context=$3
+            WHERE scope_ref=$1 AND revision=$4",&[&scope_ref,&rev,context,&prior])?!=1{
+            return Err(NativeNumericAuditError::AdmissionProbeInvariant);
+        }
+        rev
+    };
+    let changed_successor=changes.iter().filter(|c|!c["after"].is_null()).count();
+    Ok(json!({"schema":"slr.native-identity-projection-delta.v1","scope_ref":scope_ref,
+        "scope":scope,"before_revision":prior,"after_revision":revision,
+        "before_context":before_context,"after_context":context,"changes":changes,
+        "represented":rows.len(),"retained":rows.len()-changed_successor,
+        "refreshed":changed_successor,"context_changed":context_changed,
+        "producer_inventory_observed":true,"candidate_only":true,
+        "semantic_coverage_paid":false,"independent_transport_paid":false,
+        "durable_admission_paid":false}))
+}
+
+/// Same recorded producer, available to recursive proof re-entry and the
+/// native acceptance runner. This still observes a whole represented demand
+/// as a differential boundary; the journal stores only signed row changes.
+pub(crate) fn record_native_identity_projection_tx(tx:&mut postgres::Transaction<'_>,
+    run:&str,doc:&str,source_sha:&str,demand:i64,consumer:&str,query:&str,policy:&str)
+    ->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let packet=query_native_demand_fibre_tx(tx,run,doc,source_sha,demand)?;
+    let registered=packet["consumer_work"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?
+        .iter().any(|w|w["consumer_ref"]==consumer&&w["query_ref"]==query&&w["policy_ref"]==policy);
+    if !registered||packet["current_authority_view_installed"]!=true{
+        return Err(NativeNumericAuditError::WitnessNotCurrent);
+    }
+    let (horizons,classes)=observe_original_resolution_fibre(tx,demand,run,doc)?;
+    let rows=identity_projection_rows(&horizons,&classes)?;
+    let keys=packet["represented_universe"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?
+        .iter().map(|v|Ok((v["target_kind"].as_i64().and_then(|k|i16::try_from(k).ok()).ok_or(NativeNumericAuditError::ForeignSource)?,
+            v["target_id"].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?)))
+        .collect::<Result<BTreeSet<_>,NativeNumericAuditError>>()?;
+    if keys!=rows.keys().copied().collect(){return Err(NativeNumericAuditError::ForeignSource);}
+    let scope=json!({"schema":"slr.native-identity-projection-scope.v1","run":run,"document":doc,
+        "source_sha256":source_sha,"demand_id":demand,"consumer":consumer,"query":query,"policy":policy});
+    // All other original input lanes are conservatively held as a common
+    // dependency. Hashing is a cache identity, not source transport proof.
+    let context=json!({"source_binding":packet["original_source_binding"],
+        "authority_usable":packet["current_authority_guard_usable"],
+        "outside_model_state":packet["open_world_state"],
+        "common_input_sha256":recorded_factor_cache_digest(&json!([
+            packet["original_demand"],packet["original_region"],packet["constraints"],
+            packet["historical_evidence"],packet["current_evidence"],packet["object_token_inverse"],
+            packet["frontier_resolution"],packet["proper_name_overflow"]
+        ]))?});
+    persist_identity_projection_delta_tx(tx,&scope,&context,&rows)
+}
+
+pub fn record_native_identity_projection(url:&str,run:&str,doc:&str,source_sha:&str,
+    demand:i64,consumer:&str,query:&str,policy:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    let mut db=Client::connect(url,NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='10000ms'")?;
+    let result=record_native_identity_projection_tx(&mut tx,run,doc,source_sha,demand,consumer,query,policy)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod identity_projection_delta_tests{
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn recorded_projection_delta_preserves_removals_insertions_and_common_dependency(){
+        let old=IdentityProjectionRows::from([((1,1),json!({"x":1})),((1,2),json!({"x":2}))]);
+        let new=IdentityProjectionRows::from([((1,2),json!({"x":2})),((2,1),json!({"x":3}))]);
+        let delta=signed_identity_projection_delta(&old,&new,false);
+        assert_eq!(delta.len(),2);
+        assert!(delta[0]["after"].is_null());assert!(delta[1]["before"].is_null());
+        assert_eq!(signed_identity_projection_delta(&old,&new,true).len(),3);
+        assert!(signed_identity_projection_delta(&new,&new,false).is_empty());
+    }
+}
+
 // Native exact-head morphology assessment over the already represented fibre.
 // This is only one coordinate of the original binding compatibility contract;
 // absent/multiply anchored heads, discourse/quotation and other kinds remain
@@ -8519,6 +8722,7 @@ pub struct NativeNumericCandidateTransportReceipt {
     pub original_h9_readiness:NativeH9ReadinessReceipt,
     pub governed_identity_rollback_probe:Option<NativeGovernedIdentityProbe>,
     pub document_identity_publication:Option<NativeDocumentIdentityPublication>,
+    pub recorded_identity_delta:Option<serde_json::Value>,
 }
 /// Reopen the actual original m086 latest admissibility evidence and invoke
 /// the existing Lean executable on the exact demand fibre. This is a typed
@@ -8999,6 +9203,11 @@ pub fn transport_original_numeric_candidates_for_source_answer_with_partition(
     }else{None};
     let original_cross_resource_needs=observe_original_cross_resource_needs(&mut tx,demand,numeric_run_ref,&answer.source_document_ref)?;
     let original_h9_readiness=observe_native_h9_readiness(&mut tx,demand,numeric_run_ref,&answer.source_document_ref)?;
+    let recorded_identity_delta=if std::env::var("SLR_NATIVE_IDENTITY_DELTA").as_deref()==Ok("1"){
+        Some(record_native_identity_projection_tx(&mut tx,numeric_run_ref,&answer.source_document_ref,
+            &answer.source_content_sha256,demand,answer.consumer_scope_ref,
+            &answer.original_review_item_ref,&answer.original_policy_ref)?)
+    }else{None};
     let parser_identity_refresh_invocations=original_parser_identity_producer.as_ref()
         .map_or(0,|p|if p.bounded_identity_parity.is_some(){3}else{1})
         +usize::from(document_identity_publication.as_ref().is_some_and(|p|p.committed||p.blockers.contains(&"golden_exact_support_priority_disagreement")));
@@ -9013,7 +9222,7 @@ pub fn transport_original_numeric_candidates_for_source_answer_with_partition(
         morphology_observations_inserted,candidates_without_morphology_observation,morphology_head_unobservable_count,
         original_horizon_observations,original_document_identity_observations,
         original_parser_identity_producer,parser_identity_refresh_invocations,identity_execution_replay,lean_typed_evidence,source_partition_wake,document_identity_fibre,original_cross_resource_needs,
-        structural_binding,native_binding_bridge,original_mention_binding_campaign,original_h9_readiness,governed_identity_rollback_probe,document_identity_publication,
+        structural_binding,native_binding_bridge,original_mention_binding_campaign,original_h9_readiness,governed_identity_rollback_probe,document_identity_publication,recorded_identity_delta,
     })
 }
 
