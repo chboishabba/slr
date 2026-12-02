@@ -35,7 +35,18 @@ pub struct ContextSlice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeadContract {
+    pub plan_revision: String,
+    pub base_revision: String,
+    pub instructions: String,
+    pub deliverable: String,
+    pub acceptance: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkProposal {
+    #[serde(default)]
+    pub lead_contract: Option<LeadContract>,
     pub candidate: FrontierCandidateMove,
     pub context: ContextSlice,
     pub kind: WorkKind,
@@ -54,7 +65,18 @@ pub struct Prepared {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationBinding {
+    pub key: AttemptKey,
+    pub executor_ref: String,
+    pub project_ref: String,
+    pub thread_ref: String,
+    pub run_ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation {
+    #[serde(default)]
+    pub operation: Option<OperationBinding>,
     pub key: AttemptKey,
     pub artifact_ref: String,
     pub observation_ref: String,
@@ -65,6 +87,7 @@ pub struct Observation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectResult {
     Observed(Observation),
+    Started(OperationBinding),
     Unknown(String),
 }
 
@@ -86,7 +109,7 @@ pub struct ScopedCheck {
 pub enum Phase {
     Ready,
     Pending(Prepared),
-    Held { prepared: Prepared, reason: String },
+    Held { prepared: Prepared, reason: String, #[serde(default)] operation: Option<OperationBinding> },
     Observed { prepared: Prepared, observation: Observation },
     Rejected { prepared: Prepared, check: ScopedCheck },
     Accepted { prepared: Prepared, check: ScopedCheck },
@@ -143,7 +166,7 @@ pub trait FactoryPorts {
     fn orient(&mut self, state: &Campaign) -> Result<Vec<WorkProposal>, String>;
     fn admit(&mut self, key: &AttemptKey, proposal: &WorkProposal) -> Result<String, String>;
     fn dispatch(&mut self, prepared: &Prepared) -> EffectResult;
-    fn reconcile(&mut self, prepared: &Prepared) -> EffectResult;
+    fn reconcile(&mut self, prepared: &Prepared, operation: Option<&OperationBinding>) -> EffectResult;
     fn verify(&mut self, prepared: &Prepared, observation: &Observation)
         -> Result<ScopedCheck, String>;
 }
@@ -159,6 +182,10 @@ fn valid_proposal(state: &Campaign, p: &WorkProposal) -> bool {
     [c.context_ref.as_str(), m.move_.move_ref.as_str(), p.actor_ref.as_str(),
         p.executor_ref.as_str(), p.scope_ref.as_str(), p.input_artifact_ref.as_str(),
         p.acceptance_ref.as_str()].iter().all(|s| nonempty(s))
+        && p.lead_contract.as_ref().map_or(true, |t|
+            [&t.plan_revision,&t.base_revision,&t.instructions,&t.deliverable,&t.acceptance]
+                .iter().all(|v| nonempty(v)) && t.instructions.len() <= 100_000
+                && t.deliverable.len() <= 16_384 && t.acceptance.len() <= 16_384)
         && !c.source_refs.is_empty() && unique_refs(&c.source_refs)
         && unique_refs(&c.proof_refs) && unique_refs(&c.reopening_refs)
         && unique_refs(&c.retained_residual_refs)
@@ -168,8 +195,13 @@ fn valid_proposal(state: &Campaign, p: &WorkProposal) -> bool {
         && m.target_residual_refs.iter().all(|r| c.retained_residual_refs.contains(r))
 }
 
+fn exact_operation(p: &Prepared, op: &OperationBinding) -> bool {
+    op.key == p.key && op.executor_ref == p.proposal.executor_ref &&
+        [&op.project_ref,&op.thread_ref,&op.run_ref].iter().all(|v|nonempty(v))
+}
+
 fn exact_observation(p: &Prepared, o: &Observation) -> bool {
-    p.key == o.key &&
+    p.key == o.key && o.operation.as_ref().map_or(true, |op| exact_operation(p,op)) &&
         [o.artifact_ref.as_str(), o.observation_ref.as_str(), o.artifact_digest.as_str(),
          o.environment_ref.as_str()].iter().all(|s| nonempty(s))
 }
@@ -197,8 +229,19 @@ fn commit<J: FactoryJournal>(journal: &mut J, old: &Campaign, mut next: Campaign
 fn settle_effect<J: FactoryJournal>(journal: &mut J, state: &Campaign, p: Prepared,
     effect: EffectResult) -> Result<Stop, FactoryError> {
     let mut next = state.clone();
+    let prior_operation = match &state.phase {
+        Phase::Held { operation, .. } => operation.clone(),
+        _ => None,
+    };
     let result = match effect {
-        EffectResult::Observed(o) if exact_observation(&p, &o) => {
+        EffectResult::Started(op) if exact_operation(&p,&op) &&
+            prior_operation.as_ref().map_or(true, |old| old == &op) => {
+            let reason = "worker launched; await exact operation observation".to_string();
+            next.phase = Phase::Held { prepared:p, reason:reason.clone(), operation:Some(op) };
+            Stop::Held(reason)
+        }
+        EffectResult::Observed(o) if exact_observation(&p, &o) &&
+            prior_operation.as_ref().map_or(true, |old| o.operation.as_ref()==Some(old)) => {
             next.phase = Phase::Observed { prepared: p, observation: o };
             Stop::Progress
         }
@@ -207,7 +250,7 @@ fn settle_effect<J: FactoryJournal>(journal: &mut J, state: &Campaign, p: Prepar
                 EffectResult::Unknown(s) if nonempty(&s) => s,
                 _ => "missing or mismatched effect receipt".into(),
             };
-            next.phase = Phase::Held { prepared: p, reason: reason.clone() };
+            next.phase = Phase::Held { prepared: p, reason: reason.clone(), operation: prior_operation };
             Stop::Held(reason)
         }
     };
@@ -276,13 +319,14 @@ pub fn step<J: FactoryJournal, P: FactoryPorts>(journal: &mut J, ports: &mut P)
             if !same_coordinates(&state,&p) { return Err(FactoryError::Invalid("pending coordinate mismatch")); }
             let reason = "recovered pending attempt; reconcile only".to_string();
             let mut next = state.clone();
-            next.phase = Phase::Held { prepared:p, reason:reason.clone() };
+            next.phase = Phase::Held { prepared:p, reason:reason.clone(), operation:None };
             commit(journal,&state,next)?;
             Ok(Stop::Held(reason))
         }
-        Phase::Held { prepared:p, .. } => {
+        Phase::Held { prepared:p, operation, .. } => {
             if !same_coordinates(&state,&p) { return Err(FactoryError::Invalid("held coordinate mismatch")); }
-            let effect = ports.reconcile(&p);
+            if operation.as_ref().is_some_and(|op| !exact_operation(&p,op)) { return Err(FactoryError::Invalid("operation coordinate mismatch")); }
+            let effect = ports.reconcile(&p,operation.as_ref());
             settle_effect(journal,&state,p,effect)
         }
         Phase::Observed { prepared:p, observation:o } => {
@@ -382,7 +426,7 @@ mod tests {
             wrong_artifact:false,self_check:false,incomplete_context:false,feedback_seen:false}}
     }
     fn observe(p:&Prepared)->Observation {
-        Observation{key:p.key.clone(),artifact_ref:"mesh-or-code:revision".into(),
+        Observation{operation:None,key:p.key.clone(),artifact_ref:"mesh-or-code:revision".into(),
             observation_ref:"actual-observation".into(),artifact_digest:"digest".into(),
             environment_ref:"matched-frame-and-toolchain".into()}
     }
@@ -393,7 +437,7 @@ mod tests {
             let retained=if self.incomplete_context {vec![]} else {
                 s.frontier.residuals.iter().map(|r|r.residual_ref.clone()).collect()
             };
-            Ok(vec![WorkProposal {candidate:FrontierCandidateMove{
+            Ok(vec![WorkProposal {lead_contract:None,candidate:FrontierCandidateMove{
                 target_residual_refs:vec![r.residual_ref.clone()],move_:CandidateMove{
                     move_ref:format!("move:{}",s.sequence),strategy:ExecutionStrategy::LocalFixture,
                     source_ref:Some("source:spec".into()),provider_operation_ref:"tool:fixture".into(),
@@ -413,7 +457,7 @@ mod tests {
             if self.unknown {EffectResult::Unknown("commit_unknown".into())}
             else {EffectResult::Observed(observe(p))}
         }
-        fn reconcile(&mut self,p:&Prepared)->EffectResult {
+        fn reconcile(&mut self,p:&Prepared,_:Option<&OperationBinding>)->EffectResult {
             self.reconciles+=1; EffectResult::Observed(observe(p))
         }
         fn verify(&mut self,p:&Prepared,o:&Observation)->Result<ScopedCheck,String>{
