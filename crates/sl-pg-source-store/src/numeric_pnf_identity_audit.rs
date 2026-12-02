@@ -5903,6 +5903,23 @@ pub fn probe_authenticated_native_query_admission(
     consumer:&str,query:&str,horizon:i16,evidence_ref:&str,
     locator:&sensiblaw_formal_proof_bridge::RefereeReceiptLocator,
 )->Result<serde_json::Value,NativeNumericAuditError>{
+    let mut db=Client::connect(url,NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'")?;
+    let result=probe_authenticated_native_query_admission_tx(&mut tx,run,doc,source_sha,demand_id,
+        consumer,query,horizon,evidence_ref,locator)?;
+    tx.rollback()?;
+    Ok(result)
+}
+
+/// Reuse the original domain probe under the caller's serializable snapshot.
+/// Every trial write is isolated by a savepoint and rolled back before return.
+/// The caller can durably record the observation, not publish a certificate.
+pub(crate) fn probe_authenticated_native_query_admission_tx(
+    outer:&mut postgres::Transaction<'_>,run:&str,doc:&str,source_sha:&str,demand_id:i64,
+    consumer:&str,query:&str,horizon:i16,evidence_ref:&str,
+    locator:&sensiblaw_formal_proof_bridge::RefereeReceiptLocator,
+)->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::{json,Value};
     use sensiblaw_formal_proof_bridge::{
         reopen_authenticated_formal_evidence_tx,read_source_bound_referee_receipt,
@@ -5911,9 +5928,9 @@ pub fn probe_authenticated_native_query_admission(
         ||!matches!(horizon,3|6|9)||evidence_ref.trim().is_empty(){
         return Err(NativeNumericAuditError::ForeignSource);
     }
-    let mut db=Client::connect(url,NoTls)?;
-    let mut tx=db.transaction()?;
-    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'")?;
+    let isolation:String=outer.query_one("SHOW transaction_isolation",&[])?.get(0);
+    if isolation!="serializable"{return Err(NativeNumericAuditError::WitnessNotCurrent);}
+    let mut tx=outer.transaction()?;
     let packet=query_native_demand_fibre_tx(&mut tx,run,doc,source_sha,demand_id)?;
     let binding=&packet["original_source_binding"];
     let revision=binding["source_revision_ref"].as_str().filter(|s|!s.is_empty())
