@@ -95,9 +95,135 @@ impl<Owner:Ord+Clone,Coordinate:Ord+Clone> SharedIncidence<Owner,Coordinate>{
     }
 }
 
+
+/// Exact first and second binary moments of the existing frequency-ranked
+/// panel. All incidence coordinates (including unselected ones) survive.
+/// Integer moments are diagnostics, not semantic coverage or omission licences.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct BinaryPanelMoments<C:Ord>{
+    n:usize,
+    eligible:usize,
+    columns:Vec<(C,usize)>,
+    pairs:Vec<Vec<usize>>,
+}
+impl<C:Ord+Clone> BinaryPanelMoments<C>{
+    fn selection<O:Ord+Clone>(i:&SharedIncidence<O,C>,cap:usize)->(usize,Vec<(C,usize)>){
+        let n=i.owners().len();
+        let mut cols=i.coordinates().iter().filter(|(_,s)|!s.is_empty()&&s.len()<n)
+            .map(|(c,s)|(c.clone(),s.len())).collect::<Vec<_>>();
+        cols.sort_by(|a,b|b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let eligible=cols.len();
+        cols.truncate(cap);
+        (eligible,cols)
+    }
+    pub fn from_incidence<O:Ord+Clone>(i:&SharedIncidence<O,C>,cap:usize)->Self{
+        let (eligible,columns)=Self::selection(i,cap);
+        Self::from_selection(i,eligible,columns)
+    }
+    fn from_selection<O:Ord+Clone>(i:&SharedIncidence<O,C>,eligible:usize,columns:Vec<(C,usize)>)->Self{
+        let p=columns.len();
+        let mut pairs=vec![vec![0;p];p];
+        for a in 0..p{
+            for b in a..p{
+                let both=i.coordinates()[&columns[a].0].intersection(&i.coordinates()[&columns[b].0]).count();
+                pairs[a][b]=both;pairs[b][a]=both;
+            }
+        }
+        Self{n:i.owners().len(),eligible,columns,pairs}
+    }
+    pub fn n(&self)->usize{self.n}
+    pub fn eligible(&self)->usize{self.eligible}
+    pub fn columns(&self)->&[(C,usize)]{&self.columns}
+    pub fn pair(&self,a:usize,b:usize)->Option<usize>{
+        self.pairs.get(a)?.get(b).copied()
+    }
+}
+
+/// Own the incidence and its moments together: an external writer cannot
+/// invalidate the moment cache. Only a checked signed row delta mutates it.
+/// A changing selected panel is refreshed using exact posting intersections,
+/// not by replaying source parsing or evaluating semantic consumer rows.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct IncrementalBinaryMoments<O:Ord,C:Ord>{
+    incidence:SharedIncidence<O,C>,
+    panel:BinaryPanelMoments<C>,
+    cap:usize,
+}
+impl<O:Ord+Clone,C:Ord+Clone> IncrementalBinaryMoments<O,C>{
+    pub fn new(incidence:SharedIncidence<O,C>,cap:usize)->Self{
+        let panel=BinaryPanelMoments::from_incidence(&incidence,cap);
+        Self{incidence,panel,cap}
+    }
+    pub fn incidence(&self)->&SharedIncidence<O,C>{&self.incidence}
+    pub fn panel(&self)->&BinaryPanelMoments<C>{&self.panel}
+    /// None means stale old support (no mutation); Some(true) means the
+    /// ranked column identities/order changed and the bounded panel refreshed.
+    /// Some(false) means only supplied row contributions changed.
+    pub fn apply_checked_row_delta(&mut self,delta:&CheckedRowDelta<O,C>)->Option<bool>{
+        self.incidence.apply_checked_row_delta(delta)?;
+        let (eligible,columns)=BinaryPanelMoments::selection(&self.incidence,self.cap);
+        if !columns.iter().map(|x|&x.0).eq(self.panel.columns.iter().map(|x|&x.0)){
+            self.panel=BinaryPanelMoments::from_selection(&self.incidence,eligible,columns);
+            return Some(true);
+        }
+        // Remove every old contribution before adding any new one. This
+        // keeps intermediate counts nonnegative and bounded by owner count.
+        let p=columns.len();
+        for (before,_) in delta.values(){
+            if let Some(row)=before{
+                let hit=(0..p).filter(|&a|row.contains(&columns[a].0)).collect::<Vec<_>>();
+                for &a in &hit{for &b in &hit{self.panel.pairs[a][b]-=1;}}
+            }
+        }
+        for (_,after) in delta.values(){
+            if let Some(row)=after{
+                let hit=(0..p).filter(|&a|row.contains(&columns[a].0)).collect::<Vec<_>>();
+                for &a in &hit{for &b in &hit{self.panel.pairs[a][b]+=1;}}
+            }
+        }
+        self.panel.n=self.incidence.owners().len();
+        self.panel.eligible=eligible;
+        self.panel.columns=columns;
+        Some(false)
+    }
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn signed_binary_moments_match_rebuild_for_all_two_row_three_feature_transitions(){
+        // Each row is absent, empty, or one of seven nonempty supports.
+        fn rows(mut code:usize)->BTreeMap<usize,BTreeSet<usize>>{
+            let mut rows=BTreeMap::new();
+            for o in 0..2{
+                let state=code%9;code/=9;
+                if state>0{
+                    rows.insert(o,(0..3).filter(|&c|((state-1)&(1<<c))!=0).collect());
+                }
+            }
+            rows
+        }
+        for cap in [0,1,2,3]{
+            for a in 0..81{for b in 0..81{
+                let old=rows(a);let new=rows(b);
+                let mut index=IncrementalBinaryMoments::new(SharedIncidence::from_rows(old.clone()).unwrap(),cap);
+                let delta=(0..2).filter(|o|old.get(o)!=new.get(o))
+                    .map(|o|(o,(old.get(&o).cloned(),new.get(&o).cloned()))).collect();
+                index.apply_checked_row_delta(&delta).unwrap();
+                assert_eq!(index,IncrementalBinaryMoments::new(SharedIncidence::from_rows(new).unwrap(),cap));
+            }}
+        }
+    }
+    #[test]
+    fn stale_binary_moment_delta_refuses_without_mutation(){
+        let mut i=IncrementalBinaryMoments::new(SharedIncidence::from_rows([(0,BTreeSet::from(["a"])),(1,BTreeSet::new())]).unwrap(),32);
+        let old=i.clone();
+        let d=CheckedRowDelta::from([(0,(Some(BTreeSet::new()),None))]);
+        assert_eq!(i.apply_checked_row_delta(&d),None);
+        assert_eq!(i,old);
+    }
     #[test]
     fn signed_row_delta_preserves_empty_owners_and_exact_reverse_support(){
         let before=BTreeMap::from([(0,BTreeSet::from(["a","b"])),(1,BTreeSet::from(["a"])),(2,BTreeSet::new())]);
