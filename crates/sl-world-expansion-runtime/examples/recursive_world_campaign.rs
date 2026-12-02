@@ -131,7 +131,13 @@ fn main()->Res<()>{
                     routing.residuals=rows;
                     write_atomic(&root.join("event-anchor-audit.json"),&serde_json::to_vec(&audit)?)?;
                 }
-                let Some(selection)=c.select(s.bounds,&routing,&g)? else{return emit(json!({"stop":true,"report":c.report(s.bounds,&routing)}));};
+                let Some(selection)=c.select(s.bounds,&routing,&g)? else{
+                    let db=load_database_config(None)?;
+                    let wakes=sensiblaw_pg_source_store::inspect_recursive_formal_wakes(&db,&s.consumer)?;
+                    return emit(json!({"stop":true,"acquisition_work_exhausted":true,
+                        "proof_work_pending":wakes["pending_count"],"durable_admission_paid":false,
+                        "report":c.report(s.bounds,&routing)}));
+                };
                 let result=NativeArticleProvider{acquisition_authorized:true}.acquire(&selection.route);
                 let staged=c.stage(s.bounds,&selection,result)?;
                 s.update_campaign(staged);
@@ -318,11 +324,16 @@ fn main()->Res<()>{
             let locator=sensiblaw_pg_source_store::RefereeReceiptLocator{repo:a[4].clone(),sha:a[5].clone(),
                 path:a[6].clone(),canonical_thread_id:a[7].clone()};
             let db=load_database_config(None)?;
-            let receipt=sensiblaw_pg_source_store::inspect_authenticated_consumer_formal_payment(
+            // PostgreSQL is the authority for pending wake history. Do not
+            // acknowledge a wake via the local checkpoint before DB commit.
+            let receipt=sensiblaw_pg_source_store::record_recursive_formal_wake(
                 &db,&s.consumer,&residual.residual_ref,&residual.proposition_ref,&a[3],&locator)?;
-            let key=sha(&serde_json::to_vec(&receipt)?);
-            s.formal_wake_observations.insert(key,receipt.clone());save(root,&s)?;
             emit(receipt)
+        }
+        "proof-wakes"=>{
+            if a.len()!=2{return Err("proof-wakes takes no arguments".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::inspect_recursive_formal_wakes(&db,&s.consumer)?)
         }
         "jmd-audit"=>{
             if a.len()!=3||!head_valid(&a[2]){return Err("jmd-audit GOLDEN_HEAD".into());}
