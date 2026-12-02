@@ -409,141 +409,77 @@ struct ProductFactorRow {
 }
 
 fn ensure_l2_product_summaries(
-    client: &mut Client,
-    source_revision_ref: &str,
-    work: &mut CorpusReconciliationWork,
-) -> Result<(), CorpusReconciliationError> {
-    let products = client.query(
-        r#"
-        SELECT DISTINCT b.candidate_product_ref
-        FROM pnf.statement_candidate_batch b
-        JOIN corpus.source_statement s ON s.statement_ref=b.statement_ref
-        WHERE s.source_revision_ref=$1
-          AND b.candidate_product_ref IS NOT NULL
-        ORDER BY b.candidate_product_ref
-        "#,
-        &[&source_revision_ref],
-    )?;
-
-    for row in products {
-        let product_ref: String = row.get::<_, Option<String>>(0)
+    client:&mut Client,source_revision_ref:&str,work:&mut CorpusReconciliationWork,
+)->Result<(),CorpusReconciliationError>{
+    // Inventory once; inspect all existing summary headers and cached entity
+    // cardinalities together. Only missing canonical products read factors.
+    let rows=client.query(r#"
+        WITH wanted AS (
+          SELECT DISTINCT b.candidate_product_ref AS product_ref
+          FROM pnf.statement_candidate_batch b JOIN corpus.source_statement s ON s.statement_ref=b.statement_ref
+          WHERE s.source_revision_ref=$1 AND b.candidate_product_ref IS NOT NULL
+        ), entity_counts AS (
+          SELECT e.product_ref,count(*)::bigint AS n
+          FROM semantic.l2_candidate_product_entity_factor e JOIN wanted w USING(product_ref)
+          WHERE e.detector_ref=$2 GROUP BY e.product_ref
+        )
+        SELECT w.product_ref,p.factor_count,
+          (p.exact_reopen_validated AND p.candidate_only AND NOT p.creates_semantic_authority AND NOT p.applicability_promoted AND NOT p.claim_truth_promoted),
+          c.factor_count,c.entity_factor_count,
+          (c.exact_reopen_validated AND c.candidate_only AND NOT c.creates_entity_identity AND NOT c.creates_proposition_identity AND NOT c.creates_event_identity
+           AND NOT c.creates_semantic_authority AND NOT c.applicability_promoted AND NOT c.claim_truth_promoted),
+          coalesce(e.n,0)
+        FROM wanted w LEFT JOIN pnf.candidate_semantic_product p USING(product_ref)
+        LEFT JOIN semantic.l2_candidate_product_summary c ON c.product_ref=w.product_ref AND c.detector_ref=$2
+        LEFT JOIN entity_counts e ON e.product_ref=w.product_ref ORDER BY w.product_ref
+    "#,&[&source_revision_ref,&DETECTOR_REF])?;
+    let mut missing=Vec::<(String,usize)>::new();
+    for row in rows{
+        let id:String=row.get(0);
+        let count=row.get::<_,Option<i64>>(1).and_then(|n|usize::try_from(n).ok())
             .ok_or(CorpusReconciliationError::ExistingRowConflict)?;
-        let existing = client.query_opt(
-            r#"
-            SELECT s.factor_count, s.entity_factor_count, s.exact_reopen_validated,
-                   s.candidate_only, s.creates_entity_identity,
-                   s.creates_proposition_identity, s.creates_event_identity,
-                   s.creates_semantic_authority, s.applicability_promoted,
-                   s.claim_truth_promoted,
-                   p.factor_count, p.exact_reopen_validated, p.candidate_only,
-                   p.creates_semantic_authority, p.applicability_promoted,
-                   p.claim_truth_promoted
-            FROM semantic.l2_candidate_product_summary s
-            JOIN pnf.candidate_semantic_product p
-              ON p.product_ref=s.product_ref
-            WHERE s.product_ref=$1 AND s.detector_ref=$2
-            "#,
-            &[&product_ref, &DETECTOR_REF],
-        )?;
-        if let Some(existing) = existing {
-            if !existing.get::<_, bool>(2)
-                || !existing.get::<_, bool>(3)
-                || existing.get::<_, bool>(4)
-                || existing.get::<_, bool>(5)
-                || existing.get::<_, bool>(6)
-                || existing.get::<_, bool>(7)
-                || existing.get::<_, bool>(8)
-                || existing.get::<_, bool>(9)
-                || !existing.get::<_, bool>(11)
-                || !existing.get::<_, bool>(12)
-                || existing.get::<_, bool>(13)
-                || existing.get::<_, bool>(14)
-                || existing.get::<_, bool>(15)
-            {
-                return Err(CorpusReconciliationError::PromotionBoundary);
-            }
-            if existing.get::<_, i64>(0) != existing.get::<_, i64>(10) {
+        if row.get::<_,Option<bool>>(2)!=Some(true){return Err(CorpusReconciliationError::PromotionBoundary);}
+        if let Some(cached)=row.get::<_,Option<i64>>(3){
+            if row.get::<_,Option<bool>>(5)!=Some(true){return Err(CorpusReconciliationError::PromotionBoundary);}
+            if cached!=count as i64||row.get::<_,Option<i64>>(4)!=Some(row.get::<_,i64>(6)){
                 return Err(CorpusReconciliationError::ExistingRowConflict);
             }
-            let entity_factor_count = existing.get::<_, i64>(1);
-            if entity_factor_count < 0 {
-                return Err(CorpusReconciliationError::ExistingRowConflict);
-            }
-            let cached_entities: i64 = client
-                .query_one(
-                    "SELECT COUNT(*)::BIGINT
-                     FROM semantic.l2_candidate_product_entity_factor
-                     WHERE product_ref=$1 AND detector_ref=$2",
-                    &[&product_ref, &DETECTOR_REF],
-                )?
-                .get(0);
-            if cached_entities != entity_factor_count {
-                return Err(CorpusReconciliationError::ExistingRowConflict);
-            }
-            work.product_summary_reuse_hits += 1;
-            continue;
+            work.product_summary_reuse_hits+=1;
+        }else{
+            if row.get::<_,i64>(6)!=0{return Err(CorpusReconciliationError::ExistingRowConflict);}
+            missing.push((id,count));
         }
-
-        let product = client.query_one(
-            r#"
-            SELECT factor_count, exact_reopen_validated, candidate_only,
-                   creates_semantic_authority, applicability_promoted,
-                   claim_truth_promoted
-            FROM pnf.candidate_semantic_product
-            WHERE product_ref=$1
-            "#,
-            &[&product_ref],
-        )?;
-        if !product.get::<_, bool>(1)
-            || !product.get::<_, bool>(2)
-            || product.get::<_, bool>(3)
-            || product.get::<_, bool>(4)
-            || product.get::<_, bool>(5)
-        {
-            return Err(CorpusReconciliationError::PromotionBoundary);
-        }
-
-        let factor_rows = client.query(
-            r#"
-            SELECT factor_ordinal, token_ordinal, start_offset, end_offset,
-                   role_ref, surface, lemma, dependency_ref, candidate_only
+    }
+    let progress=sensiblaw_core::progress::Progress::new("l2-product-summaries","missing_products",Some(missing.len()));
+    let mut completed=0usize;
+    for chunk in missing.chunks(128){
+        let refs=chunk.iter().map(|(id,_)|id.clone()).collect::<Vec<_>>();
+        let mut tx=client.transaction()?;
+        let mut grouped=BTreeMap::<String,Vec<ProductFactorRow>>::new();
+        for row in tx.query(r#"
+            SELECT product_ref,factor_ordinal,token_ordinal,start_offset,end_offset,
+                role_ref,surface,lemma,dependency_ref,candidate_only
             FROM pnf.candidate_semantic_product_factor
-            WHERE product_ref=$1
-            ORDER BY factor_ordinal
-            "#,
-            &[&product_ref],
-        )?;
-        let mut factors = Vec::with_capacity(factor_rows.len());
-        for row in factor_rows {
-            if !row.get::<_, bool>(8) {
-                return Err(CorpusReconciliationError::PromotionBoundary);
-            }
-            let factor = ProductFactorRow {
-                factor_ordinal: row.get(0),
-                token_ordinal: row.get(1),
-                start_offset: row.get(2),
-                end_offset: row.get(3),
-                role_ref: row.get(4),
-                surface: row.get(5),
-                lemma: row.get(6),
-                dependency_ref: row.get(7),
-            };
-            if factor.factor_ordinal < 0
-                || factor.token_ordinal < 0
-                || factor.start_offset < 0
-                || factor.end_offset <= factor.start_offset
-            {
+            WHERE product_ref=ANY($1) ORDER BY product_ref,factor_ordinal
+        "#,&[&refs])?{
+            if !row.get::<_,bool>(9){return Err(CorpusReconciliationError::PromotionBoundary);}
+            let factor=ProductFactorRow{factor_ordinal:row.get(1),token_ordinal:row.get(2),
+                start_offset:row.get(3),end_offset:row.get(4),role_ref:row.get(5),
+                surface:row.get(6),lemma:row.get(7),dependency_ref:row.get(8)};
+            if factor.factor_ordinal<0||factor.token_ordinal<0||factor.start_offset<0||factor.end_offset<=factor.start_offset{
                 return Err(CorpusReconciliationError::ExistingRowConflict);
             }
-            factors.push(factor);
+            grouped.entry(row.get(0)).or_default().push(factor);
         }
-        if product.get::<_, i64>(0) < 0
-            || product.get::<_, i64>(0) as usize != factors.len()
-        {
-            return Err(CorpusReconciliationError::ExistingRowConflict);
-        }
-        work.factor_rows_scanned += factors.len();
-
+        let mut summary_refs=Vec::new();let mut factor_counts=Vec::new();let mut entity_counts=Vec::new();
+        let mut bases=Vec::new();let mut polarities=Vec::new();let mut event_flags=Vec::new();
+        let mut e_refs=Vec::new();let mut e_ord=Vec::new();let mut e_tokens=Vec::new();let mut e_start=Vec::new();
+        let mut e_end=Vec::new();let mut e_fingerprints=Vec::new();let mut e_roles=Vec::new();
+        let mut e_surfaces=Vec::new();let mut e_lemmas=Vec::new();
+        for (product_ref,count) in chunk{
+            let factors=grouped.remove(product_ref).unwrap_or_default();
+            if factors.len()!=*count{return Err(CorpusReconciliationError::ExistingRowConflict);}
+            work.factor_rows_scanned+=factors.len();
         let mut actors = Vec::new();
         let mut predicates = Vec::new();
         let mut patients = Vec::new();
@@ -592,74 +528,51 @@ fn ensure_l2_product_summaries(
         let creates_event_candidate =
             base_signature.is_some() && (!actors.is_empty() || !patients.is_empty());
 
-        let entity_factor_count = entity_factors.len();
-        let mut tx = client.transaction()?;
-        tx.execute(
-            r#"
-            INSERT INTO semantic.l2_candidate_product_summary
-              (product_ref, detector_ref, factor_count, entity_factor_count,
-               exact_reopen_validated, base_signature_ref,
-               polarity_ref, creates_event_candidate, candidate_only,
-               creates_entity_identity, creates_proposition_identity,
-               creates_event_identity, creates_semantic_authority,
-               applicability_promoted, claim_truth_promoted)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,FALSE)
-            ON CONFLICT (product_ref, detector_ref) DO NOTHING
-            "#,
-            &[
-                &product_ref,
-                &DETECTOR_REF,
-                &(factors.len() as i64),
-                &(entity_factor_count as i64),
-                &true,
-                &base_signature,
-                &polarity,
-                &creates_event_candidate,
-            ],
-        )?;
 
-        for factor in &entity_factors {
-            let normalized = normalize(&factor.lemma);
-            let entity_fingerprint_ref =
-                format!("entity-fingerprint:{}", digest_ref("entity:v1", &[&normalized]));
-            tx.execute(
-                r#"
-                INSERT INTO semantic.l2_candidate_product_entity_factor
-                  (product_ref, detector_ref, factor_ordinal, token_ordinal,
-                   start_offset, end_offset, entity_fingerprint_ref, role_ref,
-                   surface, lemma, candidate_only, creates_entity_identity,
-                   creates_semantic_authority, claim_truth_promoted)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,TRUE,FALSE,FALSE,FALSE)
-                ON CONFLICT (product_ref, detector_ref, factor_ordinal) DO NOTHING
-                "#,
-                &[
-                    &product_ref,
-                    &DETECTOR_REF,
-                    &factor.factor_ordinal,
-                    &factor.token_ordinal,
-                    &factor.start_offset,
-                    &factor.end_offset,
-                    &entity_fingerprint_ref,
-                    &factor.role_ref,
-                    &factor.surface,
-                    &factor.lemma,
-                ],
-            )?;
+            summary_refs.push(product_ref.clone());factor_counts.push(factors.len() as i64);
+            entity_counts.push(entity_factors.len() as i64);bases.push(base_signature);
+            polarities.push(polarity);event_flags.push(creates_event_candidate);
+            for factor in entity_factors{
+                e_refs.push(product_ref.clone());e_ord.push(factor.factor_ordinal);e_tokens.push(factor.token_ordinal);
+                e_start.push(factor.start_offset);e_end.push(factor.end_offset);
+                e_fingerprints.push(format!("entity-fingerprint:{}",digest_ref("entity:v1",&[&normalize(&factor.lemma)])));
+                e_roles.push(factor.role_ref);e_surfaces.push(factor.surface);e_lemmas.push(factor.lemma);
+            }
         }
+        if !grouped.is_empty(){return Err(CorpusReconciliationError::ExistingRowConflict);}
+        // Same summary and entity values as the original detector, written in
+        // bounded committed chunks. Concurrent conflicting writes refuse
+        // rather than accepting a stale summary by count alone.
+        let inserted=tx.execute(r#"
+            INSERT INTO semantic.l2_candidate_product_summary
+            (product_ref,detector_ref,factor_count,entity_factor_count,exact_reopen_validated,
+            base_signature_ref,polarity_ref,creates_event_candidate,candidate_only,
+            creates_entity_identity,creates_proposition_identity,creates_event_identity,
+            creates_semantic_authority,applicability_promoted,claim_truth_promoted)
+            SELECT u.id,$1,u.n,u.e,TRUE,u.base,u.polarity,u.event,TRUE,FALSE,FALSE,FALSE,FALSE,FALSE,FALSE
+            FROM unnest($2::text[],$3::bigint[],$4::bigint[],$5::text[],$6::text[],$7::boolean[])
+            AS u(id,n,e,base,polarity,event)
+            ON CONFLICT(product_ref,detector_ref) DO NOTHING
+        "#,&[&DETECTOR_REF,&summary_refs,&factor_counts,&entity_counts,&bases,&polarities,&event_flags])?;
+        if inserted as usize!=chunk.len(){return Err(CorpusReconciliationError::ExistingRowConflict);}
+        let inserted_entities=tx.execute(r#"
+            INSERT INTO semantic.l2_candidate_product_entity_factor
+            (product_ref,detector_ref,factor_ordinal,token_ordinal,start_offset,end_offset,
+             entity_fingerprint_ref,role_ref,surface,lemma,candidate_only,creates_entity_identity,
+             creates_semantic_authority,claim_truth_promoted)
+            SELECT u.id,$1,u.ord,u.tok,u.start_at,u.end_at,u.fingerprint,u.role,u.surface,u.lemma,
+                   TRUE,FALSE,FALSE,FALSE
+            FROM unnest($2::text[],$3::integer[],$4::integer[],$5::bigint[],$6::bigint[],
+                        $7::text[],$8::text[],$9::text[],$10::text[])
+            AS u(id,ord,tok,start_at,end_at,fingerprint,role,surface,lemma)
+            ON CONFLICT(product_ref,detector_ref,factor_ordinal) DO NOTHING
+        "#,&[&DETECTOR_REF,&e_refs,&e_ord,&e_tokens,&e_start,&e_end,&e_fingerprints,&e_roles,&e_surfaces,&e_lemmas])?;
+        if inserted_entities as usize!=e_refs.len(){return Err(CorpusReconciliationError::ExistingRowConflict);}
         tx.commit()?;
-        let cached_entities: i64 = client
-            .query_one(
-                "SELECT COUNT(*)::BIGINT
-                 FROM semantic.l2_candidate_product_entity_factor
-                 WHERE product_ref=$1 AND detector_ref=$2",
-                &[&product_ref, &DETECTOR_REF],
-            )?
-            .get(0);
-        if cached_entities != entity_factor_count as i64 {
-            return Err(CorpusReconciliationError::ExistingRowConflict);
-        }
-        work.product_summaries_created += 1;
+        work.product_summaries_created+=chunk.len();completed+=chunk.len();
+        progress.update(completed,"committed original product summaries");
     }
+    progress.finish("complete","missing product summaries committed");
     Ok(())
 }
 
