@@ -14,6 +14,9 @@ pub fn parse_name_search_candidates(literal:&str,language:&str,bytes:&[u8])
         !language.bytes().all(|b|b.is_ascii_lowercase()||b==b'-')||bytes.len()>LIMIT{return Err(bad());}
     let raw:Value=serde_json::from_slice(bytes).map_err(|_|bad())?;
     if raw.get("error").is_some()||raw["success"]!=1{return Err(bad());}
+    if let Some(next)=raw.get("search-continue"){
+        if !next.is_null()&&next.as_u64().filter(|n|*n>0).is_none(){return Err(bad());}
+    }
     let hits=raw["search"].as_array().ok_or_else(bad)?;
     if hits.len()>10{return Err(bad());}
     let mut seen=BTreeSet::new();
@@ -34,17 +37,29 @@ pub fn parse_name_search_candidates(literal:&str,language:&str,bytes:&[u8])
 }
 
 pub fn fetch_name_search_candidates(literal:&str,language:&str)->Result<(Value,Vec<u8>),ProviderError>{
+    fetch_name_search_candidates_page(literal,language,None)
+}
+
+/// Continue the original provider workset, not a new rank-one search.
+/// Caller retains and validates the request offset and original response.
+pub fn fetch_name_search_candidates_page(literal:&str,language:&str,offset:Option<u64>)
+    ->Result<(Value,Vec<u8>),ProviderError>{
     if literal.trim().is_empty()||literal.chars().count()>256||
         language.is_empty()||language.len()>20||
         !language.bytes().all(|b|b.is_ascii_lowercase()||b==b'-'){
         return Err(ProviderError::InvalidInput("invalid name search coordinate".into()));
     }
-    let response=ureq::get("https://www.wikidata.org/w/api.php")
+    let mut request=ureq::get("https://www.wikidata.org/w/api.php")
         .query("action","wbsearchentities").query("search",literal)
         .query("language",language).query("uselang",language)
         .query("type","item").query("limit","10").query("format","json")
         .set("User-Agent","SensibLaw-SLR/0.1 (bounded candidate identity research)")
-        .timeout(std::time::Duration::from_secs(30)).call()?;
+        .timeout(std::time::Duration::from_secs(30));
+    if let Some(n)=offset{
+        if n==0{return Err(ProviderError::InvalidInput("invalid continuation offset".into()));}
+        request=request.query("continue",&n.to_string());
+    }
+    let response=request.call()?;
     let mut bytes=Vec::new();
     response.into_reader().take((LIMIT+1) as u64).read_to_end(&mut bytes)?;
     let result=parse_name_search_candidates(literal,language,&bytes)?;
