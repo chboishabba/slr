@@ -10,7 +10,7 @@ use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph,No
 use sensiblaw_proof_search_loop::world_observation::{WorldObservation,GetterBackend,
     FreshnessStatus,RetrievalStatus,ProvenanceClass};
 use sensiblaw_wikimedia_candidate_provider::{parse_exact_article_rendering,
-    parse_name_search_candidates,fetch_name_search_candidates,AcquiredEntityRdf,
+    parse_name_search_candidates,fetch_name_search_candidates,fetch_name_search_candidates_page,AcquiredEntityRdf,
     fetch_latest_entity_rdf_revision_receipt,entity_revision_receipt_from_rdf,
     emit_multilingual_wikipedia_candidates_from_rdf};
 use sensiblaw_route_selector::decode_route_candidate;
@@ -88,7 +88,34 @@ pub fn reenter_article_discovery(db:&DatabaseConfig,campaign:&mut Campaign,graph
         native["exact_persisted_packet_readback"]!=true{return Err("foreign native relation packet".into());}
     let inventory=native_predicate_name_inventory(&native,&names).map_err(|e|format!("{e:?}"))?;
     let event_refs: BTreeSet<_>=inventory.associations.iter().map(|a|a.left.coordinate()).collect();
-    let mut next=graph.extended(inventory.associations).map_err(|e|format!("{e:?}"))?;
+    let chart=article_chart(packet,html)?;
+    let route=string(&packet.receipt,"candidate_route")?;
+    let article=node(NodeKind::Article,route);
+    let hash=format!("sha256:{}",digest(chart.canonical_text.as_bytes()));
+    let mut associations=inventory.associations;
+    let mut seen_events=BTreeSet::new();
+    for a in &associations{
+        if a.left.kind==NodeKind::Event{seen_events.insert(a.left.clone());}
+    }
+    for event in seen_events{
+        associations.push(edge(article.clone(),event.clone(),"candidate:article-recorded-event",
+            revision,&hash,json!({"source_revision_ref":revision,"event_coordinate":event.coordinate(),
+                "relation_inventory_sha256":native["recorded_inventory_sha256"],"article_revision":packet.receipt}))?);
+    }
+    if let Some(qid)=sensiblaw_wikimedia_candidate_provider::reopen_discovery_page_subject(&packet.receipt,&packet.discovery)
+        .map_err(|e|e.to_string())?{
+        let source=string(&packet.receipt,"original_revision_ref")?;
+        associations.push(edge(article.clone(),node(NodeKind::Entity,&qid),"candidate:article-page-subject",
+            source,&format!("sha256:{}",digest(&packet.discovery)),json!({"qid":qid,"page":packet.receipt}))?);
+    }
+    let source=string(&packet.receipt,"original_revision_ref")?;
+    for row in packet.links["rows"].as_array().ok_or("missing original link rows")?{
+        if let Some(target)=row["candidate_route"].as_str(){
+            if target!=route{associations.push(edge(article.clone(),node(NodeKind::Article,target),
+                "candidate:article-explicit-link",source,&format!("sha256:{}",digest(&packet.link_response)),row.clone())?);}
+        }
+    }
+    let mut next=graph.extended(associations).map_err(|e|format!("{e:?}"))?;
     let mut staged=campaign.clone();
     let receipt=attach_mentions(&mut staged,&mut next,packet,html,&names,language,ledger)?;
     *campaign=staged;*graph=next;
@@ -122,7 +149,35 @@ fn validate_inventory(panel:&Value,text:&str)->Result<(),String>{
 #[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord, serde::Serialize, serde::Deserialize)]
 pub struct SearchKey{pub literal:String,pub language:String}
 #[derive(Clone,Debug, serde::Serialize, serde::Deserialize)]
-pub struct MentionSearch{pub receipt:Value,pub raw:Vec<u8>}
+pub struct MentionSearch{
+    pub receipt:Value,pub raw:Vec<u8>,
+    #[serde(default)] pub continuation_pages:Vec<MentionSearchPage>,
+    #[serde(default)] pub continuation_error:Option<String>,
+}
+#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
+pub struct MentionSearchPage{pub offset:u64,pub receipt:Value,pub raw:Vec<u8>}
+impl MentionSearch{
+    /// Exact original pages, no synthetic merged provider response.
+    pub fn checked_pages<'a>(&'a self,key:&SearchKey)->Result<Vec<(&'a Value,&'a [u8])>,String>{
+        let first=parse_name_search_candidates(&key.literal,&key.language,&self.raw).map_err(|e|e.to_string())?;
+        if first!=self.receipt{return Err("first search receipt mismatch".into());}
+        let mut result=vec![(&self.receipt,self.raw.as_slice())];
+        let mut next=first["provider_continuation"].as_u64();
+        for page in &self.continuation_pages{
+            if next!=Some(page.offset){return Err("foreign search continuation".into());}
+            let checked=parse_name_search_candidates(&key.literal,&key.language,&page.raw).map_err(|e|e.to_string())?;
+            if checked!=page.receipt{return Err("search continuation receipt mismatch".into());}
+            next=checked["provider_continuation"].as_u64();
+            if next.is_some_and(|n|n<=page.offset){return Err("nonadvancing search continuation".into());}
+            result.push((&page.receipt,page.raw.as_slice()));
+        }
+        Ok(result)
+    }
+    pub fn next_offset(&self)->Option<u64>{
+        self.continuation_pages.last().map(|p|&p.receipt).unwrap_or(&self.receipt)["provider_continuation"].as_u64()
+    }
+    pub fn needs_page(&self)->bool{self.continuation_error.is_none()&&self.next_offset().is_some()}
+}
 #[derive(Clone,Debug,Default)]
 pub struct MentionLedger{
     pub searches:BTreeMap<SearchKey,Result<MentionSearch,String>>,
@@ -135,8 +190,21 @@ impl MentionLedger{
         if !authorized{return Err("search not authorized".into());}
         if !self.searches.contains_key(&key){
             let r=fetch_name_search_candidates(&key.literal,&key.language)
-                .map(|(receipt,raw)|MentionSearch{receipt,raw}).map_err(|e|e.to_string());
+                .map(|(receipt,raw)|MentionSearch{receipt,raw,continuation_pages:vec![],continuation_error:None}).map_err(|e|e.to_string());
             self.searches.insert(key,r);
+        }else if let Some(Ok(search))=self.searches.get_mut(&key){
+            if search.needs_page(){
+                search.checked_pages(&key)?;
+                let offset=search.next_offset().ok_or("missing continuation")?;
+                match fetch_name_search_candidates_page(&key.literal,&key.language,Some(offset)){
+                    Ok((receipt,raw))=>{
+                        if receipt["provider_continuation"].as_u64().is_some_and(|n|n<=offset){
+                            search.continuation_error=Some("nonadvancing provider continuation".into());
+                        }else{search.continuation_pages.push(MentionSearchPage{offset,receipt,raw});}
+                    }
+                    Err(e)=>search.continuation_error=Some(e.to_string())
+                }
+            }
         }
         Ok(())
     }
@@ -144,9 +212,9 @@ impl MentionLedger{
     pub fn fetch_entity(&mut self,key:&SearchKey,qid:&str,authorized:bool)->Result<(),String>{
         if !authorized{return Err("entity acquisition not authorized".into());}
         let search=self.searches.get(key).ok_or("search not attempted")?.as_ref().map_err(|e|e.clone())?;
-        let checked=parse_name_search_candidates(&key.literal,&key.language,&search.raw).map_err(|e|e.to_string())?;
-        if checked!=search.receipt||!checked["candidates"].as_array().ok_or("no candidates")?
-            .iter().any(|h|h["qid_candidate"]==qid){return Err("foreign entity alternative".into());}
+        let pages=search.checked_pages(key)?;
+        if !pages.iter().any(|(p,_)|p["candidates"].as_array().is_some_and(|hits|
+            hits.iter().any(|h|h["qid_candidate"]==qid))){return Err("foreign entity alternative".into());}
         if !self.entities.contains_key(qid){
             self.entities.insert(qid.into(),fetch_latest_entity_rdf_revision_receipt(qid).map_err(|e|e.to_string()));
         }
@@ -186,16 +254,20 @@ pub fn attach_mentions(campaign:&mut Campaign,graph:&mut GapWorldGraph,packet:&A
                 match result{
                     Err(_)=>status="search_failed",
                     Ok(search)=>{
-                        let checked=parse_name_search_candidates(&key.literal,&key.language,&search.raw).map_err(|e|e.to_string())?;
-                        if checked!=search.receipt{return Err("search replay mismatch".into());}
-                        continuation=checked["provider_continuation"].clone();
+                        let pages=search.checked_pages(&key)?;
+                        continuation=json!(search.next_offset());
+                        status=if search.continuation_error.is_some(){"continuation_failed"}
+                            else if search.next_offset().is_some(){"continuation_pending"}
+                            else if pages.iter().all(|(p,_)|p["candidates"].as_array().is_some_and(|h|h.is_empty())){
+                                "no_recorded_hits"
+                            }else{"candidate_hits"};
+                        for (checked,raw_page) in pages{
                         let hits=checked["candidates"].as_array().ok_or("missing hits")?;
-                        status=if hits.is_empty(){"no_recorded_hits"}else{"candidate_hits"};
                         for hit in hits{
                             let qid=string(hit,"qid_candidate")?;
                             let mention=node(NodeKind::Mention,id);
                             let entity=node(NodeKind::Entity,qid);
-                            let h=format!("sha256:{}",digest(&search.raw));
+                            let h=format!("sha256:{}",digest(raw_page));
                             associations.push(edge(mention,entity.clone(),"candidate:mention-search",
                                 &format!("wikidata-search:{h}"),&h,json!({"demand":d,"search_hit":hit,"search_receipt":checked}))?);
                             let mut routes=Vec::new();
@@ -224,6 +296,7 @@ pub fn attach_mentions(campaign:&mut Campaign,graph:&mut GapWorldGraph,packet:&A
                                 None=>{}
                             }
                             alternatives.push(json!({"qid":qid,"state":state,"routes":routes,"identity_paid":false}));
+                        }
                         }
                     }
                 }
