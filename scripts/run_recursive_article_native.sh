@@ -15,6 +15,9 @@ LIMIT="${SLR_TIMEOUT_SECONDS:-90}"
 [[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] && ((LIMIT<=90))
 [[ "${1:-}" == --commit ]] || exit 2
 [[ -x "$DRIVER" && -x "$WORKER" && -x "$BIN" ]]
+SLR_WORLD_ROOT="$(realpath "$SLR_WORLD_ROOT")"
+exec 9>"$SLR_WORLD_ROOT/runner.lock"
+flock -n 9 || { echo "campaign runner already active" >&2; exit 2; }
 tmp="$SLR_WORLD_ROOT/operation.json"
 call(){ timeout --kill-after=5s "$LIMIT" "$@"; }
 call "$DRIVER" "$SLR_WORLD_ROOT" next --acquire >"$tmp"
@@ -25,17 +28,20 @@ dir="$(jq -er .directory "$tmp")"
 rev="$(jq -er .prepared.source_revision_ref "$tmp")"
 parser="$(jq -er .prepared.parser_run_ref "$tmp")"
 # Durable lease/checkpoint owner reopens previous work on every invocation.
-call "$WORKER" worker "$parser" "worker:recursive-local" 16 "$SLR_PARSER_SCRIPT" >"$dir/worker.json.tmp"
-jq -e '.queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$dir/worker.json.tmp" >/dev/null
-mv "$dir/worker.json.tmp" "$dir/worker.json"
-call "$WORKER" finalize "$parser" >"$dir/final.json.tmp"
-jq -e '.canonical_bytes_reload_identically and .every_region_reloaded and .candidate_pnf_reopen_complete' "$dir/final.json.tmp" >/dev/null
-mv "$dir/final.json.tmp" "$dir/final.json"
+if [[ ! -s "$dir/final.json" ]];then
+  call "$WORKER" worker "$parser" "worker:recursive-local" 16 "$SLR_PARSER_SCRIPT" >"$dir/worker.json.tmp"
+  jq -e --arg p "$parser" '.parser_run_ref==$p and .queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$dir/worker.json.tmp" >/dev/null
+  mv "$dir/worker.json.tmp" "$dir/worker.json"
+  call "$WORKER" finalize "$parser" >"$dir/final.json.tmp"
+  jq -e '.canonical_bytes_reload_identically and .every_region_reloaded and .candidate_pnf_reopen_complete' "$dir/final.json.tmp" >/dev/null
+  mv "$dir/final.json.tmp" "$dir/final.json"
+fi
 call "$BIN" numeric-pnf-native last-source-token "$rev" "$parser" >"$dir/terminal.json.tmp"
 mv "$dir/terminal.json.tmp" "$dir/terminal.json"
 start="$(jq -er .start "$dir/terminal.json")";end="$(jq -er .end "$dir/terminal.json")";literal="$(jq -er .literal "$dir/terminal.json")"
 source scripts/lib/slr_checkpoint_progress.sh
 slr_checkpoint_begin
+if [[ ! -s "$dir/publication.json" ]];then
 ready=0
 for ((i=0;i<${SLR_NUMERIC_MAX_STEPS:-32};i++));do
   call "$BIN" numeric-pnf-native compile-prefix "$rev" "$parser" "$start" 64 --commit >"$dir/compile.json.tmp"
@@ -47,6 +53,12 @@ done
 ((ready==1)) || exit 3
 call "$BIN" numeric-pnf-native publish-relation-prefix "$rev" "$parser" "$start" "$end" "$literal" --commit >"$dir/publication.json.tmp"
 mv "$dir/publication.json.tmp" "$dir/publication.json"
+fi
+jq -e --arg rev "$rev" --arg parser "$parser" '.source_revision_ref==$rev and .parser_run_ref==$parser and .world_truth_paid==false' "$dir/publication.json" >/dev/null
+# Reopen persisted numeric packet even on resume.
+call "$BIN" numeric-pnf-native relation-reopen "$(jq -er .numeric_run_ref "$dir/publication.json")" "$(jq -er .document_ref "$dir/publication.json")" "$(jq -er .snapshot_ref "$dir/publication.json")" "$(jq -er .packet_sha256 "$dir/publication.json")" >"$dir/reopened.json.tmp"
+jq -e '.exact_persisted_packet_readback' "$dir/reopened.json.tmp" >/dev/null
+mv "$dir/reopened.json.tmp" "$dir/reopened.json"
 language="$(jq -er '.projection.site | sub("\\.wikipedia\\.org$";"")' "$dir/prepared.json")"
 # One bounded search/entity/input attempt per 90s phase by default; resume
 # until the currently recorded candidate frontier is exhausted.

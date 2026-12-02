@@ -106,7 +106,7 @@ pub struct MultilingualArticleProjectionReceipt {
     pub same_qid_creates_semantic_equivalence: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcquiredEntityRdf {
     pub qid: String,
     pub revision_id: u64,

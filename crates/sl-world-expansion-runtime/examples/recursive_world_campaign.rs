@@ -13,13 +13,29 @@ use std::{collections::{BTreeMap,BTreeSet},fs,io::Write,path::{Path,PathBuf}};
 use sha2::{Digest,Sha256};
 
 type Res<T> = Result<T,Box<dyn std::error::Error>>;
+// Keep transport serialization here; no new provider dependency or lockfile edit.
+#[derive(Clone,Serialize,Deserialize)]
+struct EntityCheckpoint{
+    qid:String,revision_id:u64,source_revision_ref:String,content_digest_ref:String,
+    rdf_bytes:Vec<u8>,candidate_only:bool,semantic_promotion:bool,
+}
+impl From<AcquiredEntityRdf> for EntityCheckpoint{
+    fn from(e:AcquiredEntityRdf)->Self{Self{qid:e.qid,revision_id:e.revision_id,
+        source_revision_ref:e.source_revision_ref,content_digest_ref:e.content_digest_ref,
+        rdf_bytes:e.rdf_bytes,candidate_only:e.candidate_only,semantic_promotion:e.semantic_promotion}}
+}
+impl From<EntityCheckpoint> for AcquiredEntityRdf{
+    fn from(e:EntityCheckpoint)->Self{Self{qid:e.qid,revision_id:e.revision_id,
+        source_revision_ref:e.source_revision_ref,content_digest_ref:e.content_digest_ref,
+        rdf_bytes:e.rdf_bytes,candidate_only:e.candidate_only,semantic_promotion:e.semantic_promotion}}
+}
 #[derive(Serialize,Deserialize)]
 struct State{
     schema:String, consumer:String,bounds:Bounds,
     origins:BTreeMap<String,BTreeSet<Origin>>,outcomes:BTreeMap<String,Outcome>,
     packets:Vec<(ArticleKey,ArticlePacket)>,associations:Vec<Association>,
     searches:Vec<(SearchKey,Result<MentionSearch,String>)>,
-    entities:Vec<(String,Result<AcquiredEntityRdf,String>)>,
+    entities:Vec<(String,Result<EntityCheckpoint,String>)>,
     residuals:Vec<ProofResidual>,
     active:Option<String>,completed:BTreeSet<String>,
     entity_json:BTreeMap<String,Value>,
@@ -33,8 +49,8 @@ impl State{
     fn frontier(&self)->ProofFrontier{ProofFrontier{consumer_ref:self.consumer.clone(),frontier_ref:"recursive:recorded-frontier".into(),
         residuals:self.residuals.clone(),satisfied_payment_refs:vec![],contested_coordinate_refs:vec![],
         authority_blocked_refs:vec![],authority:"experimental_candidate_only"}}
-    fn ledger(&self)->MentionLedger{MentionLedger{searches:self.searches.iter().cloned().collect(),entities:self.entities.iter().cloned().collect()}}
-    fn update_ledger(&mut self,l:MentionLedger){self.searches=l.searches.into_iter().collect();self.entities=l.entities.into_iter().collect();}
+    fn ledger(&self)->MentionLedger{MentionLedger{searches:self.searches.iter().cloned().collect(),entities:self.entities.iter().cloned().map(|(q,e)|(q,e.map(AcquiredEntityRdf::from))).collect()}}
+    fn update_ledger(&mut self,l:MentionLedger){self.searches=l.searches.into_iter().collect();self.entities=l.entities.into_iter().map(|(q,e)|(q,e.map(EntityCheckpoint::from))).collect();}
     fn packet(&self)->Res<&ArticlePacket>{
         let route=self.active.as_ref().ok_or("no active route")?;
         let key=match self.outcomes.get(route){Some(Outcome::Acquired(k))=>k,_=>return Err("active route not acquired".into())};
@@ -115,8 +131,21 @@ fn main()->Res<()>{
             }
             let html=fs::read(&html_path)?;
             let db=load_database_config(None)?;
-            let prepared=prepare_article_chart(&db,packet,&html,&a[2],&a[3],&a[4],&a[5],true)?;
-            write_atomic(&dir.join("prepared.json"),&serde_json::to_vec(&prepared)?)?;
+            let identity=json!({"parser":a[2],"version":a[3],"model":a[4],"config":a[5]});
+            let prepared_path=dir.join("prepared.json");
+            let prepared=if prepared_path.exists(){
+                let p=value(&prepared_path)?;
+                if p["parser_identity"]!=identity{return Err("prepared parser identity changed".into());}
+                let chart=article_chart(packet,&html)?;
+                let (stored,text)=sensiblaw_pg_source_store::load_generic_text_source(&db,required(&p,"source_revision_ref")?)?;
+                if stored.source_ref!=chart.source_ref||stored.acquisition_receipt_ref!=chart.acquisition_ref||
+                    text!=chart.canonical_text||p["projection"]!=chart.projection{return Err("prepared chart replay mismatch".into());}
+                p
+            }else{
+                let mut p=prepare_article_chart(&db,packet,&html,&a[2],&a[3],&a[4],&a[5],true)?;
+                p["parser_identity"]=identity;
+                write_atomic(&prepared_path,&serde_json::to_vec(&p)?)?;p
+            };
             emit(json!({"directory":dir,"prepared":prepared}))
         }
         "search"=>{
