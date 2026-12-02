@@ -387,6 +387,28 @@ mod tests{
         assert!(validate_inventory(&panel,text).is_err());
     }
     #[test]
+    fn continuation_reopens_all_original_pages_and_rejects_wrong_offset(){
+        let key=SearchKey{literal:"Rice".into(),language:"en".into()};
+        let first=br#"{"success":1,"search":[{"id":"Q1"}],"search-continue":10}"#.to_vec();
+        let second=br#"{"success":1,"search":[{"id":"Q2"},{"id":"Q1"}]}"#.to_vec();
+        let mut search=MentionSearch{receipt:parse_name_search_candidates(&key.literal,&key.language,&first).unwrap(),
+            raw:first,continuation_pages:vec![],continuation_error:None};
+        assert!(search.needs_page());
+        search.continuation_pages.push(MentionSearchPage{offset:10,
+            receipt:parse_name_search_candidates(&key.literal,&key.language,&second).unwrap(),raw:second});
+        assert!(!search.needs_page());
+        let pages=search.checked_pages(&key).unwrap();
+        assert_eq!(pages.len(),2);
+        assert_eq!(pages[1].0["candidates"][0]["qid_candidate"],"Q2");
+        assert_eq!(pages[1].0["identity_paid"],false);
+        search.continuation_pages[0].offset=11;
+        assert!(search.checked_pages(&key).is_err());
+        search.continuation_pages[0].offset=10;
+        search.continuation_pages[0].receipt["candidates"][0]["qid_candidate"]=json!("Q3");
+        assert!(search.checked_pages(&key).is_err());
+    }
+
+    #[test]
     fn unauthorized_provider_calls_do_not_create_attempts(){
         let mut ledger=MentionLedger::default();
         let key=SearchKey{literal:"Rice".into(),language:"en".into()};
