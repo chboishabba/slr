@@ -491,6 +491,13 @@ fn numeric_probe_coordinates(binding:&Value,wake:&Value)
 pub fn record_recursive_formal_wake(config:&DatabaseConfig,consumer:&str,
     residual:&str,proposition:&str,evidence:&str,locator:&crate::RefereeReceiptLocator)
     ->Result<Value,String>{
+    record_recursive_formal_wake_checked(config,consumer,residual,proposition,evidence,locator,None)
+}
+
+pub fn record_recursive_formal_wake_checked(config:&DatabaseConfig,consumer:&str,
+    residual:&str,proposition:&str,evidence:&str,locator:&crate::RefereeReceiptLocator,
+    checker:Option<&dyn Fn(&Value)->Result<Value,String>>)
+    ->Result<Value,String>{
     let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable)
         .start().map_err(pg)?;
@@ -505,12 +512,25 @@ pub fn record_recursive_formal_wake(config:&DatabaseConfig,consumer:&str,
         Some(binding)=>match numeric_probe_coordinates(binding,&wake){
             Err(reason)=>json!({"status":"held_invalid_numeric_domain_binding","reason":reason}),
             Ok((run,doc,sha,id,query,horizon))=>{
+                // Reuse the actual producer-side identity projection. Its
+                // journal and envelope check are in the same transaction as
+                // the wake, independently of whether the premise suffices.
+                let identity_delta={
+                    let mut local=tx.transaction().map_err(pg)?;
+                    match crate::numeric_pnf_identity_audit::record_native_identity_projection_checked_tx(
+                        &mut local,&run,&doc,&sha,id,consumer,&query,"",checker){
+                        Ok(delta)=>{local.commit().map_err(pg)?;delta},
+                        Err(e)=>{local.rollback().map_err(pg)?;
+                            json!({"status":"held_identity_projection","reason":e.to_string(),
+                                "candidate_only":true,"durable_admission_paid":false})}
+                    }
+                };
                 // Savepoint rolls back trial writes even if the native probe
                 // errors. The parent transaction keeps the authenticated wake.
                 match crate::numeric_pnf_identity_audit::probe_authenticated_native_query_admission_tx(
                     &mut tx,&run,&doc,&sha,id,consumer,&query,horizon,evidence,locator){
-                    Ok(probe)=>json!({"status":"domain_rollback_probe_observed","probe":probe}),
-                    Err(e)=>json!({"status":"held_domain_probe","reason":e.to_string()}),
+                    Ok(probe)=>json!({"status":"domain_rollback_probe_observed","probe":probe,"identity_delta":identity_delta}),
+                    Err(e)=>json!({"status":"held_domain_probe","reason":e.to_string(),"identity_delta":identity_delta}),
                 }
             }
         }
