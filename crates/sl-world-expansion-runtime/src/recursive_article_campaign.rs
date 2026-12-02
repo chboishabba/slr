@@ -63,7 +63,8 @@ pub struct Campaign{
 #[derive(Clone,Copy,Debug,PartialEq,Eq, serde::Serialize, serde::Deserialize)]
 pub struct Bounds{pub article_depth:usize,pub max_attempts:usize,pub graph_hops:usize}
 #[derive(Clone,Debug,PartialEq,Eq, serde::Serialize, serde::Deserialize)]
-pub struct Selection{pub route:String,pub depth:usize,pub gap_refs:Vec<String>}
+pub struct Selection{pub route:String,pub depth:usize,pub gap_refs:Vec<String>,
+    #[serde(default)] pub gap_witnesses:Vec<Value>}
 impl Campaign{
     pub fn seed(&mut self,route:String){
         self.origins.entry(route).or_default().insert(Origin{parent:None,depth:0,witness_ref:"campaign:seed".into()});
@@ -147,21 +148,27 @@ impl Campaign{
         let read=self.outcomes.iter().filter_map(|(r,o)|if matches!(o,Outcome::Acquired(_)){
             Some(Node{kind:NodeKind::Article,reference:r.clone()})}else{None}).collect();
         let plan=graph.plan(&[],&frontier.residuals,&read,bounds.graph_hops).map_err(|e|format!("{e:?}"))?;
+        let indexed=plan.targets.iter().map(|t|(&t.target,t)).collect::<BTreeMap<_,_>>();
         let mut ranked=Vec::new();
         for (route,_) in &self.origins{
             if self.outcomes.contains_key(route){continue;}
             let depth=self.route_depth(route).ok_or("empty lineage")?;
             if depth>bounds.article_depth{continue;}
             let target=Node{kind:NodeKind::Article,reference:route.clone()};
-            let mut gaps=BTreeSet::new();
-            if let Some(t)=plan.targets.iter().find(|t|t.target==target){
+            let mut gaps=BTreeSet::new();let mut witnesses=Vec::new();
+            if let Some(t)=indexed.get(&target){
                 for g in &t.gaps{
                     if frontier.residuals.iter().any(|r|graph.verify_gap_route(g,r,&target,bounds.graph_hops)){
                         gaps.insert(g.residual_ref.clone());
+                        witnesses.push(json!({"residual_ref":g.residual_ref,"proposition_ref":g.proposition_ref,
+                            "producer_class_ref":g.producer_class_ref,"jurisdiction_ref":g.jurisdiction_ref,
+                            "authority_requirement_ref":g.authority_requirement_ref,
+                            "nodes":g.route.nodes,"observation_refs":g.route.observation_refs,
+                            "candidate_only":true,"proof_payment_created":false}));
                     }
                 }
             }
-            ranked.push(Selection{route:route.clone(),depth,gap_refs:gaps.into_iter().collect()});
+            ranked.push(Selection{route:route.clone(),depth,gap_refs:gaps.into_iter().collect(),gap_witnesses:witnesses});
         }
         ranked.sort_by(|a,b|a.depth.cmp(&b.depth).then_with(||b.gap_refs.len().cmp(&a.gap_refs.len()))
             .then_with(||a.route.cmp(&b.route)));
@@ -196,6 +203,7 @@ impl Campaign{
                 let key=packet.reopen(&selection.route)?;
                 // Alias routes share the immutable article identity; preserve
                 // each route outcome. Exact original text must agree.
+                let known_revision=staged.packets.contains_key(&key);
                 if let Some(old)=staged.packets.get(&key){
                     if old.wikitext!=packet.wikitext{return Err("conflicting exact revision".into());}
                     // Rendered link manifests may vary with template state.
@@ -206,7 +214,7 @@ impl Campaign{
                 }else{staged.packets.insert(key.clone(),packet);}
                 staged.outcomes.insert(selection.route.clone(),Outcome::Acquired(key.clone()));
                 staged.expand_links(&key)?;
-                staged.normalize_depths()?;
+                if known_revision{staged.normalize_depths()?;}
             }
         }
         Ok(staged)
