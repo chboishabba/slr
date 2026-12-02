@@ -1,4 +1,5 @@
 pub mod factory_runtime;
+pub mod factory_ports;
 //! Thin production wiring for recurrent world expansion.
 //!
 //! This crate is intentionally an integration layer: proof-search retains the
