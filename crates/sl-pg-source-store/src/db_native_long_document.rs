@@ -36,20 +36,21 @@ pub const fn bounded_candidate_commit_count(candidate_count: usize, batch_size: 
 
 use crate::{
     build_plain_text_long_source_with_family, canonical_candidate_pnf_batch_ref,
+    canonical_statement_ref, compile_initial_intake_statement,
     compile_long_document_lossless_for_document_ref, complete_parser_run,
     discover_scale1_auto_event_proposals, enqueue_parser_regions_with_content_reuse,
     enqueue_reconciliation_review_items_for_parser_run, install_candidate_pnf_schema,
     install_statement_trace_schema, load_generic_source_envelope, load_generic_text_source,
     load_long_document_regions, load_long_document_structure, persist_generic_text_source,
     persist_long_document_compilation, persist_long_document_structure,
-    reconcile_source_candidate_semantics, start_parser_run,
+    reconcile_source_candidate_semantics, start_parser_run, CandidatePnfError,
     CandidatePnfStoreError, CorpusReconciliationError, CorpusReconciliationReceipt, DatabaseConfig,
-    DbNativeParserError, DbNativeParserSnapshot, GenericSourceCompilerError,
+    DbNativeParserError, DbNativeParserSnapshot, ExactSourceSpan, GenericSourceCompilerError,
     GenericSourceContentStoreError, LongDocumentIngestStoreError, ParserRegionJobSpec,
     ParserRunReceipt, ParserRunState, PersistedGenericSourceContent,
     PersistedLongDocumentIngestReceipt, PersistedLongDocumentRegion, PlainTextDocumentAdapterError,
     PlainTextSegmentationReceipt, ReconciliationReviewError, ReconciliationReviewReceipt,
-    Scale1AutoEventError, Scale1AutoEventReceipt,
+    Scale1AutoEventError, Scale1AutoEventReceipt, SourceStatementEnvelope, StatementOrigin,
     StatementPnfSpineError, StatementTraceStoreError,
 };
 
@@ -283,53 +284,6 @@ pub fn finalize_db_native_long_document(
     )
 }
 
-fn check_exact_candidate_reopen(
-    candidate:&crate::StatementCandidatePnf,
-    reopened:&crate::candidate_pnf_store::PersistedCandidatePnfBatch,
-)->Result<(),DbNativeLongDocumentError>{
-    let mut expected_factors = candidate.pnf.candidates.clone();
-    expected_factors.sort_by(|left, right| {
-        (
-            left.source_start_char,
-            left.source_end_char,
-            left.candidate_ref.as_str(),
-        )
-            .cmp(&(
-                right.source_start_char,
-                right.source_end_char,
-                right.candidate_ref.as_str(),
-            ))
-    });
-    let mut reopened_factors = reopened.factors.clone();
-    reopened_factors.sort_by(|left, right| {
-        (
-            left.source_start_char,
-            left.source_end_char,
-            left.candidate_ref.as_str(),
-        )
-            .cmp(&(
-                right.source_start_char,
-                right.source_end_char,
-                right.candidate_ref.as_str(),
-            ))
-    });
-     let exact_match =
-        reopened.statement_ref == candidate.statement.statement_ref
-            && reopened.exact_span_ref == candidate.statement.span.span_ref
-            && reopened.parser_receipt_ref == candidate.parser_receipt_ref
-            && reopened_factors == expected_factors
-            && reopened.candidate_only
-            && !reopened.semantic_admission_paid
-            && !reopened.proposition_support_paid
-            && !reopened.applicability_paid
-            && !reopened.claim_truth_paid;
-    if !exact_match {
-        return Err(CandidatePnfStoreError::ExistingBatchConflict.into());
-    }
-
-    Ok(())
-}
-
 pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
     config: &DatabaseConfig,
     parser_run_ref: &str,
@@ -341,15 +295,10 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
         ));
     }
     let finalize_started = Instant::now();
-    let progress=sensiblaw_core::progress::Progress::new("finalizer-source","stages",None);
-    let verify_full=std::env::var("SLR_FINALIZER_VERIFY_FULL").as_deref()==Ok("1");
     let load_started = Instant::now();
     let parser_state = complete_parser_run(config, parser_run_ref)?;
-    let source_revision_ref:String={
-        let mut db=Client::connect(config.database_url(),NoTls).map_err(CandidatePnfStoreError::from)?;
-        db.query_one("SELECT source_revision_ref FROM ingest.parser_run WHERE parser_run_ref=$1",
-            &[&parser_run_ref]).map_err(CandidatePnfStoreError::from)?.get(0)
-    };
+    let snapshot = DbNativeParserSnapshot::load(config, parser_run_ref)?;
+    let source_revision_ref = snapshot.source_revision_ref().to_owned();
 
     let (source, canonical_text) = load_generic_text_source(config, &source_revision_ref)?;
     let envelope = load_generic_source_envelope(config, &source_revision_ref)?;
@@ -379,78 +328,9 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
     let attempted_regions = parser_state.succeeded + parser_state.residual;
     if attempted_regions != structural.sentence_count
         || parser_state.unattempted_semantic_regions != 0
+        || snapshot.compiled_region_count() != parser_state.succeeded
+        || snapshot.residual_region_count() != parser_state.residual
     {
-        return Err(DbNativeLongDocumentError::IncompleteSemanticAttemptCoverage);
-    }
-
-    // Candidate stage reuse precedes any token load or M12 factor
-    // reconstruction. Keep an explicit cold comparator for acceptance.
-    install_statement_trace_schema(config)?;
-    install_candidate_pnf_schema(config)?;
-    let recovered=if parser_state.residual==0
-        && !verify_full{
-        progress.phase("finalizer-candidate-recovery","stages",None,0,"verify original candidate stage and region binding; no token payload");
-        crate::long_document_ingest_store::recover_completed_candidate_partition(
-            config,&document,&canonical_text,&source.document_ref,parser_run_ref)?
-    }else{None};
-    if let Some((persisted_compilation,factor_count))=recovered{
-        let load_and_validate_ns=load_started.elapsed().as_nanos();
-        eprintln!("[finalize] retained {} candidates / {} factors; parser token reopen=0; M12 evaluations=0",
-            parser_state.succeeded,factor_count);
-        let phase=Instant::now();
-        progress.phase("finalizer-l2","stages",None,0,"original reconciliation");
-        let reconciliation=reconcile_source_candidate_semantics(config,&source_revision_ref,parser_run_ref)?;
-        let reconciliation_ns=phase.elapsed().as_nanos();
-        let phase=Instant::now();
-        progress.phase("finalizer-review","stages",None,0,"review projection");
-        let reconciliation_review=enqueue_reconciliation_review_items_for_parser_run(
-            config,&source_revision_ref,parser_run_ref,vec![])?;
-        let review_projection_ns=phase.elapsed().as_nanos();
-        let phase=Instant::now();
-        progress.phase("finalizer-event","stages",None,0,"candidate event discovery");
-        let auto_event=discover_scale1_auto_event_proposals(config,&source_revision_ref,parser_run_ref,vec![])?;
-        let auto_event_ns=phase.elapsed().as_nanos();
-        let phase=Instant::now();
-        let reloaded_regions=load_long_document_regions(config,&source_revision_ref)?;
-        let (reloaded_source,reloaded_text)=load_generic_text_source(config,&source_revision_ref)?;
-        if source!=reloaded_source||canonical_text!=reloaded_text{
-            return Err(DbNativeLongDocumentError::LiteralReloadMismatch);
-        }
-        if reloaded_regions.len()!=document.regions.len()||
-            persisted_compilation.region_count!=document.regions.len()||
-            persisted_compilation.assignment_count!=document.regions.len()||
-            persisted_compilation.compiled_count!=parser_state.succeeded||
-            persisted_compilation.residual_count!=0||persisted_compilation.source_region_loss_count!=0{
-            return Err(DbNativeLongDocumentError::IncompleteDurablePartition);
-        }
-        let reload_verify_ns=phase.elapsed().as_nanos();
-        let timings=DbNativeLongDocumentTimings{candidate_persistence_reused:true,load_and_validate_ns,
-            m12_compile_ns:0,candidate_persist_ns:0,candidate_precommit_write_ns:0,candidate_commit_wait_ns:0,
-            candidate_postcommit_reopen_ns:0,reconciliation_ns,review_projection_ns,auto_event_ns,
-            compilation_persist_ns:0,reload_verify_ns,finalize_total_ns:finalize_started.elapsed().as_nanos()};
-        progress.finish("complete","candidate stage recovered and downstream receipts reopened");
-        return Ok(DbNativeLongDocumentReceipt{source,parser_run_ref:parser_run_ref.into(),parser_state:parser_state.clone(),
-            total_structural_regions:structural.structural_region_count,semantic_eligible_regions:structural.sentence_count,
-            parser_success_regions:parser_state.succeeded,parser_residual_regions:0,unattempted_semantic_regions:0,
-            compiled_statement_count:parser_state.succeeded,candidate_pnf_count:factor_count,
-            persisted_statement_count:parser_state.succeeded,persisted_candidate_batch_count:parser_state.succeeded,
-            persisted_candidate_factor_count:factor_count,candidate_pnf_reopen_complete:true,candidate_persistence_reused:true,
-            candidate_product_reuse_hits_this_run:0,candidate_product_new_this_run:0,
-            candidate_product_factor_rows_inserted_this_run:0,source_statement_rows_inserted_this_run:0,
-            candidate_batch_rows_inserted_this_run:0,candidate_commit_batch_size,candidate_commit_count:0,
-            candidate_postcommit_reopen_query_count:0,reconciliation,reconciliation_review,auto_event,timings,
-            structural_only_regions:document.regions.len()-structural.sentence_count,source_region_loss_count:0,
-            reloaded_regions,persisted_compilation,canonical_bytes_reload_identically:true,every_region_reloaded:true,
-            candidate_only:true,creates_semantic_authority:false,applicability_promoted:false,claim_truth_promoted:false});
-    }
-    if std::env::var("SLR_FINALIZER_REQUIRE_REUSE").as_deref()==Ok("1"){
-        return Err(DbNativeLongDocumentError::IncompleteDurablePartitionDetail(
-            "warm resume requires a complete exact-reopened residual-free candidate stage; refusing full compilation".into()));
-    }
-    progress.phase("finalizer-full-compiler","regions",Some(parser_state.succeeded+parser_state.residual),0,"original full compiler path");
-    let snapshot=DbNativeParserSnapshot::load(config,parser_run_ref)?;
-    if snapshot.source_revision_ref()!=source_revision_ref||
-        snapshot.compiled_region_count()!=parser_state.succeeded||snapshot.residual_region_count()!=parser_state.residual{
         return Err(DbNativeLongDocumentError::IncompleteSemanticAttemptCoverage);
     }
 
@@ -531,31 +411,61 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
     let mut candidate_postcommit_reopen_ns = 0u128;
     let mut candidate_postcommit_reopen_query_count = 0usize;
 
-    if verify_full && candidate_persistence_reused {
-        progress.phase("finalizer-full-candidate-reopen","batches",Some(compilation.compiled.len()),0,
-            "independent reconstruction compared with stored batches; no candidate writes");
-        let started=Instant::now();
-        let mut verified=0usize;
-        for chunk in compilation.compiled.chunks(candidate_commit_batch_size){
-            let refs=chunk.iter().map(canonical_candidate_pnf_batch_ref).collect::<Vec<_>>();
-            let (mut reopened,queries)=load_candidate_pnf_batches_with_client(&mut persistence_client,&refs)?;
-            candidate_postcommit_reopen_query_count+=queries;
-            for (candidate,reference) in chunk.iter().zip(refs){
-                let batch=reopened.remove(&reference).ok_or(CandidatePnfStoreError::ExistingBatchConflict)?;
-                check_exact_candidate_reopen(candidate,&batch)?;
-                verified+=1;
-            }
-            if !reopened.is_empty(){return Err(CandidatePnfStoreError::ExistingBatchConflict.into());}
-            progress.update(verified,"stored factor equality checked");
-        }
-        if verified!=parser_state.succeeded{return Err(DbNativeLongDocumentError::IncompleteDurablePartition);}
-        candidate_postcommit_reopen_ns=started.elapsed().as_nanos();
-    }
-
     if !candidate_persistence_reused {
-        // M12 has already compiled the exact successful region products.
-        // Do not regenerate the same PNF or rescan Unicode prefixes here.
-        let candidates = &compilation.compiled;
+        let mut candidates = Vec::with_capacity(parser_state.succeeded);
+        // Reuse one character-coordinate view for the complete source. The
+        // previous iterator chain restarted at byte zero for every sentence,
+        // turning article-scale finalization into quadratic work.
+        let canonical_chars = canonical_text.chars().collect::<Vec<_>>();
+        for region in document
+            .regions
+            .iter()
+            .filter(|region| region.kind == DocumentRegionKind::Sentence)
+        {
+            let start = usize::try_from(region.start_char)
+                .map_err(|_| DbNativeLongDocumentError::IncompleteDurablePartition)?;
+            let end = usize::try_from(region.end_char)
+                .map_err(|_| DbNativeLongDocumentError::IncompleteDurablePartition)?;
+            let literal_text = canonical_chars
+                .get(start..end)
+                .ok_or(DbNativeLongDocumentError::IncompleteDurablePartition)?
+                .iter()
+                .collect::<String>();
+            let start_char = u32::try_from(region.start_char)
+                .map_err(|_| DbNativeLongDocumentError::IncompleteDurablePartition)?;
+            let end_char = u32::try_from(region.end_char)
+                .map_err(|_| DbNativeLongDocumentError::IncompleteDurablePartition)?;
+
+            let mut statement = SourceStatementEnvelope {
+                statement_ref: String::new(),
+                document_ref: source.document_ref.clone(),
+                source_revision_ref: source_revision_ref.clone(),
+                span: ExactSourceSpan {
+                    span_ref: region.region_ref.clone(),
+                    start_char,
+                    end_char,
+                },
+                literal_text,
+                origin: StatementOrigin::InitialIntake,
+                candidate_only: true,
+                creates_semantic_authority: false,
+                applicability_promoted: false,
+                claim_truth_promoted: false,
+            };
+            statement.statement_ref = canonical_statement_ref(&statement);
+
+            let parser_receipt_ref = format!("db-parser:{parser_run_ref}:{}", region.region_ref);
+            match compile_initial_intake_statement(&snapshot, statement, parser_receipt_ref) {
+                Ok(candidate) => candidates.push(candidate),
+                Err(StatementPnfSpineError::CandidatePnf(
+                    CandidatePnfError::PersistedParserResidual { .. },
+                )) => {
+                    // Attempted parser residuals remain durable in parser_job and
+                    // intentionally do not manufacture empty statement/PNF rows.
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
 
         for chunk in candidates.chunks(candidate_commit_batch_size) {
             for candidate in chunk {
@@ -624,7 +534,46 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
                     .remove(batch_ref)
                     .ok_or(CandidatePnfStoreError::ExistingBatchConflict)?;
 
-                check_exact_candidate_reopen(candidate,&reopened)?;
+                let mut expected_factors = candidate.pnf.candidates.clone();
+                expected_factors.sort_by(|left, right| {
+                    (
+                        left.source_start_char,
+                        left.source_end_char,
+                        left.candidate_ref.as_str(),
+                    )
+                        .cmp(&(
+                            right.source_start_char,
+                            right.source_end_char,
+                            right.candidate_ref.as_str(),
+                        ))
+                });
+                let mut reopened_factors = reopened.factors.clone();
+                reopened_factors.sort_by(|left, right| {
+                    (
+                        left.source_start_char,
+                        left.source_end_char,
+                        left.candidate_ref.as_str(),
+                    )
+                        .cmp(&(
+                            right.source_start_char,
+                            right.source_end_char,
+                            right.candidate_ref.as_str(),
+                        ))
+                });
+
+                let exact_match =
+                    reopened.statement_ref == candidate.statement.statement_ref
+                        && reopened.exact_span_ref == candidate.statement.span.span_ref
+                        && reopened.parser_receipt_ref == candidate.parser_receipt_ref
+                        && reopened_factors == expected_factors
+                        && reopened.candidate_only
+                        && !reopened.semantic_admission_paid
+                        && !reopened.proposition_support_paid
+                        && !reopened.applicability_paid
+                        && !reopened.claim_truth_paid;
+                if !exact_match {
+                    return Err(CandidatePnfStoreError::ExistingBatchConflict.into());
+                }
 
                 persisted_statement_count += 1;
                 persisted_candidate_batch_count += 1;
@@ -716,17 +665,11 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
 
     let candidate_persist_ns = candidate_persist_started.elapsed().as_nanos();
 
-    let compilation_persist_started = Instant::now();
-    let persisted_compilation = persist_long_document_compilation(config, &document, &compilation)?;
-    let compilation_persist_ns = compilation_persist_started.elapsed().as_nanos();
-
-    progress.phase("finalizer-l2","stages",None,0,"original reconciliation");
     let reconciliation_started = Instant::now();
     let reconciliation =
         reconcile_source_candidate_semantics(config, &source_revision_ref, parser_run_ref)?;
     let reconciliation_ns = reconciliation_started.elapsed().as_nanos();
 
-    progress.phase("finalizer-review","stages",None,0,"review projection");
     let review_projection_started = Instant::now();
     let reconciliation_review =
         enqueue_reconciliation_review_items_for_parser_run(
@@ -737,11 +680,14 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
         )?;
     let review_projection_ns = review_projection_started.elapsed().as_nanos();
 
-    progress.phase("finalizer-event","stages",None,0,"candidate event discovery");
     let auto_event_started = Instant::now();
     let auto_event =
         discover_scale1_auto_event_proposals(config, &source_revision_ref, parser_run_ref, vec![])?;
     let auto_event_ns = auto_event_started.elapsed().as_nanos();
+
+    let compilation_persist_started = Instant::now();
+    let persisted_compilation = persist_long_document_compilation(config, &document, &compilation)?;
+    let compilation_persist_ns = compilation_persist_started.elapsed().as_nanos();
 
     let reload_verify_started = Instant::now();
 
@@ -776,7 +722,6 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
         finalize_total_ns,
     };
 
-    progress.finish("complete","original compiler and downstream receipts checked");
     Ok(DbNativeLongDocumentReceipt {
         source,
         parser_run_ref: parser_run_ref.to_owned(),

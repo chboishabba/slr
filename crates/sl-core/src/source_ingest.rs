@@ -358,7 +358,19 @@ pub struct LongDocumentSource {
 impl LongDocumentSource {
     pub fn validate(&self) -> Result<(), SourceIngestError> {
         self.ingest.validate()?;
-        if self.ingest.family != SourceFamily::Document {
+        // The long-document structural carrier is also used for revision-bound
+        // wiki/article text after canonical projection. Its regions are still
+        // structural candidates; the source family remains provenance metadata.
+        if !matches!(
+            self.ingest.family,
+            SourceFamily::Document
+                | SourceFamily::Web
+                | SourceFamily::Wiki
+                | SourceFamily::Transcript
+                | SourceFamily::ImageOcr
+                | SourceFamily::LegalAuthority
+                | SourceFamily::NoteResearch
+        ) {
             return Err(SourceIngestError::InvalidDocumentRegion);
         }
         if !self.ingest.semantic_text_allowed() {

@@ -13,6 +13,8 @@ WORKER="${SLR_NATIVE_WORKER:-$PWD/target/debug/examples/scale1_long_document}"
 BIN="${SLR_NATIVE_EXECUTABLE:-$PWD/target/debug/sensiblaw}"
 LIMIT="${SLR_TIMEOUT_SECONDS:-90}"
 [[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] && ((LIMIT<=90))
+BATCH_SIZE="${SLR_PARSER_BATCH_SIZE:-16}"
+[[ "$BATCH_SIZE" =~ ^[1-9][0-9]*$ ]] && ((BATCH_SIZE<=256))
 [[ "${1:-}" == --commit ]] || exit 2
 [[ -x "$DRIVER" && -x "$WORKER" && -x "$BIN" ]]
 SLR_WORLD_ROOT="$(realpath "$SLR_WORLD_ROOT")"
@@ -64,7 +66,7 @@ rev="$(jq -er .prepared.source_revision_ref "$tmp")"
 parser="$(jq -er .prepared.parser_run_ref "$tmp")"
 # Durable lease/checkpoint owner reopens previous work on every invocation.
 if [[ ! -s "$dir/final.json" ]];then
-  call "$WORKER" worker "$parser" "worker:recursive-local" 16 "$SLR_PARSER_SCRIPT" >"$dir/worker.json.tmp"
+  call "$WORKER" worker "$parser" "worker:recursive-local" "$BATCH_SIZE" "$SLR_PARSER_SCRIPT" >"$dir/worker.json.tmp"
   jq -e --arg p "$parser" '.parser_run_ref==$p and ([.queued,.leased,.unattempted_semantic_regions]|all(type=="number" and .>=0))' "$dir/worker.json.tmp" >/dev/null
   mv "$dir/worker.json.tmp" "$dir/worker.json"
   if ! jq -e '.queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$dir/worker.json" >/dev/null;then

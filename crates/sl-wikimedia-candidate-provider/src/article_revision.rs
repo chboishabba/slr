@@ -139,9 +139,32 @@ pub fn fetch_selected_article_rendering(route:&str,original_receipt:&Value)
     let revision=original_receipt["revision_id"].as_u64().filter(|v|*v>0).ok_or_else(bad)?;
     if original_receipt["site"]!=host{return Err(bad());}
     let url=format!("https://{host}/w/rest.php/v1/page/{}/html/{revision}",path_segment(&title));
-    let html=response_bytes(ureq::get(&url))?;
+    // Wikimedia's REST HTML route is not available for every valid historical
+    // revision.  Keep the production path revision-bound, but fall back to
+    // the equally revision-bound MediaWiki parse API instead of turning a
+    // renderer 404 into a false source-missing result.  The receipt records
+    // which transport supplied the HTML; neither route claims historical
+    // template equivalence.
+            let (html, render_url, render_transport) = match response_bytes(ureq::get(&url)) {
+        Ok(bytes) => (bytes, url.clone(), "rest-html-v1"),
+        Err(_) => {
+            let api=format!("https://{host}/w/api.php");
+            let bytes=response_bytes(ureq::get(&api).query("action","parse")
+                .query("format","json").query("formatversion","2")
+                .query("oldid",&revision.to_string())
+                .query("prop","text|revid"))?;
+            let raw:Value=serde_json::from_slice(&bytes).map_err(|_|bad())?;
+            let parse=&raw["parse"];
+            if raw.get("error").is_some() || parse["pageid"].as_u64()!=Some(page)
+                || parse["revid"].as_u64()!=Some(revision) { return Err(bad()); }
+            let html=parse["text"].as_str().filter(|s|!s.trim().is_empty())
+                .ok_or_else(bad)?.as_bytes().to_vec();
+            (html, format!("{api}?action=parse&format=json&formatversion=2&oldid={revision}&prop=text%7Crevid"), "mediawiki-parse-v2")
+        }
+    };
     let (mut receipt,prose)=parse_exact_article_rendering(route,page,revision,original_receipt,&html)?;
-    receipt["render_url"]=json!(url);
+    receipt["render_url"]=json!(render_url);
+    receipt["render_transport"]=json!(render_transport);
     receipt["render_response_sha256"]=json!(format!("sha256:{}",hex_digest(&Sha256::digest(&html))));
     Ok((receipt,html,prose))
 }

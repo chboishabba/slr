@@ -159,7 +159,11 @@ fn rendered_text(html: &[u8]) -> Result<String, RouteExecutorError> {
     let source = std::str::from_utf8(html)
         .map_err(|_| RouteExecutorError::InvalidSource("Wikipedia HTML is not UTF-8".into()))?;
     let document = Html::parse_document(source);
-    let preferred = Selector::parse("main p, main h1, main h2, main h3, main li")
+    // The REST HTML route supplies a document with <main>; the revision-bound
+    // MediaWiki parse API supplies the same article body as a
+    // .mw-parser-output fragment. Both are production Rust inputs and retain
+    // the same candidate-only, revision-bound provenance upstream.
+    let preferred = Selector::parse("main p, main h1, main h2, main h3, main li, .mw-parser-output p, .mw-parser-output h1, .mw-parser-output h2, .mw-parser-output h3, .mw-parser-output li")
         .map_err(|e| RouteExecutorError::InvalidSource(format!("selector error: {e:?}")))?;
     let mut chunks = Vec::new();
     for node in document.select(&preferred) {
@@ -169,7 +173,7 @@ fn rendered_text(html: &[u8]) -> Result<String, RouteExecutorError> {
         }
     }
     if chunks.is_empty() {
-        let main = Selector::parse("main")
+        let main = Selector::parse("main, .mw-parser-output")
             .map_err(|e| RouteExecutorError::InvalidSource(format!("selector error: {e:?}")))?;
         if let Some(node) = document.select(&main).next() {
             let text = node.text().map(str::trim).filter(|v| !v.is_empty()).collect::<Vec<_>>().join(" ");
