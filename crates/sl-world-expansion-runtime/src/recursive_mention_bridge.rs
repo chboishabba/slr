@@ -102,11 +102,40 @@ pub fn reenter_article_discovery(db:&DatabaseConfig,campaign:&mut Campaign,graph
             revision,&hash,json!({"source_revision_ref":revision,"event_coordinate":event.coordinate(),
                 "relation_inventory_sha256":native["recorded_inventory_sha256"],"article_revision":packet.receipt}))?);
     }
+    let mut subject_nomination=Vec::new();
+    let mut subject_receipt=json!({"status":"no_recorded_page_subject","routes":[]});
     if let Some(qid)=sensiblaw_wikimedia_candidate_provider::reopen_discovery_page_subject(&packet.receipt,&packet.discovery)
         .map_err(|e|e.to_string())?{
         let source=string(&packet.receipt,"original_revision_ref")?;
-        associations.push(edge(article.clone(),node(NodeKind::Entity,&qid),"candidate:article-page-subject",
-            source,&format!("sha256:{}",digest(&packet.discovery)),json!({"qid":qid,"page":packet.receipt}))?);
+        let subject_edge=edge(article.clone(),node(NodeKind::Entity,&qid),"candidate:article-page-subject",
+            source,&format!("sha256:{}",digest(&packet.discovery)),json!({"qid":qid,"page":packet.receipt}))?;
+        let subject_ref=subject_edge.observation.request_ref.clone();
+        associations.push(subject_edge);
+        let mut routes=Vec::new();
+        let status=match ledger.entities.get(&qid){
+            None=>"entity_pending",
+            Some(Err(_))=>"entity_failed",
+            Some(Ok(raw))=>{
+                let reopened=entity_revision_receipt_from_rdf(&qid,raw.revision_id,raw.rdf_bytes.clone()).map_err(|e|e.to_string())?;
+                if &reopened!=raw{return Err("page subject RDF receipt mismatch".into());}
+                let mut wire=Vec::new();
+                emit_multilingual_wikipedia_candidates_from_rdf(&qid,raw.rdf_bytes.as_slice(),&mut wire)
+                    .map_err(|e|e.to_string())?;
+                let mut cursor=std::io::Cursor::new(wire);
+                while let Some(r)=decode_route_candidate(&mut cursor).map_err(|e|e.to_string())?{
+                    if r.source_ref!=qid{return Err("foreign page subject sitelink".into());}
+                    let association=edge(node(NodeKind::Entity,&qid),node(NodeKind::Article,&r.target_ref),"candidate:rdf-sitelink",
+                        &raw.source_revision_ref,&raw.content_digest_ref,
+                        json!({"candidate_id":r.candidate_id,"source_ref":r.source_ref,"target_ref":r.target_ref}))?;
+                    if r.target_ref!=route{
+                        subject_nomination.push((r.target_ref.clone(),format!("{subject_ref}:{}",association.observation.request_ref)));
+                    }
+                    routes.push(r.target_ref);associations.push(association);
+                }
+                if routes.is_empty(){"no_recorded_sitelinks"}else{"candidate_sitelinks"}
+            }
+        };
+        subject_receipt=json!({"qid":qid,"status":status,"routes":routes,"identity_paid":false});
     }
     let source=string(&packet.receipt,"original_revision_ref")?;
     for row in packet.links["rows"].as_array().ok_or("missing original link rows")?{
@@ -117,11 +146,12 @@ pub fn reenter_article_discovery(db:&DatabaseConfig,campaign:&mut Campaign,graph
     }
     let mut next=graph.extended(associations).map_err(|e|format!("{e:?}"))?;
     let mut staged=campaign.clone();
+    staged.nominate_many(&chart.parent,subject_nomination)?;
     let receipt=attach_mentions(&mut staged,&mut next,packet,html,&names,language,ledger)?;
     *campaign=staged;*graph=next;
     Ok(json!({"schema":"slr.recursive-native-discovery-reentry.v1","source_revision_ref":revision,
         "parser_run_ref":parser_run,"event_dependency_coordinates":event_refs,
-        "name_inventory":names,"recorded_relation_query":native,"mention_routes":receipt,
+        "name_inventory":names,"recorded_relation_query":native,"mention_routes":receipt,"page_subject_routes":subject_receipt,
         "persistent_candidate_moments":moments,
         "candidate_only":true,"proof_payment_created":false,"world_truth_paid":false}))
 }
