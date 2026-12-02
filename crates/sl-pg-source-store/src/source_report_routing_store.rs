@@ -483,6 +483,190 @@ fn numeric_probe_coordinates(binding:&Value,wake:&Value)
         sha.into(),id,field(binding,"query_ref")?.into(),horizon))
 }
 
+// A durable handle to an independently authenticated proof, not an
+// unguarded m095 sufficiency certificate. The original packet includes
+// sufficiency records; publishing a permanent SQL stop would change the
+// exact proof input and must not happen without a new currentness contract.
+const RECURSIVE_QUERY_LICENCE_SQL:&str=r#"
+CREATE TABLE IF NOT EXISTS execution.slr_recursive_query_licence(
+    licence_ref text PRIMARY KEY, consumer_ref text NOT NULL,
+    scope_ref text NOT NULL, projection_revision bigint NOT NULL CHECK(projection_revision>0),
+    binding jsonb NOT NULL,
+    withdrawn_at timestamptz, withdrawal_reason text,
+    CHECK ((withdrawn_at IS NULL)=(withdrawal_reason IS NULL))
+);
+CREATE INDEX IF NOT EXISTS slr_recursive_query_licence_scope_idx
+    ON execution.slr_recursive_query_licence(scope_ref,projection_revision) WHERE withdrawn_at IS NULL;
+CREATE TABLE IF NOT EXISTS execution.slr_recursive_query_licence_history(
+    event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    licence_ref text NOT NULL REFERENCES execution.slr_recursive_query_licence(licence_ref),
+    event_kind text NOT NULL CHECK(event_kind IN ('issued','revalidated','withdrawn')),
+    reason text NOT NULL, recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+"#;
+
+fn ensure_recursive_licence_schema(tx:&mut Transaction<'_>)->Result<(),String>{
+    let exists:bool=tx.query_one("SELECT to_regclass('execution.slr_recursive_query_licence') IS NOT NULL",&[]).map_err(pg)?.get(0);
+    if !exists{
+        tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-recursive-query-licence-schema-v1'))",&[]).map_err(pg)?;
+        tx.batch_execute(RECURSIVE_QUERY_LICENCE_SQL).map_err(pg)?;
+    }
+    Ok(())
+}
+
+/// A producer revision change retires old proof handles atomically. Later
+/// restoration never resurrects a withdrawn proof.
+pub(crate) fn withdraw_stale_identity_licences_tx(tx:&mut Transaction<'_>,
+    scope:&str,revision:i64)->Result<(),String>{
+    let installed:bool=tx.query_one("SELECT to_regclass('execution.slr_recursive_query_licence') IS NOT NULL",&[]).map_err(pg)?.get(0);
+    if !installed{return Ok(());}
+    tx.execute("WITH retired AS (
+        UPDATE execution.slr_recursive_query_licence
+        SET withdrawn_at=clock_timestamp(),withdrawal_reason='original_projection_revision_changed'
+        WHERE scope_ref=$1 AND projection_revision<>$2 AND withdrawn_at IS NULL RETURNING licence_ref
+      ) INSERT INTO execution.slr_recursive_query_licence_history(licence_ref,event_kind,reason)
+        SELECT licence_ref,'withdrawn','original_projection_revision_changed' FROM retired",
+        &[&scope,&revision]).map_err(pg)?;
+    Ok(())
+}
+
+fn withdraw_recursive_query_licence_tx(tx:&mut Transaction<'_>,consumer:&str,licence:&str,reason:&str)->Result<bool,String>{
+    if reason.trim().is_empty(){return Err("missing withdrawal reason".into());}
+    let count=tx.execute("WITH retired AS (
+        UPDATE execution.slr_recursive_query_licence SET withdrawn_at=clock_timestamp(),withdrawal_reason=$3
+        WHERE consumer_ref=$1 AND licence_ref=$2 AND withdrawn_at IS NULL RETURNING licence_ref
+      ) INSERT INTO execution.slr_recursive_query_licence_history(licence_ref,event_kind,reason)
+      SELECT licence_ref,'withdrawn',$3 FROM retired",&[&consumer,&licence,&reason]).map_err(pg)?;
+    Ok(count==1)
+}
+
+fn record_guarded_query_licence_tx(tx:&mut Transaction<'_>,wake:&Value,outcome:&Value,referee:&Value)
+    ->Result<Value,String>{
+    let delta=&outcome["identity_delta"];
+    if delta["envelope_recomposition"]["cold_parity"]!=true{
+        return Ok(json!({"status":"held_recorded_envelope","durable_admission_paid":false}));
+    }
+    let transport=crate::numeric_pnf_identity_audit::native_identity_transport_binding_tx(tx,delta)
+        .map_err(|e|e.to_string())?;
+    if referee.get("slr_identity_transport_binding")!=Some(&transport){
+        return Ok(json!({"status":"held_independent_transport","expected_transport_binding":transport,
+            "independent_transport_authenticated":false,"durable_admission_paid":false}));
+    }
+    if outcome["status"]!="domain_rollback_probe_observed"||
+        outcome["probe"]["formal_premise_authenticated"]!=true||
+        outcome["probe"]["original_sql_stop_observed"]!=true||
+        outcome["probe"]["original_sql_withdrawal_observed"]!=true{
+        return Ok(json!({"status":"held_original_domain_binding","expected_transport_binding":transport,
+            "independent_transport_authenticated":true,"durable_admission_paid":false}));
+    }
+    let binding=json!({"schema":"slr.guarded-native-query-licence.v1",
+        "wake_ref":wake["wake_ref"],"consumer_ref":wake["consumer_ref"],"residual_ref":wake["residual_ref"],
+        "proposition_ref":wake["proposition_ref"],"evidence_ref":wake["evidence_ref"],
+        "referee_locator":wake["referee_locator"],"numeric_binding":outcome["probe"]["binding"],
+        "transport_binding":transport});
+    let licence=digest(&binding)?;
+    let consumer=field(wake,"consumer_ref")?;
+    let scope=field(&transport,"scope_ref")?;
+    let revision=transport["after_revision"].as_i64().ok_or("invalid projection revision")?;
+    ensure_recursive_licence_schema(tx)?;
+    let inserted=tx.execute("INSERT INTO execution.slr_recursive_query_licence
+        (licence_ref,consumer_ref,scope_ref,projection_revision,binding) VALUES($1,$2,$3,$4,$5)
+        ON CONFLICT DO NOTHING",&[&licence,&consumer,&scope,&revision,&binding]).map_err(pg)?;
+    let row=tx.query_one("SELECT binding,withdrawn_at IS NOT NULL FROM execution.slr_recursive_query_licence
+        WHERE licence_ref=$1",&[&licence]).map_err(pg)?;
+    if row.get::<_,Value>(0)!=binding{return Err("conflicting guarded licence binding".into());}
+    if row.get::<_,bool>(1){
+        return Ok(json!({"status":"held_withdrawn_licence","licence_ref":licence,"durable_admission_paid":false}));
+    }
+    if inserted==1{
+        tx.execute("INSERT INTO execution.slr_recursive_query_licence_history(licence_ref,event_kind,reason)
+            VALUES($1,'issued','independent_transport_and_original_domain_probe')",&[&licence]).map_err(pg)?;
+    }
+    Ok(json!({"status":"guarded_licence_recorded","licence_ref":licence,
+        "independent_transport_authenticated":true,"current_in_checked_snapshot":true,
+        "requires_fresh_revalidation":true,"permanent_sql_stop_published":false,
+        "durable_admission_paid":false}))
+}
+
+/// Revalidation is a fresh original domain check, not use of historical
+/// JSON. A failed check withdraws the guarded handle. All trial certificates
+/// roll back; no proof or identity row is permanently published.
+pub fn revalidate_recursive_query_licence(config:&DatabaseConfig,consumer:&str,licence:&str,
+    checker:&dyn Fn(&Value)->Result<Value,String>)->Result<Value,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='10000ms'").map_err(pg)?;
+    let row=tx.query_opt("SELECT binding,withdrawn_at IS NOT NULL FROM execution.slr_recursive_query_licence
+        WHERE consumer_ref=$1 AND licence_ref=$2 FOR UPDATE",&[&consumer,&licence]).map_err(pg)?
+        .ok_or("unknown consumer licence")?;
+    let binding:Value=row.get(0);
+    if row.get::<_,bool>(1){tx.commit().map_err(pg)?;
+        return Ok(json!({"status":"withdrawn","licence_ref":licence,"current_in_checked_snapshot":false,"durable_admission_paid":false}));}
+    if digest(&binding)?!=licence{return Err("corrupt guarded licence".into());}
+    let result:Result<(),String>={
+        let mut local=tx.transaction().map_err(pg)?;
+        let checked=(||->Result<(),String>{
+            let loc=&binding["referee_locator"];
+            let locator=crate::RefereeReceiptLocator{repo:field(loc,"repo")?.into(),sha:field(loc,"sha")?.into(),
+                path:field(loc,"path")?.into(),canonical_thread_id:field(loc,"canonical_thread_id")?.into()};
+            let evidence=field(&binding,"evidence_ref")?;
+            let wake=authenticated_consumer_formal_payment_tx(&mut local,consumer,
+                field(&binding,"residual_ref")?,field(&binding,"proposition_ref")?,evidence,&locator)?;
+            let numeric=&binding["numeric_binding"];
+            let (run,doc,sha,id,query,horizon)=numeric_probe_coordinates(numeric,&wake)?;
+            let delta=crate::numeric_pnf_identity_audit::record_native_identity_projection_checked_tx(
+                &mut local,&run,&doc,&sha,id,consumer,&query,"",Some(checker)).map_err(|e|e.to_string())?;
+            let transport=crate::numeric_pnf_identity_audit::native_identity_transport_binding_tx(&mut local,&delta)
+                .map_err(|e|e.to_string())?;
+            let raw=sensiblaw_formal_proof_bridge::read_source_bound_referee_receipt(&mut local,&locator)
+                .map_err(|e|e.to_string())?;
+            let referee:Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
+            if transport!=binding["transport_binding"]||referee.get("slr_identity_transport_binding")!=Some(&transport){
+                return Err("independent transport no longer current".into());
+            }
+            let probe=crate::numeric_pnf_identity_audit::probe_authenticated_native_query_admission_tx(
+                &mut local,&run,&doc,&sha,id,consumer,&query,horizon,evidence,&locator).map_err(|e|e.to_string())?;
+            if probe["binding"]!=*numeric||probe["original_sql_stop_observed"]!=true||
+                probe["original_sql_withdrawal_observed"]!=true{return Err("original domain licence no longer current".into());}
+            Ok(())
+        })();
+        match checked{Ok(())=>{local.commit().map_err(pg)?;Ok(())},
+            Err(e)=>{local.rollback().map_err(pg)?;Err(e)}}
+    };
+    let answer=match result{
+        Ok(())=>{
+            // A separate producer may have retired the handle; serializable
+            // currentness and the locked row make this check fail closed.
+            let current:bool=tx.query_one("SELECT withdrawn_at IS NULL FROM execution.slr_recursive_query_licence
+                WHERE licence_ref=$1",&[&licence]).map_err(pg)?.get(0);
+            if !current{return Err("licence retired during revalidation".into());}
+            tx.execute("INSERT INTO execution.slr_recursive_query_licence_history(licence_ref,event_kind,reason)
+                VALUES($1,'revalidated','fresh_original_proof_and_domain_check')",&[&licence]).map_err(pg)?;
+            json!({"status":"current_in_checked_snapshot","licence_ref":licence,"current_in_checked_snapshot":true,
+                "requires_fresh_revalidation":true,"permanent_sql_stop_published":false,"durable_admission_paid":false})
+        },
+        Err(reason)=>{
+            withdraw_recursive_query_licence_tx(&mut tx,consumer,licence,&reason)?;
+            json!({"status":"withdrawn","licence_ref":licence,"reason":reason,
+                "current_in_checked_snapshot":false,"durable_admission_paid":false})
+        }
+    };
+    tx.commit().map_err(pg)?;
+    Ok(answer)
+}
+
+pub fn withdraw_recursive_query_licence(config:&DatabaseConfig,consumer:&str,licence:&str,reason:&str)->Result<Value,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
+    let exists:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM execution.slr_recursive_query_licence
+        WHERE consumer_ref=$1 AND licence_ref=$2)",&[&consumer,&licence]).map_err(pg)?.get(0);
+    if !exists{return Err("unknown consumer licence".into());}
+    let retired=withdraw_recursive_query_licence_tx(&mut tx,consumer,licence,reason)?;
+    tx.commit().map_err(pg)?;
+    Ok(json!({"status":"withdrawn","licence_ref":licence,"new_withdrawal":retired,
+        "current_in_checked_snapshot":false,"durable_admission_paid":false}))
+}
+
 /// Reopen the actual original formal premise and, where the independent
 /// referee supplied the exact numeric consumer binding, execute the existing
 /// domain stop/withdrawal rollback probe. Persist the wake and its outcome in
@@ -536,7 +720,15 @@ pub fn record_recursive_formal_wake_checked(config:&DatabaseConfig,consumer:&str
         }
     };
     wake["wake_ref"]=json!(wake_ref);
+    let licence={
+        let mut local=tx.transaction().map_err(pg)?;
+        match record_guarded_query_licence_tx(&mut local,&wake,&outcome,&referee){
+            Ok(v)=>{local.commit().map_err(pg)?;v},
+            Err(e)=>{local.rollback().map_err(pg)?;json!({"status":"held_guarded_licence","reason":e,"durable_admission_paid":false})}
+        }
+    };
     wake["domain_evaluation"]=outcome;
+    wake["guarded_licence"]=licence;
     wake["consumer_re_evaluation_required"]=json!(true);
     wake["durable_admission_paid"]=json!(false);
     tx.batch_execute(RECURSIVE_FORMAL_WAKE_SQL).map_err(pg)?;
