@@ -1,0 +1,411 @@
+//! Candidate-only, source-invertible cross-entity routing for an existing proof frontier.
+//! Golden: DASHI.Core.DiscriminatorSynthesisExact, ActiveBidiDiscriminatorLoopExact,
+//! ConsumerDescentMinimalObserverExact; JMD/Lean FiniteConsumerCertificate.
+//! Routes nominate acquisition, not identity, truth, semantic payment or closure.
+use crate::frontier::{ProofResidual, ResidualStatus};
+use crate::world_observation::{attach_source_name_event_incidence, FreshnessStatus,
+    GetterBackend, ProvenanceClass, RetrievalStatus, WorldObservation};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NodeKind { Event, Mention, Entity, Article, Other }
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Node { pub kind: NodeKind, pub reference: String }
+
+impl Node {
+    pub fn coordinate(&self) -> String { format!("{:?}:{}", self.kind, self.reference) }
+    pub fn event(revision: &str, relation: &str) -> Self {
+        Self { kind: NodeKind::Event, reference: json!([revision, relation]).to_string() }
+    }
+    fn is_target(&self) -> bool {
+        matches!(self.kind, NodeKind::Mention | NodeKind::Entity | NodeKind::Article)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Association {
+    pub left: Node,
+    pub right: Node,
+    pub observation: WorldObservation,
+    pub original: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteError {
+    InvalidAssociation, ConflictingObservation, InvalidAnchor, DuplicateResidual,
+    InvalidNativeIncidence, InvalidReading,
+}
+
+impl Association {
+    fn valid(&self) -> bool {
+        !self.left.reference.trim().is_empty() && !self.right.reference.trim().is_empty()
+            && self.left != self.right && !self.original.is_null()
+            && self.observation.validate().is_ok()
+            && self.observation.retrieval_status == RetrievalStatus::Retrieved
+            && self.observation.object_ref == self.left.coordinate()
+            && self.observation.value_ref == self.right.coordinate()
+    }
+}
+
+/// Adapt the existing exact native participant/name inverse, not a new name parser.
+/// Relation occurrence IDs are source-scoped. Containing full-name alternatives
+/// remain separate nodes; an event incidence is not a cross-source event match.
+/// No QID or page title is guessed here. The existing governed identity provider
+/// may later add an explicit candidate association to an entity/page node.
+pub fn native_name_event_associations(overlap: &Value, names: &Value)
+    -> Result<Vec<Association>, RouteError>
+{
+    let bad = || RouteError::InvalidNativeIncidence;
+    let panel = attach_source_name_event_incidence(overlap, names).map_err(|_| bad())?;
+    let revision = panel["source_revision_ref"].as_str().ok_or_else(bad)?;
+    let digest = panel["source_sha256"].as_str().ok_or_else(bad)?;
+    if revision.trim().is_empty() || digest.len() != 64
+        || !digest.bytes().all(|b| b.is_ascii_hexdigit()) { return Err(bad()); }
+    let atoms = overlap["book_participant_entity_demands"].as_array().ok_or_else(bad)?;
+    let mut out = Vec::new();
+    for name in panel["names"].as_array().ok_or_else(bad)? {
+        let demand = name["demand_ref"].as_str().ok_or_else(bad)?;
+        let right = Node { kind: NodeKind::Mention, reference: demand.to_owned() };
+        for idx in name["participant_atom_indices"].as_array().ok_or_else(bad)? {
+            let i = usize::try_from(idx.as_u64().ok_or_else(bad)?).map_err(|_| bad())?;
+            let atom = atoms.get(i).ok_or_else(bad)?;
+            let atom_ref = atom["demand_ref"].as_str().ok_or_else(bad)?;
+            for (j, role) in atom["incident_relations"].as_array().ok_or_else(bad)?.iter().enumerate() {
+                let relation = role["relation_ref"].as_str().ok_or_else(bad)?;
+                if relation.trim().is_empty() || role["role_inverse"].is_null() { return Err(bad()); }
+                let left = Node::event(revision, relation);
+                let observation = WorldObservation {
+                    request_ref: json!(["native-name-event", revision, demand, atom_ref, j]).to_string(),
+                    object_ref: left.coordinate(), relation_ref: "candidate:participant-name-incidence".into(),
+                    source_ref: revision.to_owned(), source_revision_ref: revision.to_owned(),
+                    content_digest_ref: format!("sha256:{digest}"), value_ref: right.coordinate(),
+                    retrieval_status: RetrievalStatus::Retrieved, freshness_status: FreshnessStatus::Unknown,
+                    provenance_class: ProvenanceClass::DigestPinnedExternalSource,
+                    backend: GetterBackend::SlrNative, candidate_only: true,
+                    creates_semantic_authority: false, claim_truth_promoted: false,
+                };
+                out.push(Association { left, right: right.clone(), observation,
+                    original: json!({"name":name,"participant_atom":atom,"incident_relation":role}) });
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    pub nodes: Vec<Node>,
+    /// Exact ordered original-observation references; orientation is in nodes.
+    pub observation_refs: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GapRoute {
+    pub residual_ref: String,
+    pub proposition_ref: String,
+    pub producer_class_ref: String,
+    pub jurisdiction_ref: Option<String>,
+    pub authority_requirement_ref: Option<String>,
+    pub route: Route,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetRoute {
+    pub target: Node,
+    pub breadth: Option<Route>,
+    pub gaps: Vec<GapRoute>,
+}
+
+impl TargetRoute {
+    /// Priority signal only: not expected or actual proof reduction.
+    pub fn distinct_gap_count(&self) -> usize {
+        self.gaps.iter().map(|g| &g.residual_ref).collect::<BTreeSet<_>>().len()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutePlan {
+    pub targets: Vec<TargetRoute>,
+    pub open_gaps_without_anchor: Vec<String>,
+    pub anchored_gaps_without_target: Vec<String>,
+    pub max_graph_hops: usize,
+    /// Full inverse ledger, including alternative incidence not on the selected shortest paths.
+    pub original_associations: Vec<Association>,
+}
+
+impl RoutePlan {
+    pub const fn creates_semantic_payment(&self) -> bool { false }
+}
+
+#[derive(Debug, Clone)]
+pub struct GapWorldGraph {
+    associations: BTreeMap<String, Association>,
+    adjacency: BTreeMap<Node, Vec<(Node, String)>>,
+}
+
+impl GapWorldGraph {
+    pub fn from_associations(rows: impl IntoIterator<Item=Association>) -> Result<Self, RouteError> {
+        let mut associations = BTreeMap::<String, Association>::new();
+        for row in rows {
+            if !row.valid() { return Err(RouteError::InvalidAssociation); }
+            let key = row.observation.request_ref.clone();
+            if let Some(old) = associations.get(&key) {
+                if old != &row { return Err(RouteError::ConflictingObservation); }
+                continue;
+            }
+            associations.insert(key, row);
+        }
+        let mut adjacency = BTreeMap::<Node, Vec<(Node,String)>>::new();
+        for (key,row) in &associations {
+            adjacency.entry(row.left.clone()).or_default().push((row.right.clone(),key.clone()));
+            adjacency.entry(row.right.clone()).or_default().push((row.left.clone(),key.clone()));
+        }
+        for neighbors in adjacency.values_mut() { neighbors.sort(); }
+        Ok(Self { associations, adjacency })
+    }
+
+    /// Bounded undirected *discovery* walk over exact incidences. Traversing
+    /// backwards is not an inverse semantic relation. One deterministic
+    /// shortest witness per root/target; all original incidences stay retained.
+    fn paths(&self, root: &Node, max_hops: usize) -> BTreeMap<Node, Route> {
+        let mut paths = BTreeMap::new();
+        paths.insert(root.clone(), Route { nodes: vec![root.clone()], observation_refs: vec![] });
+        let mut queue = VecDeque::from([root.clone()]);
+        while let Some(node) = queue.pop_front() {
+            let current = paths[&node].clone();
+            if current.observation_refs.len() >= max_hops { continue; }
+            for (next, edge) in self.adjacency.get(&node).into_iter().flatten() {
+                if paths.contains_key(next) { continue; }
+                let mut route = current.clone();
+                route.nodes.push(next.clone());
+                route.observation_refs.push(edge.clone());
+                paths.insert(next.clone(), route);
+                queue.push_back(next.clone());
+            }
+        }
+        paths
+    }
+
+    /// Checks a route's exact original incidence inverse, including orientation
+    /// and continuity. Does not license any relation composition as world truth.
+    pub fn verify_route(&self, route: &Route, max_hops: usize) -> bool {
+        if route.nodes.is_empty() || route.observation_refs.len() >= route.nodes.len()
+            || route.observation_refs.len() != route.nodes.len()-1
+            || route.observation_refs.len() > max_hops { return false; }
+        route.nodes.iter().collect::<BTreeSet<_>>().len() == route.nodes.len()
+            && route.nodes.windows(2).zip(&route.observation_refs).all(|(pair,key)| {
+                self.associations.get(key).is_some_and(|edge|
+                    (edge.left == pair[0] && edge.right == pair[1])
+                    || (edge.right == pair[0] && edge.left == pair[1]))
+            })
+    }
+
+    /// One bounded routing wave. Page-acquisition depth k is a separate outer
+    /// budget: ingest each newly acquired revision into the native PNF world,
+    /// extend the association ledger, then replan against the live residuals.
+    /// Breadth roots need not be gap anchors. Gap anchors must occur verbatim
+    /// in the residual's dependency coordinates (Node::coordinate()).
+    /// Already-read pages are not requested again, but remain traversable.
+    pub fn plan(&self, breadth_roots: &[Node], residuals: &[ProofResidual],
+        already_read: &BTreeSet<Node>, max_hops: usize) -> Result<RoutePlan, RouteError>
+    {
+        let mut targets = BTreeMap::<Node, TargetRoute>::new();
+        let mut roots = breadth_roots.to_vec();
+        roots.sort(); roots.dedup();
+        for root in roots {
+            if root.reference.trim().is_empty() { return Err(RouteError::InvalidAnchor); }
+            for (node, route) in self.paths(&root, max_hops) {
+                if !node.is_target() || already_read.contains(&node) { continue; }
+                let target = targets.entry(node.clone()).or_insert_with(|| TargetRoute {
+                    target: node, breadth: None, gaps: vec![],
+                });
+                if target.breadth.as_ref().map_or(true, |old|
+                    (route.observation_refs.len(), &route.nodes, &route.observation_refs)
+                    < (old.observation_refs.len(), &old.nodes, &old.observation_refs)) {
+                    target.breadth = Some(route);
+                }
+            }
+        }
+        let mut residual_ids = BTreeSet::new();
+        let mut missing = Vec::new();
+        let mut empty = Vec::new();
+        for residual in residuals {
+            if !residual_ids.insert(&residual.residual_ref) { return Err(RouteError::DuplicateResidual); }
+            if residual.status != ResidualStatus::Open { continue; }
+            let anchors: Vec<_> = self.adjacency.keys().filter(|node|
+                residual.dependency_refs.contains(&node.coordinate())).cloned().collect();
+            if anchors.is_empty() { missing.push(residual.residual_ref.clone()); continue; }
+            let mut found = false;
+            for anchor in anchors {
+                for (node, route) in self.paths(&anchor, max_hops) {
+                    if !node.is_target() || already_read.contains(&node) { continue; }
+                    found = true;
+                    let target = targets.entry(node.clone()).or_insert_with(|| TargetRoute {
+                        target: node, breadth: None, gaps: vec![],
+                    });
+                    target.gaps.push(GapRoute {
+                        residual_ref: residual.residual_ref.clone(),
+                        proposition_ref: residual.proposition_ref.clone(),
+                        producer_class_ref: residual.producer_class_ref.clone(),
+                        jurisdiction_ref: residual.jurisdiction_ref.clone(),
+                        authority_requirement_ref: residual.authority_requirement_ref.clone(),
+                        route,
+                    });
+                }
+            }
+            if !found { empty.push(residual.residual_ref.clone()); }
+        }
+        let mut targets: Vec<_> = targets.into_values().collect();
+        for target in &mut targets {
+            target.gaps.sort_by(|a,b| a.residual_ref.cmp(&b.residual_ref)
+                .then_with(|| a.route.nodes.cmp(&b.route.nodes))
+                .then_with(|| a.route.observation_refs.cmp(&b.route.observation_refs)));
+        }
+        targets.sort_by(|a,b| b.distinct_gap_count().cmp(&a.distinct_gap_count())
+            .then_with(|| a.target.cmp(&b.target)));
+        missing.sort(); empty.sort();
+        Ok(RoutePlan { targets, open_gaps_without_anchor: missing,
+            anchored_gaps_without_target: empty, max_graph_hops: max_hops,
+            original_associations: self.associations.values().cloned().collect() })
+    }
+}
+
+/// A finite live reading is supplied by the original proof consumer; neither
+/// the router nor a provider is entitled to manufacture or remove readings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+    pub reading_ref: String,
+    pub answer_ref: String,
+    pub candidate_observation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscriminatorCheck {
+    pub separated_disagreement_pairs: Vec<(String,String)>,
+    pub remaining_disagreement_pairs: Vec<(String,String)>,
+    pub input_readings: usize,
+    pub recorded_rows_constant: bool,
+}
+
+/// Exact finite counterexample accounting, as opposed to graph proximity.
+/// Unknown measurements do not separate a pair. Empty input is not closure.
+/// Even zero remaining pairs is conditional on complete live-fibre coverage
+/// and checked outcomes; the original golden licence/referee still owns payment.
+pub fn check_candidate_discriminator(readings: &[Reading]) -> Result<DiscriminatorCheck, RouteError> {
+    let mut rows = readings.to_vec();
+    rows.sort_by(|a,b| a.reading_ref.cmp(&b.reading_ref));
+    if rows.is_empty() || rows.iter().any(|r| r.reading_ref.trim().is_empty()
+        || r.answer_ref.trim().is_empty()
+        || r.candidate_observation.as_ref().is_some_and(|s| s.trim().is_empty()))
+        || rows.windows(2).any(|w| w[0].reading_ref == w[1].reading_ref) {
+        return Err(RouteError::InvalidReading);
+    }
+    let mut separated = vec![];
+    let mut remaining = vec![];
+    for (i,a) in rows.iter().enumerate() {
+        for b in &rows[i+1..] {
+            if a.answer_ref == b.answer_ref { continue; }
+            let pair = (a.reading_ref.clone(),b.reading_ref.clone());
+            match (&a.candidate_observation,&b.candidate_observation) {
+                (Some(x),Some(y)) if x != y => separated.push(pair),
+                _ => remaining.push(pair),
+            }
+        }
+    }
+    Ok(DiscriminatorCheck { recorded_rows_constant: separated.is_empty() && remaining.is_empty(),
+        separated_disagreement_pairs: separated, remaining_disagreement_pairs: remaining,
+        input_readings: rows.len() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(kind:NodeKind, id:&str) -> Node { Node { kind, reference:id.into() } }
+    fn edge(id:&str, left:Node, right:Node) -> Association {
+        let observation = WorldObservation {
+            request_ref:id.into(), object_ref:left.coordinate(), relation_ref:"fixture:incidence".into(),
+            source_ref:"fixture".into(), source_revision_ref:"fixture:r1".into(),
+            content_digest_ref:"sha256:fixture".into(), value_ref:right.coordinate(),
+            retrieval_status:RetrievalStatus::Retrieved, freshness_status:FreshnessStatus::Unknown,
+            provenance_class:ProvenanceClass::RevisionPinnedFixture, backend:GetterBackend::SlrNative,
+            candidate_only:true, creates_semantic_authority:false, claim_truth_promoted:false,
+        };
+        Association {left,right,observation,original:json!({"fixture":id})}
+    }
+    fn gap(id:&str, anchor:&Node) -> ProofResidual {
+        ProofResidual { residual_ref:id.into(), proposition_ref:format!("prop:{id}"),
+            producer_class_ref:"producer:source".into(), jurisdiction_ref:None,
+            authority_requirement_ref:None, salience:1, dependency_refs:vec![anchor.coordinate()],
+            status:ResidualStatus::Open }
+    }
+
+    #[test]
+    fn bush_gap_routes_to_rice_and_powell_then_second_hop_sources() {
+        // Synthetic regression only, not assertions about an actual historical event.
+        let event=Node::event("bush:r1","gap-event");
+        let rice=node(NodeKind::Entity,"rice"); let powell=node(NodeKind::Entity,"powell");
+        let rp=node(NodeKind::Article,"rice-page"); let pp=node(NodeKind::Article,"powell-page");
+        let other=node(NodeKind::Article,"unrelated-page");
+        let root=node(NodeKind::Article,"bush-page");
+        let graph=GapWorldGraph::from_associations([
+            edge("1",root.clone(),event.clone()), edge("2",event.clone(),rice.clone()),
+            edge("3",powell.clone(),event.clone()), edge("4",rice,rp.clone()),
+            edge("5",powell,pp.clone()), edge("6",root.clone(),other.clone()),
+        ]).unwrap();
+        let read=BTreeSet::from([root.clone()]);
+        let plan=graph.plan(&[root.clone()],&[gap("g",&event)],&read,2).unwrap();
+        for page in [rp.clone(),pp.clone()] {
+            let target=plan.targets.iter().find(|t| t.target==page).unwrap();
+            assert_eq!(target.distinct_gap_count(),1);
+            assert!(graph.verify_route(&target.gaps[0].route,2));
+            assert_eq!(target.gaps[0].proposition_ref,"prop:g");
+        }
+        let shallow=graph.plan(&[],&[gap("g",&event)],&read,1).unwrap();
+        assert!(!shallow.targets.iter().any(|t|t.target==rp || t.target==pp));
+        assert!(plan.targets.iter().any(|t| t.target==other && t.gaps.is_empty()));
+        assert!(!plan.creates_semantic_payment());
+        assert_eq!(plan.original_associations.len(),6);
+    }
+
+    #[test]
+    fn shared_sources_retain_all_gap_bindings_and_skip_read_pages() {
+        let a=Node::event("a:r1","x"); let b=Node::event("b:r1","x");
+        let p=node(NodeKind::Article,"shared");
+        let graph=GapWorldGraph::from_associations([edge("a",a.clone(),p.clone()),edge("b",b.clone(),p.clone())]).unwrap();
+        let residuals=[gap("a",&a),gap("b",&b)];
+        let plan=graph.plan(&[],&residuals,&BTreeSet::new(),1).unwrap();
+        assert_eq!(plan.targets[0].distinct_gap_count(),2);
+        assert_eq!(graph.plan(&[],&residuals,&BTreeSet::from([p]),1).unwrap().anchored_gaps_without_target,vec!["a","b"]);
+        let mut forged=plan.targets[0].gaps[0].route.clone();
+        forged.observation_refs[0]="b".into();
+        assert!(!graph.verify_route(&forged,1));
+    }
+
+    #[test]
+    fn closed_unbound_and_non_candidate_inputs_fail_closed() {
+        let a=Node::event("a:r1","x"); let p=node(NodeKind::Article,"p");
+        let mut invalid=edge("a",a.clone(),p.clone()); invalid.observation.claim_truth_promoted=true;
+        assert!(GapWorldGraph::from_associations([invalid]).is_err());
+        let graph=GapWorldGraph::from_associations([edge("a",a.clone(),p)]).unwrap();
+        let mut closed=gap("closed",&a); closed.status=ResidualStatus::SatisfiedCandidate;
+        let unbound=gap("unbound",&Node::event("other:r1","x"));
+        let plan=graph.plan(&[],&[closed,unbound],&BTreeSet::new(),4).unwrap();
+        assert!(plan.targets.is_empty());
+        assert_eq!(plan.open_gaps_without_anchor,vec!["unbound"]);
+    }
+
+    #[test]
+    fn discriminator_does_not_close_whole_fibre_from_one_separated_pair() {
+        let r=|id:&str,answer:&str,obs:Option<&str>| Reading {
+            reading_ref:id.into(),answer_ref:answer.into(),candidate_observation:obs.map(str::to_owned),
+        };
+        let c=check_candidate_discriminator(&[r("a","yes",Some("1")),r("b","no",Some("2")),r("c","no",None)]).unwrap();
+        assert_eq!(c.separated_disagreement_pairs.len(),1);
+        assert_eq!(c.remaining_disagreement_pairs.len(),1);
+        assert!(!c.recorded_rows_constant);
+        assert!(check_candidate_discriminator(&[]).is_err());
+    }
+}
