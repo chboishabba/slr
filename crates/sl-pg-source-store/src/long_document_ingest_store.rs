@@ -711,6 +711,129 @@ pub fn persist_long_document_compilation(
     load_long_document_ingest_receipt(config,view.source_revision_ref)
 }
 
+
+/// Recover the original lossless assignment partition from a completed,
+/// previously exact-reopened candidate stage, without loading parser tokens
+/// or compiling factors. The residual-free case has an exact inverse from
+/// parser job + canonical statement + candidate batch metadata. Residual
+/// error rendering remains owned by the ordinary compiler.
+/// Trust boundary: the original successful stage receipt and immutable
+/// candidate product writer, NOT a newly executed per-factor equality proof.
+pub(crate) fn recover_completed_candidate_partition(
+    config:&DatabaseConfig,document:&LongDocumentSource,canonical_text:&str,
+    document_ref:&str,parser_run_ref:&str,
+)->Result<Option<(PersistedLongDocumentIngestReceipt,usize)>,crate::DbNativeLongDocumentError>{
+    use crate::{CandidatePnfStoreError,DbNativeLongDocumentError,ExactSourceSpan,
+        SourceStatementEnvelope,StatementOrigin,canonical_statement_ref};
+    use crate::candidate_pnf_store::{load_candidate_persistence_stage_receipt_with_client,
+        candidate_batch_ref_from_coordinates,candidate_product_ref_from_key,CANDIDATE_PNF_COMPILER_REF};
+    use crate::generic_source_compiler::{canonical_char_subspans,RegionCompilationAssignment};
+    let bad=||DbNativeLongDocumentError::IncompleteDurablePartitionDetail(
+        "completed candidate stage does not invert current original region membership".into());
+    let revision=&document.ingest.source_revision_ref;
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(CandidatePnfStoreError::from)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .start().map_err(CandidatePnfStoreError::from)?;
+    tx.batch_execute("SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='10000ms'")
+        .map_err(CandidatePnfStoreError::from)?;
+    lock_partition(&mut tx,revision)?;
+    let Some(stage)=load_candidate_persistence_stage_receipt_with_client(&mut tx,revision,parser_run_ref)?
+        else{return Ok(None);};
+    let run=tx.query_one("SELECT source_revision_ref,status,candidate_only,creates_semantic_authority,
+        applicability_promoted,claim_truth_promoted FROM ingest.parser_run WHERE parser_run_ref=$1",
+        &[&parser_run_ref]).map_err(CandidatePnfStoreError::from)?;
+    if run.get::<_,String>(0)!=*revision||run.get::<_,String>(1)!="complete"||
+        !run.get::<_,bool>(2)||run.get::<_,bool>(3)||run.get::<_,bool>(4)||run.get::<_,bool>(5){
+        return Err(bad());
+    }
+    let regions=document.regions.iter().filter(|r|r.kind==DocumentRegionKind::Sentence).collect::<Vec<_>>();
+    let ranges=regions.iter().map(|r|(r.start_char,r.end_char)).collect::<Vec<_>>();
+    let literals=canonical_char_subspans(canonical_text,&ranges).ok_or_else(bad)?;
+    // All jobs, including non-successful ones, must be represented; never
+    // silently turn a missing or residual job into a successful assignment.
+    let rows=tx.query("SELECT j.region_ref,j.region_start_char,j.region_end_char,j.status,j.parser_product_key,
+        s.statement_ref,s.document_ref,s.literal_text,b.batch_ref,b.exact_span_ref,b.parser_receipt_ref,
+        b.factor_count,b.candidate_product_ref,p.parser_product_key,p.compiler_ref,p.factor_count,
+        (j.candidate_only AND NOT j.creates_semantic_authority AND NOT j.applicability_promoted AND NOT j.claim_truth_promoted),
+        (s.candidate_only AND NOT s.creates_semantic_authority AND NOT s.applicability_promoted AND NOT s.claim_truth_promoted),
+        (b.candidate_only AND NOT b.semantic_admission_paid AND NOT b.proposition_support_paid AND NOT b.applicability_paid AND NOT b.claim_truth_paid),
+        (p.exact_reopen_validated AND p.candidate_only AND NOT p.creates_semantic_authority AND NOT p.applicability_promoted AND NOT p.claim_truth_promoted),
+        EXISTS(SELECT 1 FROM corpus.source_statement_origin o WHERE o.statement_ref=s.statement_ref AND o.origin_ref='initial_intake')
+        FROM ingest.parser_job j
+        LEFT JOIN corpus.source_statement s ON s.source_revision_ref=j.source_revision_ref AND s.exact_span_ref=j.region_ref
+        LEFT JOIN pnf.statement_candidate_batch b ON b.statement_ref=s.statement_ref
+            AND b.parser_receipt_ref=('db-parser:'||j.parser_run_ref||':'||j.region_ref)
+        LEFT JOIN pnf.candidate_semantic_product p ON p.product_ref=b.candidate_product_ref
+        WHERE j.parser_run_ref=$1 AND j.source_revision_ref=$2
+        ORDER BY j.region_ref",&[&parser_run_ref,&revision]).map_err(CandidatePnfStoreError::from)?;
+    if rows.iter().any(|r|r.get::<_,String>(3)!="succeeded"){
+        return Ok(None);
+    }
+    if stage.statement_count!=regions.len()||stage.batch_count!=regions.len()||rows.len()!=regions.len(){return Err(bad());}
+    let mut recorded=BTreeMap::new();
+    for row in rows{
+        let key:String=row.get(0);
+        if recorded.insert(key,row).is_some(){return Err(bad());}
+    }
+    let mut by_region=BTreeMap::new();
+    let mut total=0usize;
+    for (region,literal) in regions.iter().zip(literals){
+        let row=recorded.remove(&region.region_ref).ok_or_else(bad)?;
+        let start=u32::try_from(region.start_char).map_err(|_|bad())?;
+        let end=u32::try_from(region.end_char).map_err(|_|bad())?;
+        if row.get::<_,i64>(1)!=i64::from(start)||row.get::<_,i64>(2)!=i64::from(end)||
+            !row.get::<_,bool>(16)||row.get::<_,Option<bool>>(17)!=Some(true)||
+            row.get::<_,Option<bool>>(18)!=Some(true)||!row.get::<_,bool>(20){
+            return Err(bad());
+        }
+        let statement=SourceStatementEnvelope{statement_ref:String::new(),document_ref:document_ref.into(),
+            source_revision_ref:revision.clone(),span:ExactSourceSpan{span_ref:region.region_ref.clone(),
+                start_char:start,end_char:end},literal_text:literal.into(),origin:StatementOrigin::InitialIntake,
+            candidate_only:true,creates_semantic_authority:false,applicability_promoted:false,claim_truth_promoted:false};
+        let statement_ref=canonical_statement_ref(&statement);
+        let parser_receipt=format!("db-parser:{parser_run_ref}:{}",region.region_ref);
+        let batch_ref=candidate_batch_ref_from_coordinates(&statement_ref,&region.region_ref,&parser_receipt);
+        if row.get::<_,Option<String>>(5).as_deref()!=Some(statement_ref.as_str())||
+            row.get::<_,Option<String>>(6).as_deref()!=Some(document_ref)||
+            row.get::<_,Option<String>>(7).as_deref()!=Some(literal)||
+            row.get::<_,Option<String>>(8).as_deref()!=Some(batch_ref.as_str())||
+            row.get::<_,Option<String>>(9).as_deref()!=Some(region.region_ref.as_str())||
+            row.get::<_,Option<String>>(10).as_deref()!=Some(parser_receipt.as_str()){return Err(bad());}
+        let count=row.get::<_,Option<i64>>(11).and_then(|n|usize::try_from(n).ok()).ok_or_else(bad)?;
+        // Legacy non-product-backed stages follow the original cold path.
+        let Some(key)=row.get::<_,Option<String>>(4) else{return Ok(None);};
+        let Some(product)=row.get::<_,Option<String>>(12) else{return Ok(None);};
+        if product!=candidate_product_ref_from_key(&key)||
+            row.get::<_,Option<String>>(13).as_deref()!=Some(key.as_str())||
+            row.get::<_,Option<String>>(14).as_deref()!=Some(CANDIDATE_PNF_COMPILER_REF)||
+            row.get::<_,Option<i64>>(15)!=Some(count as i64)||row.get::<_,Option<bool>>(19)!=Some(true){
+            return Err(bad());
+        }
+        total=total.checked_add(count).ok_or_else(bad)?;
+        by_region.insert(region.region_ref.clone(),statement_ref);
+    }
+    if !recorded.is_empty()||total!=stage.factor_count{return Err(bad());}
+    let mut assignments=Vec::with_capacity(document.regions.len());
+    for region in &document.regions{
+        let disposition=if region.kind==DocumentRegionKind::Sentence{
+            RegionCompilationDisposition::CompiledCandidate{statement_ref:by_region.remove(&region.region_ref).ok_or_else(bad)?}
+        }else{RegionCompilationDisposition::StructuralOnly};
+        assignments.push(RegionCompilationAssignment{region_ref:region.region_ref.clone(),
+            source_revision_ref:revision.clone(),disposition,source_region_preserved:true,
+            semantic_authority_created:false,claim_truth_promoted:false});
+    }
+    if !by_region.is_empty(){return Err(bad());}
+    assignments.sort_by(|a,b|a.region_ref.cmp(&b.region_ref));
+    let view=CompilationPartition{source_ref:&document.ingest.source_ref,source_revision_ref:revision,
+        assignments:&assignments,exact_region_count:assignments.len(),semantic_candidate_region_count:regions.len(),
+        compiled_statement_count:regions.len(),residual_count:0,candidate_pnf_count:total,
+        transport_or_nonsemantic_region_count:assignments.len()-regions.len(),
+        source_region_accounted_count:assignments.len(),source_region_loss_count:0};
+    write_compilation_partition_tx(&mut tx,document,&view)?;
+    tx.commit().map_err(CandidatePnfStoreError::from)?;
+    Ok(Some((load_long_document_ingest_receipt(config,revision)?,total)))
+}
+
 struct CompilationPartition<'a>{
     source_ref:&'a str,source_revision_ref:&'a str,
     assignments:&'a [crate::generic_source_compiler::RegionCompilationAssignment],
