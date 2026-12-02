@@ -5,6 +5,7 @@
 //! the consumer residual compiler retains gap/payment semantics, and this crate
 //! performs only the reviewed projections between those established surfaces.
 
+pub mod recursive_article_campaign;
 pub mod gwb_ambiguity_campaign;
 pub mod gwb_review;
 pub mod gwb_supervised_type_closure;
