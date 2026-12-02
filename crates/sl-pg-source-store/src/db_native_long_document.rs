@@ -412,56 +412,9 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
     let mut candidate_postcommit_reopen_query_count = 0usize;
 
     if !candidate_persistence_reused {
-        let mut candidates = Vec::with_capacity(parser_state.succeeded);
-        for region in document
-            .regions
-            .iter()
-            .filter(|region| region.kind == DocumentRegionKind::Sentence)
-        {
-            let start = usize::try_from(region.start_char)
-                .map_err(|_| DbNativeLongDocumentError::IncompleteDurablePartition)?;
-            let end = usize::try_from(region.end_char)
-                .map_err(|_| DbNativeLongDocumentError::IncompleteDurablePartition)?;
-            let literal_text = canonical_text
-                .chars()
-                .skip(start)
-                .take(end.saturating_sub(start))
-                .collect::<String>();
-            let start_char = u32::try_from(region.start_char)
-                .map_err(|_| DbNativeLongDocumentError::IncompleteDurablePartition)?;
-            let end_char = u32::try_from(region.end_char)
-                .map_err(|_| DbNativeLongDocumentError::IncompleteDurablePartition)?;
-
-            let mut statement = SourceStatementEnvelope {
-                statement_ref: String::new(),
-                document_ref: source.document_ref.clone(),
-                source_revision_ref: source_revision_ref.clone(),
-                span: ExactSourceSpan {
-                    span_ref: region.region_ref.clone(),
-                    start_char,
-                    end_char,
-                },
-                literal_text,
-                origin: StatementOrigin::InitialIntake,
-                candidate_only: true,
-                creates_semantic_authority: false,
-                applicability_promoted: false,
-                claim_truth_promoted: false,
-            };
-            statement.statement_ref = canonical_statement_ref(&statement);
-
-            let parser_receipt_ref = format!("db-parser:{parser_run_ref}:{}", region.region_ref);
-            match compile_initial_intake_statement(&snapshot, statement, parser_receipt_ref) {
-                Ok(candidate) => candidates.push(candidate),
-                Err(StatementPnfSpineError::CandidatePnf(
-                    CandidatePnfError::PersistedParserResidual { .. },
-                )) => {
-                    // Attempted parser residuals remain durable in parser_job and
-                    // intentionally do not manufacture empty statement/PNF rows.
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
+        // M12 has already compiled the exact successful region products.
+        // Do not regenerate the same PNF or rescan Unicode prefixes here.
+        let candidates = &compilation.compiled;
 
         for chunk in candidates.chunks(candidate_commit_batch_size) {
             for candidate in chunk {
