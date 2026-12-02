@@ -1,7 +1,7 @@
 mod article_revision;
 pub use article_revision::{fetch_selected_article_rendering,fetch_selected_article_revision,
     parse_exact_article_rendering,parse_exact_article_revision,fetch_revision_rendering,
-    parse_revision_rendering};
+    parse_revision_rendering,parse_revision_links,fetch_revision_links};
 mod name_candidates;
 pub use name_candidates::{parse_name_search_candidates,fetch_name_search_candidates};
 mod latest_revision;

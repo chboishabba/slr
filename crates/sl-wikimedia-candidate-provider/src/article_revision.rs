@@ -214,3 +214,86 @@ mod rendering_tests{
         assert!(fetch_revision_rendering(&original,raw,"changed").is_err());
     }
 }
+
+
+/// Revision-local MediaWiki parse link inventory. Original rows (including
+/// excluded namespaces and missing pages) are retained. These are parser
+/// manifestation coordinates, NOT original text spans or entity identity.
+pub fn parse_revision_links(original:&Value,bytes:&[u8])->Result<Value,ProviderError>{
+    let route=original["candidate_route"].as_str().ok_or_else(bad)?;
+    let (host,_)=route_parts(route)?;
+    let page=original["page_id"].as_u64().filter(|n|*n>0).ok_or_else(bad)?;
+    let rev=original["revision_id"].as_u64().filter(|n|*n>0).ok_or_else(bad)?;
+    let expected_ref=format!("mediawiki:{host}:page:{page}:revision:{rev}");
+    if original["schema"]!="slr.wikipedia-original-revision-acquisition.v1"||
+       original["site"]!=host||original["original_revision_ref"]!=expected_ref||
+       original["candidate_only"]!=true||original["identity_paid"]!=false||
+       original["world_truth_paid"]!=false||bytes.len()>CAP{return Err(bad());}
+    let raw:Value=serde_json::from_slice(bytes).map_err(|_|bad())?;
+    if raw.get("error").is_some()||raw.get("continue").is_some()||
+       raw["parse"]["pageid"].as_u64()!=Some(page)||
+       raw["parse"]["revid"].as_u64()!=Some(rev){return Err(bad());}
+    let rows=raw["parse"]["links"].as_array().ok_or_else(bad)?;
+    let mut out=Vec::with_capacity(rows.len());
+    for (ordinal,row) in rows.iter().enumerate(){
+        let ns=row["ns"].as_i64().ok_or_else(bad)?;
+        let title=row["title"].as_str().or_else(||row["*"].as_str()).filter(|s|
+            !s.trim().is_empty()&&!s.chars().any(char::is_control)).ok_or_else(bad)?;
+        let exists=match row.get("exists"){
+            Some(Value::Bool(v))=>Some(*v),
+            Some(Value::String(v)) if v.is_empty()=>Some(true),
+            None=>None,
+            _=>return Err(bad()),
+        };
+        // Missing existence flag is unresolved, not proof of nonexistence.
+        let target=if ns==0{Some(format!("https://{host}/wiki/{}",path_segment(&title.replace(' ',"_"))))}else{None};
+        out.push(json!({"ordinal":ordinal,"namespace":ns,"title":title,
+            "provider_exists":exists,"candidate_route":target,
+            "eligible_main_namespace":ns==0,"original":row}));
+    }
+    Ok(json!({"schema":"slr.wikipedia-revision-link-inventory.v1",
+        "original_revision_ref":expected_ref,"original_content_digest_ref":original["content_digest_ref"],
+        "site":host,"page_id":page,"revision_id":rev,
+        "response_sha256":hex_digest(&Sha256::digest(bytes)),
+        "rows":out,"candidate_only":true,"identity_paid":false,"world_truth_paid":false,
+        "historical_template_state_verified":false,"original_span_inverse_paid":false,
+        "unlinked_mentions_covered":false,"all_page_bearing_targets_paid":false}))
+}
+
+/// Reopen the exact acquired original before requesting its parse links.
+/// Network authority remains with the explicitly authorized caller.
+pub fn fetch_revision_links(original:&Value,original_response:&[u8])
+    ->Result<(Value,Vec<u8>),ProviderError>{
+    let route=original["candidate_route"].as_str().ok_or_else(bad)?;
+    let page=original["page_id"].as_u64().ok_or_else(bad)?;
+    let rev=original["revision_id"].as_u64().ok_or_else(bad)?;
+    let (reopened,_)=parse_exact_article_revision(route,page,rev,original_response)?;
+    if ["original_revision_ref","content_digest_ref","response_sha256","site","page_id","revision_id","candidate_only","identity_paid","world_truth_paid"]
+        .iter().any(|key|original[*key]!=reopened[*key]){return Err(bad());}
+    let (host,_)=route_parts(route)?;
+    let bytes=response_bytes(ureq::get(&format!("https://{host}/w/api.php"))
+        .query("action","parse").query("format","json").query("formatversion","2")
+        .query("oldid",&rev.to_string()).query("prop","links|revid"))?;
+    let receipt=parse_revision_links(original,&bytes)?;
+    Ok((receipt,bytes))
+}
+
+#[cfg(test)]
+mod link_inventory_tests{
+    use super::*;
+    #[test]
+    fn links_retain_namespace_missing_and_original_rows(){
+        let route="https://en.wikipedia.org/wiki/Example";
+        let raw=br#"{"query":{"pages":[{"ns":0,"pageid":10,"title":"Example","revisions":[{"revid":20,"timestamp":"2020-01-01T00:00:00Z","slots":{"main":{"contentmodel":"wikitext","content":"example"}}}]}]}}"#;
+        let (original,_)=parse_exact_article_revision(route,10,20,raw).unwrap();
+        let links=br#"{"parse":{"pageid":10,"revid":20,"links":[{"ns":0,"title":"Rice","exists":true},{"ns":0,"title":"Unknown"},{"ns":14,"title":"Category:Example","exists":true}]}}"#;
+        let v=parse_revision_links(&original,links).unwrap();
+        assert_eq!(v["rows"].as_array().unwrap().len(),3);
+        assert_eq!(v["rows"][0]["candidate_route"],"https://en.wikipedia.org/wiki/Rice");
+        assert!(v["rows"][1]["provider_exists"].is_null());
+        assert!(v["rows"][2]["candidate_route"].is_null());
+        assert_eq!(v["original_span_inverse_paid"],false);
+        assert!(parse_revision_links(&original,br#"{"parse":{"pageid":10,"revid":21,"links":[]}}"#).is_err());
+        assert!(parse_revision_links(&original,br#"{"continue":{},"parse":{"pageid":10,"revid":20,"links":[]}}"#).is_err());
+    }
+}
