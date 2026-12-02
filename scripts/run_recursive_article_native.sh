@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Finish one acquired article through existing native workers and numeric owners.
+# Local only, bounded checkpoints; the existing model adapter is not new semantics.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${SLR_WORLD_ROOT:?initialized recursive campaign directory}"
+: "${SLR_PARSER_VERSION:?exact existing parser version}"
+: "${SLR_PARSER_MODEL:?exact existing parser model}"
+: "${SLR_PARSER_SCRIPT:?existing parser model adapter}"
+: "${SLR_PARSER_CONFIG_JSON:?exact existing parser config JSON}"
+DRIVER="${SLR_WORLD_DRIVER:-$PWD/target/debug/examples/recursive_world_campaign}"
+WORKER="${SLR_NATIVE_WORKER:-$PWD/target/debug/examples/scale1_long_document}"
+BIN="${SLR_NATIVE_EXECUTABLE:-$PWD/target/debug/sensiblaw}"
+LIMIT="${SLR_TIMEOUT_SECONDS:-90}"
+[[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] && ((LIMIT<=90))
+[[ "${1:-}" == --commit ]] || exit 2
+[[ -x "$DRIVER" && -x "$WORKER" && -x "$BIN" ]]
+tmp="$SLR_WORLD_ROOT/operation.json"
+call(){ timeout --kill-after=5s "$LIMIT" "$@"; }
+call "$DRIVER" "$SLR_WORLD_ROOT" next --acquire >"$tmp"
+if jq -e '.stop==true' "$tmp" >/dev/null; then cat "$tmp"; exit 0; fi
+if ! jq -e '.active|type=="string"' "$tmp" >/dev/null; then cat "$tmp"; exit 3; fi
+call "$DRIVER" "$SLR_WORLD_ROOT" prepare spacy "$SLR_PARSER_VERSION" "$SLR_PARSER_MODEL" "$SLR_PARSER_CONFIG_JSON" --commit >"$tmp"
+dir="$(jq -er .directory "$tmp")"
+rev="$(jq -er .prepared.source_revision_ref "$tmp")"
+parser="$(jq -er .prepared.parser_run_ref "$tmp")"
+# Durable lease/checkpoint owner reopens previous work on every invocation.
+call "$WORKER" worker "$parser" "worker:recursive-local" 16 "$SLR_PARSER_SCRIPT" >"$dir/worker.json.tmp"
+jq -e '.queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$dir/worker.json.tmp" >/dev/null
+mv "$dir/worker.json.tmp" "$dir/worker.json"
+call "$WORKER" finalize "$parser" >"$dir/final.json.tmp"
+jq -e '.canonical_bytes_reload_identically and .every_region_reloaded and .candidate_pnf_reopen_complete' "$dir/final.json.tmp" >/dev/null
+mv "$dir/final.json.tmp" "$dir/final.json"
+call "$BIN" numeric-pnf-native last-source-token "$rev" "$parser" >"$dir/terminal.json.tmp"
+mv "$dir/terminal.json.tmp" "$dir/terminal.json"
+start="$(jq -er .start "$dir/terminal.json")";end="$(jq -er .end "$dir/terminal.json")";literal="$(jq -er .literal "$dir/terminal.json")"
+source scripts/lib/slr_checkpoint_progress.sh
+slr_checkpoint_begin
+ready=0
+for ((i=0;i<${SLR_NUMERIC_MAX_STEPS:-32};i++));do
+  call "$BIN" numeric-pnf-native compile-prefix "$rev" "$parser" "$start" 64 --commit >"$dir/compile.json.tmp"
+  mv "$dir/compile.json.tmp" "$dir/compile.json"
+  slr_checkpoint_observe "$dir/compile.json" || true
+  if jq -e '.sentence_jobs_remaining==0 and .exact_parser_sentence_receipts' "$dir/compile.json" >/dev/null;then ready=1;break;fi
+  if jq -e '.sentence_jobs_remaining==0' "$dir/compile.json" >/dev/null;then exit 3;fi
+done
+((ready==1)) || exit 3
+call "$BIN" numeric-pnf-native publish-relation-prefix "$rev" "$parser" "$start" "$end" "$literal" --commit >"$dir/publication.json.tmp"
+mv "$dir/publication.json.tmp" "$dir/publication.json"
+language="$(jq -er '.projection.site | sub("\\.wikipedia\\.org$";"")' "$dir/prepared.json")"
+# One bounded search/entity/input attempt per 90s phase by default; resume
+# until the currently recorded candidate frontier is exhausted.
+for mode in search entity jmd-input;do
+  extra=(); [[ "$mode" != search ]] || extra=("$language")
+  call "$DRIVER" "$SLR_WORLD_ROOT" "$mode" "${extra[@]}" 1 --acquire >"$tmp"
+  if ! jq -e '.remaining==0' "$tmp" >/dev/null;then cat "$tmp";exit 3;fi
+done
+call "$DRIVER" "$SLR_WORLD_ROOT" reenter "$dir/publication.json" --commit
+# Original golden runner is a separate proof receipt lane, no automatic payment.
+if [[ -s "$SLR_WORLD_ROOT/jmd-input.tsv" && -n "${SLR_GOLDEN_LEAN_ROOT:-}" ]];then
+  JMD_TIMEOUT_SECONDS="$LIMIT" bash "$SLR_GOLDEN_LEAN_ROOT/scripts/run_jmd_all_properties.sh" "$SLR_WORLD_ROOT/jmd-input.tsv" "$SLR_WORLD_ROOT/jmd-proof"
+fi

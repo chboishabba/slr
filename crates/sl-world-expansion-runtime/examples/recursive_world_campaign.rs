@@ -1,0 +1,209 @@
+//! Local bounded campaign driver; one durable state transition per invocation.
+//! Original sources, native PG parsing, golden proof inputs and candidate world
+//! routing are deliberately distinct. No fixture or acquisition pays a proof.
+use sensiblaw_world_expansion_runtime::recursive_article_campaign::*;
+use sensiblaw_world_expansion_runtime::recursive_mention_bridge::*;
+use sensiblaw_proof_search_loop::frontier::{ProofFrontier,ProofResidual};
+use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph};
+use sensiblaw_wikimedia_candidate_provider::{AcquiredEntityRdf,fetch_selected_article_rendering,fetch_exact_entity_json,parse_exact_entity_json};
+use sensiblaw_pg_source_store::load_database_config;
+use serde::{Serialize,Deserialize};
+use serde_json::{json,Value};
+use std::{collections::{BTreeMap,BTreeSet},fs,io::Write,path::{Path,PathBuf}};
+use sha2::{Digest,Sha256};
+
+type Res<T> = Result<T,Box<dyn std::error::Error>>;
+#[derive(Serialize,Deserialize)]
+struct State{
+    schema:String, consumer:String,bounds:Bounds,
+    origins:BTreeMap<String,BTreeSet<Origin>>,outcomes:BTreeMap<String,Outcome>,
+    packets:Vec<(ArticleKey,ArticlePacket)>,associations:Vec<Association>,
+    searches:Vec<(SearchKey,Result<MentionSearch,String>)>,
+    entities:Vec<(String,Result<AcquiredEntityRdf,String>)>,
+    residuals:Vec<ProofResidual>,
+    active:Option<String>,completed:BTreeSet<String>,
+    entity_json:BTreeMap<String,Value>,
+}
+impl State{
+    fn campaign(&self)->Campaign{Campaign{origins:self.origins.clone(),outcomes:self.outcomes.clone(),
+        packets:self.packets.iter().cloned().collect()}}
+    fn update_campaign(&mut self,c:Campaign){self.origins=c.origins;self.outcomes=c.outcomes;
+        self.packets=c.packets.into_iter().collect();}
+    fn graph(&self)->Res<GapWorldGraph>{Ok(GapWorldGraph::from_associations(self.associations.clone()).map_err(|e|format!("{e:?}"))?)}
+    fn frontier(&self)->ProofFrontier{ProofFrontier{consumer_ref:self.consumer.clone(),frontier_ref:"recursive:recorded-frontier".into(),
+        residuals:self.residuals.clone(),satisfied_payment_refs:vec![],contested_coordinate_refs:vec![],
+        authority_blocked_refs:vec![],authority:"experimental_candidate_only"}}
+    fn ledger(&self)->MentionLedger{MentionLedger{searches:self.searches.iter().cloned().collect(),entities:self.entities.iter().cloned().collect()}}
+    fn update_ledger(&mut self,l:MentionLedger){self.searches=l.searches.into_iter().collect();self.entities=l.entities.into_iter().collect();}
+    fn packet(&self)->Res<&ArticlePacket>{
+        let route=self.active.as_ref().ok_or("no active route")?;
+        let key=match self.outcomes.get(route){Some(Outcome::Acquired(k))=>k,_=>return Err("active route not acquired".into())};
+        let p=&self.packets.iter().find(|(k,_)|k==key).ok_or("missing article packet")?.1;
+        // Stored packet may be the first route alias for this revision.
+        p.reopen(p.receipt["candidate_route"].as_str().ok_or("missing route")?)?;
+        Ok(p)
+    }
+}
+fn sha(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
+fn write_atomic(p:&Path,bytes:&[u8])->Res<()>{
+    let tmp=p.with_extension(format!("tmp-{}",std::process::id()));
+    let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    f.write_all(bytes)?;f.sync_all()?;drop(f);fs::rename(&tmp,p)?;
+    if let Some(parent)=p.parent(){fs::File::open(parent)?.sync_all()?;}
+    Ok(())
+}
+fn save(root:&Path,s:&State)->Res<()>{write_atomic(&root.join("state.json"),&serde_json::to_vec(s)?)}
+fn emit(v:Value)->Res<()>{println!("{}",serde_json::to_string(&v)?);Ok(())}
+fn value(p:&Path)->Res<Value>{Ok(serde_json::from_slice(&fs::read(p)?)?)}
+fn required<'a>(v:&'a Value,key:&str)->Res<&'a str>{Ok(v[key].as_str().filter(|s|!s.is_empty()).ok_or(format!("missing {key}"))?)}
+fn active_dir(root:&Path,s:&State)->Res<PathBuf>{
+    let route=s.active.as_ref().ok_or("no active route")?;
+    Ok(root.join("articles").join(sha(route.as_bytes())))
+}
+fn source_files(root:&Path,s:&State)->Res<(PathBuf,Vec<u8>,Value)>{
+    let dir=active_dir(root,s)?;
+    Ok((dir.clone(),fs::read(dir.join("render.html"))?,value(&dir.join("prepared.json"))?))
+}
+fn main()->Res<()>{
+    let a:Vec<String>=std::env::args().skip(1).collect();
+    if a.len()<2{return Err("usage: recursive_world_campaign ROOT init|next|prepare|search|entity|jmd-input|reenter|frontier|report ...".into());}
+    let root=Path::new(&a[0]);let op=a[1].as_str();
+    if op=="init"{
+        if a.len()!=7{return Err("init CONSUMER DEPTH ATTEMPTS GRAPH_HOPS SEED_URL".into());}
+        fs::create_dir(root)?;fs::create_dir(root.join("articles"))?;fs::create_dir(root.join("entities"))?;
+        let mut c=Campaign::default();c.seed(a[6].clone());
+        let s=State{schema:"slr.recursive-world-checkpoint.v1".into(),consumer:a[2].clone(),
+            bounds:Bounds{article_depth:a[3].parse()?,max_attempts:a[4].parse()?,graph_hops:a[5].parse()?},
+            origins:c.origins,outcomes:c.outcomes,packets:vec![],associations:vec![],searches:vec![],entities:vec![],
+            residuals:vec![],active:None,completed:BTreeSet::new(),entity_json:BTreeMap::new()};
+        if s.consumer.trim().is_empty()||s.bounds.max_attempts==0{return Err("invalid campaign bounds".into());}
+        save(root,&s)?;return emit(json!({"initialized":true}));
+    }
+    // Single local operator. Lock fails closed on concurrent mutation.
+    let lock=root.join("operator.lock");
+    let _lock=fs::OpenOptions::new().write(true).create_new(true).open(&lock)?;
+    struct Guard(PathBuf);impl Drop for Guard{fn drop(&mut self){let _=fs::remove_file(&self.0);}}
+    let _guard=Guard(lock);
+    let mut s:State=serde_json::from_slice(&fs::read(root.join("state.json"))?)?;
+    if s.schema!="slr.recursive-world-checkpoint.v1"{return Err("unsupported checkpoint".into());}
+    match op{
+        "next"=>{
+            if a.get(2).map(String::as_str)!=Some("--acquire"){return Err("explicit --acquire required".into());}
+            if s.active.is_none(){
+                let c=s.campaign();let g=s.graph()?;
+                let Some(selection)=c.select(s.bounds,&s.frontier(),&g)? else{return emit(json!({"stop":true,"report":c.report(s.bounds,&s.frontier())}));};
+                let result=NativeArticleProvider{acquisition_authorized:true}.acquire(&selection.route);
+                let staged=c.stage(s.bounds,&selection,result)?;
+                s.update_campaign(staged);
+                if matches!(s.outcomes.get(&selection.route),Some(Outcome::Acquired(_))){
+                    s.active=Some(selection.route.clone());
+                }
+                save(root,&s)?;
+            }
+            emit(json!({"active":s.active,"report":s.campaign().report(s.bounds,&s.frontier())}))
+        }
+        "prepare"=>{
+            if a.len()!=7||a[6]!="--commit"{return Err("prepare PARSER VERSION MODEL CONFIG_JSON --commit".into());}
+            let dir=active_dir(root,&s)?;fs::create_dir_all(&dir)?;
+            let packet=s.packet()?;
+            let route=required(&packet.receipt,"candidate_route")?;
+            let html_path=dir.join("render.html");
+            if !html_path.exists(){
+                let (receipt,html,_)=fetch_selected_article_rendering(route,&packet.receipt)?;
+                write_atomic(&dir.join("render-receipt.json"),&serde_json::to_vec(&receipt)?)?;
+                write_atomic(&html_path,&html)?;
+            }
+            let html=fs::read(&html_path)?;
+            let db=load_database_config(None)?;
+            let prepared=prepare_article_chart(&db,packet,&html,&a[2],&a[3],&a[4],&a[5],true)?;
+            write_atomic(&dir.join("prepared.json"),&serde_json::to_vec(&prepared)?)?;
+            emit(json!({"directory":dir,"prepared":prepared}))
+        }
+        "search"=>{
+            if a.len()!=5||a[4]!="--acquire"{return Err("search LANGUAGE MAX_NEW_SEARCHES --acquire".into());}
+            let (_,html,p)=source_files(root,&s)?;let db=load_database_config(None)?;
+            let panel=load_article_mentions(&db,s.packet()?,&html,required(&p,"source_revision_ref")?,
+                required(&p,"parser_run_ref")?,&s.consumer)?;
+            let mut l=s.ledger();let mut keys=BTreeSet::new();
+            for d in panel["demands"].as_array().ok_or("missing demands")?{
+                if d["page_search_candidate"]==true{keys.insert(SearchKey{literal:required(d,"candidate_search_literal")?.into(),language:a[2].clone()});}
+            }
+            let pending:Vec<_>=keys.into_iter().filter(|k|!l.searches.contains_key(k)).collect();
+            let budget:usize=a[3].parse()?;let progress=sensiblaw_core::progress::Progress::new("recursive-name-search","keys",Some(pending.len()));
+            let mut n=0;for key in pending.iter().take(budget){l.search(key.clone(),true)?;s.update_ledger(l.clone());save(root,&s)?;n+=1;progress.update(n,"durable search attempt");}
+            progress.finish("bounded","candidate search only");emit(json!({"attempted":n,"remaining":pending.len()-n}))
+        }
+        "entity"=>{
+            if a.len()!=4||a[3]!="--acquire"{return Err("entity MAX_NEW_ENTITIES --acquire".into());}
+            let mut l=s.ledger();let mut candidates=BTreeMap::new();
+            for (key,result) in &l.searches{if let Ok(r)=result{
+                for hit in r.receipt["candidates"].as_array().ok_or("missing candidates")?{
+                    candidates.entry(required(hit,"qid_candidate")?.to_owned()).or_insert_with(||key.clone());
+                }
+            }}
+            let pending:Vec<_>=candidates.into_iter().filter(|(q,_)|!l.entities.contains_key(q)).collect();
+            let budget:usize=a[2].parse()?;let progress=sensiblaw_core::progress::Progress::new("recursive-entity-rdf","entities",Some(pending.len()));
+            let mut n=0;for (qid,key) in pending.iter().take(budget){l.fetch_entity(key,qid,true)?;s.update_ledger(l.clone());save(root,&s)?;n+=1;progress.update(n,"durable entity attempt");}
+            progress.finish("bounded","candidate entity only");emit(json!({"attempted":n,"remaining":pending.len()-n}))
+        }
+        "jmd-input"=>{
+            if a.len()!=4||a[3]!="--acquire"{return Err("jmd-input MAX_NEW_ENTITIES --acquire".into());}
+            let budget:usize=a[2].parse()?;let pending:Vec<_>=s.entities.iter().filter_map(|(q,r)|r.as_ref().ok().map(|e|(q.clone(),e.revision_id)))
+                .filter(|(q,_)|!s.entity_json.contains_key(q)).collect();
+            let progress=sensiblaw_core::progress::Progress::new("recursive-original-jmd-input","entities",Some(pending.len()));
+            let mut n=0;for (qid,rev) in pending.iter().take(budget){
+                let result=fetch_exact_entity_json(qid,*rev);
+                match result{Ok((receipt,raw))=>{
+                    let file=root.join("entities").join(format!("{qid}-{rev}.json"));
+                    write_atomic(&file,&raw)?;s.entity_json.insert(qid.clone(),json!({"receipt":receipt,"file":file.file_name().unwrap().to_string_lossy()}));
+                },Err(e)=>{s.entity_json.insert(qid.clone(),json!({"error":e.to_string(),"revision":rev}));}}
+                save(root,&s)?;n+=1;progress.update(n,"durable original input attempt");
+            }
+            let mut manifest=String::new();
+            for (q,v) in &s.entity_json{if let Some(file)=v["file"].as_str(){
+                let file=root.join("entities").join(file);let receipt=&v["receipt"];
+                let rev=receipt["revision_id"].as_u64().ok_or("missing entity revision")?;
+                let reopened=parse_exact_entity_json(q,rev,&fs::read(&file)?)?;
+                if &reopened!=receipt{return Err("JMD input changed".into());}
+                let absolute=fs::canonicalize(file)?;let p=absolute.to_str().ok_or("invalid manifest path")?;
+                if p.contains('\t')||p.contains('\n'){return Err("unsafe manifest path".into());}
+                manifest.push_str(&format!("{q}\t{p}\t{}\n",required(receipt,"entity_sha256")?));
+            }}
+            write_atomic(&root.join("jmd-input.tsv"),manifest.as_bytes())?;
+            progress.finish("bounded","proof inputs only");emit(json!({"attempted":n,"remaining":pending.len()-n,"proof_inputs":manifest.lines().count()}))
+        }
+        "reenter"=>{
+            if a.len()!=4||a[3]!="--commit"{return Err("reenter PUBLICATION_JSON --commit".into());}
+            let (dir,html,p)=source_files(root,&s)?;let pubn=value(Path::new(&a[2]))?;
+            let mut c=s.campaign();let mut g=s.graph()?;let db=load_database_config(None)?;
+            let receipt=reenter_article_discovery(&db,&mut c,&mut g,s.packet()?,&html,required(&p,"source_revision_ref")?,
+                required(&p,"parser_run_ref")?,&s.consumer,required(&pubn,"numeric_run_ref")?,required(&pubn,"document_ref")?,
+                required(&pubn,"snapshot_ref")?,required(&pubn,"packet_sha256")?,s.packet()?.receipt["site"].as_str()
+                    .and_then(|s|s.strip_suffix(".wikipedia.org")).ok_or("missing article language")?,&s.ledger())?;
+            write_atomic(&dir.join("discovery-reentry.json"),&serde_json::to_vec(&receipt)?)?;
+            s.update_campaign(c);s.associations=g.original_associations().cloned().collect();
+            if let Some(route)=s.active.take(){s.completed.insert(route);}
+            save(root,&s)?;emit(json!({"completed":s.completed.len(),"report":s.campaign().report(s.bounds,&s.frontier()),
+                "proof_reentry_paid":false}))
+        }
+        "frontier"=>{
+            // Only import exact residual coordinates from the established consumer;
+            // refuse any status promotion in this acquisition-only driver.
+            if a.len()!=3{return Err("frontier ORIGINAL_RESIDUAL_JSON".into());}
+            let v=value(Path::new(&a[2]))?;
+            if v["consumer_ref"]!=s.consumer{return Err("foreign consumer".into());}
+            let rows:Vec<ProofResidual>=serde_json::from_value(v["residuals"].clone())?;
+            if rows.iter().any(|r|r.status!=sensiblaw_proof_search_loop::frontier::ResidualStatus::Open){
+                return Err("only open residual acquisition inputs accepted".into());
+            }
+            // Reopening original proof authority is external to this driver;
+            // do not erase existing residuals through an untrusted import.
+            let mut merged:BTreeMap<_,_>=s.residuals.iter().cloned().map(|r|(r.residual_ref.clone(),r)).collect();
+            for r in rows{if let Some(old)=merged.get(&r.residual_ref){if old!=&r{return Err("conflicting residual".into());}}else{merged.insert(r.residual_ref.clone(),r);}}
+            s.residuals=merged.into_values().collect();save(root,&s)?;emit(json!({"open":s.residuals.len()}))
+        }
+        "report"=>emit(json!({"active":s.active,"completed_native_discovery":s.completed.len(),
+            "report":s.campaign().report(s.bounds,&s.frontier()),"golden_proof_reentry_paid":false})),
+        _=>Err("unknown operation".into())
+    }
+}
