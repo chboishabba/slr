@@ -95,6 +95,52 @@ fn jmd_source(root:&Path,s:&State,qid:&str)->Res<(PathBuf,u64,String,Value)>{
     if &reopened!=receipt{return Err("original JMD input changed".into());}
     Ok((fs::canonicalize(path)?,rev,required(receipt,"entity_sha256")?.into(),serde_json::from_slice(&raw)?))
 }
+#[cfg(target_os="linux")]
+fn operator_lock(root:&Path)->Res<fs::File>{
+    use std::os::unix::io::AsRawFd;
+    extern "C"{fn flock(fd:std::os::raw::c_int,operation:std::os::raw::c_int)->std::os::raw::c_int;}
+    let file=fs::OpenOptions::new().read(true).write(true).create(true).open(root.join("operator-v2.lock"))?;
+    // Linux LOCK_EX | LOCK_NB; file stays owned by the caller. No unlink
+    // (which would allow another process to lock a different inode).
+    if unsafe{flock(file.as_raw_fd(),2|4)}!=0{return Err(std::io::Error::last_os_error().into());}
+    Ok(file)
+}
+#[cfg(not(target_os="linux"))]
+fn operator_lock(_root:&Path)->Res<fs::File>{
+    Err("native recursive campaign lifetime lock currently requires Linux".into())
+}
+
+fn search_workset(root:&Path,s:&State,language:&str)->Res<BTreeSet<SearchKey>>{
+    let dir=active_dir(root,s)?;
+    let prepared=value(&dir.join("prepared.json"))?;
+    let identity=json!({"source_revision_ref":required(&prepared,"source_revision_ref")?,
+        "parser_run_ref":required(&prepared,"parser_run_ref")?,"consumer_ref":s.consumer,
+        "language":language,"article":s.packet()?.receipt["original_revision_ref"]});
+    let path=dir.join(format!("search-workset-{}.json",sha(language.as_bytes())));
+    if path.exists(){
+        let stored=value(&path)?;
+        if stored["identity"]!=identity{return Err("search workset scope changed".into());}
+        let keys:Vec<SearchKey>=serde_json::from_value(stored["keys"].clone())?;
+        if stored["keys_sha256"]!=sha(&serde_json::to_vec(&keys)?){return Err("search workset digest changed".into());}
+        let n=keys.len();let result:BTreeSet<_>=keys.into_iter().collect();
+        if n!=result.len()||result.iter().any(|k|k.language!=language){return Err("invalid search workset".into());}
+        return Ok(result);
+    }
+    let html=fs::read(dir.join("render.html"))?;
+    let db=load_database_config(None)?;
+    let panel=load_article_mentions(&db,s.packet()?,&html,required(&prepared,"source_revision_ref")?,
+        required(&prepared,"parser_run_ref")?,&s.consumer)?;
+    let mut keys=BTreeSet::new();
+    for d in panel["demands"].as_array().ok_or("missing demands")?{
+        if d["page_search_candidate"]==true{
+            keys.insert(SearchKey{literal:required(d,"candidate_search_literal")?.into(),language:language.into()});
+        }
+    }
+    let ordered=keys.iter().cloned().collect::<Vec<_>>();
+    write_atomic(&path,&serde_json::to_vec(&json!({"identity":identity,"keys":ordered,
+        "keys_sha256":sha(&serde_json::to_vec(&ordered)?),"candidate_only":true}))?)?;
+    Ok(keys)
+}
 fn main()->Res<()>{
     let a:Vec<String>=std::env::args().skip(1).collect();
     if a.len()<2{return Err("usage: recursive_world_campaign ROOT init|next|prepare|search|entity|jmd-input|reenter|frontier|report ...".into());}
@@ -110,11 +156,10 @@ fn main()->Res<()>{
         if s.consumer.trim().is_empty()||s.bounds.max_attempts==0{return Err("invalid campaign bounds".into());}
         save(root,&s)?;return emit(json!({"initialized":true}));
     }
-    // Single local operator. Lock fails closed on concurrent mutation.
-    let lock=root.join("operator.lock");
-    let _lock=fs::OpenOptions::new().write(true).create_new(true).open(&lock)?;
-    struct Guard(PathBuf);impl Drop for Guard{fn drop(&mut self){let _=fs::remove_file(&self.0);}}
-    let _guard=Guard(lock);
+    // Kernel-owned lifetime lock. SIGTERM/KILL closes the fd; a leftover
+    // filename is not a live lease. Linux native host, no extra dependency.
+    // Do not concurrently run the historical create_new-lock executable.
+    let _guard=operator_lock(root)?;
     let mut s:State=serde_json::from_slice(&fs::read(root.join("state.json"))?)?;
     if s.schema!="slr.recursive-world-checkpoint.v1"{return Err("unsupported checkpoint".into());}
     match op{
@@ -207,13 +252,8 @@ fn main()->Res<()>{
         }
         "search"=>{
             if a.len()!=5||a[4]!="--acquire"{return Err("search LANGUAGE MAX_NEW_SEARCHES --acquire".into());}
-            let (_,html,p)=source_files(root,&s)?;let db=load_database_config(None)?;
-            let panel=load_article_mentions(&db,s.packet()?,&html,required(&p,"source_revision_ref")?,
-                required(&p,"parser_run_ref")?,&s.consumer)?;
-            let mut l=s.ledger();let mut keys=BTreeSet::new();
-            for d in panel["demands"].as_array().ok_or("missing demands")?{
-                if d["page_search_candidate"]==true{keys.insert(SearchKey{literal:required(d,"candidate_search_literal")?.into(),language:a[2].clone()});}
-            }
+            let keys=search_workset(root,&s,&a[2])?;
+            let mut l=s.ledger();
             let pending:Vec<_>=keys.into_iter().filter(|k|match l.searches.get(k){
                 None=>true,Some(Ok(search))=>search.needs_page(),Some(Err(_))=>false
             }).collect();
@@ -328,7 +368,24 @@ fn main()->Res<()>{
                 required(&p,"parser_run_ref")?,&s.consumer,required(&pubn,"numeric_run_ref")?,required(&pubn,"document_ref")?,
                 required(&pubn,"snapshot_ref")?,required(&pubn,"packet_sha256")?,s.packet()?.receipt["site"].as_str()
                     .and_then(|s|s.strip_suffix(".wikipedia.org")).ok_or("missing article language")?,&s.ledger())?;
-            write_atomic(&dir.join("discovery-reentry.json"),&serde_json::to_vec(&receipt)?)?;
+            let rows=receipt["mention_routes"]["rows"].as_array().ok_or("missing original mention routing rows")?;
+            if rows.iter().any(|r|matches!(r["status"].as_str(),Some("search_pending"|"continuation_pending"))||
+                r["alternatives"].as_array().is_some_and(|a|a.iter().any(|x|x["state"]=="entity_pending"))){
+                // A changed original inventory must be reconsidered rather
+                // than silently accepting a stale cached search workset.
+                let language=s.packet()?.receipt["site"].as_str().and_then(|x|x.strip_suffix(".wikipedia.org"))
+                    .ok_or("missing article language")?;
+                let cache=dir.join(format!("search-workset-{}.json",sha(language.as_bytes())));
+                if cache.exists(){fs::remove_file(cache)?;}
+                return Err("original mention frontier still pending; rebuild workset and resume".into());
+            }
+            let receipt_path=dir.join("discovery-reentry.json");
+            if receipt_path.exists(){
+                let previous=fs::read(&receipt_path)?;
+                let history=dir.join(format!("discovery-reentry-history-{}.json",sha(&previous)));
+                if !history.exists(){write_atomic(&history,&previous)?;}
+            }
+            write_atomic(&receipt_path,&serde_json::to_vec(&receipt)?)?;
             s.update_campaign(c);s.associations=g.original_associations().cloned().collect();
             if let Some(route)=s.active.take(){s.completed.insert(route);}
             save(root,&s)?;emit(json!({"completed":s.completed.len(),"report":s.campaign().report(s.bounds,&s.frontier()),
