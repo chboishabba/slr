@@ -52,7 +52,9 @@ jq -e '.inputs>0 and .pending==0 and .held_or_failed==0 and .audited==.inputs' "
 count=0
 while IFS= read -r -d "" receipt;do
   count=$((count+1))
-  jq -e '.persistent_candidate_moments.full_rebuild_reference_checked==true' "$receipt" >/dev/null || hold "missing checked moment reference: $receipt"
+  jq -e '.persistent_candidate_moments.full_rebuild_reference_checked==true and .name_inventory.full_document_parser_coverage==true
+    and .name_inventory.lexical_noun_page_candidates_included==true and .candidate_only==true and .world_truth_paid==false' "$receipt" >/dev/null ||
+    hold "missing complete original parser inventory or checked moment reference: $receipt"
 done < <(find "$SLR_WORLD_ROOT/articles" -name discovery-reentry.json -print0)
 [[ "$count" == "$(jq -er .completed_native_discovery "$OUT/world.json")" ]] || hold "completed discovery receipt count mismatch"
 # Acquisition-only is a separately labelled milestone, not full acceptance.
