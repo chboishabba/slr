@@ -3,7 +3,7 @@ pub use article_revision::{fetch_selected_article_rendering,fetch_selected_artic
     parse_exact_article_rendering,parse_exact_article_revision,fetch_revision_rendering,
     parse_revision_rendering,parse_revision_links,fetch_revision_links,reopen_discovery_page_subject};
 mod name_candidates;
-pub use name_candidates::{parse_name_search_candidates,fetch_name_search_candidates};
+pub use name_candidates::{parse_name_search_candidates,fetch_name_search_candidates,fetch_name_search_candidates_page};
 mod latest_revision;
 mod historical_zobject;
 mod historical_graph;
