@@ -1458,12 +1458,34 @@ pub fn source_mp_candidate_diagnostic(rows:&[std::collections::BTreeSet<String>]
 /// and diagonalization occur once on the global panel, never per-shard means.
 pub fn source_mp_incidence_diagnostic(incidence:&sensiblaw_core::shared_incidence::SharedIncidence<usize,String>)
     ->serde_json::Value{
+    use sensiblaw_core::shared_incidence::BinaryPanelMoments;
+    let panel=BinaryPanelMoments::from_incidence(incidence,32);
+    source_mp_from_moments(incidence,&panel)
+}
+
+/// Use the exact cached moments after a checked row delta. Ranking and the
+/// eigensystem can change globally even when only one source row changed.
+/// Scores are recomputed as diagnostic output, never semantic evaluation.
+pub fn source_mp_incremental_diagnostic(
+    index:&sensiblaw_core::shared_incidence::IncrementalBinaryMoments<usize,String>)
+    ->serde_json::Value{
+    // Preserve the original fixed 32-feature diagnostic policy; a caller
+    // using a different panel cap cannot silently substitute its result.
+    let panel=index.panel();
+    if panel.columns().len()!=panel.eligible().min(32){
+        return serde_json::json!({"status":"held_foreign_panel_policy","candidate_only":true});
+    }
+    source_mp_from_moments(index.incidence(),panel)
+}
+
+fn source_mp_from_moments(
+    incidence:&sensiblaw_core::shared_incidence::SharedIncidence<usize,String>,
+    panel:&sensiblaw_core::shared_incidence::BinaryPanelMoments<String>)
+    ->serde_json::Value{
     use serde_json::json;
-    let n=incidence.owners().len();
-    let mut cols=incidence.coordinates().iter().filter(|(_,s)|!s.is_empty()&&s.len()<n)
-        .map(|(f,s)|(f.clone(),s.len())).collect::<Vec<_>>();
-    cols.sort_by(|a,b|b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    let eligible=cols.len();cols.truncate(32);
+    let n=panel.n();
+    let cols=panel.columns().to_vec();
+    let eligible=panel.eligible();
     let p=cols.len();
     if n<2||p==0{return json!({"status":"held_degenerate_panel","n":n,"p":p,"candidate_only":true});}
     let postings=cols.iter().map(|(f,_)|&incidence.coordinates()[f]).collect::<Vec<_>>();
@@ -1473,7 +1495,7 @@ pub fn source_mp_incidence_diagnostic(incidence:&sensiblaw_core::shared_incidenc
     for i in 0..p{
         v[i][i]=1.0;
         for j in i..p{
-            let both=postings[i].intersection(postings[j]).count();
+            let both=panel.pair(i,j).expect("owned square moment panel");
             let c=(both as f64-cols[i].1 as f64*cols[j].1 as f64/n as f64)/(n-1) as f64;
             a[i][j]=c;a[j][i]=c;
         }
