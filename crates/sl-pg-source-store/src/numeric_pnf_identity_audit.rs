@@ -1156,6 +1156,69 @@ pub fn record_native_identity_projection_checked(url:&str,run:&str,doc:&str,sour
     Ok(result)
 }
 
+/// Reopen the original committed signed transition, including the exact
+/// successor rows and inverse. The binding identifies the recorded carrier;
+/// independent proof must establish original input transport and coverage.
+pub(crate) fn native_identity_transport_binding_tx(
+    tx:&mut postgres::Transaction<'_>,delta:&serde_json::Value)
+    ->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::{Value,json};
+    let scope_ref=delta["scope_ref"].as_str().ok_or(NativeNumericAuditError::ForeignSource)?;
+    let rev=delta["after_revision"].as_i64().filter(|n|*n>0).ok_or(NativeNumericAuditError::ForeignSource)?;
+    let h=tx.query_one("SELECT scope,revision,observation_context FROM execution.slr_identity_projection_head
+        WHERE scope_ref=$1",&[&scope_ref])?;
+    let scope:Value=h.get(0);let current:i64=h.get(1);let context:Value=h.get(2);
+    if current!=rev||scope!=delta["scope"]||context!=delta["after_context"]
+        ||recorded_factor_cache_digest(&scope)?!=scope_ref{
+        return Err(NativeNumericAuditError::WitnessNotCurrent);
+    }
+    let journal=tx.query_one("SELECT before_context,after_context,changes FROM execution.slr_identity_projection_delta
+        WHERE scope_ref=$1 AND revision=$2",&[&scope_ref,&rev])?;
+    let old_context:Value=journal.get(0);let new_context:Value=journal.get(1);let changes:Value=journal.get(2);
+    if new_context!=context{return Err(NativeNumericAuditError::WitnessNotCurrent);}
+    let mut after=IdentityProjectionRows::new();
+    for row in tx.query("SELECT target_kind,target_id,row_value FROM execution.slr_identity_projection_row
+        WHERE scope_ref=$1 ORDER BY target_kind,target_id LIMIT 100001",&[&scope_ref])?{
+        let k:i16=row.get(0);let id:i64=row.get(1);let v:Value=row.get(2);
+        if k<=0||id<=0||v["target_kind"].as_i64()!=Some(i64::from(k))||v["target_id"].as_i64()!=Some(id)
+            ||after.insert((k,id),v).is_some(){return Err(NativeNumericAuditError::ForeignSource);}
+    }
+    if after.len()>100000{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    let mut before=after.clone();let mut changed=BTreeSet::new();
+    for c in changes.as_array().ok_or(NativeNumericAuditError::ForeignSource)?{
+        let k=c["target_kind"].as_i64().and_then(|x|i16::try_from(x).ok()).filter(|x|*x>0).ok_or(NativeNumericAuditError::ForeignSource)?;
+        let id=c["target_id"].as_i64().filter(|x|*x>0).ok_or(NativeNumericAuditError::ForeignSource)?;
+        let key=(k,id);
+        if !changed.insert(key)||after.get(&key).unwrap_or(&Value::Null)!=&c["after"]{
+            return Err(NativeNumericAuditError::AdmissionProbeInvariant);
+        }
+        if c["before"].is_null(){before.remove(&key);}
+        else{
+            if c["before"]["target_kind"].as_i64()!=Some(i64::from(k))||c["before"]["target_id"].as_i64()!=Some(id){
+                return Err(NativeNumericAuditError::ForeignSource);
+            }
+            before.insert(key,c["before"].clone());
+        }
+    }
+    if before.len()>100000||json!(signed_identity_projection_delta(&before,&after,old_context!=new_context))!=changes{
+        return Err(NativeNumericAuditError::AdmissionProbeInvariant);
+    }
+    let retained=after.iter().filter(|(key,_)|!changed.contains(*key)).map(|(_,v)|v).collect::<Vec<_>>();
+    let after_rows=after.values().collect::<Vec<_>>();
+    let before_rows=before.values().collect::<Vec<_>>();
+    Ok(json!({"schema":"slr.identity-transport-referee-binding.v1",
+        "scope_ref":scope_ref,"scope":scope,"before_revision":rev-1,"after_revision":rev,
+        "before_context_sha256":recorded_factor_cache_digest(&old_context)?,
+        "after_context_sha256":recorded_factor_cache_digest(&new_context)?,
+        "before_recorded_rows_sha256":recorded_factor_cache_digest(&json!(before_rows))?,
+        "after_recorded_rows_sha256":recorded_factor_cache_digest(&json!(after_rows))?,
+        "signed_delta_sha256":recorded_factor_cache_digest(&changes)?,
+        "retained_recorded_rows_sha256":recorded_factor_cache_digest(&json!(retained))?,
+        "retained_count":retained.len(),"successor_count":after.len(),
+        "required_theorem":"Wikidata.Slr.FiniteConsumer.licenceOfTransportedIncrementalEnvelope",
+        "required_claim":"original_input_transport_and_successor_source_query_licence"}))
+}
+
 #[cfg(test)]
 mod identity_projection_delta_tests{
     use super::*;
