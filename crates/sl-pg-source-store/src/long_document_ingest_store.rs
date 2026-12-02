@@ -691,15 +691,39 @@ pub fn persist_long_document_compilation(
 ) -> Result<PersistedLongDocumentIngestReceipt, LongDocumentIngestStoreError> {
     validate_partition(document, compilation)?;
 
-    ensure_long_document_structure_matches(config, document)?;
-
-    let mut client = Client::connect(config.database_url(), NoTls)?;
-    let mut tx = client.transaction()?;
+    let view=CompilationPartition{
+        source_ref:&compilation.source_ref,source_revision_ref:&compilation.source_revision_ref,
+        assignments:&compilation.assignments,exact_region_count:compilation.exact_region_count,
+        semantic_candidate_region_count:compilation.semantic_candidate_region_count,
+        compiled_statement_count:compilation.compiled_statement_count,residual_count:compilation.residuals.len(),
+        candidate_pnf_count:compilation.candidate_pnf_count,
+        transport_or_nonsemantic_region_count:compilation.transport_or_nonsemantic_region_count,
+        source_region_accounted_count:compilation.source_region_accounted_count,
+        source_region_loss_count:compilation.source_region_loss_count,
+    };
+    ensure_long_document_structure_matches(config,document)?;
+    let mut client=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=client.transaction()?;
     tx.batch_execute(LONG_DOCUMENT_INGEST_SCHEMA_SQL)?;
-    lock_partition(&mut tx, &compilation.source_revision_ref)?;
-    let current = active_partition(&mut tx, &compilation.source_revision_ref)?;
-    let expected = partition_ref(document);
-    if current.as_ref().is_some_and(|r| r != &expected) {
+    lock_partition(&mut tx,view.source_revision_ref)?;
+    write_compilation_partition_tx(&mut tx,document,&view)?;
+    tx.commit()?;
+    load_long_document_ingest_receipt(config,view.source_revision_ref)
+}
+
+struct CompilationPartition<'a>{
+    source_ref:&'a str,source_revision_ref:&'a str,
+    assignments:&'a [crate::generic_source_compiler::RegionCompilationAssignment],
+    exact_region_count:usize,semantic_candidate_region_count:usize,
+    compiled_statement_count:usize,residual_count:usize,candidate_pnf_count:usize,
+    transport_or_nonsemantic_region_count:usize,source_region_accounted_count:usize,source_region_loss_count:usize,
+}
+
+fn write_compilation_partition_tx(tx:&mut postgres::Transaction<'_>,document:&LongDocumentSource,
+    compilation:&CompilationPartition<'_>)->Result<(),LongDocumentIngestStoreError>{
+    let current=active_partition(tx,compilation.source_revision_ref)?;
+    let expected=partition_ref(document);
+    if current.as_ref().is_some_and(|r|r!=&expected){
         return Err(LongDocumentIngestStoreError::PartitionNotCurrent);
     }
     let stored_count: i64 = tx.query_one("SELECT count(*)::bigint FROM ingest.long_document_region WHERE source_revision_ref=$1",
@@ -708,36 +732,35 @@ pub fn persist_long_document_compilation(
         return Err(LongDocumentIngestStoreError::PartitionNotCurrent);
     }
 
-    for assignment in &compilation.assignments {
-        let (disposition, statement_ref, parser_receipt_ref, error_ref) =
-            disposition_parts(&assignment.disposition);
-        let legacy_sql = "INSERT INTO ingest.region_compilation_assignment (
-                source_revision_ref, region_ref, disposition, statement_ref,
-                parser_receipt_ref, error_ref, source_region_preserved,
-                semantic_authority_created, claim_truth_promoted
-             ) VALUES ($1,$2,$3,$4,$5,$6,TRUE,FALSE,FALSE)
-             ON CONFLICT (source_revision_ref, region_ref) DO UPDATE SET
-                disposition = EXCLUDED.disposition,
-                statement_ref = EXCLUDED.statement_ref,
-                parser_receipt_ref = EXCLUDED.parser_receipt_ref,
-                error_ref = EXCLUDED.error_ref,
-                source_region_preserved = TRUE,
-                semantic_authority_created = FALSE,
-                claim_truth_promoted = FALSE";
-        let mut params: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![
-            &compilation.source_revision_ref, &assignment.region_ref,
-            &disposition, &statement_ref, &parser_receipt_ref, &error_ref,
-        ];
-        if let Some(partition) = &current {
-            let sql = legacy_sql.replace("ingest.region_compilation_assignment", "ingest.partition_region_compilation_assignment")
-                .replace("semantic_authority_created, claim_truth_promoted", "semantic_authority_created, claim_truth_promoted, partition_ref")
-                .replace("TRUE,FALSE,FALSE)", "TRUE,FALSE,FALSE,$7)")
-                .replace("ON CONFLICT (source_revision_ref, region_ref)", "ON CONFLICT (source_revision_ref, partition_ref, region_ref)");
-            params.push(partition);
-            tx.execute(sql.as_str(), &params)?;
-        } else {
-            tx.execute(legacy_sql, &params)?;
-        }
+    // A complete partition is a set of original coordinates. Persist it
+    // set-wise rather than issuing one network roundtrip per region.
+    let region_refs=compilation.assignments.iter().map(|a|a.region_ref.as_str()).collect::<Vec<_>>();
+    let parts=compilation.assignments.iter().map(|a|disposition_parts(&a.disposition)).collect::<Vec<_>>();
+    let dispositions=parts.iter().map(|p|p.0).collect::<Vec<_>>();
+    let statements=parts.iter().map(|p|p.1).collect::<Vec<_>>();
+    let parsers=parts.iter().map(|p|p.2).collect::<Vec<_>>();
+    let errors=parts.iter().map(|p|p.3).collect::<Vec<_>>();
+    let legacy_sql = "INSERT INTO ingest.region_compilation_assignment (
+        source_revision_ref,region_ref,disposition,statement_ref,parser_receipt_ref,error_ref,
+        source_region_preserved,semantic_authority_created,claim_truth_promoted)
+        SELECT $1,u.region_ref,u.disposition,u.statement_ref,u.parser_receipt_ref,u.error_ref,TRUE,FALSE,FALSE
+        FROM unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::text[])
+        AS u(region_ref,disposition,statement_ref,parser_receipt_ref,error_ref)
+        ON CONFLICT (source_revision_ref,region_ref) DO UPDATE SET
+        disposition=EXCLUDED.disposition,statement_ref=EXCLUDED.statement_ref,
+        parser_receipt_ref=EXCLUDED.parser_receipt_ref,error_ref=EXCLUDED.error_ref,
+        source_region_preserved=TRUE,semantic_authority_created=FALSE,claim_truth_promoted=FALSE";
+    let mut params:Vec<&(dyn postgres::types::ToSql+Sync)>=vec![
+        &compilation.source_revision_ref,&region_refs,&dispositions,&statements,&parsers,&errors];
+    if let Some(partition)=&current {
+        let sql=legacy_sql.replace("ingest.region_compilation_assignment","ingest.partition_region_compilation_assignment")
+            .replace("semantic_authority_created,claim_truth_promoted)","semantic_authority_created,claim_truth_promoted,partition_ref)")
+            .replace("TRUE,FALSE,FALSE\n        FROM","TRUE,FALSE,FALSE,$7\n        FROM")
+            .replace("ON CONFLICT (source_revision_ref,region_ref)","ON CONFLICT (source_revision_ref,partition_ref,region_ref)");
+        params.push(partition);
+        tx.execute(sql.as_str(),&params)?;
+    } else {
+        tx.execute(legacy_sql,&params)?;
     }
 
     let legacy_sql = "INSERT INTO ingest.lossless_compilation_receipt (
@@ -770,7 +793,7 @@ pub fn persist_long_document_compilation(
     let exact_count = compilation.exact_region_count as i64;
     let semantic_count = compilation.semantic_candidate_region_count as i64;
     let compiled_count = compilation.compiled_statement_count as i64;
-    let residual_count = compilation.residuals.len() as i64;
+    let residual_count = compilation.residual_count as i64;
     let pnf_count = compilation.candidate_pnf_count as i64;
     let transport_count = compilation.transport_or_nonsemantic_region_count as i64;
     let accounted_count = compilation.source_region_accounted_count as i64;
@@ -790,9 +813,7 @@ pub fn persist_long_document_compilation(
     } else {
         tx.execute(legacy_sql, &params)?;
     }
-    tx.commit()?;
-
-    load_long_document_ingest_receipt(config, &compilation.source_revision_ref)
+    Ok(())
 }
 
 
