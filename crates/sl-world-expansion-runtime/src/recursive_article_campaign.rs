@@ -78,11 +78,65 @@ impl Campaign{
     /// Additional native mention targets must have an actual acquired parent and
     /// a source-local witness. A nomination is not identity or page existence.
     pub fn nominate(&mut self,parent:&ArticleKey,route:String,witness_ref:String)->Result<(),String>{
-        if witness_ref.trim().is_empty()||!self.packets.contains_key(parent){
-            return Err("missing source-local nomination witness".into());
-        }
+        self.nominate_many(parent,[(route,witness_ref)])
+    }
+    /// Shared parent coordinate: compute the parent depth once for an entire
+    /// original article's mention/link inventory. Every witness survives.
+    pub fn nominate_many(&mut self,parent:&ArticleKey,rows:impl IntoIterator<Item=(String,String)>)->Result<(),String>{
+        if !self.packets.contains_key(parent){return Err("missing source-local nomination parent".into());}
         let depth=self.key_depth(parent).ok_or("unbound parent")?.checked_add(1).ok_or("depth overflow")?;
-        self.origins.entry(route).or_default().insert(Origin{parent:Some(parent.clone()),depth,witness_ref});
+        let mut shorter=false;
+        for (route,witness_ref) in rows{
+            if route.trim().is_empty()||witness_ref.trim().is_empty(){return Err("missing source-local nomination witness".into());}
+            if self.outcomes.contains_key(&route)&&self.route_depth(&route).is_some_and(|old|depth<old){shorter=true;}
+            self.origins.entry(route).or_default().insert(Origin{parent:Some(parent.clone()),depth,witness_ref});
+        }
+        if shorter{self.normalize_depths()?;}
+        Ok(())
+    }
+
+    /// Shortest article-depth closure over acquired immutable revisions and
+    /// their original nomination edges. This is separate from graph hops;
+    /// an alias/new seed cannot leave descendants incorrectly outside k.
+    pub fn normalize_depths(&mut self)->Result<(),String>{
+        use std::collections::VecDeque;
+        let mut children=BTreeMap::<ArticleKey,BTreeSet<String>>::new();
+        let mut depths=BTreeMap::<String,usize>::new();
+        let mut queue=VecDeque::new();
+        for (route,origins) in &self.origins{
+            if origins.is_empty(){return Err("empty original lineage".into());}
+            for origin in origins{
+                if let Some(parent)=&origin.parent{
+                    if !self.packets.contains_key(parent){return Err("foreign lineage parent".into());}
+                    children.entry(parent.clone()).or_default().insert(route.clone());
+                }else if depths.insert(route.clone(),0).is_none(){queue.push_back(route.clone());}
+            }
+        }
+        let mut key_depths=BTreeMap::<ArticleKey,usize>::new();
+        while let Some(route)=queue.pop_front(){
+            let depth=depths[&route];
+            let Some(Outcome::Acquired(key))=self.outcomes.get(&route) else{continue;};
+            if key_depths.get(key).is_some_and(|old|*old<=depth){continue;}
+            key_depths.insert(key.clone(),depth);
+            let next=depth.checked_add(1).ok_or("depth overflow")?;
+            if let Some(targets)=children.get(key){
+                for target in targets{
+                    if depths.get(target).map_or(true,|old|next<*old){
+                        depths.insert(target.clone(),next);queue.push_back(target.clone());
+                    }
+                }
+            }
+        }
+        if depths.len()!=self.origins.len(){return Err("unreachable original lineage".into());}
+        for origins in self.origins.values_mut(){
+            let mut revised=BTreeSet::new();
+            for mut origin in std::mem::take(origins){
+                origin.depth=match &origin.parent{None=>0,Some(k)=>key_depths.get(k).ok_or("unreachable parent")?
+                    .checked_add(1).ok_or("depth overflow")?};
+                revised.insert(origin);
+            }
+            *origins=revised;
+        }
         Ok(())
     }
     /// BFS depth remains primary, proof-gap count orders within depth. Retains
@@ -118,13 +172,14 @@ impl Campaign{
     fn expand_links(&mut self,key:&ArticleKey)->Result<(),String>{
         let rows=self.packets.get(key).ok_or("missing packet")?.links["rows"]
             .as_array().ok_or("missing link inventory")?.clone();
+        let mut nominations=Vec::new();
         for row in rows{
             if let Some(route)=row["candidate_route"].as_str(){
                 let ordinal=row["ordinal"].as_u64().ok_or("missing link ordinal")?;
-                self.nominate(key,route.into(),format!("mediawiki:{}:{}:{}:link:{ordinal}",key.site,key.page,key.revision))?;
+                nominations.push((route.into(),format!("mediawiki:{}:{}:{}:link:{ordinal}",key.site,key.page,key.revision)));
             }
         }
-        Ok(())
+        self.nominate_many(key,nominations)
     }
     /// Stages a single acquisition; caller persists the staged checkpoint and
     /// raw packet before replacing live state. Failure remains a visible outcome.
@@ -151,6 +206,7 @@ impl Campaign{
                 }else{staged.packets.insert(key.clone(),packet);}
                 staged.outcomes.insert(selection.route.clone(),Outcome::Acquired(key.clone()));
                 staged.expand_links(&key)?;
+                staged.normalize_depths()?;
             }
         }
         Ok(staged)
@@ -219,6 +275,22 @@ mod tests{
         assert_eq!(c.route_depth(&url("Other")),Some(2));
         assert_eq!(c.report(b,&f)["breadth_exhausted"],true);
         assert_eq!(c.report(b,&f)["all_page_bearing_targets_paid"],false);
+    }
+    #[test]
+    fn shorter_alias_propagates_to_previously_nominated_descendants(){
+        let graph=GapWorldGraph::from_associations([]).unwrap();let f=frontier();
+        let b=Bounds{article_depth:5,max_attempts:10,graph_hops:5};
+        let mut c=Campaign::default();c.seed(url("Root"));
+        let sel=c.select(b,&f,&graph).unwrap().unwrap();
+        c=c.stage(b,&sel,Ok(packet(&sel.route,1,11,&["Middle"]))).unwrap();
+        let sel=c.select(b,&f,&graph).unwrap().unwrap();
+        c=c.stage(b,&sel,Ok(packet(&sel.route,2,22,&["Leaf"]))).unwrap();
+        let sel=c.select(b,&f,&graph).unwrap().unwrap();
+        c=c.stage(b,&sel,Ok(packet(&sel.route,3,33,&["Child"]))).unwrap();
+        assert_eq!(c.route_depth(&url("Child")),Some(3));
+        c.seed(url("Leaf"));c.normalize_depths().unwrap();
+        assert_eq!(c.route_depth(&url("Child")),Some(1));
+        assert_eq!(c.origins[&url("Child")].len(),1);
     }
     #[test]
     fn persistence_failure_does_not_advance_live_campaign(){
