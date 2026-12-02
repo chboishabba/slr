@@ -5,7 +5,7 @@ use sensiblaw_world_expansion_runtime::recursive_article_campaign::*;
 use sensiblaw_world_expansion_runtime::recursive_mention_bridge::*;
 use sensiblaw_world_expansion_runtime::recursive_jmd_replay::validate_report;
 use sensiblaw_proof_search_loop::frontier::{ProofFrontier,ProofResidual};
-use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph,bind_original_event_dependencies};
+use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph,NodeKind,bind_original_event_dependencies};
 use sensiblaw_wikimedia_candidate_provider::{AcquiredEntityRdf,fetch_selected_article_rendering,fetch_exact_entity_json,parse_exact_entity_json,reopen_discovery_page_subject,fetch_latest_entity_rdf_revision_receipt};
 use sensiblaw_pg_source_store::load_database_config;
 use serde::{Serialize,Deserialize};
@@ -174,7 +174,7 @@ fn main()->Res<()>{
         }
         "add-seed"=>{
             if a.len()!=4||a[3]!="--commit"{return Err("add-seed URL --commit".into());}
-            let mut c=s.campaign();c.seed(a[2].clone());s.update_campaign(c);save(root,&s)?;
+            let mut c=s.campaign();c.seed(a[2].clone());c.normalize_depths()?;s.update_campaign(c);save(root,&s)?;
             emit(json!({"seed":a[2],"candidate_only":true}))
         }
         "next"=>{
@@ -209,6 +209,17 @@ fn main()->Res<()>{
                         "proof_work_pending":wakes["pending_count"],"durable_admission_paid":false,
                         "report":c.report(s.bounds,&routing)}));
                 };
+                // Persist the original live gap and its checked path before
+                // provider action. A timeout/replan keeps each historical
+                // selection distinct and does not create a proof receipt.
+                let selection_receipt=json!({"schema":"slr.recursive-route-selection.v2",
+                    "consumer_ref":s.consumer,"bounds":s.bounds,"selection":selection,
+                    "origin_witnesses":c.origins.get(&selection.route),"candidate_only":true,
+                    "proof_payment_created":false});
+                let bytes=serde_json::to_vec(&selection_receipt)?;
+                let selections=root.join("route-selections");fs::create_dir_all(&selections)?;
+                let history=selections.join(format!("{}.json",sha(&bytes)));
+                if !history.exists(){write_atomic(&history,&bytes)?;}
                 let result=NativeArticleProvider{acquisition_authorized:true}.acquire(&selection.route);
                 let staged=c.stage(s.bounds,&selection,result)?;
                 s.update_campaign(staged);
@@ -419,6 +430,40 @@ fn main()->Res<()>{
             let mut merged:BTreeMap<_,_>=s.residuals.iter().cloned().map(|r|(r.residual_ref.clone(),r)).collect();
             for r in rows{if let Some(old)=merged.get(&r.residual_ref){if old!=&r{return Err("conflicting residual".into());}}else{merged.insert(r.residual_ref.clone(),r);}}
             s.residuals=merged.into_values().collect();save(root,&s)?;emit(json!({"open":s.residuals.len()}))
+        }
+        "gap-audit"=>{
+            if a.len()!=2{return Err("gap-audit takes no arguments".into());}
+            let db=load_database_config(None)?;
+            let g=s.graph()?;let mut routing=s.frontier();
+            let formal=sensiblaw_pg_source_store::inspect_consumer_formal_frontier(&db,&s.consumer)?;
+            let (residuals,binding)=bind_original_event_dependencies(&routing.residuals,&g,&s.consumer,&formal)
+                .map_err(|e|format!("{e:?}"))?;
+            routing.residuals=residuals;
+            // Include acquired pages so an exercised route remains observable.
+            let plan=g.plan(&[],&routing.residuals,&BTreeSet::new(),s.bounds.graph_hops)
+                .map_err(|e|format!("{e:?}"))?;
+            let mut verified=Vec::new();let mut completed=BTreeSet::new();let mut nominated=BTreeSet::new();
+            for t in &plan.targets{
+                if t.target.kind!=NodeKind::Article{continue;}
+                for gap in &t.gaps{
+                    if !routing.residuals.iter().any(|r|g.verify_gap_route(gap,r,&t.target,s.bounds.graph_hops)){continue;}
+                    let acquired=matches!(s.outcomes.get(&t.target.reference),Some(Outcome::Acquired(_)));
+                    let discovered=s.origins.contains_key(&t.target.reference);
+                    let read=s.completed.contains(&t.target.reference);
+                    if discovered{nominated.insert(gap.residual_ref.clone());}
+                    if read{completed.insert(gap.residual_ref.clone());}
+                    verified.push(json!({"residual_ref":gap.residual_ref,"proposition_ref":gap.proposition_ref,
+                        "target":t.target.reference,"nodes":gap.route.nodes,"observation_refs":gap.route.observation_refs,
+                        "nominated":discovered,"acquired":acquired,"native_discovery_complete":read}));
+                }
+            }
+            emit(json!({"schema":"slr.recursive-original-gap-audit.v1","consumer_ref":s.consumer,
+                "original_event_anchor_binding":binding,"open_residuals":routing.residuals.len(),
+                "verified_article_paths":verified.len(),"verified_nominated_residuals":nominated,
+                "verified_reentered_residuals":completed,"paths":verified,
+                "open_gaps_without_anchor":plan.open_gaps_without_anchor,
+                "anchored_gaps_without_target":plan.anchored_gaps_without_target,
+                "candidate_only":true,"proof_payment_created":false,"world_truth_paid":false}))
         }
         "proof-reopen"=>{
             if a.len()!=8{return Err("proof-reopen RESIDUAL EVIDENCE REPO SHA PATH THREAD".into());}
