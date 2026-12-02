@@ -398,6 +398,40 @@ pub fn inspect_consumer_formal_frontier(config:&DatabaseConfig,consumer:&str)->R
     tx.commit().map_err(pg)?;
     Ok(result)
 }
+/// Reopen a genuinely independent formal-premise payment in the original
+/// database, bind it to the exact live consumer/residual/proposition and emit
+/// explicit wake nominations. No whole-fibre closure or persistent admission.
+pub fn inspect_authenticated_consumer_formal_payment(config:&DatabaseConfig,consumer:&str,
+    residual:&str,proposition:&str,evidence:&str,locator:&crate::RefereeReceiptLocator)
+    ->Result<Value,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable)
+        .read_only(true).start().map_err(pg)?;
+    let checked=sensiblaw_formal_proof_bridge::reopen_authenticated_formal_evidence_tx(
+        &mut tx,evidence,locator).map_err(|e|e.to_string())?;
+    let paid=checked.payment();
+    let demand=sensiblaw_formal_proof_bridge::load_open_demand_tx(&mut tx,&paid.demand_ref)
+        .map_err(|e|e.to_string())?;
+    if demand.consumer_ref!=consumer||demand.residual_ref!=residual||
+        demand.proposition_ref.as_deref()!=Some(proposition)||!paid.formal_premise_paid||
+        paid.statement_digest!=demand.statement_digest||paid.obligation_ref!=demand.obligation_ref||
+        paid.creates_legal_authority||paid.applicability_promoted||paid.claim_truth_promoted{
+        return Err("foreign formal consumer premise".into());
+    }
+    let receipt=json!({"schema":"slr.recursive-authenticated-formal-wake.v1",
+        "consumer_ref":consumer,"residual_ref":residual,"proposition_ref":proposition,
+        "demand_ref":demand.demand_ref,"obligation_ref":demand.obligation_ref,
+        "pnf_revision_ref":demand.pnf_revision_ref,"statement_digest":demand.statement_digest,
+        "source_revision_refs":demand.source_revision_refs,"dependent_refs":demand.dependent_refs,
+        "evidence_ref":paid.evidence_ref,"reopen_refs":paid.reopen_refs,
+        "referee_locator":{"repo":locator.repo,"sha":locator.sha,"path":locator.path,
+            "canonical_thread_id":locator.canonical_thread_id},
+        "formal_premise_observed_authenticated":true,"consumer_re_evaluation_required":true,
+        "same_snapshot_consumer_admission_paid":false,"coverage_paid":false,
+        "world_truth_paid":false,"semantic_identity_paid":false});
+    tx.commit().map_err(pg)?;
+    Ok(receipt)
+}
 fn observed_formal_frontier_scope(tx:&mut Transaction<'_>,revision:Option<&str>,consumer:&str)->Result<Value,String>{
     let row=tx.query_one("SELECT to_regclass('legal_controversy.proof_obligation') IS NOT NULL,
         to_regclass('formal_bridge.demand') IS NOT NULL,to_regclass('formal_bridge.route_receipt') IS NOT NULL,

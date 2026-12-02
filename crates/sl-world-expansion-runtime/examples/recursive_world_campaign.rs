@@ -41,6 +41,7 @@ struct State{
     active:Option<String>,completed:BTreeSet<String>,
     entity_json:BTreeMap<String,Value>,
     #[serde(default)] jmd_replays:BTreeMap<String,Value>,
+    #[serde(default)] formal_wake_observations:BTreeMap<String,Value>,
 }
 impl State{
     fn campaign(&self)->Campaign{Campaign{origins:self.origins.clone(),outcomes:self.outcomes.clone(),
@@ -105,7 +106,7 @@ fn main()->Res<()>{
         let s=State{schema:"slr.recursive-world-checkpoint.v1".into(),consumer:a[2].clone(),
             bounds:Bounds{article_depth:a[3].parse()?,max_attempts:a[4].parse()?,graph_hops:a[5].parse()?},
             origins:c.origins,outcomes:c.outcomes,packets:vec![],associations:vec![],searches:vec![],entities:vec![],
-            residuals:vec![],active:None,completed:BTreeSet::new(),entity_json:BTreeMap::new(),jmd_replays:BTreeMap::new()};
+            residuals:vec![],active:None,completed:BTreeSet::new(),entity_json:BTreeMap::new(),jmd_replays:BTreeMap::new(),formal_wake_observations:BTreeMap::new()};
         if s.consumer.trim().is_empty()||s.bounds.max_attempts==0{return Err("invalid campaign bounds".into());}
         save(root,&s)?;return emit(json!({"initialized":true}));
     }
@@ -309,8 +310,47 @@ fn main()->Res<()>{
             for r in rows{if let Some(old)=merged.get(&r.residual_ref){if old!=&r{return Err("conflicting residual".into());}}else{merged.insert(r.residual_ref.clone(),r);}}
             s.residuals=merged.into_values().collect();save(root,&s)?;emit(json!({"open":s.residuals.len()}))
         }
+        "proof-reopen"=>{
+            if a.len()!=8{return Err("proof-reopen RESIDUAL EVIDENCE REPO SHA PATH THREAD".into());}
+            let residual=s.residuals.iter().find(|r|r.residual_ref==a[2]&&
+                r.status==sensiblaw_proof_search_loop::frontier::ResidualStatus::Open)
+                .ok_or("unknown open consumer residual")?;
+            let locator=sensiblaw_pg_source_store::RefereeReceiptLocator{repo:a[4].clone(),sha:a[5].clone(),
+                path:a[6].clone(),canonical_thread_id:a[7].clone()};
+            let db=load_database_config(None)?;
+            let receipt=sensiblaw_pg_source_store::inspect_authenticated_consumer_formal_payment(
+                &db,&s.consumer,&residual.residual_ref,&residual.proposition_ref,&a[3],&locator)?;
+            let key=sha(&serde_json::to_vec(&receipt)?);
+            s.formal_wake_observations.insert(key,receipt.clone());save(root,&s)?;
+            emit(receipt)
+        }
+        "jmd-audit"=>{
+            if a.len()!=3||!head_valid(&a[2]){return Err("jmd-audit GOLDEN_HEAD".into());}
+            let mut n=0;let mut total=0;let mut held=0;
+            for (qid,v) in &s.entity_json{
+                if v["file"].as_str().is_none(){continue;}
+                let (_,rev,digest,raw)=jmd_source(root,&s,qid)?;
+                let key=jmd_key(&a[2],qid,rev,&digest);
+                total+=1;
+                if let Some(receipt)=s.jmd_replays.get(&key){
+                    let bytes=fs::read(root.join("entities").join(format!("jmd-{}",sha(key.as_bytes()))))?;
+                    if receipt["artifact_sha256"]!=sha(&bytes){return Err("golden replay artifact digest changed".into());}
+                    if receipt["status"]!="execution_failed"{
+                        let report:Value=serde_json::from_slice(&bytes)?;
+                        let checked=validate_report(&raw,&report,qid,rev,&digest)?;
+                        if checked.as_object().ok_or("invalid checked report")?.iter().any(|(k,v)|receipt.get(k)!=Some(v)){
+                            return Err("golden replay receipt changed".into());
+                        }
+                    }
+                    if receipt["status"]!="checked"{held+=1;}
+                    n+=1;
+                }
+            }
+            emit(json!({"audited":n,"inputs":total,"pending":total-n,"held_or_failed":held,
+                "independent_referee_paid":false,"world_truth_paid":false}))
+        }
         "report"=>emit(json!({"active":s.active,"completed_native_discovery":s.completed.len(),
-            "report":s.campaign().report(s.bounds,&s.frontier()),"golden_local_replays":s.jmd_replays,"golden_proof_reentry_paid":false})),
+            "report":s.campaign().report(s.bounds,&s.frontier()),"golden_local_replays":s.jmd_replays,"historical_formal_wake_observations":s.formal_wake_observations,"golden_proof_reentry_paid":false})),
         _=>Err("unknown operation".into())
     }
 }

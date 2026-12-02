@@ -428,6 +428,28 @@ mod tests {
         };
         Association {left,right,observation,original:json!({"fixture":id})}
     }
+    #[test]
+    fn original_open_demand_binds_only_exact_source_event(){
+        let event=Node::event("rev:1","relation:9");
+        let foreign=Node::event("rev:2","relation:9");
+        let mention=node(NodeKind::Mention,"m");
+        let graph=GapWorldGraph::from_associations([edge("a",event.clone(),mention.clone()),
+            edge("b",foreign.clone(),mention)]).unwrap();
+        let mut r=gap("r",&event);r.dependency_refs.clear();
+        let demand=json!({"schema":"slr.source-report-observed-formal-frontier.v1","consumer_ref":"c",
+            "source_revision_ref":null,"protected_open_obligation_refs":["o"],
+            "demands":[{"demand_ref":"d","obligation_ref":"o","consumer_ref":"c","candidate_only":true,
+                "residual_ref":r.residual_ref,"proposition_ref":r.proposition_ref,
+                "source_revision_refs":["rev:1"],"dependent_refs":["relation:9"]}]});
+        let (rows,audit)=bind_original_event_dependencies(&[r.clone()],&graph,"c",&demand).unwrap();
+        assert_eq!(rows[0].dependency_refs,vec![event.coordinate()]);
+        assert!(r.dependency_refs.is_empty());
+        assert_eq!(audit["bindings"].as_array().unwrap().len(),1);
+        let mut multi=demand.clone();multi["demands"][0]["source_revision_refs"]=json!(["rev:1","rev:2"]);
+        assert!(bind_original_event_dependencies(&[r.clone()],&graph,"c",&multi).unwrap().0[0].dependency_refs.is_empty());
+        let mut wrong=demand;wrong["demands"][0]["proposition_ref"]=json!("foreign");
+        assert!(bind_original_event_dependencies(&[r],&graph,"c",&wrong).unwrap().0[0].dependency_refs.is_empty());
+    }
     fn gap(id:&str, anchor:&Node) -> ProofResidual {
         ProofResidual { residual_ref:id.into(), proposition_ref:format!("prop:{id}"),
             producer_class_ref:"producer:source".into(), jurisdiction_ref:None,

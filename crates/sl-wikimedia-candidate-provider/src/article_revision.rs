@@ -320,3 +320,22 @@ mod link_inventory_tests{
         assert!(parse_revision_links(&original,br#"{"continue":{},"parse":{"pageid":10,"revid":20,"links":[]}}"#).is_err());
     }
 }
+
+#[cfg(test)]
+mod discovery_subject_tests{
+    use super::*;
+    #[test]
+    fn subject_is_exact_acquisition_metadata_not_historical_identity(){
+        let raw=json!({"query":{"pages":[{"ns":0,"pageid":10,"title":"Bush",
+            "revisions":[{"revid":20}],"pageprops":{"wikibase_item":"Q207"}}]}});
+        let bytes=serde_json::to_vec(&raw).unwrap();
+        let receipt=json!({"page_id":10,"revision_id":20,"discovery_title":"Bush","redirects":null,
+            "discovery_response_sha256":hex_digest(&Sha256::digest(&bytes)),
+            "discovery_page_subject_qid":"Q207"});
+        assert_eq!(reopen_discovery_page_subject(&receipt,&bytes).unwrap(),Some("Q207".into()));
+        let mut bad=receipt.clone();bad["discovery_page_subject_qid"]=json!("Q23505");
+        assert!(reopen_discovery_page_subject(&bad,&bytes).is_err());
+        bad=receipt;bad["revision_id"]=json!(21);
+        assert!(reopen_discovery_page_subject(&bad,&bytes).is_err());
+    }
+}
