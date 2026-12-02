@@ -994,7 +994,9 @@ fn signed_identity_projection_delta(old:&IdentityProjectionRows,new:&IdentityPro
 /// this operation never reruns that producer or admits a new identity.
 fn persist_identity_projection_delta_tx(tx:&mut postgres::Transaction<'_>,
     scope:&serde_json::Value,context:&serde_json::Value,
-    rows:&IdentityProjectionRows)->Result<serde_json::Value,NativeNumericAuditError>{
+    rows:&IdentityProjectionRows,
+    checker:Option<&dyn Fn(&serde_json::Value)->Result<serde_json::Value,String>>)
+    ->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::{Value,json};
     let scope_ref=recorded_factor_cache_digest(scope)?;
     // Existing producer holds a run/document advisory lock. Also serialize
@@ -1017,6 +1019,24 @@ fn persist_identity_projection_delta_tx(tx:&mut postgres::Transaction<'_>,
     if old.len()>100000||rows.len()>100000{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
     let context_changed=before_context!=*context;
     let changes=signed_identity_projection_delta(&old,rows,context_changed);
+    let next_revision=if changes.is_empty()&&!context_changed{prior}
+        else{prior.checked_add(1).ok_or(NativeNumericAuditError::AdmissionProbeInvariant)?};
+    // A caller in the proof-search runtime can check the existing envelope
+    // kernel before any derived row or revision is published. The complete
+    // cached inventory is transport input, not a proof of semantic coverage.
+    let envelope=if let Some(check)=checker{
+        let input=json!({"schema":"slr.native-identity-envelope-input.v1",
+            "scope_ref":scope_ref,"scope":scope,"before_revision":prior,"after_revision":next_revision,
+            "before_context":before_context,"after_context":context,
+            "before_rows":old.values().collect::<Vec<_>>(),"after_rows":rows.values().collect::<Vec<_>>(),
+            "changes":changes});
+        let result=check(&input).map_err(NativeNumericAuditError::Database)?;
+        if result["candidate_only"]!=true||result["production_coverage_paid"]!=false
+            ||result["source_correspondence_paid"]!=false||result["durable_admission_paid"]!=false{
+            return Err(NativeNumericAuditError::AdmissionProbeInvariant);
+        }
+        Some(result)
+    }else{None};
     let revision=if changes.is_empty()&&!context_changed{prior}else{
         let rev=prior.checked_add(1).ok_or(NativeNumericAuditError::AdmissionProbeInvariant)?;
         for c in &changes{
@@ -1049,7 +1069,7 @@ fn persist_identity_projection_delta_tx(tx:&mut postgres::Transaction<'_>,
         "before_context":before_context,"after_context":context,"changes":changes,
         "represented":rows.len(),"retained":rows.len()-changed_successor,
         "refreshed":changed_successor,"context_changed":context_changed,
-        "producer_inventory_observed":true,"candidate_only":true,
+        "producer_inventory_observed":true,"envelope_recomposition":envelope,"candidate_only":true,
         "semantic_coverage_paid":false,"independent_transport_paid":false,
         "durable_admission_paid":false}))
 }
@@ -1059,6 +1079,13 @@ fn persist_identity_projection_delta_tx(tx:&mut postgres::Transaction<'_>,
 /// as a differential boundary; the journal stores only signed row changes.
 pub(crate) fn record_native_identity_projection_tx(tx:&mut postgres::Transaction<'_>,
     run:&str,doc:&str,source_sha:&str,demand:i64,consumer:&str,query:&str,policy:&str)
+    ->Result<serde_json::Value,NativeNumericAuditError>{
+    record_native_identity_projection_checked_tx(tx,run,doc,source_sha,demand,consumer,query,policy,None)
+}
+
+pub(crate) fn record_native_identity_projection_checked_tx(tx:&mut postgres::Transaction<'_>,
+    run:&str,doc:&str,source_sha:&str,demand:i64,consumer:&str,query:&str,policy:&str,
+    checker:Option<&dyn Fn(&serde_json::Value)->Result<serde_json::Value,String>>)
     ->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::json;
     let packet=query_native_demand_fibre_tx(tx,run,doc,source_sha,demand)?;
@@ -1109,15 +1136,22 @@ pub(crate) fn record_native_identity_projection_tx(tx:&mut postgres::Transaction
             packet["original_demand"],packet["original_region"],packet["constraints"],
             packet["frontier_resolution"],packet["proper_name_overflow"],common
         ]))?});
-    persist_identity_projection_delta_tx(tx,&scope,&context,&rows)
+    persist_identity_projection_delta_tx(tx,&scope,&context,&rows,checker)
 }
 
 pub fn record_native_identity_projection(url:&str,run:&str,doc:&str,source_sha:&str,
     demand:i64,consumer:&str,query:&str,policy:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    record_native_identity_projection_checked(url,run,doc,source_sha,demand,consumer,query,policy,None)
+}
+
+pub fn record_native_identity_projection_checked(url:&str,run:&str,doc:&str,source_sha:&str,
+    demand:i64,consumer:&str,query:&str,policy:&str,
+    checker:Option<&dyn Fn(&serde_json::Value)->Result<serde_json::Value,String>>)
+    ->Result<serde_json::Value,NativeNumericAuditError>{
     let mut db=Client::connect(url,NoTls)?;
     let mut tx=db.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='10000ms'")?;
-    let result=record_native_identity_projection_tx(&mut tx,run,doc,source_sha,demand,consumer,query,policy)?;
+    let result=record_native_identity_projection_checked_tx(&mut tx,run,doc,source_sha,demand,consumer,query,policy,checker)?;
     tx.commit()?;
     Ok(result)
 }
