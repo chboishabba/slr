@@ -118,7 +118,7 @@ impl Graph {
             labels: vec![false; n], best: vec![false; n], score: 0,
             nodes: 0, budget: node_budget, skipped_upper: 0,
         };
-        state.visit(self, usize::from(n != 0));
+        state.visit(self, if n == 0 { 0 } else { 1 });
         let upper_bound = state.score.max(state.skipped_upper);
         debug_assert_eq!(self.score(&state.best), Ok(state.score));
         Ok(CutReceipt { revision: self.revision.clone(), labels: state.best,
