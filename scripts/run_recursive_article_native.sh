@@ -50,7 +50,13 @@ if [[ -n "${SLR_GOLDEN_LEAN_ROOT:-}" ]];then
   cat "$tmp"
 fi
 call "$DRIVER" "$SLR_WORLD_ROOT" next --acquire >"$tmp"
-if jq -e '.stop==true' "$tmp" >/dev/null; then cat "$tmp"; exit 0; fi
+if jq -e '.stop==true' "$tmp" >/dev/null; then
+  cat "$tmp"
+  # Acquisition exhaustion is not proof completion. Exit 4 denotes a
+  # durable held/pending domain wake, not automatic retry or semantic closure.
+  if jq -e '.proof_work_pending>0' "$tmp" >/dev/null; then exit 4; fi
+  exit 0
+fi
 if ! jq -e '.active|type=="string"' "$tmp" >/dev/null; then cat "$tmp"; exit 3; fi
 call "$DRIVER" "$SLR_WORLD_ROOT" prepare spacy "$SLR_PARSER_VERSION" "$SLR_PARSER_MODEL" "$SLR_PARSER_CONFIG_JSON" --commit >"$tmp"
 dir="$(jq -er .directory "$tmp")"
