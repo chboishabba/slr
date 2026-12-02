@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Host acceptance: existing acquired-world driver, exact original identity scopes,
+# independent proof locators, and existing six-workload runner. No proof invention.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${SLR_EXPECTED_HEAD:?Pin compiled SLR checkout}"
+: "${SLR_GOLDEN_LEAN_ROOT:?Golden Lean checkout}"
+: "${SLR_GOLDEN_LEAN_HEAD:?Pin golden Lean checkout}"
+: "${SLR_WORLD_ROOT:?Initialized recursive campaign}"
+: "${SLR_P0_OUT:?Private acceptance output directory}"
+[[ "${1:-}" == --commit ]] || exit 2
+[[ "$(git rev-parse HEAD)" == "$SLR_EXPECTED_HEAD" ]]
+[[ "$(git -C "$SLR_GOLDEN_LEAN_ROOT" rev-parse HEAD)" == "$SLR_GOLDEN_LEAN_HEAD" ]]
+[[ -z "$(git status --porcelain --untracked-files=no)" ]]
+[[ -z "$(git -C "$SLR_GOLDEN_LEAN_ROOT" status --porcelain --untracked-files=no)" ]]
+export SLR_NATIVE_MP_VERIFY_FULL=1 SLR_NATIVE_IDENTITY_DELTA=1 SLR_NATIVE_ENVELOPE_VERIFY_FULL=1
+DRIVER="${SLR_WORLD_DRIVER:-$PWD/target/debug/examples/recursive_world_campaign}"
+BIN="${SLR_NATIVE_EXECUTABLE:-$PWD/target/debug/sensiblaw}"
+LIMIT="${SLR_TIMEOUT_SECONDS:-90}"
+STEPS="${SLR_P0_MAX_STEPS:-1000}"
+[[ "$LIMIT" =~ ^[1-9][0-9]*$ && "$STEPS" =~ ^[1-9][0-9]*$ ]] && ((LIMIT<=90))
+[[ -x "$DRIVER" && -x "$BIN" ]]
+umask 077; mkdir -p "$SLR_P0_OUT"; OUT="$(realpath "$SLR_P0_OUT")"
+exec 8>"$OUT/acceptance.lock"; flock -n 8 || exit 2
+call(){ timeout --kill-after=5s "$LIMIT" "$@"; }
+hold(){ printf "HOLD: %s\n" "$*" >&2; printf "%s\n" "$*" >>"$OUT/holds.txt"; }
+: >"$OUT/holds.txt"
+if [[ -n "${SLR_P0_ORIGINAL_FRONTIER:-}" ]];then call "$DRIVER" "$SLR_WORLD_ROOT" frontier "$SLR_P0_ORIGINAL_FRONTIER" >"$OUT/frontier.json"; fi
+exhausted=0; start=$SECONDS
+for ((i=1;i<=STEPS;i++));do
+  status=0; bash scripts/run_recursive_article_native.sh --commit >"$OUT/step.json.tmp" 2>>"$OUT/steps.log" || status=$?
+  mv "$OUT/step.json.tmp" "$OUT/step.json"
+  call "$DRIVER" "$SLR_WORLD_ROOT" report >"$OUT/world.json.tmp"; mv "$OUT/world.json.tmp" "$OUT/world.json"
+  printf "P0 step=%s/%s elapsed=%ss status=%s\n" "$i" "$STEPS" "$((SECONDS-start))" "$status" >&2
+  if [[ "$status" != 0 && "$status" != 3 && "$status" != 4 ]];then hold "recursive worker exit $status"; break; fi
+  if [[ "$status" == 4 ]] || jq -e -s 'any(.[]; .stop==true)' "$OUT/step.json" >/dev/null 2>&1;then exhausted=1; break;fi
+done
+((exhausted==1)) || hold "acquisition budget or step limit not exhausted"
+jq -e '.active==null and .report.pending_in_depth==0 and .report.failed_routes==0 and .report.breadth_exhausted==true' "$OUT/world.json" >/dev/null || hold "breadth incomplete or failed routes"
+call "$DRIVER" "$SLR_WORLD_ROOT" jmd-audit "$SLR_GOLDEN_LEAN_HEAD" >"$OUT/jmd-audit.json"
+jq -e '.pending==0 and .held_or_failed==0 and .audited==.inputs' "$OUT/jmd-audit.json" >/dev/null || hold "golden entity replays pending or failed"
+count=0
+while IFS= read -r -d "" receipt;do
+  count=$((count+1))
+  jq -e '.persistent_candidate_moments.full_rebuild_reference_checked==true' "$receipt" >/dev/null || hold "missing checked moment reference: $receipt"
+done < <(find "$SLR_WORLD_ROOT/articles" -name discovery-reentry.json -print0)
+[[ "$count" == "$(jq -er .completed_native_discovery "$OUT/world.json")" ]] || hold "completed discovery receipt count mismatch"
+if [[ -n "${SLR_P0_IDENTITY_SCOPES:-}" ]];then
+  jq -e 'type=="array" and length>0 and all(.[]; (.demand_id|type)=="number" and .demand_id>0 and ([.run,.document,.source_sha,.consumer,.query,.policy]|all(type=="string")))' "$SLR_P0_IDENTITY_SCOPES" >/dev/null
+  n=0; while IFS= read -r row;do
+    n=$((n+1)); mapfile -t args < <(jq -r '[.run,.document,.source_sha,(.demand_id|tostring),.consumer,.query,.policy][]' <<<"$row")
+    call "$BIN" numeric-pnf-native identity-projection-incremental "${args[@]}" >"$OUT/identity-$n-cold.json"
+    call "$BIN" numeric-pnf-native identity-projection-incremental "${args[@]}" >"$OUT/identity-$n-warm.json"
+    jq -e '.refreshed==0 and .envelope_recomposition.cold_parity==true and .envelope_recomposition.evaluated==0 and .candidate_only==true' "$OUT/identity-$n-warm.json" >/dev/null || hold "identity warm parity $n"
+  done < <(jq -c '.[]' "$SLR_P0_IDENTITY_SCOPES")
+else hold "missing original identity scope manifest";fi
+if [[ -n "${SLR_P0_PROOF_LOCATORS:-}" ]];then
+  jq -e 'type=="array" and length>0 and all(.[]; ([.residual,.evidence,.repo,.sha,.path,.thread]|all(type=="string" and length>0)))' "$SLR_P0_PROOF_LOCATORS" >/dev/null
+  n=0; while IFS= read -r row;do
+    n=$((n+1)); mapfile -t args < <(jq -r '[.residual,.evidence,.repo,.sha,.path,.thread][]' <<<"$row")
+    call "$DRIVER" "$SLR_WORLD_ROOT" proof-reopen "${args[@]}" >"$OUT/proof-$n.json"
+    if licence="$(jq -er '.guarded_licence.licence_ref' "$OUT/proof-$n.json")";then
+      call "$DRIVER" "$SLR_WORLD_ROOT" proof-use "$licence" >"$OUT/proof-$n-use.json"
+    else hold "independent proof transport/authority held: $n";fi
+  done < <(jq -c '.[]' "$SLR_P0_PROOF_LOCATORS")
+else hold "missing independently issued proof locators";fi
+call "$DRIVER" "$SLR_WORLD_ROOT" proof-wakes >"$OUT/proof-wakes.json"
+jq -e '.pending_count==0' "$OUT/proof-wakes.json" >/dev/null || hold "original formal wakes remain pending"
+if [[ -n "${SLR_P0_51_QID_TSV:-}" ]];then
+  manifest="$(realpath "$SLR_P0_51_QID_TSV")"; mkdir -p "$OUT/jmd-51"
+  [[ "$(awk -F "\t" 'NF{print $1}' "$manifest" | sort -u | wc -l)" == 51 ]] || exit 2
+  (cd "$SLR_GOLDEN_LEAN_ROOT" && bash scripts/run_jmd_all_properties.sh "$manifest" "$OUT/jmd-51") || hold "51-QID golden runner held or failed"
+else hold "missing original pinned 51-QID TSV";fi
+export SLR_WORKLOAD_OUT="$OUT/workloads"
+bash scripts/run_operator_workload_campaign.sh || hold "six-workload runner held or failed"
+call "$DRIVER" "$SLR_WORLD_ROOT" report >"$OUT/world-final.json"
+jq -e '.report.open_residual_refs|length==0' "$OUT/world-final.json" >/dev/null || hold "original open residuals remain"
+if [[ -s "$OUT/holds.txt" ]];then cat "$OUT/holds.txt" >&2; exit 3;fi
+printf "Host checks complete; inspect original kernel and authority receipts separately.\n"
