@@ -452,8 +452,9 @@ CREATE TABLE IF NOT EXISTS execution.slr_recursive_formal_wake (
     evidence_ref text NOT NULL,
     observation jsonb NOT NULL,
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    CHECK (observation->>'same_snapshot_consumer_admission_paid' = 'false'),
-    CHECK (observation->>'coverage_paid' = 'false')
+    CHECK (observation @> '{"same_snapshot_consumer_admission_paid":false,"coverage_paid":false,"durable_admission_paid":false}'::jsonb),
+    CHECK ((observation->>'consumer_ref' = consumer_ref AND observation->>'residual_ref' = residual_ref
+        AND observation->>'evidence_ref' = evidence_ref AND observation->>'wake_ref' = wake_ref) IS TRUE)
 );
 CREATE INDEX IF NOT EXISTS slr_recursive_formal_wake_consumer_idx
     ON execution.slr_recursive_formal_wake(consumer_ref,wake_ref,attempt_id DESC);
@@ -475,7 +476,7 @@ fn numeric_probe_coordinates(binding:&Value,wake:&Value)
         return Err("foreign numeric query binding".into());
     }
     let id=binding["demand_id"].as_i64().filter(|n|*n>0).ok_or("invalid numeric demand")?;
-    let horizon=binding["horizon"].as_i64().filter(|n|matches!(n,3|6|9)).ok_or("invalid horizon")? as i16;
+    let horizon=binding["horizon"].as_i64().filter(|n|matches!(*n,3|6|9)).ok_or("invalid horizon")? as i16;
     let sha=field(binding,"source_sha256")?;
     if sha.len()!=64||!sha.bytes().all(|b|b.is_ascii_hexdigit()){return Err("invalid source digest".into());}
     Ok((field(binding,"numeric_run_ref")?.into(),field(binding,"document_ref")?.into(),
@@ -525,6 +526,22 @@ pub fn record_recursive_formal_wake(config:&DatabaseConfig,consumer:&str,
     tx.commit().map_err(pg)?;
     wake["attempt_id"]=json!(attempt);
     Ok(wake)
+}
+
+/// Exact retry lookup. Returned coordinates are historical nominations only;
+/// record_recursive_formal_wake must reopen them against the current referee
+/// and original domain owner before any new attempt can be recorded.
+pub fn inspect_recursive_formal_wake(config:&DatabaseConfig,consumer:&str,wake_ref:&str)->Result<Value,String>{
+    if consumer.trim().is_empty()||wake_ref.trim().is_empty(){return Err("missing wake coordinate".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start().map_err(pg)?;
+    let row=tx.query_opt("SELECT observation,attempt_id FROM execution.slr_recursive_formal_wake
+        WHERE consumer_ref=$1 AND wake_ref=$2 ORDER BY attempt_id DESC LIMIT 1",&[&consumer,&wake_ref])
+        .map_err(pg)?.ok_or("unknown consumer wake")?;
+    let mut v:Value=row.get(0);let attempt:i64=row.get(1);v["attempt_id"]=json!(attempt);
+    tx.commit().map_err(pg)?;
+    Ok(v)
 }
 
 /// Bounded readback of latest observations; history is retained in the
