@@ -326,8 +326,8 @@ fn main()->Res<()>{
             let db=load_database_config(None)?;
             // PostgreSQL is the authority for pending wake history. Do not
             // acknowledge a wake via the local checkpoint before DB commit.
-            let receipt=sensiblaw_pg_source_store::record_recursive_formal_wake(
-                &db,&s.consumer,&residual.residual_ref,&residual.proposition_ref,&a[3],&locator)?;
+            let receipt=sensiblaw_pg_source_store::record_recursive_formal_wake_checked(
+                &db,&s.consumer,&residual.residual_ref,&residual.proposition_ref,&a[3],&locator,Some(&sensiblaw_proof_search_loop::incremental_envelope::recompose_native_identity_projection))?;
             emit(receipt)
         }
         "proof-retry"=>{
@@ -342,9 +342,9 @@ fn main()->Res<()>{
             let locator=sensiblaw_pg_source_store::RefereeReceiptLocator{
                 repo:required(v,"repo")?.into(),sha:required(v,"sha")?.into(),
                 path:required(v,"path")?.into(),canonical_thread_id:required(v,"canonical_thread_id")?.into()};
-            emit(sensiblaw_pg_source_store::record_recursive_formal_wake(
+            emit(sensiblaw_pg_source_store::record_recursive_formal_wake_checked(
                 &db,&s.consumer,&residual.residual_ref,&residual.proposition_ref,
-                required(&prior,"evidence_ref")?,&locator)?)
+                required(&prior,"evidence_ref")?,&locator,Some(&sensiblaw_proof_search_loop::incremental_envelope::recompose_native_identity_projection))?)
         }
         "proof-wakes"=>{
             if a.len()!=2{return Err("proof-wakes takes no arguments".into());}
