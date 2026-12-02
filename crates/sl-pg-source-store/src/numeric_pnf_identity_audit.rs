@@ -1061,6 +1061,8 @@ fn persist_identity_projection_delta_tx(tx:&mut postgres::Transaction<'_>,
             WHERE scope_ref=$1 AND revision=$4",&[&scope_ref,&rev,context,&prior])?!=1{
             return Err(NativeNumericAuditError::AdmissionProbeInvariant);
         }
+        crate::source_report_routing_store::withdraw_stale_identity_licences_tx(tx,&scope_ref,rev)
+            .map_err(NativeNumericAuditError::Database)?;
         rev
     };
     let changed_successor=changes.iter().filter(|c|!c["after"].is_null()).count();
@@ -6499,7 +6501,7 @@ pub fn query_native_demand_fibre_tx(tx:&mut postgres::Transaction<'_>,run:&str,d
 // certificate. A matching input digest is only an evaluation reuse key.
 type RecordedFactorCache=BTreeMap<String,(String,String,serde_json::Value)>;
 
-fn recorded_factor_cache_digest(v:&serde_json::Value)->Result<String,NativeNumericAuditError>{
+pub(crate) fn recorded_factor_cache_digest(v:&serde_json::Value)->Result<String,NativeNumericAuditError>{
     // PostgreSQL JSONB may reorder object keys. Arrays, including repeated
     // constraint occurrences, retain their order and are not normalised away.
     fn canonical(v:&serde_json::Value)->serde_json::Value{
