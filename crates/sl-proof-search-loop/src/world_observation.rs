@@ -1567,6 +1567,33 @@ fn book_participant_entity_demands(native:&serde_json::Value,consumer:&str)
     }).collect()
 }
 
+/// Reuse the native participant-atom owner for a single source (article, book,
+/// or other native chart) without requiring an unrelated comparison source.
+/// This is only a coordinate adapter to the existing containment join.
+pub fn native_predicate_name_join_input(native:&serde_json::Value,names:&serde_json::Value)
+    ->Result<serde_json::Value,IndexedObservationError>{
+    use serde_json::json;
+    let bad=||IndexedObservationError::InvalidReceipt;
+    if native["schema"]!="slr.original-relation-query.v1"||
+        native["query_relation_type"]!="predicate"||
+        native["complete_recorded_query"]!=true||
+        native["world_truth_paid"]!=false||native["governed_identity_paid"]!=false||
+        native["source_revision_ref"]!=names["source_revision_ref"]||
+        native["source_sha256"]!=names["source_sha256"]||
+        native["parser_run_ref"]!=names["parser_run_ref"]{
+        return Err(bad());}
+    let answers=native["answers"].as_array().ok_or_else(bad)?;
+    if native["answer_count"].as_u64()!=Some(answers.len() as u64){return Err(bad());}
+    let consumer=names["consumer_ref"].as_str().filter(|v|!v.trim().is_empty()).ok_or_else(bad)?;
+    let input=json!({"schema":"slr.heterogeneous-predicate-overlap.v1","consumer_ref":consumer,
+        "right_source":{"revision":native["source_revision_ref"],"sha256":native["source_sha256"],
+            "parser_run_ref":native["parser_run_ref"]},
+        "book_participant_entity_demands":book_participant_entity_demands(native,consumer)});
+    // Verify the existing inverse before returning the adapter input.
+    attach_source_name_event_incidence(&input,names)?;
+    Ok(input)
+}
+
 /// Join source-wide original name alternatives to the exact participant
 /// atom occurrences. All containing spans survive; no surname/full-name
 /// choice, entity identity or provider authorization follows from containment.

@@ -5,8 +5,8 @@
 use crate::recursive_article_campaign::{ArticleKey,ArticlePacket,Campaign};
 use sensiblaw_core::source_ingest::SourceFamily;
 use sensiblaw_pg_source_store::{DatabaseConfig,prepare_db_native_long_source,
-    load_generic_text_source,inspect_original_source_name_demands};
-use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph,Node,NodeKind};
+    load_generic_text_source,inspect_original_source_name_demands,query_native_original_relations};
+use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph,Node,NodeKind,native_predicate_name_inventory};
 use sensiblaw_proof_search_loop::world_observation::{WorldObservation,GetterBackend,
     FreshnessStatus,RetrievalStatus,ProvenanceClass};
 use sensiblaw_wikimedia_candidate_provider::{parse_exact_article_rendering,
@@ -70,6 +70,30 @@ pub fn load_article_mentions(db:&DatabaseConfig,packet:&ArticlePacket,html:&[u8]
     validate_inventory(&panel,&text)?;
     Ok(panel)
 }
+/// Concrete PG-backed re-entry from an existing checked native numeric
+/// packet. Reuse the original predicate inventory and the original native
+/// name span owner; route from exact event coordinates, not article subject.
+pub fn reenter_article_discovery(db:&DatabaseConfig,campaign:&mut Campaign,graph:&mut GapWorldGraph,
+    packet:&ArticlePacket,html:&[u8],revision:&str,parser_run:&str,consumer:&str,
+    numeric_run:&str,document:&str,snapshot:&str,packet_digest:&str,language:&str,
+    ledger:&MentionLedger)->Result<Value,String>{
+    let names=load_article_mentions(db,packet,html,revision,parser_run,consumer)?;
+    let native=query_native_original_relations(db.database_url(),numeric_run,document,
+        snapshot,packet_digest,"predicate").map_err(|e|e.to_string())?;
+    if native["source_revision_ref"]!=revision||native["parser_run_ref"]!=parser_run||
+        native["exact_persisted_packet_readback"]!=true{return Err("foreign native relation packet".into());}
+    let inventory=native_predicate_name_inventory(&native,&names).map_err(|e|format!("{e:?}"))?;
+    let event_refs: BTreeSet<_>=inventory.associations.iter().map(|a|a.left.coordinate()).collect();
+    let mut next=graph.extended(inventory.associations).map_err(|e|format!("{e:?}"))?;
+    let mut staged=campaign.clone();
+    let receipt=attach_mentions(&mut staged,&mut next,packet,html,&names,language,ledger)?;
+    *campaign=staged;*graph=next;
+    Ok(json!({"schema":"slr.recursive-native-discovery-reentry.v1","source_revision_ref":revision,
+        "parser_run_ref":parser_run,"event_dependency_coordinates":event_refs,
+        "name_inventory":names,"recorded_relation_query":native,"mention_routes":receipt,
+        "candidate_only":true,"proof_payment_created":false,"world_truth_paid":false}))
+}
+
 fn validate_inventory(panel:&Value,text:&str)->Result<(),String>{
     if panel["schema"]!="slr.original-source-name-demands.v1"||panel["candidate_only"]!=true||
         panel["identity_paid"]!=false||panel["world_truth_paid"]!=false||
@@ -223,6 +247,19 @@ mod tests{
             "original_coordinate":{"source_revision_ref":"r","source_sha256":sha,"parser_run_ref":"p","consumer_ref":"c",
             "span":[2,6],"literal":"Rice"}}]});
         assert!(validate_inventory(&panel,text).is_ok());
+        let names=panel.clone();
+        let mut native=json!({"schema":"slr.original-relation-query.v1","query_relation_type":"predicate",
+            "complete_recorded_query":true,"world_truth_paid":false,"governed_identity_paid":false,
+            "source_revision_ref":"r","source_sha256":names["source_sha256"],"parser_run_ref":"p",
+            "answer_count":1,"answers":[{"relation_ref":"event1","role_inverse":[
+                {"original_role":{"role":"subject"},"original_atom":{"pos":"PROPN","text":"Rice","span":[2,6]}}]}]});
+        let mut names=names;
+        names["writes_database"]=json!(false);
+        let inv=native_predicate_name_inventory(&native,&names).unwrap();
+        assert_eq!(inv.associations.len(),1);
+        assert_eq!(inv.associations[0].left,Node::event("r","event1"));
+        native["source_revision_ref"]=json!("foreign");
+        assert!(native_predicate_name_inventory(&native,&names).is_err());
         panel["demands"][0]["original_coordinate"]["source_revision_ref"]=json!("other");
         assert!(validate_inventory(&panel,text).is_err());
     }

@@ -3,7 +3,7 @@
 //! ConsumerDescentMinimalObserverExact; JMD/Lean FiniteConsumerCertificate.
 //! Routes nominate acquisition, not identity, truth, semantic payment or closure.
 use crate::frontier::{ProofResidual, ResidualStatus};
-use crate::world_observation::{attach_source_name_event_incidence, FreshnessStatus,
+use crate::world_observation::{attach_source_name_event_incidence, native_predicate_name_join_input, FreshnessStatus,
     GetterBackend, ProvenanceClass, RetrievalStatus, WorldObservation};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -60,6 +60,14 @@ pub struct NativeNameEventInventory {
     pub breadth_roots: Vec<Node>,
     pub original_names: Vec<Value>,
     pub associations: Vec<Association>,
+}
+
+/// Single-source entry; no synthetic cross-source comparison is required.
+pub fn native_predicate_name_inventory(native:&Value,names:&Value)
+    ->Result<NativeNameEventInventory,RouteError>{
+    let input=native_predicate_name_join_input(native,names)
+        .map_err(|_|RouteError::InvalidNativeIncidence)?;
+    native_name_event_inventory(&input,names)
 }
 
 pub fn native_name_event_associations(overlap: &Value, names: &Value)
