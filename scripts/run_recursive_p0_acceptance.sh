@@ -61,6 +61,7 @@ if [[ -n "${SLR_P0_PROOF_LOCATORS:-}" ]];then
     call "$DRIVER" "$SLR_WORLD_ROOT" proof-reopen "${args[@]}" >"$OUT/proof-$n.json"
     if licence="$(jq -er '.guarded_licence.licence_ref' "$OUT/proof-$n.json")";then
       call "$DRIVER" "$SLR_WORLD_ROOT" proof-use "$licence" >"$OUT/proof-$n-use.json"
+      jq -e '.current_in_checked_snapshot==true and .permanent_sql_stop_published==false' "$OUT/proof-$n-use.json" >/dev/null || hold "guarded proof not current: $n"
     else hold "independent proof transport/authority held: $n";fi
   done < <(jq -c '.[]' "$SLR_P0_PROOF_LOCATORS")
 else hold "missing independently issued proof locators";fi
