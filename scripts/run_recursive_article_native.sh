@@ -66,23 +66,32 @@ rev="$(jq -er .prepared.source_revision_ref "$tmp")"
 parser="$(jq -er .prepared.parser_run_ref "$tmp")"
 # Durable lease/checkpoint owner reopens previous work on every invocation.
 if [[ ! -s "$dir/final.json" ]];then
-  call "$WORKER" worker "$parser" "worker:recursive-local" "$BATCH_SIZE" "$SLR_PARSER_SCRIPT" >"$dir/worker.json.tmp"
-  jq -e --arg p "$parser" '.parser_run_ref==$p and ([.queued,.leased,.unattempted_semantic_regions]|all(type=="number" and .>=0))' "$dir/worker.json.tmp" >/dev/null
-  mv "$dir/worker.json.tmp" "$dir/worker.json"
-  if ! jq -e '.queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$dir/worker.json" >/dev/null;then
-    cat "$dir/worker.json"
-    exit 3
+  # Completed parser runs never invoke the model adapter on finalizer retry.
+  call "$WORKER" status "$parser" >"$dir/worker-status.json.tmp"
+  mv "$dir/worker-status.json.tmp" "$dir/worker-status.json"
+  if ! jq -e --arg p "$parser" '.parser_run_ref==$p and .queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$dir/worker-status.json" >/dev/null;then
+    status=0
+    call "$WORKER" worker "$parser" "worker:recursive-local" "$BATCH_SIZE" "$SLR_PARSER_SCRIPT" >"$dir/worker.json.tmp" || status=$?
+    if [[ "$status" != 0 ]];then
+      printf 'parser phase held exit=%s; durable leases retained\n' "$status" >&2
+      exit "$status"
+    fi
+    jq -e --arg p "$parser" '.parser_run_ref==$p and ([.queued,.leased,.unattempted_semantic_regions]|all(type=="number" and .>=0))' "$dir/worker.json.tmp" >/dev/null
+    mv "$dir/worker.json.tmp" "$dir/worker.json"
+    if ! jq -e '.queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$dir/worker.json" >/dev/null;then
+      cat "$dir/worker.json"; exit 3
+    fi
   fi
   call "$WORKER" finalize "$parser" >"$dir/final.json.tmp"
-  jq -e '.canonical_bytes_reload_identically and .every_region_reloaded and .candidate_pnf_reopen_complete' "$dir/final.json.tmp" >/dev/null
+  jq -e --arg p "$parser" --arg r "$rev" '.parser_run_ref==$p and .source_revision_ref==$r and .canonical_bytes_reload_identically and .every_region_reloaded and .candidate_pnf_reopen_complete and .candidate_only==true and .creates_semantic_authority==false' "$dir/final.json.tmp" >/dev/null
   mv "$dir/final.json.tmp" "$dir/final.json"
 fi
+if [[ ! -s "$dir/publication.json" ]];then
 call "$BIN" numeric-pnf-native last-source-token "$rev" "$parser" >"$dir/terminal.json.tmp"
 mv "$dir/terminal.json.tmp" "$dir/terminal.json"
 start="$(jq -er .start "$dir/terminal.json")";end="$(jq -er .end "$dir/terminal.json")";literal="$(jq -er .literal "$dir/terminal.json")"
 source scripts/lib/slr_checkpoint_progress.sh
 slr_checkpoint_begin
-if [[ ! -s "$dir/publication.json" ]];then
 ready=0
 for ((i=0;i<${SLR_NUMERIC_MAX_STEPS:-32};i++));do
   call "$BIN" numeric-pnf-native compile-prefix "$rev" "$parser" "$start" 64 --commit >"$dir/compile.json.tmp"
@@ -96,17 +105,17 @@ call "$BIN" numeric-pnf-native publish-relation-prefix "$rev" "$parser" "$start"
 mv "$dir/publication.json.tmp" "$dir/publication.json"
 fi
 jq -e --arg rev "$rev" --arg parser "$parser" '.source_revision_ref==$rev and .parser_run_ref==$parser and .world_truth_paid==false' "$dir/publication.json" >/dev/null
-# Reopen persisted numeric packet even on resume.
-call "$BIN" numeric-pnf-native relation-reopen "$(jq -er .numeric_run_ref "$dir/publication.json")" "$(jq -er .document_ref "$dir/publication.json")" "$(jq -er .snapshot_ref "$dir/publication.json")" "$(jq -er .packet_sha256 "$dir/publication.json")" >"$dir/reopened.json.tmp"
-jq -e '.exact_persisted_packet_readback' "$dir/reopened.json.tmp" >/dev/null
-mv "$dir/reopened.json.tmp" "$dir/reopened.json"
 language="$(jq -er '.projection.site | sub("\\.wikipedia\\.org$";"")' "$dir/prepared.json")"
 # One bounded search/entity/input attempt per 90s phase by default; resume
 # until the currently recorded candidate frontier is exhausted.
 for mode in search entity jmd-input;do
   extra=(); [[ "$mode" != search ]] || extra=("$language")
-  call "$DRIVER" "$SLR_WORLD_ROOT" "$mode" "${extra[@]}" 1 --acquire >"$tmp"
+  call "$DRIVER" "$SLR_WORLD_ROOT" "$mode" "${extra[@]}" "${SLR_RETRIEVAL_BATCH_SIZE:-2}" --acquire >"$tmp"
   if ! jq -e '.remaining==0' "$tmp" >/dev/null;then cat "$tmp";exit 3;fi
 done
+# Reopen original numeric packet at the reentry boundary, not on every provider page.
+call "$BIN" numeric-pnf-native relation-reopen "$(jq -er .numeric_run_ref "$dir/publication.json")" "$(jq -er .document_ref "$dir/publication.json")" "$(jq -er .snapshot_ref "$dir/publication.json")" "$(jq -er .packet_sha256 "$dir/publication.json")" >"$dir/reopened.json.tmp"
+jq -e '.exact_persisted_packet_readback' "$dir/reopened.json.tmp" >/dev/null
+mv "$dir/reopened.json.tmp" "$dir/reopened.json"
 call "$DRIVER" "$SLR_WORLD_ROOT" reenter "$dir/publication.json" --commit
 # Pending original JMD input is replayed before the next acquisition invocation.
