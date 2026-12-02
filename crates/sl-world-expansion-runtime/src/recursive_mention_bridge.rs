@@ -5,7 +5,7 @@
 use crate::recursive_article_campaign::{ArticleKey,ArticlePacket,Campaign};
 use sensiblaw_core::source_ingest::SourceFamily;
 use sensiblaw_pg_source_store::{DatabaseConfig,prepare_db_native_long_source,
-    load_generic_text_source,inspect_original_source_name_demands,query_native_original_relations};
+    load_generic_text_source,inspect_original_source_name_demands,query_native_original_predicates_with_moments};
 use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph,Node,NodeKind,native_predicate_name_inventory};
 use sensiblaw_proof_search_loop::world_observation::{WorldObservation,GetterBackend,
     FreshnessStatus,RetrievalStatus,ProvenanceClass};
@@ -78,8 +78,12 @@ pub fn reenter_article_discovery(db:&DatabaseConfig,campaign:&mut Campaign,graph
     numeric_run:&str,document:&str,snapshot:&str,packet_digest:&str,language:&str,
     ledger:&MentionLedger)->Result<Value,String>{
     let names=load_article_mentions(db,packet,html,revision,parser_run,consumer)?;
-    let native=query_native_original_relations(db.database_url(),numeric_run,document,
-        snapshot,packet_digest,"predicate").map_err(|e|e.to_string())?;
+    let (native,moments)=query_native_original_predicates_with_moments(db.database_url(),numeric_run,
+        parser_run,document,snapshot,packet_digest,revision,string(&names,"source_sha256")?,consumer,
+        &sensiblaw_proof_search_loop::world_observation::source_report_batch_feature_row,
+        &sensiblaw_proof_search_loop::world_observation::source_mp_incremental_diagnostic,
+        std::env::var("SLR_NATIVE_MP_VERIFY_FULL").as_deref()==Ok("1"))
+        .map_err(|e|e.to_string())?;
     if native["source_revision_ref"]!=revision||native["parser_run_ref"]!=parser_run||
         native["exact_persisted_packet_readback"]!=true{return Err("foreign native relation packet".into());}
     let inventory=native_predicate_name_inventory(&native,&names).map_err(|e|format!("{e:?}"))?;
@@ -91,6 +95,7 @@ pub fn reenter_article_discovery(db:&DatabaseConfig,campaign:&mut Campaign,graph
     Ok(json!({"schema":"slr.recursive-native-discovery-reentry.v1","source_revision_ref":revision,
         "parser_run_ref":parser_run,"event_dependency_coordinates":event_refs,
         "name_inventory":names,"recorded_relation_query":native,"mention_routes":receipt,
+        "persistent_candidate_moments":moments,
         "candidate_only":true,"proof_payment_created":false,"world_truth_paid":false}))
 }
 
