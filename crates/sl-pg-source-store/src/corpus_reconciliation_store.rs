@@ -1118,6 +1118,8 @@ pub fn reconcile_source_candidate_semantics(
     }
 
 
+    use serde_json::json;
+    let mut names=Vec::new();let mut times=Vec::new();
     let entity_rows = tx.query(
         r#"
         SELECT e.entity_ordinal, e.start_char, e.end_char, e.surface, e.label_ref,
@@ -1165,28 +1167,9 @@ pub fn reconcile_source_candidate_semantics(
                 ],
             )
         );
-        work.named_entity_rows_inserted += tx.execute(
-            r#"INSERT INTO semantic.named_entity_candidate
-               (mention_ref, entity_fingerprint_ref, parser_run_ref,
-                statement_ref, exact_span_ref, start_char, end_char,
-                surface, label_ref, detector_ref, candidate_only,
-                creates_entity_identity, creates_semantic_authority,
-                claim_truth_promoted)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,
-                       'scale1:parser-ner:v1',TRUE,FALSE,FALSE,FALSE)
-               ON CONFLICT (mention_ref) DO NOTHING"#,
-            &[
-                &mention_ref,
-                &entity_fingerprint_ref,
-                &parser_run_ref,
-                &statement_ref,
-                &exact_span_ref,
-                &start_char,
-                &end_char,
-                &surface,
-                &label_ref,
-            ],
-        )? as usize;
+        names.push(json!({"mention":mention_ref,"fingerprint":entity_fingerprint_ref,
+            "statement":statement_ref,"span":exact_span_ref,"start_at":start_char,"end_at":end_char,
+            "surface":surface,"label":label_ref}));
         named_entity_mention_count += 1;
         named_entity_fingerprints.insert(entity_fingerprint_ref);
 
@@ -1204,68 +1187,73 @@ pub fn reconcile_source_candidate_semantics(
                     ],
                 )
             );
-            work.temporal_rows_inserted += tx.execute(
-                r#"INSERT INTO semantic.temporal_mention_candidate
-                   (temporal_mention_ref, parser_run_ref, statement_ref,
-                    exact_span_ref, start_char, end_char, surface, label_ref,
-                    detector_ref, candidate_only, creates_temporal_assertion,
-                    creates_semantic_authority, claim_truth_promoted)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
-                           'scale1:parser-ner:v1',TRUE,FALSE,FALSE,FALSE)
-                   ON CONFLICT (temporal_mention_ref) DO NOTHING"#,
-                &[
-                    &temporal_mention_ref,
-                    &parser_run_ref,
-                    &statement_ref,
-                    &exact_span_ref,
-                    &start_char,
-                    &end_char,
-                    &surface,
-                    &label_ref,
-                ],
-            )? as usize;
+            times.push(json!({"mention":temporal_mention_ref,"statement":statement_ref,
+                "span":exact_span_ref,"start_at":start_char,"end_at":end_char,"surface":surface,"label":label_ref}));
             temporal_mention_count += 1;
         }
     }
 
-    let mut polarity_conflict_candidate_count = 0usize;
-    for base in &touched_base_signatures {
-        let rows = tx.query(
-            "SELECT polarity_ref, proposition_fingerprint_ref
-             FROM semantic.proposition_fingerprint_candidate
-             WHERE base_signature_ref=$1
-             ORDER BY polarity_ref, proposition_fingerprint_ref",
-            &[base],
-        )?;
-        let mut by_polarity = BTreeMap::new();
-        for row in rows {
-            by_polarity.insert(row.get::<_, String>(0), row.get::<_, String>(1));
+    for chunk in names.chunks(512){
+        let payload=json!(chunk);
+        work.named_entity_rows_inserted+=tx.execute(r#"
+            INSERT INTO semantic.named_entity_candidate
+              (mention_ref,entity_fingerprint_ref,parser_run_ref,statement_ref,exact_span_ref,start_char,end_char,
+               surface,label_ref,detector_ref,candidate_only,creates_entity_identity,creates_semantic_authority,claim_truth_promoted)
+            SELECT x.mention,x.fingerprint,$1,x.statement,x.span,x.start_at,x.end_at,x.surface,x.label,
+                'scale1:parser-ner:v1',TRUE,FALSE,FALSE,FALSE
+            FROM jsonb_to_recordset($2) AS x(mention text,fingerprint text,statement text,span text,
+                start_at bigint,end_at bigint,surface text,label text)
+            ON CONFLICT(mention_ref) DO NOTHING
+        "#,&[&parser_run_ref,&payload])? as usize;
+    }
+    for chunk in times.chunks(512){
+        let payload=json!(chunk);
+        work.temporal_rows_inserted+=tx.execute(r#"
+            INSERT INTO semantic.temporal_mention_candidate
+              (temporal_mention_ref,parser_run_ref,statement_ref,exact_span_ref,start_char,end_char,
+               surface,label_ref,detector_ref,candidate_only,creates_temporal_assertion,creates_semantic_authority,claim_truth_promoted)
+            SELECT x.mention,$1,x.statement,x.span,x.start_at,x.end_at,x.surface,x.label,
+                'scale1:parser-ner:v1',TRUE,FALSE,FALSE,FALSE
+            FROM jsonb_to_recordset($2) AS x(mention text,statement text,span text,
+                start_at bigint,end_at bigint,surface text,label text)
+            ON CONFLICT(temporal_mention_ref) DO NOTHING
+        "#,&[&parser_run_ref,&payload])? as usize;
+    }
+
+    // Preserve the original ordered last fingerprint per polarity; query
+    // all touched signatures once rather than probing each one.
+    let touched=touched_base_signatures.iter().cloned().collect::<Vec<_>>();
+    let mut by_base=BTreeMap::<String,BTreeMap<String,String>>::new();
+    for row in tx.query("SELECT base_signature_ref,polarity_ref,proposition_fingerprint_ref
+        FROM semantic.proposition_fingerprint_candidate WHERE base_signature_ref=ANY($1)
+        ORDER BY base_signature_ref,polarity_ref,proposition_fingerprint_ref",&[&touched])?{
+        by_base.entry(row.get(0)).or_default().insert(row.get(1),row.get(2));
+    }
+    let mut conflicts=Vec::new();
+    for (base,polarities) in by_base{
+        if let (Some(positive),Some(negative))=(polarities.get("positive"),polarities.get("negative")){
+            let relation_ref=format!("contestation-candidate:{}",
+                digest_ref("polarity-conflict:v1",&[&base,positive,negative]));
+            conflicts.push(json!({"relation":relation_ref,"base":base,"positive":positive,"negative":negative}));
         }
-        if let (Some(positive), Some(negative)) =
-            (by_polarity.get("positive"), by_polarity.get("negative"))
-        {
-            let relation_ref = format!(
-                "contestation-candidate:{}",
-                digest_ref("polarity-conflict:v1", &[base, positive, negative])
-            );
-            let inserted = tx.execute(
-                r#"INSERT INTO semantic.contestation_candidate
-                   (relation_ref, base_signature_ref,
-                    positive_proposition_fingerprint_ref,
-                    negative_proposition_fingerprint_ref, kind_ref, detector_ref,
-                    candidate_only, requires_review, creates_contestation_identity,
-                    creates_semantic_authority, claim_truth_promoted)
-                   VALUES ($1,$2,$3,$4,'potential_polarity_conflict',$5,
-                           TRUE,TRUE,FALSE,FALSE,FALSE)
-                   ON CONFLICT (relation_ref) DO NOTHING"#,
-                &[&relation_ref, base, positive, negative, &DETECTOR_REF],
-            )? as usize;
-            work.contestation_rows_inserted += inserted;
-            if inserted != 0 {
-                review_delta_fibres.insert(("proposition".to_owned(), positive.clone()));
-                review_delta_fibres.insert(("proposition".to_owned(), negative.clone()));
-            }
-            polarity_conflict_candidate_count += 1;
+    }
+    let polarity_conflict_candidate_count=conflicts.len();
+    for chunk in conflicts.chunks(512){
+        let payload=json!(chunk);
+        let inserted=tx.query(r#"
+            INSERT INTO semantic.contestation_candidate
+              (relation_ref,base_signature_ref,positive_proposition_fingerprint_ref,negative_proposition_fingerprint_ref,
+               kind_ref,detector_ref,candidate_only,requires_review,creates_contestation_identity,
+               creates_semantic_authority,claim_truth_promoted)
+            SELECT x.relation,x.base,x.positive,x.negative,'potential_polarity_conflict',$1,TRUE,TRUE,FALSE,FALSE,FALSE
+            FROM jsonb_to_recordset($2) AS x(relation text,base text,positive text,negative text)
+            ON CONFLICT(relation_ref) DO NOTHING
+            RETURNING positive_proposition_fingerprint_ref,negative_proposition_fingerprint_ref
+        "#,&[&DETECTOR_REF,&payload])?;
+        work.contestation_rows_inserted+=inserted.len();
+        for row in inserted{
+            review_delta_fibres.insert(("proposition".into(),row.get(0)));
+            review_delta_fibres.insert(("proposition".into(),row.get(1)));
         }
     }
 
@@ -1301,44 +1289,32 @@ pub fn reconcile_source_candidate_semantics(
         "#,
         &[&source_revision_ref],
     )?;
-    let mut review_pressure_candidate_count = 0usize;
-    for row in pressure_rows {
-        let kind: String = row.get(0);
-        let fingerprint: String = row.get(1);
-        let occurrence_count: i64 = row.get(2);
-        let source_revision_count: i64 = row.get(3);
-        let pressure_ref = format!(
-            "reconciliation-pressure:{}",
-            digest_ref("reconciliation-pressure:v1", &[&kind, &fingerprint])
-        );
-        let changed = tx.execute(
-            r#"INSERT INTO semantic.reconciliation_pressure_candidate
-               (pressure_ref, semantic_kind_ref, semantic_fingerprint_ref,
-                occurrence_count, source_revision_count, reason_ref,
-                candidate_only, requires_review, creates_semantic_authority,
-                claim_truth_promoted)
-               VALUES ($1,$2,$3,$4,$5,'multi_occurrence_cluster',
-                       TRUE,TRUE,FALSE,FALSE)
-               ON CONFLICT (pressure_ref) DO UPDATE SET
-                 occurrence_count=EXCLUDED.occurrence_count,
-                 source_revision_count=EXCLUDED.source_revision_count
-               WHERE semantic.reconciliation_pressure_candidate.occurrence_count
-                       IS DISTINCT FROM EXCLUDED.occurrence_count
-                  OR semantic.reconciliation_pressure_candidate.source_revision_count
-                       IS DISTINCT FROM EXCLUDED.source_revision_count"#,
-            &[
-                &pressure_ref,
-                &kind,
-                &fingerprint,
-                &occurrence_count,
-                &source_revision_count,
-            ],
-        )? as usize;
-        work.pressure_rows_upserted += changed;
-        if changed != 0 {
-            review_delta_fibres.insert((kind.clone(), fingerprint.clone()));
-        }
-        review_pressure_candidate_count += 1;
+    let review_pressure_candidate_count=pressure_rows.len();
+    let mut pressure=Vec::new();
+    for row in pressure_rows{
+        let kind:String=row.get(0);let fingerprint:String=row.get(1);
+        let occurrence_count:i64=row.get(2);let source_revision_count:i64=row.get(3);
+        let pressure_ref=format!("reconciliation-pressure:{}",digest_ref("reconciliation-pressure:v1",&[&kind,&fingerprint]));
+        pressure.push(json!({"pressure":pressure_ref,"kind":kind,"fingerprint":fingerprint,
+            "occurrences":occurrence_count,"revisions":source_revision_count}));
+    }
+    for chunk in pressure.chunks(512){
+        let payload=json!(chunk);
+        let changed=tx.query(r#"
+            INSERT INTO semantic.reconciliation_pressure_candidate
+              (pressure_ref,semantic_kind_ref,semantic_fingerprint_ref,occurrence_count,source_revision_count,reason_ref,
+               candidate_only,requires_review,creates_semantic_authority,claim_truth_promoted)
+            SELECT x.pressure,x.kind,x.fingerprint,x.occurrences,x.revisions,'multi_occurrence_cluster',
+                TRUE,TRUE,FALSE,FALSE
+            FROM jsonb_to_recordset($1) AS x(pressure text,kind text,fingerprint text,occurrences bigint,revisions bigint)
+            ON CONFLICT(pressure_ref) DO UPDATE SET occurrence_count=EXCLUDED.occurrence_count,
+                source_revision_count=EXCLUDED.source_revision_count
+            WHERE semantic.reconciliation_pressure_candidate.occurrence_count IS DISTINCT FROM EXCLUDED.occurrence_count
+               OR semantic.reconciliation_pressure_candidate.source_revision_count IS DISTINCT FROM EXCLUDED.source_revision_count
+            RETURNING semantic_kind_ref,semantic_fingerprint_ref
+        "#,&[&payload])?;
+        work.pressure_rows_upserted+=changed.len();
+        for row in changed{review_delta_fibres.insert((row.get(0),row.get(1)));}
     }
 
     let receipt = CorpusReconciliationReceipt {
