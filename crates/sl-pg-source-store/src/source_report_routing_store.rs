@@ -387,6 +387,17 @@ fn observed_formal_frontier(tx:&mut Transaction<'_>,revision:&str,consumer:&str)
 pub(crate) fn observed_consumer_formal_frontier(tx:&mut Transaction<'_>,consumer:&str)->Result<Value,String>{
     observed_formal_frontier_scope(tx,None,consumer)
 }
+/// Reuse the consumer-wide original inventory in a consistent read-only
+/// transaction. Pointer readback alone does not authenticate a payment.
+pub fn inspect_consumer_formal_frontier(config:&DatabaseConfig,consumer:&str)->Result<Value,String>{
+    if consumer.trim().is_empty(){return Err("missing consumer".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start().map_err(pg)?;
+    let result=observed_consumer_formal_frontier(&mut tx,consumer)?;
+    tx.commit().map_err(pg)?;
+    Ok(result)
+}
 fn observed_formal_frontier_scope(tx:&mut Transaction<'_>,revision:Option<&str>,consumer:&str)->Result<Value,String>{
     let row=tx.query_one("SELECT to_regclass('legal_controversy.proof_obligation') IS NOT NULL,
         to_regclass('formal_bridge.demand') IS NOT NULL,to_regclass('formal_bridge.route_receipt') IS NOT NULL,

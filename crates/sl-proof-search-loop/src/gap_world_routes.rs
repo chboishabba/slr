@@ -324,6 +324,47 @@ impl GapWorldGraph {
     }
 }
 
+/// Project exact original open-demand dependencies into native event coordinates.
+/// Original residuals remain immutable; only the routing copy is extended.
+/// A source-local relation ID is accepted only in an explicitly listed revision.
+/// No closed obligation/payment pointer or similarity can manufacture an anchor.
+pub fn bind_original_event_dependencies(residuals:&[ProofResidual],graph:&GapWorldGraph,
+    consumer:&str,formal:&Value)->Result<(Vec<ProofResidual>,Value),RouteError>{
+    let bad=||RouteError::InvalidAnchor;
+    if formal["schema"]!="slr.source-report-observed-formal-frontier.v1"||
+        formal["consumer_ref"]!=consumer||!formal["source_revision_ref"].is_null(){
+        return Err(bad());
+    }
+    let open=formal["protected_open_obligation_refs"].as_array().ok_or_else(bad)?;
+    let demands=formal["demands"].as_array().ok_or_else(bad)?;
+    let mut derived=residuals.to_vec();let mut bindings=Vec::new();let mut unbound=Vec::new();
+    for d in demands{
+        if !open.contains(&d["obligation_ref"]){continue;}
+        if d["consumer_ref"]!=consumer||d["candidate_only"]!=true{return Err(bad());}
+        let Some(r)=derived.iter_mut().find(|r|d["residual_ref"]==r.residual_ref&&d["proposition_ref"]==r.proposition_ref)
+            else{unbound.push(d["demand_ref"].clone());continue;};
+        if r.status!=ResidualStatus::Open{continue;}
+        let sources=d["source_revision_refs"].as_array().ok_or_else(bad)?;
+        let deps=d["dependent_refs"].as_array().ok_or_else(bad)?;
+        for node in graph.adjacency.keys().filter(|n|n.kind==NodeKind::Event){
+            let coordinate:Vec<String>=serde_json::from_str(&node.reference).map_err(|_|bad())?;
+            if coordinate.len()!=2{return Err(bad());}
+            let exact=node.coordinate();
+            // The source-local relation ID alone is unambiguous only for a
+            // singleton explicitly pinned source; otherwise require full coordinate.
+            if sources.contains(&json!(coordinate[0]))&&
+                (deps.contains(&json!(exact))||(sources.len()==1&&deps.contains(&json!(coordinate[1])))){
+                if !r.dependency_refs.contains(&exact){r.dependency_refs.push(exact.clone());}
+                bindings.push(json!({"demand_ref":d["demand_ref"],"residual_ref":r.residual_ref,
+                    "source_revision_ref":coordinate[0],"relation_ref":coordinate[1],"event_coordinate":exact}));
+            }
+        }
+        r.dependency_refs.sort();r.dependency_refs.dedup();
+    }
+    Ok((derived,json!({"bindings":bindings,"unmatched_open_demands":unbound,
+        "protected_open_obligation_refs":open,"candidate_only":true,"proof_payment_created":false})))
+}
+
 /// A finite live reading is supplied by the original proof consumer; neither
 /// the router nor a provider is entitled to manufacture or remove readings.
 #[derive(Debug, Clone, PartialEq, Eq)]

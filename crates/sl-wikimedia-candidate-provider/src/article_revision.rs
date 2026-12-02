@@ -69,8 +69,8 @@ pub fn fetch_selected_article_revision(route:&str)->Result<(Value,Vec<u8>,Vec<u8
     let (host,title)=route_parts(route)?;
     let api=format!("https://{host}/w/api.php");
     let discovery=response_bytes(ureq::get(&api).query("action","query")
-        .query("format","json").query("formatversion","2").query("prop","revisions")
-        .query("rvprop","ids").query("titles",&title).query("redirects","1"))?;
+        .query("format","json").query("formatversion","2").query("prop","revisions|pageprops")
+        .query("ppprop","wikibase_item").query("rvprop","ids").query("titles",&title).query("redirects","1"))?;
     let raw:Value=serde_json::from_slice(&discovery).map_err(|_|bad())?;
     let (p,r)=page_and_revision(&raw)?;
     let page=p["pageid"].as_u64().filter(|x|*x>0).ok_or_else(bad)?;
@@ -82,7 +82,30 @@ pub fn fetch_selected_article_revision(route:&str)->Result<(Value,Vec<u8>,Vec<u8
     receipt["discovery_response_sha256"]=json!(hex_digest(&Sha256::digest(&discovery)));
     receipt["discovery_title"]=p["title"].clone();
     receipt["redirects"]=raw["query"]["redirects"].clone();
+    receipt["discovery_page_subject_qid"]=p["pageprops"]["wikibase_item"].clone();
+    reopen_discovery_page_subject(&receipt,&discovery)?;
     Ok((receipt,discovery,exact,content))
+}
+
+/// The acquisition-time pageprops observation is a candidate subject only;
+/// it is not a historical assertion about the original article revision.
+pub fn reopen_discovery_page_subject(receipt:&Value,bytes:&[u8])->Result<Option<String>,ProviderError>{
+    let Some(expected)=receipt["discovery_response_sha256"].as_str() else{return Ok(None);};
+    if hex_digest(&Sha256::digest(bytes))!=expected{return Err(bad());}
+    let raw:Value=serde_json::from_slice(bytes).map_err(|_|bad())?;
+    let (page,rev)=page_and_revision(&raw)?;
+    if page["pageid"]!=receipt["page_id"]||rev["revid"]!=receipt["revision_id"]||
+       page["title"]!=receipt["discovery_title"]||raw["query"]["redirects"]!=receipt["redirects"]{
+        return Err(bad());
+    }
+    // Legacy discovery packets have no pageprops request; keep the hold.
+    let subject=&page["pageprops"]["wikibase_item"];
+    if subject!=&receipt["discovery_page_subject_qid"]{return Err(bad());}
+    if subject.is_null(){return Ok(None);}
+    let q=subject.as_str().ok_or_else(bad)?;
+    let digits=q.strip_prefix('Q').ok_or_else(bad)?;
+    if digits.is_empty()||digits.starts_with('0')||!digits.bytes().all(|b|b.is_ascii_digit()){return Err(bad());}
+    Ok(Some(q.into()))
 }
 
 pub fn parse_exact_article_rendering(route:&str,page_id:u64,revision_id:u64,

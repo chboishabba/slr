@@ -5,8 +5,8 @@ use sensiblaw_world_expansion_runtime::recursive_article_campaign::*;
 use sensiblaw_world_expansion_runtime::recursive_mention_bridge::*;
 use sensiblaw_world_expansion_runtime::recursive_jmd_replay::validate_report;
 use sensiblaw_proof_search_loop::frontier::{ProofFrontier,ProofResidual};
-use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph};
-use sensiblaw_wikimedia_candidate_provider::{AcquiredEntityRdf,fetch_selected_article_rendering,fetch_exact_entity_json,parse_exact_entity_json};
+use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph,bind_original_event_dependencies};
+use sensiblaw_wikimedia_candidate_provider::{AcquiredEntityRdf,fetch_selected_article_rendering,fetch_exact_entity_json,parse_exact_entity_json,reopen_discovery_page_subject,fetch_latest_entity_rdf_revision_receipt};
 use sensiblaw_pg_source_store::load_database_config;
 use serde::{Serialize,Deserialize};
 use serde_json::{json,Value};
@@ -121,7 +121,16 @@ fn main()->Res<()>{
             if a.get(2).map(String::as_str)!=Some("--acquire"){return Err("explicit --acquire required".into());}
             if s.active.is_none(){
                 let c=s.campaign();let g=s.graph()?;
-                let Some(selection)=c.select(s.bounds,&s.frontier(),&g)? else{return emit(json!({"stop":true,"report":c.report(s.bounds,&s.frontier())}));};
+                let mut routing=s.frontier();
+                if !s.associations.is_empty(){
+                    let db=load_database_config(None)?;
+                    let formal=sensiblaw_pg_source_store::inspect_consumer_formal_frontier(&db,&s.consumer)?;
+                    let (rows,audit)=bind_original_event_dependencies(&routing.residuals,&g,&s.consumer,&formal)
+                        .map_err(|e|format!("{e:?}"))?;
+                    routing.residuals=rows;
+                    write_atomic(&root.join("event-anchor-audit.json"),&serde_json::to_vec(&audit)?)?;
+                }
+                let Some(selection)=c.select(s.bounds,&routing,&g)? else{return emit(json!({"stop":true,"report":c.report(s.bounds,&routing)}));};
                 let result=NativeArticleProvider{acquisition_authorized:true}.acquire(&selection.route);
                 let staged=c.stage(s.bounds,&selection,result)?;
                 s.update_campaign(staged);
@@ -184,10 +193,23 @@ fn main()->Res<()>{
                     candidates.entry(required(hit,"qid_candidate")?.to_owned()).or_insert_with(||key.clone());
                 }
             }}
-            let pending:Vec<_>=candidates.into_iter().filter(|(q,_)|!l.entities.contains_key(q)).collect();
-            let budget:usize=a[2].parse()?;let progress=sensiblaw_core::progress::Progress::new("recursive-entity-rdf","entities",Some(pending.len()));
-            let mut n=0;for (qid,key) in pending.iter().take(budget){l.fetch_entity(key,qid,true)?;s.update_ledger(l.clone());save(root,&s)?;n+=1;progress.update(n,"durable entity attempt");}
-            progress.finish("bounded","candidate entity only");emit(json!({"attempted":n,"remaining":pending.len()-n}))
+            // Include every acquired article subject, even if its own name
+            // was not recognized as an unlinked mention. Reopen raw pageprops.
+            let mut subjects=BTreeSet::new();
+            for (_,p) in &s.packets{
+                if let Some(q)=reopen_discovery_page_subject(&p.receipt,&p.discovery)?{subjects.insert(q);}
+            }
+            let pending_subjects:Vec<_>=subjects.into_iter().filter(|q|!l.entities.contains_key(q)).collect();
+            let pending:Vec<_>=candidates.into_iter().filter(|(q,_)|!l.entities.contains_key(q)&&!pending_subjects.contains(q)).collect();
+            let total=pending_subjects.len()+pending.len();
+            let budget:usize=a[2].parse()?;let progress=sensiblaw_core::progress::Progress::new("recursive-entity-rdf","entities",Some(total));
+            let mut n=0;
+            for q in pending_subjects.iter().take(budget){
+                l.entities.insert(q.clone(),fetch_latest_entity_rdf_revision_receipt(q).map_err(|e|e.to_string()));
+                s.update_ledger(l.clone());save(root,&s)?;n+=1;progress.update(n,"durable page subject candidate");
+            }
+            for (qid,key) in pending.iter().take(budget.saturating_sub(n)){l.fetch_entity(key,qid,true)?;s.update_ledger(l.clone());save(root,&s)?;n+=1;progress.update(n,"durable entity attempt");}
+            progress.finish("bounded","candidate entity only");emit(json!({"attempted":n,"remaining":total-n}))
         }
         "jmd-input"=>{
             if a.len()!=4||a[3]!="--acquire"{return Err("jmd-input MAX_NEW_ENTITIES --acquire".into());}
