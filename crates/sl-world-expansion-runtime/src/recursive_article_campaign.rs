@@ -8,7 +8,7 @@ use sensiblaw_proof_search_loop::gap_world_routes::{GapWorldGraph,Node,NodeKind}
 use sensiblaw_wikimedia_candidate_provider::{fetch_selected_article_revision,fetch_revision_links,
     parse_exact_article_revision,parse_revision_links};
 
-#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord, serde::Serialize, serde::Deserialize)]
 pub struct ArticleKey { pub site:String,pub page:u64,pub revision:u64 }
 impl ArticleKey {
     fn from_receipt(v:&Value)->Result<Self,String>{
@@ -17,7 +17,7 @@ impl ArticleKey {
             revision:v["revision_id"].as_u64().filter(|n|*n>0).ok_or("invalid revision")?})
     }
 }
-#[derive(Clone,Debug,PartialEq,Eq)]
+#[derive(Clone,Debug,PartialEq,Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArticlePacket {
     pub receipt:Value,pub discovery:Vec<u8>,pub original_response:Vec<u8>,
     pub wikitext:String,pub links:Value,pub link_response:Vec<u8>,
@@ -45,14 +45,14 @@ impl NativeArticleProvider{
         Ok(ArticlePacket{receipt,discovery,original_response,wikitext,links,link_response})
     }
 }
-#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord, serde::Serialize, serde::Deserialize)]
 pub struct Origin{
     pub parent:Option<ArticleKey>,
     pub depth:usize,
     /// Exact original link row ordinal or a native mention/identity demand coordinate.
     pub witness_ref:String,
 }
-#[derive(Clone,Debug,PartialEq,Eq)]
+#[derive(Clone,Debug,PartialEq,Eq, serde::Serialize, serde::Deserialize)]
 pub enum Outcome{Acquired(ArticleKey),Failed(String)}
 #[derive(Clone,Debug,Default)]
 pub struct Campaign{
@@ -60,9 +60,9 @@ pub struct Campaign{
     pub outcomes:BTreeMap<String,Outcome>,
     pub packets:BTreeMap<ArticleKey,ArticlePacket>,
 }
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq, serde::Serialize, serde::Deserialize)]
 pub struct Bounds{pub article_depth:usize,pub max_attempts:usize,pub graph_hops:usize}
-#[derive(Clone,Debug,PartialEq,Eq)]
+#[derive(Clone,Debug,PartialEq,Eq, serde::Serialize, serde::Deserialize)]
 pub struct Selection{pub route:String,pub depth:usize,pub gap_refs:Vec<String>}
 impl Campaign{
     pub fn seed(&mut self,route:String){

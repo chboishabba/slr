@@ -8,10 +8,10 @@ use crate::world_observation::{attach_source_name_event_incidence, native_predic
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum NodeKind { Event, Mention, Entity, Article, Other }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Node { pub kind: NodeKind, pub reference: String }
 
 impl Node {
@@ -24,7 +24,7 @@ impl Node {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Association {
     pub left: Node,
     pub right: Node,
@@ -174,6 +174,7 @@ pub struct GapWorldGraph {
 }
 
 impl GapWorldGraph {
+    pub fn original_associations(&self) -> impl Iterator<Item=&Association> { self.associations.values() }
     /// Append observations while preserving all existing original inverse rows.
     pub fn extended(&self, rows: impl IntoIterator<Item=Association>) -> Result<Self, RouteError> {
         Self::from_associations(self.associations.values().cloned().chain(rows))

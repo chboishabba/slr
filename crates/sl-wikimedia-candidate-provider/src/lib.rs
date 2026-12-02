@@ -106,7 +106,7 @@ pub struct MultilingualArticleProjectionReceipt {
     pub same_qid_creates_semantic_equivalence: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AcquiredEntityRdf {
     pub qid: String,
     pub revision_id: u64,
@@ -541,4 +541,43 @@ pub fn fetch_and_emit<W: Write>(qid: &str, writer: &mut W) -> Result<ProviderRec
 pub fn fetch_and_emit_revision<W: Write>(qid: &str, revision_id: u64, writer: &mut W) -> Result<ProviderReceipt, ProviderError> {
     let acquired = fetch_entity_rdf_revision_receipt(qid, revision_id)?;
     emit_candidates_from_rdf(qid, std::io::Cursor::new(acquired.rdf_bytes), writer)
+}
+
+
+// Exact original JSON for the existing JMD all-property runner. Do not
+// project through the bounded RDF context property whitelist.
+pub fn parse_exact_entity_json(qid:&str,revision:u64,bytes:&[u8])->Result<serde_json::Value,ProviderError>{
+    let bad=||ProviderError::InvalidInput("foreign original EntityData JSON".into());
+    if !valid_qid(qid)||revision==0||bytes.len()>MAX_RDF_BYTES{return Err(bad());}
+    let raw:serde_json::Value=serde_json::from_slice(bytes).map_err(|_|bad())?;
+    let entities=raw["entities"].as_object().ok_or_else(bad)?;
+    let entity=entities.get(qid).ok_or_else(bad)?;
+    if entities.len()!=1||entity["id"]!=qid||entity["lastrevid"].as_u64()!=Some(revision)||
+       entity["claims"].as_object().is_none(){return Err(bad());}
+    Ok(serde_json::json!({"qid":qid,"revision_id":revision,
+        "entity_sha256":hex_digest(&Sha256::digest(bytes)),
+        "property_count":entity["claims"].as_object().ok_or_else(bad)?.len(),
+        "candidate_only":true,"world_truth_paid":false}))
+}
+pub fn fetch_exact_entity_json(qid:&str,revision:u64)->Result<(serde_json::Value,Vec<u8>),ProviderError>{
+    if !valid_qid(qid)||revision==0{return Err(ProviderError::InvalidInput("invalid entity coordinate".into()));}
+    let url=format!("https://www.wikidata.org/wiki/Special:EntityData/{qid}.json");
+    let response=ureq::get(&url).query("revision",&revision.to_string())
+        .set("User-Agent","SLR/0.1 (revision-bound JMD proof input)")
+        .timeout(std::time::Duration::from_secs(30)).call()?;
+    let mut bytes=Vec::new();
+    response.into_reader().take((MAX_RDF_BYTES+1) as u64).read_to_end(&mut bytes)?;
+    let receipt=parse_exact_entity_json(qid,revision,&bytes)?;
+    Ok((receipt,bytes))
+}
+#[cfg(test)]
+mod original_entity_json_tests{
+    use super::*;
+    #[test]
+    fn exact_revision_and_all_properties_retained(){
+        let raw=br#"{"entities":{"Q1":{"id":"Q1","lastrevid":7,"claims":{"P1":[],"P999":[]}}}}"#;
+        assert_eq!(parse_exact_entity_json("Q1",7,raw).unwrap()["property_count"],2);
+        assert!(parse_exact_entity_json("Q1",8,raw).is_err());
+        assert!(parse_exact_entity_json("Q2",7,raw).is_err());
+    }
 }

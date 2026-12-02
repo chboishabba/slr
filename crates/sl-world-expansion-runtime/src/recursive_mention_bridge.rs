@@ -114,9 +114,9 @@ fn validate_inventory(panel:&Value,text:&str)->Result<(),String>{
     }
     Ok(())
 }
-#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord, serde::Serialize, serde::Deserialize)]
 pub struct SearchKey{pub literal:String,pub language:String}
-#[derive(Clone,Debug)]
+#[derive(Clone,Debug, serde::Serialize, serde::Deserialize)]
 pub struct MentionSearch{pub receipt:Value,pub raw:Vec<u8>}
 #[derive(Clone,Debug,Default)]
 pub struct MentionLedger{
