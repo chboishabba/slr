@@ -393,7 +393,7 @@ fn main()->Res<()>{
                 required(&pubn,"snapshot_ref")?,required(&pubn,"packet_sha256")?,s.packet()?.receipt["site"].as_str()
                     .and_then(|s|s.strip_suffix(".wikipedia.org")).ok_or("missing article language")?,&s.ledger())?;
             let rows=receipt["mention_routes"]["rows"].as_array().ok_or("missing original mention routing rows")?;
-            if rows.iter().any(|r|matches!(r["status"].as_str(),Some("search_pending"|"continuation_pending"))||
+            if receipt["page_subject_routes"]["status"]=="entity_pending" || rows.iter().any(|r|matches!(r["status"].as_str(),Some("search_pending"|"continuation_pending"))||
                 r["alternatives"].as_array().is_some_and(|a|a.iter().any(|x|x["state"]=="entity_pending"))){
                 // A changed original inventory must be reconsidered rather
                 // than silently accepting a stale cached search workset.
@@ -443,6 +443,36 @@ fn main()->Res<()>{
             let plan=g.plan(&[],&routing.residuals,&BTreeSet::new(),s.bounds.graph_hops)
                 .map_err(|e|format!("{e:?}"))?;
             let mut verified=Vec::new();let mut completed=BTreeSet::new();let mut nominated=BTreeSet::new();
+            let mut reentered_sources=BTreeMap::new();
+            for route in &s.completed{
+                let dir=root.join("articles").join(sha(route.as_bytes()));
+                let prepared=value(&dir.join("prepared.json"))?;
+                reentered_sources.insert(route.clone(),required(&prepared,"source_revision_ref")?.to_owned());
+            }
+            let mut historical=BTreeSet::new();
+            let dir=root.join("route-selections");
+            if dir.is_dir(){
+                for file in fs::read_dir(&dir)?{
+                    let path=file?.path();
+                    if path.extension().and_then(|x|x.to_str())!=Some("json"){continue;}
+                    let bytes=fs::read(&path)?;
+                    if path.file_stem().and_then(|x|x.to_str())!=Some(sha(&bytes).as_str()){
+                        return Err("historical selection digest changed".into());
+                    }
+                    let v:Value=serde_json::from_slice(&bytes)?;
+                    if v["consumer_ref"]!=s.consumer||v["candidate_only"]!=true||v["proof_payment_created"]!=false{
+                        return Err("foreign historical selection".into());
+                    }
+                    let selected=&v["selection"];
+                    let route=required(selected,"route")?;
+                    for w in selected["gap_witnesses"].as_array().ok_or("missing historical gap witnesses")?{
+                        historical.insert((route.to_owned(),required(w,"residual_ref")?.to_owned(),
+                            required(w,"proposition_ref")?.to_owned(),
+                            serde_json::to_string(&w["nodes"])?,
+                            serde_json::to_string(&w["observation_refs"])?));
+                    }
+                }
+            }
             for t in &plan.targets{
                 if t.target.kind!=NodeKind::Article{continue;}
                 for gap in &t.gaps{
@@ -450,11 +480,20 @@ fn main()->Res<()>{
                     let acquired=matches!(s.outcomes.get(&t.target.reference),Some(Outcome::Acquired(_)));
                     let discovered=s.origins.contains_key(&t.target.reference);
                     let read=s.completed.contains(&t.target.reference);
+                    let anchor=gap.route.nodes.first().filter(|n|n.kind==NodeKind::Event)
+                        .and_then(|n|serde_json::from_str::<Vec<String>>(&n.reference).ok())
+                        .and_then(|v|v.first().cloned());
+                    let cross_source=anchor.as_ref().zip(reentered_sources.get(&t.target.reference))
+                        .is_some_and(|(old,new)|old!=new);
+                    let selected_for_gap=historical.contains(&(t.target.reference.clone(),gap.residual_ref.clone(),
+                        gap.proposition_ref.clone(),serde_json::to_string(&gap.route.nodes)?,
+                        serde_json::to_string(&gap.route.observation_refs)?));
                     if discovered{nominated.insert(gap.residual_ref.clone());}
-                    if read{completed.insert(gap.residual_ref.clone());}
+                    if read&&cross_source&&selected_for_gap{completed.insert(gap.residual_ref.clone());}
                     verified.push(json!({"residual_ref":gap.residual_ref,"proposition_ref":gap.proposition_ref,
                         "target":t.target.reference,"nodes":gap.route.nodes,"observation_refs":gap.route.observation_refs,
-                        "nominated":discovered,"acquired":acquired,"native_discovery_complete":read}));
+                        "nominated":discovered,"acquired":acquired,"native_discovery_complete":read,
+                        "different_source_revision":cross_source,"historically_selected_for_this_gap":selected_for_gap}));
                 }
             }
             emit(json!({"schema":"slr.recursive-original-gap-audit.v1","consumer_ref":s.consumer,
