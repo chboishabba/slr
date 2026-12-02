@@ -1,0 +1,237 @@
+//! Native article -> persisted parser -> full mention inventory -> original
+//! Wikidata search alternatives -> revision-bound RDF sitelink candidates.
+//! SensibLaw is historical prototype; golden Agda/Lean own proof authority.
+//! These are candidate acquisition routes, not proofs of identity or events.
+use crate::recursive_article_campaign::{ArticleKey,ArticlePacket,Campaign};
+use sensiblaw_core::source_ingest::SourceFamily;
+use sensiblaw_pg_source_store::{DatabaseConfig,prepare_db_native_long_source,
+    load_generic_text_source,inspect_original_source_name_demands};
+use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph,Node,NodeKind};
+use sensiblaw_proof_search_loop::world_observation::{WorldObservation,GetterBackend,
+    FreshnessStatus,RetrievalStatus,ProvenanceClass};
+use sensiblaw_wikimedia_candidate_provider::{parse_exact_article_rendering,
+    parse_name_search_candidates,fetch_name_search_candidates,AcquiredEntityRdf,
+    fetch_latest_entity_rdf_revision_receipt,entity_revision_receipt_from_rdf,
+    emit_multilingual_wikipedia_candidates_from_rdf};
+use sensiblaw_route_selector::decode_route_candidate;
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::collections::{BTreeMap,BTreeSet};
+fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
+fn string<'a>(v:&'a Value,k:&str)->Result<&'a str,String>{
+    v[k].as_str().filter(|s|!s.trim().is_empty()).ok_or_else(||format!("missing {k}"))
+}
+#[derive(Clone,Debug)]
+pub struct NativeArticleChart{
+    pub parent:ArticleKey,
+    pub projection:Value,
+    pub source_ref:String,
+    pub acquisition_ref:String,
+    pub canonical_text:String,
+}
+/// Verify exact original bytes, then reuse the existing canonical projection.
+/// The projection remains a manifestation (not proof of historic template state).
+pub fn article_chart(packet:&ArticlePacket,html:&[u8])->Result<NativeArticleChart,String>{
+    let route=string(&packet.receipt,"candidate_route")?;
+    let parent=packet.reopen(route)?;
+    let (projection,canonical_text)=parse_exact_article_rendering(route,parent.page,parent.revision,
+        &packet.receipt,html).map_err(|e|e.to_string())?;
+    let source_ref=string(&packet.receipt,"original_revision_ref")?.to_owned();
+    let acquisition_ref=format!("wikipedia-projection:sha256:{}",digest(&serde_json::to_vec(&projection).map_err(|e|e.to_string())?));
+    Ok(NativeArticleChart{parent,projection,source_ref,acquisition_ref,canonical_text})
+}
+/// Direct call to the existing native parser queue. Caller archives raw HTML,
+/// original packet and projection before commit. No new parsing implementation.
+pub fn prepare_article_chart(db:&DatabaseConfig,packet:&ArticlePacket,html:&[u8],
+    parser:&str,version:&str,model:&str,config:&str,authorized:bool)->Result<Value,String>{
+    if !authorized{return Err("native ingestion not authorized".into());}
+    let chart=article_chart(packet,html)?;
+    let revision=sensiblaw_pg_source_store::canonical_generic_source_revision_ref(
+        &chart.source_ref,"wikimedia",&chart.acquisition_ref,&digest(chart.canonical_text.as_bytes()),"text/plain");
+    let prepared=prepare_db_native_long_source(db,&chart.source_ref,&revision,"wikimedia",
+        &chart.acquisition_ref,SourceFamily::Wiki,None,None,&chart.canonical_text,
+        parser,version,model,config).map_err(|e|e.to_string())?;
+    Ok(json!({"projection":chart.projection,"source_revision_ref":prepared.source.source_revision_ref,
+        "parser_run_ref":prepared.parser_run.parser_run_ref,"regions":prepared.semantic_region_count,
+        "queued":prepared.newly_enqueued_job_count,"reused":prepared.reused_existing_job_count,
+        "candidate_only":true,"world_truth_paid":false}))
+}
+/// Reopen the persisted native chart and original mention owner after parser
+/// completion. Require original-revision + projection binding, not equal text alone.
+pub fn load_article_mentions(db:&DatabaseConfig,packet:&ArticlePacket,html:&[u8],
+    revision:&str,parser_run:&str,consumer:&str)->Result<Value,String>{
+    let chart=article_chart(packet,html)?;
+    let (stored,text)=load_generic_text_source(db,revision).map_err(|e|e.to_string())?;
+    if stored.source_ref!=chart.source_ref||stored.acquisition_receipt_ref!=chart.acquisition_ref||
+        text!=chart.canonical_text||stored.content_digest_ref!=format!("sha256:{}",digest(text.as_bytes())){
+        return Err("foreign native article chart".into());
+    }
+    let panel=inspect_original_source_name_demands(db,revision,parser_run,consumer).map_err(|e|e.to_string())?;
+    validate_inventory(&panel,&text)?;
+    Ok(panel)
+}
+fn validate_inventory(panel:&Value,text:&str)->Result<(),String>{
+    if panel["schema"]!="slr.original-source-name-demands.v1"||panel["candidate_only"]!=true||
+        panel["identity_paid"]!=false||panel["world_truth_paid"]!=false||
+        panel["source_sha256"]!=digest(text.as_bytes()){return Err("foreign name inventory".into());}
+    let offsets:Vec<_>=text.char_indices().map(|(i,_)|i).chain(std::iter::once(text.len())).collect();
+    let mut ids=BTreeSet::new();
+    for d in panel["demands"].as_array().ok_or("missing demands")?{
+        let id=string(d,"demand_ref")?;
+        let c=&d["original_coordinate"];
+        let a=usize::try_from(c["span"][0].as_u64().ok_or("missing start")?).map_err(|_|"invalid start")?;
+        let b=usize::try_from(c["span"][1].as_u64().ok_or("missing end")?).map_err(|_|"invalid end")?;
+        let literal=string(d,"candidate_search_literal")?;
+        if !ids.insert(id)||a>=b||b>=offsets.len()||text.get(offsets[a]..offsets[b])!=Some(literal)||
+            c["literal"]!=literal||d["candidate_only"]!=true||d["identity_paid"]!=false||
+            !d["page_search_candidate"].is_boolean()||
+            ["source_revision_ref","source_sha256","parser_run_ref","consumer_ref"].iter().any(|k|
+                c[*k]!=panel[*k]){return Err("invalid native mention inverse".into());}
+    }
+    Ok(())
+}
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub struct SearchKey{pub literal:String,pub language:String}
+#[derive(Clone,Debug)]
+pub struct MentionSearch{pub receipt:Value,pub raw:Vec<u8>}
+#[derive(Clone,Debug,Default)]
+pub struct MentionLedger{
+    pub searches:BTreeMap<SearchKey,Result<MentionSearch,String>>,
+    pub entities:BTreeMap<String,Result<AcquiredEntityRdf,String>>,
+}
+impl MentionLedger{
+    /// One explicit bounded provider call. Repeated exact literals reuse search
+    /// bytes, not identity: all occurrence-specific edges are emitted separately.
+    pub fn search(&mut self,key:SearchKey,authorized:bool)->Result<(),String>{
+        if !authorized{return Err("search not authorized".into());}
+        if !self.searches.contains_key(&key){
+            let r=fetch_name_search_candidates(&key.literal,&key.language)
+                .map(|(receipt,raw)|MentionSearch{receipt,raw}).map_err(|e|e.to_string());
+            self.searches.insert(key,r);
+        }
+        Ok(())
+    }
+    /// Every retrieved QID alternative remains eligible; no first-hit choice.
+    pub fn fetch_entity(&mut self,key:&SearchKey,qid:&str,authorized:bool)->Result<(),String>{
+        if !authorized{return Err("entity acquisition not authorized".into());}
+        let search=self.searches.get(key).ok_or("search not attempted")?.as_ref().map_err(|e|e.clone())?;
+        let checked=parse_name_search_candidates(&key.literal,&key.language,&search.raw).map_err(|e|e.to_string())?;
+        if checked!=search.receipt||!checked["candidates"].as_array().ok_or("no candidates")?
+            .iter().any(|h|h["qid_candidate"]==qid){return Err("foreign entity alternative".into());}
+        if !self.entities.contains_key(qid){
+            self.entities.insert(qid.into(),fetch_latest_entity_rdf_revision_receipt(qid).map_err(|e|e.to_string()));
+        }
+        Ok(())
+    }
+}
+fn node(kind:NodeKind,reference:&str)->Node{Node{kind,reference:reference.into()}}
+fn edge(left:Node,right:Node,relation:&str,revision:&str,hash:&str,original:Value)->Result<Association,String>{
+    let reference=format!("candidate-association:sha256:{}",digest(&serde_json::to_vec(
+        &json!([left.coordinate(),right.coordinate(),relation,revision,hash,original])).map_err(|e|e.to_string())?));
+    let observation=WorldObservation{request_ref:reference,object_ref:left.coordinate(),value_ref:right.coordinate(),
+        relation_ref:relation.into(),source_ref:revision.into(),source_revision_ref:revision.into(),
+        content_digest_ref:hash.into(),backend:GetterBackend::SlrNative,retrieval_status:RetrievalStatus::Retrieved,
+        freshness_status:FreshnessStatus::Unknown,provenance_class:ProvenanceClass::DigestPinnedExternalSource,
+        candidate_only:true,creates_semantic_authority:false,claim_truth_promoted:false};
+    Ok(Association{left,right,observation,original})
+}
+/// Replay all available search and sitelink candidates for one exact native
+/// inventory. Unattempted searches, provider failures, no matches, continuation,
+/// pending entities and no-sitelink cases stay explicit. No search rank = identity.
+pub fn attach_mentions(campaign:&mut Campaign,graph:&mut GapWorldGraph,packet:&ArticlePacket,
+    html:&[u8],panel:&Value,language:&str,ledger:&MentionLedger)->Result<Value,String>{
+    let chart=article_chart(packet,html)?;
+    validate_inventory(panel,&chart.canonical_text)?;
+    let mut staged=campaign.clone();
+    let mut associations=Vec::new();
+    let mut rows=Vec::new();
+    for d in panel["demands"].as_array().ok_or("missing demands")?{
+        let id=string(d,"demand_ref")?;
+        let key=SearchKey{literal:string(d,"candidate_search_literal")?.into(),language:language.into()};
+        let mut status="ineligible";
+        let mut alternatives=Vec::new();
+        let mut continuation=Value::Null;
+        if d["page_search_candidate"]==true{
+            status="search_pending";
+            if let Some(result)=ledger.searches.get(&key){
+                match result{
+                    Err(_)=>status="search_failed",
+                    Ok(search)=>{
+                        let checked=parse_name_search_candidates(&key.literal,&key.language,&search.raw).map_err(|e|e.to_string())?;
+                        if checked!=search.receipt{return Err("search replay mismatch".into());}
+                        continuation=checked["provider_continuation"].clone();
+                        let hits=checked["candidates"].as_array().ok_or("missing hits")?;
+                        status=if hits.is_empty(){"no_recorded_hits"}else{"candidate_hits"};
+                        for hit in hits{
+                            let qid=string(hit,"qid_candidate")?;
+                            let mention=node(NodeKind::Mention,id);
+                            let entity=node(NodeKind::Entity,qid);
+                            let h=format!("sha256:{}",digest(&search.raw));
+                            associations.push(edge(mention,entity.clone(),"candidate:mention-search",
+                                &format!("wikidata-search:{h}"),&h,json!({"demand":d,"search_hit":hit,"search_receipt":checked}))?);
+                            let mut routes=Vec::new();
+                            let mut state="entity_pending";
+                            match ledger.entities.get(qid){
+                                Some(Err(_))=>state="entity_failed",
+                                Some(Ok(raw))=>{
+                                    let reopened=entity_revision_receipt_from_rdf(qid,raw.revision_id,raw.rdf_bytes.clone()).map_err(|e|e.to_string())?;
+                                    if &reopened!=raw{return Err("entity receipt mismatch".into());}
+                                    let mut wire=Vec::new();
+                                    emit_multilingual_wikipedia_candidates_from_rdf(qid,raw.rdf_bytes.as_slice(),&mut wire).map_err(|e|e.to_string())?;
+                                    let mut cursor=std::io::Cursor::new(wire);
+                                    while let Some(r)=decode_route_candidate(&mut cursor).map_err(|e|e.to_string())?{
+                                        if r.source_ref!=qid{return Err("foreign sitelink".into());}
+                                        let target=node(NodeKind::Article,&r.target_ref);
+                                        let association=edge(entity.clone(),target,"candidate:rdf-sitelink",
+                                            &raw.source_revision_ref,&raw.content_digest_ref,
+                                            json!({"candidate_id":r.candidate_id,"source_ref":r.source_ref,"target_ref":r.target_ref}))?;
+                                        staged.nominate(&chart.parent,r.target_ref.clone(),
+                                            format!("{id}:{}",association.observation.request_ref))?;
+                                        associations.push(association);
+                                        routes.push(r.target_ref);
+                                    }
+                                    state=if routes.is_empty(){"no_recorded_sitelinks"}else{"candidate_sitelinks"};
+                                }
+                                None=>{}
+                            }
+                            alternatives.push(json!({"qid":qid,"state":state,"routes":routes,"identity_paid":false}));
+                        }
+                    }
+                }
+            }
+        }
+        rows.push(json!({"demand_ref":id,"status":status,"continuation":continuation,"alternatives":alternatives}));
+    }
+    let next=graph.extended(associations).map_err(|e|format!("{e:?}"))?;
+    *campaign=staged;*graph=next;
+    Ok(json!({"schema":"slr.recursive-mention-bridge.v1","source_revision_ref":panel["source_revision_ref"],
+        "rows":rows,"candidate_only":true,"identity_paid":false,"world_truth_paid":false,
+        "all_identity_candidates_paid":false}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn original_unicode_span_and_wrong_source_are_distinguished(){
+        let text="é Rice";
+        let sha=digest(text.as_bytes());
+        let mut panel=json!({"schema":"slr.original-source-name-demands.v1","source_revision_ref":"r",
+            "source_sha256":sha,"parser_run_ref":"p","consumer_ref":"c","candidate_only":true,
+            "identity_paid":false,"world_truth_paid":false,"demands":[{"demand_ref":"m",
+            "candidate_search_literal":"Rice","candidate_only":true,"identity_paid":false,"page_search_candidate":true,
+            "original_coordinate":{"source_revision_ref":"r","source_sha256":sha,"parser_run_ref":"p","consumer_ref":"c",
+            "span":[2,6],"literal":"Rice"}}]});
+        assert!(validate_inventory(&panel,text).is_ok());
+        panel["demands"][0]["original_coordinate"]["source_revision_ref"]=json!("other");
+        assert!(validate_inventory(&panel,text).is_err());
+    }
+    #[test]
+    fn unauthorized_provider_calls_do_not_create_attempts(){
+        let mut ledger=MentionLedger::default();
+        let key=SearchKey{literal:"Rice".into(),language:"en".into()};
+        assert!(ledger.search(key.clone(),false).is_err());
+        assert!(ledger.fetch_entity(&key,"Q1",false).is_err());
+        assert!(ledger.searches.is_empty()&&ledger.entities.is_empty());
+    }
+}

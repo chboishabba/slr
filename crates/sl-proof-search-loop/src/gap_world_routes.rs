@@ -166,6 +166,11 @@ pub struct GapWorldGraph {
 }
 
 impl GapWorldGraph {
+    /// Append observations while preserving all existing original inverse rows.
+    pub fn extended(&self, rows: impl IntoIterator<Item=Association>) -> Result<Self, RouteError> {
+        Self::from_associations(self.associations.values().cloned().chain(rows))
+    }
+
     pub fn from_associations(rows: impl IntoIterator<Item=Association>) -> Result<Self, RouteError> {
         let mut associations = BTreeMap::<String, Association>::new();
         for row in rows {
