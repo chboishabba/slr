@@ -167,11 +167,32 @@ impl RoutePlan {
     pub const fn creates_semantic_payment(&self) -> bool { false }
 }
 
+/// Selection intentionally has no full-inventory field. Only plan() is
+/// the original complete export contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteSelectionPlan {
+    pub targets: Vec<TargetRoute>,
+    pub open_gaps_without_anchor: Vec<String>,
+    pub anchored_gaps_without_target: Vec<String>,
+    pub max_graph_hops: usize,
+}
+impl RouteSelectionPlan {
+    pub const fn creates_semantic_payment(&self) -> bool { false }
+}
+
+fn event_pair(node:&Node)->Option<(String,String)>{
+    let parts:Vec<String>=serde_json::from_str(&node.reference).ok()?;
+    let [revision,relation]:[String;2]=parts.try_into().ok()?;
+    Some((revision,relation))
+}
+
 #[derive(Debug, Clone)]
 pub struct GapWorldGraph {
     associations: BTreeMap<String, Association>,
     adjacency: BTreeMap<Node, BTreeSet<(Node, String)>>,
     coordinate_index: BTreeMap<String, Node>,
+    event_index: BTreeMap<(String,String),BTreeSet<Node>>,
+    malformed_event: bool,
 }
 
 impl GapWorldGraph {
@@ -199,7 +220,14 @@ impl GapWorldGraph {
         let inserted=pending.len();
         for (key,row) in pending{
             for (from,to) in [(&row.left,&row.right),(&row.right,&row.left)]{
-                self.coordinate_index.entry(from.coordinate()).or_insert_with(||from.clone());
+                if !self.coordinate_index.contains_key(&from.coordinate()){
+                    self.coordinate_index.insert(from.coordinate(),from.clone());
+                    if from.kind==NodeKind::Event{
+                        if let Some(pair)=event_pair(from){
+                            self.event_index.entry(pair).or_default().insert(from.clone());
+                        }else{self.malformed_event=true;}
+                    }
+                }
                 self.adjacency.entry(from.clone()).or_default().insert((to.clone(),key.clone()));
             }
             self.associations.insert(key,row);
@@ -225,7 +253,13 @@ impl GapWorldGraph {
             adjacency.entry(row.right.clone()).or_default().insert((row.left.clone(),key.clone()));
         }
         let coordinate_index=adjacency.keys().map(|n|(n.coordinate(),n.clone())).collect();
-        Ok(Self { associations, adjacency, coordinate_index })
+        let mut event_index=BTreeMap::<(String,String),BTreeSet<Node>>::new();
+        let mut malformed_event=false;
+        for node in adjacency.keys().filter(|n|n.kind==NodeKind::Event){
+            if let Some(pair)=event_pair(node){event_index.entry(pair).or_default().insert(node.clone());}
+            else{malformed_event=true;}
+        }
+        Ok(Self { associations, adjacency, coordinate_index, event_index, malformed_event })
     }
 
     /// Bounded undirected *discovery* walk over exact incidences. Traversing
@@ -291,19 +325,17 @@ impl GapWorldGraph {
     pub fn plan(&self, breadth_roots: &[Node], residuals: &[ProofResidual],
         already_read: &BTreeSet<Node>, max_hops: usize) -> Result<RoutePlan, RouteError>
     {
-        self.plan_inner(breadth_roots,residuals,already_read,max_hops,true)
+        let selected=self.plan_selection(breadth_roots,residuals,already_read,max_hops)?;
+        Ok(RoutePlan{targets:selected.targets,open_gaps_without_anchor:selected.open_gaps_without_anchor,
+            anchored_gaps_without_target:selected.anchored_gaps_without_target,max_graph_hops:selected.max_graph_hops,
+            original_associations:self.associations.values().cloned().collect()})
     }
 
     /// Selection-only view. Unlike plan(), this deliberately does not export
     /// the complete original ledger. Every returned route retains its exact
     /// observation references and is independently verifiable on this graph.
     pub fn plan_selection(&self, breadth_roots:&[Node], residuals:&[ProofResidual],
-        already_read:&BTreeSet<Node>, max_hops:usize)->Result<RoutePlan,RouteError>{
-        self.plan_inner(breadth_roots,residuals,already_read,max_hops,false)
-    }
-
-    fn plan_inner(&self,breadth_roots:&[Node],residuals:&[ProofResidual],
-        already_read:&BTreeSet<Node>,max_hops:usize,export_originals:bool)->Result<RoutePlan,RouteError>{
+        already_read:&BTreeSet<Node>, max_hops:usize)->Result<RouteSelectionPlan,RouteError>{
         let mut targets = BTreeMap::<Node, TargetRoute>::new();
         let mut roots = breadth_roots.to_vec();
         roots.sort(); roots.dedup();
@@ -359,9 +391,8 @@ impl GapWorldGraph {
         targets.sort_by(|a,b| b.distinct_gap_count().cmp(&a.distinct_gap_count())
             .then_with(|| a.target.cmp(&b.target)));
         missing.sort(); empty.sort();
-        Ok(RoutePlan { targets, open_gaps_without_anchor: missing,
-            anchored_gaps_without_target: empty, max_graph_hops: max_hops,
-            original_associations: if export_originals{self.associations.values().cloned().collect()}else{vec![]} })
+        Ok(RouteSelectionPlan { targets, open_gaps_without_anchor: missing,
+            anchored_gaps_without_target: empty, max_graph_hops: max_hops })
     }
 }
 
@@ -387,18 +418,32 @@ pub fn bind_original_event_dependencies(residuals:&[ProofResidual],graph:&GapWor
         if r.status!=ResidualStatus::Open{continue;}
         let sources=d["source_revision_refs"].as_array().ok_or_else(bad)?;
         let deps=d["dependent_refs"].as_array().ok_or_else(bad)?;
-        for node in graph.adjacency.keys().filter(|n|n.kind==NodeKind::Event){
-            let coordinate:Vec<String>=serde_json::from_str(&node.reference).map_err(|_|bad())?;
-            if coordinate.len()!=2{return Err(bad());}
-            let exact=node.coordinate();
-            // The source-local relation ID alone is unambiguous only for a
-            // singleton explicitly pinned source; otherwise require full coordinate.
-            if sources.contains(&json!(coordinate[0]))&&
-                (deps.contains(&json!(exact))||(sources.len()==1&&deps.contains(&json!(coordinate[1])))){
-                if !r.dependency_refs.contains(&exact){r.dependency_refs.push(exact.clone());}
-                bindings.push(json!({"demand_ref":d["demand_ref"],"residual_ref":r.residual_ref,
-                    "source_revision_ref":coordinate[0],"relation_ref":coordinate[1],"event_coordinate":exact}));
+        // Preserve original fail-closed malformed-event behaviour without
+        // rescanning the world for every matching open demand.
+        if graph.malformed_event{return Err(bad());}
+        let mut matched=BTreeSet::new();
+        for dep in deps.iter().filter_map(Value::as_str){
+            if let Some(node)=graph.coordinate_index.get(dep).filter(|n|n.kind==NodeKind::Event){
+                let (revision,_)=event_pair(node).ok_or_else(bad)?;
+                if sources.contains(&json!(revision)){matched.insert(node.clone());}
             }
+            // A bare relation ID only binds within one explicitly pinned
+            // source. Index parsed pairs as well as exact coordinates to
+            // retain historical noncanonical JSON spellings if present.
+            if sources.len()==1{
+                if let Some(source)=sources[0].as_str(){
+                    if let Some(nodes)=graph.event_index.get(&(source.to_owned(),dep.to_owned())){
+                        matched.extend(nodes.iter().cloned());
+                    }
+                }
+            }
+        }
+        for node in matched{
+            let (revision,relation)=event_pair(&node).ok_or_else(bad)?;
+            let exact=node.coordinate();
+            if !r.dependency_refs.contains(&exact){r.dependency_refs.push(exact.clone());}
+            bindings.push(json!({"demand_ref":d["demand_ref"],"residual_ref":r.residual_ref,
+                "source_revision_ref":revision,"relation_ref":relation,"event_coordinate":exact}));
         }
         r.dependency_refs.sort();r.dependency_refs.dedup();
     }
@@ -491,6 +536,29 @@ mod tests {
         let mut wrong=demand;wrong["demands"][0]["proposition_ref"]=json!("foreign");
         assert!(bind_original_event_dependencies(&[r],&graph,"c",&wrong).unwrap().0[0].dependency_refs.is_empty());
     }
+    #[test]
+    fn indexed_event_binding_keeps_exact_and_singleton_raw_legacy_coordinates(){
+        let a=Node::event("rev","x");
+        let legacy=Node{kind:NodeKind::Event,reference:r#"[ "rev", "x" ]"#.into()};
+        let foreign=Node::event("other","x");
+        let m=node(NodeKind::Mention,"m");
+        let mut graph=GapWorldGraph::from_associations([edge("a",a.clone(),m.clone())]).unwrap();
+        graph.append_checked([edge("legacy",legacy.clone(),m.clone()),edge("foreign",foreign,m.clone())]).unwrap();
+        let mut r=gap("g",&a);r.dependency_refs.clear();
+        let mut formal=json!({"schema":"slr.source-report-observed-formal-frontier.v1","consumer_ref":"c",
+            "source_revision_ref":null,"protected_open_obligation_refs":["o"],
+            "demands":[{"demand_ref":"d","obligation_ref":"o","consumer_ref":"c","candidate_only":true,
+                "residual_ref":r.residual_ref,"proposition_ref":r.proposition_ref,
+                "source_revision_refs":["rev"],"dependent_refs":["x",a.coordinate()]}]});
+        let (rows,audit)=bind_original_event_dependencies(&[r.clone()],&graph,"c",&formal).unwrap();
+        let mut expected=vec![a.coordinate(),legacy.coordinate()];expected.sort();
+        assert_eq!(rows[0].dependency_refs,expected);
+        assert_eq!(audit["bindings"].as_array().unwrap().len(),2);
+        formal["demands"][0]["source_revision_refs"]=json!(["rev","other"]);
+        assert_eq!(bind_original_event_dependencies(&[r.clone()],&graph,"c",&formal).unwrap().0[0].dependency_refs,vec![a.coordinate()]);
+        graph.append_checked([edge("bad",node(NodeKind::Event,"bad-json"),m)]).unwrap();
+        assert_eq!(bind_original_event_dependencies(&[r],&graph,"c",&formal),Err(RouteError::InvalidAnchor));
+    }
     fn gap(id:&str, anchor:&Node) -> ProofResidual {
         ProofResidual { residual_ref:id.into(), proposition_ref:format!("prop:{id}"),
             producer_class_ref:"producer:source".into(), jurisdiction_ref:None,
@@ -574,13 +642,17 @@ mod tests {
             assert_eq!(actual.associations,expected.associations);
             assert_eq!(actual.adjacency,expected.adjacency);
             assert_eq!(actual.coordinate_index,expected.coordinate_index);
+            assert_eq!(actual.event_index,expected.event_index);
+            assert_eq!(actual.malformed_event,expected.malformed_event);
             for hops in 0..5{
                 let residuals=[gap("g",&a)];let read=BTreeSet::new();
                 let full=expected.plan(&[],&residuals,&read,hops).unwrap();
-                let mut selection=actual.plan_selection(&[],&residuals,&read,hops).unwrap();
-                assert!(selection.original_associations.is_empty());
-                selection.original_associations=full.original_associations.clone();
-                assert_eq!(selection,full);
+                let selection=actual.plan_selection(&[],&residuals,&read,hops).unwrap();
+                assert_eq!(selection.targets,full.targets);
+                assert_eq!(selection.open_gaps_without_anchor,full.open_gaps_without_anchor);
+                assert_eq!(selection.anchored_gaps_without_target,full.anchored_gaps_without_target);
+                assert_eq!(selection.max_graph_hops,full.max_graph_hops);
+                assert_eq!(actual.plan(&[],&residuals,&read,hops).unwrap(),full);
             }
             let before=actual.plan(&[],&[gap("g",&a)],&BTreeSet::new(),3).unwrap();
             let good=edge("new",a.clone(),c.clone());
