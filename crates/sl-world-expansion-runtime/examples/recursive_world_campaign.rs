@@ -185,7 +185,7 @@ fn main()->Res<()>{
                 let upgrade=s.completed.difference(&s.discovery_v2_completed).next().cloned();
                 if let Some(route)=upgrade{
                     let dir=root.join("articles").join(sha(route.as_bytes()));
-                    for name in ["prepared.json","final.json","publication.json","render.html","discovery-reentry.json"]{
+                    for name in ["prepared.json","final.json","render.html","discovery-reentry.json"]{
                         if !dir.join(name).is_file(){return Err(format!("historical discovery lacks {name}").into());}
                     }
                     s.active=Some(route);save(root,&s)?;
@@ -238,7 +238,7 @@ fn main()->Res<()>{
                 return Err("not a completed original acquisition".into());
             }
             let dir=root.join("articles").join(sha(route.as_bytes()));
-            for name in ["prepared.json","final.json","publication.json","render.html","discovery-reentry.json"]{
+            for name in ["prepared.json","final.json","render.html","discovery-reentry.json"]{
                 if !dir.join(name).is_file(){return Err(format!("missing original {name}").into());}
             }
             s.active=Some(route.clone());
@@ -385,13 +385,31 @@ fn main()->Res<()>{
             emit(receipt)
         }
         "reenter"=>{
-            if a.len()!=4||a[3]!="--commit"{return Err("reenter PUBLICATION_JSON --commit".into());}
-            let (dir,html,p)=source_files(root,&s)?;let pubn=value(Path::new(&a[2]))?;
+            if !((a.len()==3&&a[2]=="--commit")||(a.len()==4&&a[3]=="--commit")){
+                return Err("reenter [HISTORICAL_PUBLICATION_JSON] --commit".into());
+            }
+            let (dir,html,p)=source_files(root,&s)?;
+            let final_receipt=value(&dir.join("final.json"))?;
+            let revision=required(&p,"source_revision_ref")?;
+            let parser=required(&p,"parser_run_ref")?;
+            if final_receipt["source_revision_ref"]!=revision||final_receipt["parser_run_ref"]!=parser
+                ||final_receipt["canonical_bytes_reload_identically"]!=true||final_receipt["every_region_reloaded"]!=true
+                ||final_receipt["candidate_pnf_reopen_complete"]!=true||final_receipt["candidate_only"]!=true
+                ||final_receipt["creates_semantic_authority"]!=false{
+                return Err("missing exact original candidate finalization".into());
+            }
             let mut c=s.campaign();let mut g=s.graph()?;let db=load_database_config(None)?;
-            let receipt=reenter_article_discovery(&db,&mut c,&mut g,s.packet()?,&html,required(&p,"source_revision_ref")?,
-                required(&p,"parser_run_ref")?,&s.consumer,required(&pubn,"numeric_run_ref")?,required(&pubn,"document_ref")?,
-                required(&pubn,"snapshot_ref")?,required(&pubn,"packet_sha256")?,s.packet()?.receipt["site"].as_str()
-                    .and_then(|s|s.strip_suffix(".wikipedia.org")).ok_or("missing article language")?,&s.ledger())?;
+            let language=s.packet()?.receipt["site"].as_str().and_then(|s|s.strip_suffix(".wikipedia.org"))
+                .ok_or("missing article language")?;
+            let receipt=if a.len()==4{
+                let pubn=value(Path::new(&a[2]))?;
+                reenter_article_discovery(&db,&mut c,&mut g,s.packet()?,&html,revision,parser,
+                    &s.consumer,required(&pubn,"numeric_run_ref")?,required(&pubn,"document_ref")?,
+                    required(&pubn,"snapshot_ref")?,required(&pubn,"packet_sha256")?,language,&s.ledger())?
+            }else{
+                reenter_article_source_report(&db,&mut c,&mut g,s.packet()?,&html,revision,parser,
+                    &s.consumer,language,&s.ledger())?
+            };
             let rows=receipt["mention_routes"]["rows"].as_array().ok_or("missing original mention routing rows")?;
             if receipt["page_subject_routes"]["status"]=="entity_pending" || rows.iter().any(|r|matches!(r["status"].as_str(),Some("search_pending"|"continuation_pending"))||
                 r["alternatives"].as_array().is_some_and(|a|a.iter().any(|x|x["state"]=="entity_pending"))){
