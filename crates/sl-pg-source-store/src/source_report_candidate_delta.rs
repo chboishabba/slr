@@ -1,0 +1,240 @@
+//! Candidate incidence extension of the existing native source-report routing
+//! owner. Same PostgreSQL, no reviewed algebra.relation or execution.dependency
+//! writes. Historical original inverse, not semantic currentness or payment.
+use crate::DatabaseConfig;
+use postgres::{Client,NoTls,Transaction,IsolationLevel};
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::collections::BTreeMap;
+
+const DDL:&str=r#"
+CREATE TABLE IF NOT EXISTS ingest.source_report_candidate_incidence(
+ consumer_ref TEXT NOT NULL,request_ref TEXT NOT NULL,
+ left_coordinate TEXT NOT NULL,right_coordinate TEXT NOT NULL,association JSONB NOT NULL,
+ PRIMARY KEY(consumer_ref,request_ref),CHECK(left_coordinate<>right_coordinate),
+ CHECK((association->'observation'->>'request_ref'=request_ref) IS TRUE),
+ CHECK((association->'observation'->>'object_ref'=left_coordinate) IS TRUE),
+ CHECK((association->'observation'->>'value_ref'=right_coordinate) IS TRUE),
+ CHECK((association->'observation'->'candidate_only'='true'::jsonb) IS TRUE),
+ CHECK((association->'observation'->'creates_semantic_authority'='false'::jsonb) IS TRUE),
+ CHECK((association->'observation'->'claim_truth_promoted'='false'::jsonb) IS TRUE));
+CREATE INDEX IF NOT EXISTS source_report_candidate_incidence_left_idx
+ ON ingest.source_report_candidate_incidence(consumer_ref,left_coordinate,request_ref);
+CREATE INDEX IF NOT EXISTS source_report_candidate_incidence_right_idx
+ ON ingest.source_report_candidate_incidence(consumer_ref,right_coordinate,request_ref);
+CREATE TABLE IF NOT EXISTS ingest.source_report_candidate_delta(
+ consumer_ref TEXT NOT NULL,delta_ref TEXT NOT NULL,
+ source_revision_ref TEXT NOT NULL REFERENCES ingest.generic_source_revision(source_revision_ref),
+ parser_run_ref TEXT NOT NULL,source_sha256 TEXT NOT NULL,inventory_sha256 TEXT NOT NULL,
+ article_route TEXT NOT NULL,association_count BIGINT NOT NULL CHECK(association_count>=0),
+ nominations JSONB NOT NULL,sealed BOOLEAN NOT NULL DEFAULT FALSE,
+ PRIMARY KEY(consumer_ref,delta_ref));
+CREATE INDEX IF NOT EXISTS source_report_candidate_delta_source_idx
+ ON ingest.source_report_candidate_delta(consumer_ref,source_revision_ref,parser_run_ref,article_route);
+CREATE TABLE IF NOT EXISTS ingest.source_report_candidate_delta_member(
+ consumer_ref TEXT NOT NULL,delta_ref TEXT NOT NULL,request_ref TEXT NOT NULL,
+ PRIMARY KEY(consumer_ref,delta_ref,request_ref),
+ FOREIGN KEY(consumer_ref,delta_ref) REFERENCES ingest.source_report_candidate_delta(consumer_ref,delta_ref),
+ FOREIGN KEY(consumer_ref,request_ref) REFERENCES ingest.source_report_candidate_incidence(consumer_ref,request_ref));
+CREATE INDEX IF NOT EXISTS source_report_candidate_delta_member_inverse_idx
+ ON ingest.source_report_candidate_delta_member(consumer_ref,request_ref,delta_ref);
+CREATE OR REPLACE FUNCTION ingest.guard_source_candidate_delta_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_TABLE_NAME='source_report_candidate_delta' AND TG_OP='UPDATE' THEN
+  IF NOT OLD.sealed AND NEW.sealed AND (to_jsonb(OLD)-'sealed')=(to_jsonb(NEW)-'sealed') THEN RETURN NEW; END IF;
+ END IF;
+ RAISE EXCEPTION 'candidate source incidence history immutable';
+END;
+$$;
+CREATE OR REPLACE FUNCTION ingest.guard_source_candidate_delta_members() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE bad BOOLEAN;
+BEGIN
+ WITH locked AS MATERIALIZED(
+  SELECT d.sealed FROM ingest.source_report_candidate_delta d
+  JOIN (SELECT DISTINCT consumer_ref,delta_ref FROM inserted_members) i USING(consumer_ref,delta_ref)
+  ORDER BY d.consumer_ref,d.delta_ref FOR UPDATE OF d)
+ SELECT COALESCE(bool_or(sealed),FALSE) INTO bad FROM locked;
+ IF bad THEN RAISE EXCEPTION 'sealed candidate source delta'; END IF;
+ RETURN NULL;
+END;
+$$;
+DO $$
+DECLARE t TEXT;
+BEGIN
+ FOREACH t IN ARRAY ARRAY['source_report_candidate_incidence','source_report_candidate_delta','source_report_candidate_delta_member'] LOOP
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=('ingest.'||t)::regclass AND tgname='guard_source_candidate_delta_mutation') THEN
+ EXECUTE format('CREATE TRIGGER guard_source_candidate_delta_mutation BEFORE UPDATE OR DELETE ON ingest.%I FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_candidate_delta_mutation()',t);
+ END IF;
+ END LOOP;
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_candidate_delta_member'::regclass AND tgname='guard_source_candidate_delta_members') THEN
+ CREATE TRIGGER guard_source_candidate_delta_members AFTER INSERT ON ingest.source_report_candidate_delta_member
+ REFERENCING NEW TABLE AS inserted_members FOR EACH STATEMENT EXECUTE FUNCTION ingest.guard_source_candidate_delta_members();
+ END IF;
+END;
+$$;
+"#;
+
+fn pg(e:postgres::Error)->String{format!("{e:?}")}
+fn field<'a>(v:&'a Value,k:&str)->Result<&'a str,String>{
+    v[k].as_str().filter(|s|!s.trim().is_empty()).ok_or_else(||format!("missing {k}"))
+}
+fn array<'a>(v:&'a Value,k:&str)->Result<&'a Vec<Value>,String>{
+    v[k].as_array().ok_or_else(||format!("invalid {k}"))
+}
+fn coordinate(v:&Value)->Result<String,String>{
+    let kind=field(v,"kind")?;
+    if !matches!(kind,"Event"|"Mention"|"Entity"|"Article"|"Other"){return Err("unknown node kind".into());}
+    Ok(format!("{}:{}",kind,field(v,"reference")?))
+}
+fn checked_rows(delta:&Value)->Result<BTreeMap<String,Value>,String>{
+    if delta["schema"]!="slr.source-candidate-delta.v1"||delta["candidate_only"]!=true
+        ||delta["proof_payment_created"]!=false||delta["world_truth_paid"]!=false{
+        return Err("foreign candidate delta contract".into());
+    }
+    field(delta,"article_route")?;
+    let mut rows=BTreeMap::new();
+    for a in array(delta,"associations")?{
+        let o=&a["observation"];
+        let key=field(o,"request_ref")?;
+        let left=coordinate(&a["left"])?;
+        let right=coordinate(&a["right"])?;
+        for f in ["source_ref","source_revision_ref","content_digest_ref","relation_ref"]{field(o,f)?;}
+        if left==right||o["object_ref"]!=left||o["value_ref"]!=right
+            ||o["retrieval_status"]!="Retrieved"||a["original"].is_null()
+            ||o["candidate_only"]!=true||o["creates_semantic_authority"]!=false||o["claim_truth_promoted"]!=false{
+            return Err("invalid candidate incidence".into());
+        }
+        let row=json!({"request_ref":key,"left_coordinate":left,"right_coordinate":right,"association":a});
+        if let Some(prior)=rows.insert(key.to_owned(),row.clone()){
+            if prior!=row{return Err("conflicting candidate request ref".into());}
+        }
+    }
+    let mut last:Option<(&str,&str)>=None;
+    for n in array(delta,"nominations")?{
+        let pair=(field(n,"route")?,field(n,"witness_ref")?);
+        if last.is_some_and(|p|p>=pair){return Err("noncanonical nominations".into());}
+        last=Some(pair);
+    }
+    Ok(rows)
+}
+fn digest(v:&Value)->Result<String,String>{
+    Ok(format!("sha256:{:x}",Sha256::digest(serde_json::to_vec(v).map_err(|e|e.to_string())?)))
+}
+
+/// Explicit migration; no per-source schema installation.
+pub fn install_native_source_candidate_delta(config:&DatabaseConfig)->Result<(),String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.transaction().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    tx.batch_execute(DDL).map_err(pg)?;
+    tx.commit().map_err(pg)
+}
+
+/// Private to native source transaction. Caller must have checked the exact
+/// original source/parser/PNF inventory; this function cannot grant authority.
+pub(crate) fn publish_on_tx(tx:&mut Transaction<'_>,consumer:&str,revision:&str,parser:&str,
+    source_sha:&str,inventory:&str,delta:&Value)->Result<Value,String>{
+    if [consumer,revision,parser,source_sha,inventory].iter().any(|x|x.trim().is_empty()){
+        return Err("empty source scope".into());
+    }
+    let isolation:String=tx.query_one("SHOW transaction_isolation",&[]).map_err(pg)?.get(0);
+    if isolation!="serializable"{return Err("candidate delta requires serializable original producer".into());}
+    let rows=checked_rows(delta)?;
+    let ordered=rows.values().collect::<Vec<_>>();
+    let route=field(delta,"article_route")?;
+    let nominations=&delta["nominations"];
+    let delta_ref=digest(&json!([consumer,revision,parser,source_sha,inventory,route,&ordered,nominations]))?;
+    let count=i64::try_from(rows.len()).map_err(|_|"candidate count overflow".to_owned())?;
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtextextended($1,13))",&[&consumer]).map_err(pg)?;
+    let prior=tx.query_opt("SELECT source_revision_ref,parser_run_ref,source_sha256,inventory_sha256,article_route,
+      association_count,nominations,sealed FROM ingest.source_report_candidate_delta WHERE consumer_ref=$1 AND delta_ref=$2",
+      &[&consumer,&delta_ref]).map_err(pg)?;
+    let mut inserted=0;
+    if let Some(p)=&prior{
+        if p.get::<_,String>(0)!=revision||p.get::<_,String>(1)!=parser||p.get::<_,String>(2)!=source_sha
+            ||p.get::<_,String>(3)!=inventory||p.get::<_,String>(4)!=route||p.get::<_,i64>(5)!=count
+            ||p.get::<_,Value>(6)!=*nominations||!p.get::<_,bool>(7){
+            return Err("changed or unsealed candidate delta replay".into());
+        }
+    }else{
+        inserted=tx.execute("INSERT INTO ingest.source_report_candidate_incidence
+          (consumer_ref,request_ref,left_coordinate,right_coordinate,association)
+          SELECT $1,x.* FROM jsonb_to_recordset($2::jsonb)
+          AS x(request_ref text,left_coordinate text,right_coordinate text,association jsonb)
+          ON CONFLICT(consumer_ref,request_ref) DO NOTHING",&[&consumer,&json!(ordered)]).map_err(pg)?;
+        tx.execute("INSERT INTO ingest.source_report_candidate_delta
+          (consumer_ref,delta_ref,source_revision_ref,parser_run_ref,source_sha256,inventory_sha256,article_route,association_count,nominations)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+          &[&consumer,&delta_ref,&revision,&parser,&source_sha,&inventory,&route,&count,nominations]).map_err(pg)?;
+        let refs=rows.keys().cloned().collect::<Vec<_>>();
+        let members=tx.execute("INSERT INTO ingest.source_report_candidate_delta_member
+          (consumer_ref,delta_ref,request_ref) SELECT $1,$2,unnest($3::text[])",
+          &[&consumer,&delta_ref,&refs]).map_err(pg)?;
+        if members!=rows.len() as u64{return Err("candidate member count mismatch".into());}
+    }
+    let reopened=tx.query("SELECT i.request_ref,i.left_coordinate,i.right_coordinate,i.association
+      FROM ingest.source_report_candidate_delta_member m
+      JOIN ingest.source_report_candidate_incidence i USING(consumer_ref,request_ref)
+      WHERE m.consumer_ref=$1 AND m.delta_ref=$2",&[&consumer,&delta_ref]).map_err(pg)?;
+    if reopened.len()!=rows.len(){return Err("candidate membership changed".into());}
+    for r in reopened{
+        let key:String=r.get(0);
+        let actual=json!({"request_ref":key,"left_coordinate":r.get::<_,String>(1),
+            "right_coordinate":r.get::<_,String>(2),"association":r.get::<_,Value>(3)});
+        if rows.get(&key)!=Some(&actual){return Err("conflicting durable candidate incidence".into());}
+    }
+    if prior.is_none()&&tx.execute("UPDATE ingest.source_report_candidate_delta SET sealed=true
+        WHERE consumer_ref=$1 AND delta_ref=$2 AND NOT sealed",&[&consumer,&delta_ref]).map_err(pg)?!=1{
+        return Err("candidate delta sealing mismatch".into());
+    }
+    Ok(json!({"schema":"slr.native-source-candidate-delta-receipt.v1","consumer_ref":consumer,
+        "delta_ref":delta_ref,"source_revision_ref":revision,"parser_run_ref":parser,"source_sha256":source_sha,
+        "inventory_sha256":inventory,"article_route":route,"association_count":count,"new_incidence_rows":inserted,
+        "new_delta":prior.is_none(),"exact_source_delta_readback":true,"candidate_only":true,
+        "world_truth_paid":false,"proof_payment_created":false,"campaign_checkpoint_advanced":false}))
+}
+
+/// Bounded endpoint lookup. Only sealed historical candidate observations;
+/// no currentness or registered dependency assertion.
+pub fn read_native_source_candidate_neighbours(config:&DatabaseConfig,consumer:&str,
+    coordinates:&[String],limit:usize)->Result<Value,String>{
+    if consumer.trim().is_empty()||coordinates.is_empty()||coordinates.iter().any(|s|s.trim().is_empty())
+        ||!(1..=10000).contains(&limit){return Err("invalid candidate neighbour scope".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let cap=(limit+1) as i64;
+    let rows=tx.query("SELECT i.request_ref,i.association FROM ingest.source_report_candidate_incidence i JOIN (
+        SELECT request_ref FROM ingest.source_report_candidate_incidence WHERE consumer_ref=$1 AND left_coordinate=ANY($2::text[])
+        UNION SELECT request_ref FROM ingest.source_report_candidate_incidence WHERE consumer_ref=$1 AND right_coordinate=ANY($2::text[])
+      ) hit USING(request_ref) WHERE i.consumer_ref=$1 AND EXISTS(
+        SELECT 1 FROM ingest.source_report_candidate_delta_member m JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+        WHERE m.consumer_ref=i.consumer_ref AND m.request_ref=i.request_ref AND d.sealed)
+      ORDER BY i.request_ref LIMIT $3",&[&consumer,&coordinates,&cap]).map_err(pg)?;
+    let truncated=rows.len()>limit;
+    let associations=rows.into_iter().take(limit).map(|r|r.get::<_,Value>(1)).collect::<Vec<_>>();
+    tx.rollback().map_err(pg)?;
+    Ok(json!({"schema":"slr.native-source-candidate-neighbours.v1","consumer_ref":consumer,
+        "associations":associations,"truncated":truncated,"candidate_only":true,
+        "historical_observations_only":true,"proof_payment_created":false}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn edge()->Value{json!({"left":{"kind":"Article","reference":"a"},"right":{"kind":"Mention","reference":"b"},
+        "observation":{"request_ref":"e","object_ref":"Article:a","value_ref":"Mention:b","relation_ref":"candidate:mention",
+            "source_ref":"s","source_revision_ref":"r","content_digest_ref":"sha256:x","retrieval_status":"Retrieved",
+            "candidate_only":true,"creates_semantic_authority":false,"claim_truth_promoted":false},"original":{"raw_ref":"x"}})}
+    fn delta(rows:Vec<Value>)->Value{json!({"schema":"slr.source-candidate-delta.v1","article_route":"a",
+        "associations":rows,"nominations":[],"candidate_only":true,"proof_payment_created":false,"world_truth_paid":false})}
+    #[test] fn exact_replay_and_conflicts(){
+        let e=edge();assert_eq!(checked_rows(&delta(vec![e.clone(),e.clone()])).unwrap().len(),1);
+        let mut other=e.clone();other["original"]["raw_ref"]=json!("y");
+        assert!(checked_rows(&delta(vec![e.clone(),other])).is_err());
+        let mut promoted=e.clone();promoted["observation"]["claim_truth_promoted"]=json!(true);
+        assert!(checked_rows(&delta(vec![promoted])).is_err());
+        let mut wrong=e;wrong["right"]["reference"]=json!("other");
+        assert!(checked_rows(&delta(vec![wrong])).is_err());
+    }
+}
