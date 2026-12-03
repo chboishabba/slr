@@ -559,3 +559,12 @@ mod public_gwb_capstone_manifest_api_tests {
 /// Independent referee coordinate used by the native query admission endpoint.
 pub use sensiblaw_formal_proof_bridge::RefereeReceiptLocator;
 
+
+// Existing generic typed Matter owner; explicit schema installation, checked
+// candidate-only writes. No legacy JSON controversy or acquisition queue.
+mod reviewed_evidence;
+pub use reviewed_evidence::{install_reviewed_evidence_schema, load_reviewed_evidence_coordinate,
+    PersistedReviewedEvidenceCoordinate, ReviewedEvidenceDraft, ReviewedEvidenceStoreError,
+    REVIEWED_EVIDENCE_SCHEMA_SQL};
+mod legal_controversy_store;
+pub use legal_controversy_store::*;
