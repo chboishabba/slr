@@ -1,9 +1,11 @@
-//! Guarded native-only acquisition and publication. Original provider files
-//! may still be supplied through exact keyed v2 records; this does not pay
-//! live PG retrieval persistence or retire the legacy runtime globally.
+//! Guarded native-only acquisition and publication. Exact provider records
+//! reopen through the original adopted manifest or its checked PG continuation.
+//! No local campaign/ledger restoration; no semantic authority promotion.
 use super::*;
 use sensiblaw_pg_source_store::{DatabaseConfig,reserve_native_candidate_acquisition,
-    record_native_candidate_acquisition,reopen_native_candidate_acquisition,read_native_candidate_adopted_record};
+    record_native_candidate_acquisition,reopen_native_candidate_acquisition,
+    read_native_candidate_provider_record,record_native_candidate_provider_record,
+    reopen_native_candidate_campaign_step,reopen_native_source_candidate_delta};
 
 fn pinned(root:&Path,path:&Path)->Res<(Value,Vec<u8>,Selection)>{
     let pin=value(path)?;
@@ -19,25 +21,21 @@ fn pinned(root:&Path,path:&Path)->Res<(Value,Vec<u8>,Selection)>{
     Ok((pin,bytes,s))
 }
 fn record<K:Serialize+serde::de::DeserializeOwned+PartialEq,V:serde::de::DeserializeOwned>(
-    db:&DatabaseConfig,root:&Path,c:&str,g:&str,kind:&str,key:&K)->Res<Option<V>>{
-    let local=ledger_path(root,kind,key)?;
-    let archived=read_native_candidate_adopted_record(db,c,g,kind,&serde_json::to_string(key)?)?;
-    // Adopted history is authoritative. A different local continuation
-    // requires the future registered provider-update weld; refuse ambiguity.
-    let bytes=if local.exists(){
-        let raw=fs::read(&local)?;
-        if archived.as_ref().is_some_and(|b|b!=&raw){
-            return Err("local provider record differs from adopted history; native update held".into());}
-        Some(raw)
-    }else{archived};
-    if let Some(bytes)=bytes{
+    db:&DatabaseConfig,c:&str,g:&str,kind:&str,key:&K,refs:&mut BTreeMap<(String,String),String>)->Res<Option<V>>{
+    let k=serde_json::to_string(key)?;
+    if let Some(bytes)=read_native_candidate_provider_record(db,c,g,kind,&k)?{
         let (actual,v):(K,V)=serde_json::from_slice(&bytes)?;
         if &actual!=key{return Err("foreign keyed provider record".into());}
+        refs.insert((kind.into(),k),sha(&bytes));
         Ok(Some(v))
     }else{Ok(None)}
 }
-fn local_ledger(db:&DatabaseConfig,root:&Path,c:&str,g:&str,packet:&ArticlePacket,html:&[u8],
-    revision:&str,parser:&str,language:&str)->Res<MentionLedger>{
+struct SourceLedger{
+    ledger:MentionLedger,keys:BTreeSet<SearchKey>,qids:BTreeSet<String>,
+    refs:BTreeMap<(String,String),String>,
+}
+fn source_ledger(db:&DatabaseConfig,c:&str,g:&str,packet:&ArticlePacket,html:&[u8],
+    revision:&str,parser:&str,language:&str)->Res<SourceLedger>{
     let panel=load_article_mentions(db,packet,html,revision,parser,c)?;
     let mut keys=BTreeSet::new();
     for d in panel["demands"].as_array().ok_or("missing original demands")?{
@@ -45,26 +43,26 @@ fn local_ledger(db:&DatabaseConfig,root:&Path,c:&str,g:&str,packet:&ArticlePacke
             keys.insert(SearchKey{literal:required(d,"candidate_search_literal")?.into(),language:language.into()});
         }
     }
-    let mut ledger=MentionLedger::default();let mut qids=BTreeSet::new();
+    let mut ledger=MentionLedger::default();let mut qids=BTreeSet::new();let mut refs=BTreeMap::new();
     if let Some(qid)=reopen_discovery_page_subject(&packet.receipt,&packet.discovery)?{qids.insert(qid);}
-    for key in keys{
-        let v:Option<Result<MentionSearch,String>>=record(db,root,c,g,"search",&key)?;
+    for key in &keys{
+        let v:Option<Result<MentionSearch,String>>=record(db,c,g,"search",key,&mut refs)?;
         if let Some(v)=v{
             if let Ok(search)=&v{
-                for (page,_) in search.checked_pages(&key)?{
+                for (page,_) in search.checked_pages(key)?{
                     for hit in page["candidates"].as_array().ok_or("missing checked hits")?{
                         qids.insert(required(hit,"qid_candidate")?.to_owned());
                     }
                 }
             }
-            ledger.searches.insert(key,v);
+            ledger.searches.insert(key.clone(),v);
         }
     }
-    for qid in qids{
-        let v:Option<Result<EntityCheckpoint,String>>=record(db,root,c,g,"entity",&qid)?;
-        if let Some(v)=v{ledger.entities.insert(qid,v.map(AcquiredEntityRdf::from));}
+    for qid in &qids{
+        let v:Option<Result<EntityCheckpoint,String>>=record(db,c,g,"entity",qid,&mut refs)?;
+        if let Some(v)=v{ledger.entities.insert(qid.clone(),v.map(AcquiredEntityRdf::from));}
     }
-    Ok(ledger)
+    Ok(SourceLedger{ledger,keys,qids,refs})
 }
 pub(super) fn run(root:&Path,a:&[String])->Res<()>{
     match a[1].as_str(){
@@ -96,6 +94,55 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             emit(json!({"acquisition":receipt,"provider_called":r["provider_call_required"],"route":selection.route,
                 "legacy_mirror_advanced":false,"candidate_only":true}))
         }
+        "prepare-indexed"=>{
+            if a.len()!=9||a[8]!="--commit"{return Err("prepare-indexed PIN_JSON RENDER_HTML PARSER VERSION MODEL CONFIG --commit".into());}
+            let (pin,bytes,selection)=pinned(root,Path::new(&a[2]))?;
+            let db=load_database_config(None)?;
+            let r=reopen_native_candidate_acquisition(&db,required(&pin,"consumer_ref")?,required(&pin,"campaign_ref")?,
+                pin["expected_sequence"].as_i64().ok_or("missing predecessor")?,required(&pin,"expected_head_ref")?,&bytes)?;
+            if !r["published_step_ref"].is_null(){return Err("source already published".into());}
+            let packet:ArticlePacket=serde_json::from_value(r["committed_outcome"]["result"]["Ok"].clone())?;
+            packet.reopen(&selection.route)?;
+            let html=fs::read(&a[3])?;
+            emit(prepare_article_chart(&db,&packet,&html,&a[4],&a[5],&a[6],&a[7],true)?)
+        }
+        "retrieve-indexed"=>{
+            if a.len()!=7||a[6]!="--acquire"{return Err("retrieve-indexed PIN_JSON PREPARED_JSON RENDER_HTML LANGUAGE --acquire".into());}
+            let (pin,bytes,selection)=pinned(root,Path::new(&a[2]))?;
+            let c=required(&pin,"consumer_ref")?;let g=required(&pin,"campaign_ref")?;
+            let db=load_database_config(None)?;
+            let r=reopen_native_candidate_acquisition(&db,c,g,pin["expected_sequence"].as_i64().ok_or("missing predecessor")?,
+                required(&pin,"expected_head_ref")?,&bytes)?;
+            if !r["published_step_ref"].is_null(){return Err("source already published".into());}
+            let packet:ArticlePacket=serde_json::from_value(r["committed_outcome"]["result"]["Ok"].clone())?;
+            packet.reopen(&selection.route)?;
+            let prep=value(Path::new(&a[3]))?;let html=fs::read(&a[4])?;
+            let mut local=source_ledger(&db,c,g,&packet,&html,required(&prep,"source_revision_ref")?,
+                required(&prep,"parser_run_ref")?,&a[5])?;
+            let op=required(&r,"operation_ref")?;
+            if let Some(key)=local.keys.iter().find(|k|match local.ledger.searches.get(*k){
+                None=>true,Some(Ok(s))=>s.needs_page(),Some(Err(_))=>false}).cloned(){
+                local.ledger.search(key.clone(),true)?;
+                let result=local.ledger.searches.get(&key).ok_or("missing original search outcome")?;
+                if let Ok(s)=result{s.checked_pages(&key)?;}
+                let k=serde_json::to_string(&key)?;
+                let bytes=serde_json::to_vec(&(&key,result))?;
+                let prior=local.refs.get(&("search".into(),k.clone())).map(String::as_str);
+                let receipt=record_native_candidate_provider_record(&db,c,g,op,"search",&k,prior,&bytes)?;
+                return emit(json!({"kind":"search","key":key,"record":receipt,"candidate_only":true}));
+            }
+            if let Some(qid)=local.qids.iter().find(|q|!local.ledger.entities.contains_key(*q)).cloned(){
+                // All qids came from the original page-subject or checked search
+                // alternatives above. Retain the original RDF receipt, not a guessed entity.
+                let result:Result<EntityCheckpoint,String>=fetch_latest_entity_rdf_revision_receipt(&qid)
+                    .map(EntityCheckpoint::from).map_err(|e|e.to_string());
+                let k=serde_json::to_string(&qid)?;
+                let bytes=serde_json::to_vec(&(&qid,&result))?;
+                let receipt=record_native_candidate_provider_record(&db,c,g,op,"entity",&k,None,&bytes)?;
+                return emit(json!({"kind":"entity","key":qid,"record":receipt,"candidate_only":true}));
+            }
+            emit(json!({"source_retrieval_exhausted":true,"provider_called":false,"candidate_only":true}))
+        }
         "reenter-indexed"=>{
             if a.len()!=7||a[6]!="--commit"{return Err("reenter-indexed PIN_JSON PREPARED_JSON RENDER_HTML LANGUAGE --commit".into());}
             if std::env::var("SLR_NATIVE_MP_VERIFY_FULL").as_deref()==Ok("1"){
@@ -113,13 +160,23 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let revision=required(&prepared,"source_revision_ref")?;
             let parser=required(&prepared,"parser_run_ref")?;
             let html=fs::read(&a[4])?;
-            let ledger=local_ledger(&db,root,c,g,&packet,&html,revision,parser,&a[5])?;
             let op=required(&r,"operation_ref")?;
+            if !r["published_step_ref"].is_null(){
+                let step=reopen_native_candidate_campaign_step(&db,c,g,op)?;
+                if step["step_ref"]!=r["published_step_ref"]{return Err("foreign published operation".into());}
+                let delta=reopen_native_source_candidate_delta(&db,c,required(&step,"delta_ref")?)?;
+                if delta["source_revision_ref"]!=revision||delta["parser_run_ref"]!=parser{
+                    return Err("changed historical source scope".into());}
+                return emit(json!({"exact_replay":true,"step":step,"delta":delta,"provider_called":false,
+                    "source_report_regenerated":false,"candidate_only":true}));
+            }
+            let local=source_ledger(&db,c,g,&packet,&html,revision,parser,&a[5])?;
+            let refs=local.refs.into_iter().map(|((kind,key),sha)|json!({"kind":kind,"record_key":key,"payload_sha256":sha})).collect::<Vec<_>>();
             let checkpoint=json!({"schema":"slr.candidate-campaign-step.v1","consumer_ref":c,"campaign_ref":g,
                 "operation_ref":op,"acquisition_operation_ref":op,"expected_sequence":seq,"expected_head_ref":head,
                 "active_route":selection.route,"selection_ref":pin["selection_ref"],
-                "source_revision_ref":revision,"parser_run_ref":parser});
-            let receipt=publish_indexed_article_source_report(&db,&packet,&html,revision,parser,c,&a[5],&ledger,&checkpoint)?;
+                "source_revision_ref":revision,"parser_run_ref":parser,"provider_record_refs":refs});
+            let receipt=publish_indexed_article_source_report(&db,&packet,&html,revision,parser,c,&a[5],&local.ledger,&checkpoint)?;
             emit(receipt)
         }
         _=>Err("unknown native lifecycle operation".into()),

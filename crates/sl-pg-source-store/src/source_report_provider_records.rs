@@ -20,6 +20,13 @@ CREATE TABLE IF NOT EXISTS ingest.source_report_provider_record_history(
  FOREIGN KEY(consumer_ref,campaign_ref,operation_ref) REFERENCES ingest.source_report_acquisition(consumer_ref,campaign_ref,operation_ref),
  FOREIGN KEY(consumer_ref,payload_sha256) REFERENCES ingest.source_report_campaign_import_bytes(consumer_ref,payload_sha256),
  FOREIGN KEY(consumer_ref,prior_sha256) REFERENCES ingest.source_report_campaign_import_bytes(consumer_ref,payload_sha256));
+CREATE TABLE IF NOT EXISTS ingest.source_report_campaign_step_provider(
+ consumer_ref text NOT NULL,campaign_ref text NOT NULL,operation_ref text NOT NULL,
+ kind text NOT NULL,record_key text NOT NULL,payload_sha256 text NOT NULL,
+ PRIMARY KEY(consumer_ref,campaign_ref,operation_ref,kind,record_key),
+ FOREIGN KEY(consumer_ref,campaign_ref,operation_ref)
+ REFERENCES ingest.source_report_campaign_step(consumer_ref,campaign_ref,operation_ref),
+ FOREIGN KEY(consumer_ref,payload_sha256) REFERENCES ingest.source_report_campaign_import_bytes(consumer_ref,payload_sha256));
 CREATE OR REPLACE FUNCTION ingest.guard_source_report_provider_history() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'provider record history is immutable'; END;
 $$;
@@ -30,7 +37,12 @@ BEGIN
  CREATE TRIGGER guard_source_report_provider_history BEFORE UPDATE OR DELETE ON ingest.source_report_provider_record_history
  FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_report_provider_history();
  END IF;
-END $$;
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_campaign_step_provider'::regclass
+   AND tgname='guard_source_report_provider_history') THEN
+ CREATE TRIGGER guard_source_report_provider_history BEFORE UPDATE OR DELETE ON ingest.source_report_campaign_step_provider
+ FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_report_provider_history();
+ END IF;
+END $;
 "#;
 fn pg(e:postgres::Error)->String{format!("{e:?}")}
 fn hash(b:&[u8])->String{format!("{:x}",Sha256::digest(b))}
@@ -135,4 +147,50 @@ pub fn record_native_candidate_provider_record(config:&DatabaseConfig,c:&str,g:&
       &[&c,&g,&kind,&key,&rev,&sha]).map_err(pg)?;
     tx.commit().map_err(pg)?;
     Ok(json!({"payload_sha256":sha,"revision":rev,"exact_replay":false,"candidate_only":true,"proof_payment_created":false}))
+}
+
+/// Pin the exact provider records used for this source. New publication must
+/// still see the same current values. Historical replay checks the immutable
+/// original readset rather than present-day provider pointers.
+pub(crate) fn seal_step_provider_refs_on_tx(tx:&mut Transaction<'_>,c:&str,request:&Value,step:&Value)->Result<(),String>{
+    let Some(refs)=request.get("provider_record_refs") else{return Ok(());};
+    let g=request["campaign_ref"].as_str().ok_or("missing campaign")?;
+    let op=request["operation_ref"].as_str().ok_or("missing operation")?;
+    let rows=refs.as_array().ok_or("invalid provider readset")?;
+    if rows.len()>20000{return Err("provider readset exceeds bound".into());}
+    let mut ordered=std::collections::BTreeMap::new();
+    for r in rows{
+        let kind=r["kind"].as_str().ok_or("missing provider kind")?;
+        let key=r["record_key"].as_str().ok_or("missing provider key")?;
+        let sha=r["payload_sha256"].as_str().ok_or("missing provider digest")?;
+        scope(c,g,kind,key)?;
+        if ordered.insert((kind.to_owned(),key.to_owned()),sha.to_owned()).is_some(){return Err("duplicate provider readset key".into());}
+        if step["head_advanced"]==true{
+            let found=read_on_tx(tx,c,g,kind,key)?.ok_or("missing current provider record")?;
+            if found.1!=sha{return Err("provider readset changed before source publication".into());}
+        }
+    }
+    if step["head_advanced"]==true{
+        let inserted=tx.execute("INSERT INTO ingest.source_report_campaign_step_provider
+          (consumer_ref,campaign_ref,operation_ref,kind,record_key,payload_sha256)
+          SELECT $1,$2,$3,x.* FROM jsonb_to_recordset($4::jsonb) AS x(kind text,record_key text,payload_sha256 text)",
+          &[&c,&g,&op,refs]).map_err(pg)?;
+        if inserted!=ordered.len() as u64{return Err("provider readset count mismatch".into());}
+    }
+    let actual=tx.query("SELECT kind,record_key,payload_sha256 FROM ingest.source_report_campaign_step_provider
+      WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3",&[&c,&g,&op]).map_err(pg)?
+      .into_iter().map(|r|((r.get::<_,String>(0),r.get::<_,String>(1)),r.get::<_,String>(2))).collect::<std::collections::BTreeMap<_,_>>();
+    if actual!=ordered{return Err("changed original provider readset".into());}Ok(())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test] fn exact_provider_keys(){
+        assert!(scope("c","g","entity","\"Q12\"").is_ok());
+        assert!(scope("c","g","entity","\"P12\"").is_err());
+        assert!(scope("c","g","search",r#"{"literal":"Rice","language":"en"}"#).is_ok());
+        assert!(scope("c","g","search",r#"{"literal":"Rice","language":""}"#).is_err());
+        assert!(scope("c","g","other","\"Q12\"").is_err());
+    }
 }

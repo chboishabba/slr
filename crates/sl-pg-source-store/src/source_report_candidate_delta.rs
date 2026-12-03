@@ -362,6 +362,7 @@ pub(crate) fn publish_on_tx(tx:&mut Transaction<'_>,consumer:&str,revision:&str,
                 crate::source_report_acquisition::guard_legacy_campaign_step(tx,consumer,request)?;
             }
             let step=advance_campaign_on_tx(tx,consumer,&delta_ref,request,nominations)?;
+            crate::source_report_provider_records::seal_step_provider_refs_on_tx(tx,consumer,request,&step)?;
             crate::source_report_route_index::publish_route_nominations_on_tx(tx,consumer,request,nominations,&step)?;
             if strict{crate::source_report_acquisition::mark_acquisition_published_on_tx(tx,consumer,request,&step)?;}
             Some(step)
