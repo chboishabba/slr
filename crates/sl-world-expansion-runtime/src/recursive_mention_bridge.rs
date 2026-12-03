@@ -5,7 +5,7 @@
 use crate::recursive_article_campaign::{ArticleKey,ArticlePacket,Campaign};
 use sensiblaw_core::source_ingest::SourceFamily;
 use sensiblaw_pg_source_store::{DatabaseConfig,prepare_db_native_long_source,
-    load_generic_text_source,inspect_original_source_page_demands,query_native_original_predicates_with_moments};
+    load_generic_text_source,inspect_original_source_page_demands,query_native_original_predicates_with_moments,query_native_source_report_with_moments};
 use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph,Node,NodeKind,native_predicate_name_inventory};
 use sensiblaw_proof_search_loop::world_observation::{WorldObservation,GetterBackend,
     FreshnessStatus,RetrievalStatus,ProvenanceClass};
@@ -86,8 +86,35 @@ pub fn reenter_article_discovery(db:&DatabaseConfig,campaign:&mut Campaign,graph
         .map_err(|e|e.to_string())?;
     if native["source_revision_ref"]!=revision||native["parser_run_ref"]!=parser_run||
         native["exact_persisted_packet_readback"]!=true{return Err("foreign native relation packet".into());}
+    reenter_checked_source_report(campaign,graph,packet,html,revision,parser_run,language,ledger,names,native,moments)
+}
+
+/// Ordinary candidate discovery does not demand numeric token/identity
+/// publication. The original source report producer owns exact source and
+/// factor checks; historical proof callers still use the anchored entrypoint.
+pub fn reenter_article_source_report(db:&DatabaseConfig,campaign:&mut Campaign,graph:&mut GapWorldGraph,
+    packet:&ArticlePacket,html:&[u8],revision:&str,parser_run:&str,consumer:&str,language:&str,
+    ledger:&MentionLedger)->Result<Value,String>{
+    let chart=article_chart(packet,html)?;
+    let (names,native,moments)=query_native_source_report_with_moments(db,revision,parser_run,consumer,
+        &digest(chart.canonical_text.as_bytes()),&chart.source_ref,&chart.acquisition_ref,
+        &sensiblaw_proof_search_loop::world_observation::source_report_batch_feature_row,
+        &sensiblaw_proof_search_loop::world_observation::source_mp_incremental_diagnostic,
+        std::env::var("SLR_NATIVE_MP_VERIFY_FULL").as_deref()==Ok("1")).map_err(|e|e.to_string())?;
+    validate_inventory(&names,&chart.canonical_text)?;
+    if native["source_revision_ref"]!=revision||native["parser_run_ref"]!=parser_run
+        ||native["historical_packet_anchor_reopened"]!=false||native["exact_persisted_packet_readback"]!=false{
+        return Err("foreign original source report".into());
+    }
+    reenter_checked_source_report(campaign,graph,packet,html,revision,parser_run,language,ledger,names,native,moments)
+}
+
+fn reenter_checked_source_report(campaign:&mut Campaign,graph:&mut GapWorldGraph,
+    packet:&ArticlePacket,html:&[u8],revision:&str,parser_run:&str,language:&str,
+    ledger:&MentionLedger,names:Value,native:Value,moments:Value)->Result<Value,String>{
     let inventory=native_predicate_name_inventory(&native,&names).map_err(|e|format!("{e:?}"))?;
     let chart=article_chart(packet,html)?;
+    let source_report_only=native["historical_packet_anchor_reopened"]==false;
     let route=string(&packet.receipt,"candidate_route")?;
     let article=node(NodeKind::Article,route);
     let hash=format!("sha256:{}",digest(chart.canonical_text.as_bytes()));
@@ -157,7 +184,8 @@ pub fn reenter_article_discovery(db:&DatabaseConfig,campaign:&mut Campaign,graph
     Ok(json!({"schema":"slr.recursive-native-discovery-reentry.v1","source_revision_ref":revision,
         "parser_run_ref":parser_run,"event_dependency_coordinates":event_refs,
         "name_inventory":names,"recorded_relation_query":native,"mention_routes":receipt,"page_subject_routes":subject_receipt,
-        "persistent_candidate_moments":moments,
+        "persistent_candidate_moments":moments,"direct_original_source_report":source_report_only,
+        "numeric_publication_required_for_discovery":false,
         "candidate_only":true,"proof_payment_created":false,"world_truth_paid":false}))
 }
 
