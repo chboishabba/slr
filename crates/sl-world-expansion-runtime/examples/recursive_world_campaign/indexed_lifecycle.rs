@@ -150,6 +150,49 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             emit(json!({"acquisition":receipt,"provider_called":r["provider_call_required"],"route":selection.route,
                 "legacy_mirror_advanced":false,"acquired":acquired,"candidate_only":true}))
         }
+        "render-indexed"=>{
+            if a.len()!=5||a[4]!="--acquire"{return Err("render-indexed PIN_JSON OUTPUT_DIR --acquire".into());}
+            let (pin,bytes,selection)=pinned(root,Path::new(&a[2]))?;
+            let db=load_database_config(None)?;
+            let c=required(&pin,"consumer_ref")?;let g=required(&pin,"campaign_ref")?;
+            let r=reopen_native_candidate_acquisition(&db,c,g,
+                pin["expected_sequence"].as_i64().ok_or("missing predecessor")?,
+                required(&pin,"expected_head_ref")?,&bytes)?;
+            let op=required(&r,"operation_ref")?;
+            if !r["published_step_ref"].is_null(){
+                let step=reopen_native_candidate_campaign_step(&db,c,g,op)?;
+                if step["step_ref"]!=r["published_step_ref"]{return Err("foreign published operation".into());}
+                return emit(json!({"published":true,"step":step,"candidate_only":true}));
+            }
+            let outcome:Result<ArticlePacket,String>=serde_json::from_value(r["committed_outcome"]["result"].clone())?;
+            let packet=match outcome{Ok(p)=>p,Err(error)=>return emit(json!({
+                "acquisition_failed":true,"operation_ref":op,"error":error,"candidate_only":true}))};
+            packet.reopen(&selection.route)?;
+            let dir=Path::new(&a[3]);fs::create_dir_all(dir)?;
+            let html_path=dir.join("render.html");let receipt_path=dir.join("render-receipt.json");
+            let cached=receipt_path.exists();
+            let html=if cached{
+                let receipt=value(&receipt_path)?;
+                let html=fs::read(&html_path)?;
+                if receipt["operation_ref"]!=op||receipt["selection_ref"]!=pin["selection_ref"]
+                    ||receipt["html_sha256"]!=sha(&html)||receipt["original_render_receipt"].is_null(){
+                    return Err("foreign or changed indexed render cache".into());
+                }
+                html
+            }else{
+                let (receipt,html,_)=fetch_selected_article_rendering(&selection.route,&packet.receipt)?;
+                article_chart(&packet,&html)?;
+                write_atomic(&html_path,&html)?;
+                write_atomic(&receipt_path,&serde_json::to_vec(&json!({
+                    "operation_ref":op,"selection_ref":pin["selection_ref"],"html_sha256":sha(&html),
+                    "original_render_receipt":receipt}))?)?;
+                html
+            };
+            let chart=article_chart(&packet,&html)?;
+            emit(json!({"render_ready":true,"operation_ref":op,"html_sha256":sha(&html),
+                "projection":chart.projection,"render_provider_called":!cached,
+                "candidate_only":true}))
+        }
         "prepare-indexed"=>{
             if a.len()!=9||a[8]!="--commit"{return Err("prepare-indexed PIN_JSON RENDER_HTML PARSER VERSION MODEL CONFIG --commit".into());}
             let (pin,bytes,selection)=pinned(root,Path::new(&a[2]))?;
@@ -160,7 +203,11 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let packet:ArticlePacket=serde_json::from_value(r["committed_outcome"]["result"]["Ok"].clone())?;
             packet.reopen(&selection.route)?;
             let html=fs::read(&a[3])?;
-            emit(prepare_article_chart(&db,&packet,&html,&a[4],&a[5],&a[6],&a[7],true)?)
+            let mut prepared=prepare_article_chart(&db,&packet,&html,&a[4],&a[5],&a[6],&a[7],true)?;
+            prepared["parser_identity"]=json!({"parser":a[4],"version":a[5],"model":a[6],"config":a[7]});
+            prepared["acquisition_operation_ref"]=r["operation_ref"].clone();
+            prepared["render_sha256"]=json!(sha(&html));
+            emit(prepared)
         }
         "retrieve-indexed"=>{
             if a.len()!=7||a[6]!="--acquire"{return Err("retrieve-indexed PIN_JSON PREPARED_JSON RENDER_HTML LANGUAGE --acquire".into());}
