@@ -530,4 +530,33 @@ mod tests {
         assert!(e.update_registered(&scope(),"s1","s2".into(),&roots,&delta,|_|panic!("stale inverse")).is_err());
     }
 
+    #[test]
+    fn old_topology_closure_equals_union_when_every_edited_owner_is_seeded(){
+        let edges=[(0u32,1u32),(0,2),(1,0),(1,2),(2,0),(2,1)];
+        // Independent fixed-point receiver for the full union graph.
+        fn reference(edges:&[(u32,u32)],mask:usize,roots:&BTreeSet<u32>)->BTreeSet<u32>{
+            let mut reached=roots.clone();
+            loop{
+                let before=reached.clone();
+                for (i,(a,b)) in edges.iter().enumerate(){
+                    if mask&(1<<i)!=0&&before.contains(a){reached.insert(*b);}
+                }
+                if reached==before{return reached;}
+            }
+        }
+        for old in 0..64usize{for new in 0..64usize{
+            for roots in 0..8usize{
+                let mut seeds=(0..3u32).filter(|i|roots&(1<<*i)!=0).collect::<BTreeSet<_>>();
+                for (i,(_,b)) in edges.iter().enumerate(){
+                    if (old^new)&(1<<i)!=0{seeds.insert(*b);}
+                }
+                let actual=sensiblaw_core::shared_incidence::try_affected_closure(
+                    seeds.clone(),3,6,|a,_|Ok(edges.iter().enumerate()
+                        .filter(|(i,(x,_))|old&(1<<*i)!=0&&x==a)
+                        .map(|(i,(_,b))|(*b,i)).collect())).unwrap();
+                assert_eq!(actual.reached,reference(&edges,old|new,&seeds));
+            }
+        }}
+    }
+
 }
