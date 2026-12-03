@@ -458,8 +458,9 @@ fn main()->Res<()>{
             if let Some(old)=s.jmd_replays.get(&key){
                 if old!=&receipt||fs::read(&artifact)?!=bytes{return Err("conflicting replay; retain original receipt".into());}
             }else{
-                if artifact.exists(){if fs::read(&artifact)?!=bytes{return Err("conflicting interrupted replay artifact".into());}}
-                else{write_atomic(&artifact,&bytes)?;}
+                // Only a committed keyed receipt freezes the artifact. An orphan from
+                // interruption is not acknowledged work; retry may replace it.
+                write_atomic(&artifact,&bytes)?;
                 put_record(root,"replay",&key,&receipt,true)?;
             }
             emit(receipt)
@@ -704,5 +705,70 @@ fn main()->Res<()>{
             "report":s.campaign().report(s.bounds,&s.frontier()),"golden_local_replays":s.jmd_replays,"historical_formal_wake_observations":s.formal_wake_observations,"golden_proof_reentry_paid":false}))
         }
         _=>Err("unknown operation".into())
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_tests{
+    use super::*;
+    struct Scratch(PathBuf);
+    impl Scratch{
+        fn new()->Self{
+            let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let p=std::env::temp_dir().join(format!("slr-ledger-test-{}-{nonce}",std::process::id()));
+            fs::create_dir(&p).unwrap();Self(p)
+        }
+    }
+    impl Drop for Scratch{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    fn legacy()->Value{
+        json!({"schema":"slr.recursive-world-checkpoint.v1","consumer":"consumer:test",
+            "bounds":{"article_depth":1,"max_attempts":2,"graph_hops":3},
+            "origins":{},"outcomes":{},"packets":[],"associations":[],
+            "searches":[[{"literal":"test","language":"en"},{"Err":"original provider failure"}]],
+            "entities":[["Q1",{"Err":"original RDF failure"}]],"residuals":[],
+            "active":null,"completed":[],"entity_json":{"Q1":{"error":"held","revision":7}},
+            "jmd_replays":{"original-key":{"status":"held"}}})
+    }
+    #[test]
+    fn migration_resume_and_keyed_write_leave_core_unchanged(){
+        let dir=Scratch::new();let root=&dir.0;
+        let bytes=serde_json::to_vec(&legacy()).unwrap();
+        write_atomic(&root.join("state.json"),&bytes).unwrap();
+        // Simulate interruption after the first durable migration record.
+        create_ledger_dirs(root).unwrap();
+        let key=SearchKey{literal:"test".into(),language:"en".into()};
+        let row:Result<MentionSearch,String>=Err("original provider failure".into());
+        put_record(root,"search",&key,&row,true).unwrap();
+        let s=load_state(root).unwrap();
+        assert_eq!(s.schema,"slr.recursive-world-checkpoint.v2");
+        assert_eq!(s.searches.len(),1);assert_eq!(s.entities.len(),1);
+        assert_eq!(s.entity_json["Q1"]["revision"],7);
+        assert_eq!(s.jmd_replays["original-key"]["status"],"held");
+        assert_eq!(fs::read(root.join(format!("state-v1-{}.json",sha(&bytes)))).unwrap(),bytes);
+        let core=fs::read(root.join("state.json")).unwrap();
+        let core_json:Value=serde_json::from_slice(&core).unwrap();
+        assert!(core_json.get("searches").is_none()&&core_json.get("jmd_replays").is_none());
+        let new_key=SearchKey{literal:"new".into(),language:"en".into()};
+        put_record(root,"search",&new_key,&row,true).unwrap();
+        let reopened=load_state(root).unwrap();assert_eq!(reopened.searches.len(),2);
+        assert_eq!(fs::read(root.join("state.json")).unwrap(),core);
+        let file=ledger_path(root,"search",&new_key).unwrap();
+        let before=fs::read(&file).unwrap();
+        put_record(root,"search",&new_key,&row,true).unwrap();
+        assert_eq!(fs::read(&file).unwrap(),before);
+        fs::rename(&file,ledger_dir(root,"search").join("foreign.json")).unwrap();
+        assert!(load_state(root).is_err());
+    }
+    #[test]
+    fn migration_refuses_conflicting_existing_record_without_advancing_marker(){
+        let dir=Scratch::new();let root=&dir.0;
+        let bytes=serde_json::to_vec(&legacy()).unwrap();
+        write_atomic(&root.join("state.json"),&bytes).unwrap();
+        create_ledger_dirs(root).unwrap();
+        let key=SearchKey{literal:"test".into(),language:"en".into()};
+        let bad:Result<MentionSearch,String>=Err("foreign".into());
+        put_record(root,"search",&key,&bad,true).unwrap();
+        assert!(load_state(root).is_err());
+        assert_eq!(fs::read(root.join("state.json")).unwrap(),bytes);
     }
 }

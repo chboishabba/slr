@@ -21,6 +21,7 @@ if [[ -n "${SLR_GOLDEN_LEAN_ROOT:-}" ]];then
   [[ "$(git -C "$golden" rev-parse HEAD)" == "$expected" ]]
   [[ -z "$(git -C "$golden" status --porcelain --untracked-files=normal)" ]]
   call "$DRIVER" "$SLR_WORLD_ROOT" jmd-next "$expected" >"$tmp"
+  jq -e 'type=="object" and has("next") and (.pending|type=="number")' "$tmp" >/dev/null
   if jq -e '.next!=null' "$tmp" >/dev/null;then
     qid="$(jq -er '.next.qid' "$tmp")"
     input="$(jq -er '.next.path' "$tmp")"
