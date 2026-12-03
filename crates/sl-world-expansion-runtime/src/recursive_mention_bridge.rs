@@ -176,11 +176,15 @@ fn reenter_checked_source_report(campaign:&mut Campaign,graph:&mut GapWorldGraph
                 "candidate:article-explicit-link",source,&format!("sha256:{}",digest(&packet.link_response)),row.clone())?);}
         }
     }
-    let mut next=graph.extended(associations).map_err(|e|format!("{e:?}"))?;
+    let (mention_associations,mention_nominations,receipt)=collect_mentions(packet,html,&names,language,ledger)?;
+    associations.extend(mention_associations);
     let mut staged=campaign.clone();
     staged.nominate_many(&chart.parent,subject_nomination)?;
-    let receipt=attach_mentions(&mut staged,&mut next,packet,html,&names,language,ledger)?;
-    *campaign=staged;*graph=next;
+    staged.nominate_many(&chart.parent,mention_nominations)?;
+    // All original mention/provider inverses and nominations are checked
+    // before the one atomic in-memory graph append. No full graph clone.
+    graph.append_checked(associations).map_err(|e|format!("{e:?}"))?;
+    *campaign=staged;
     Ok(json!({"schema":"slr.recursive-native-discovery-reentry.v1","source_revision_ref":revision,
         "parser_run_ref":parser_run,"event_dependency_coordinates":event_refs,
         "name_inventory":names,"recorded_relation_query":native,"mention_routes":receipt,"page_subject_routes":subject_receipt,
@@ -301,8 +305,19 @@ fn edge(left:Node,right:Node,relation:&str,revision:&str,hash:&str,original:Valu
 pub fn attach_mentions(campaign:&mut Campaign,graph:&mut GapWorldGraph,packet:&ArticlePacket,
     html:&[u8],panel:&Value,language:&str,ledger:&MentionLedger)->Result<Value,String>{
     let chart=article_chart(packet,html)?;
-    validate_inventory(panel,&chart.canonical_text)?;
+    let (associations,nominations,receipt)=collect_mentions(packet,html,panel,language,ledger)?;
     let mut staged=campaign.clone();
+    staged.nominate_many(&chart.parent,nominations)?;
+    graph.append_checked(associations).map_err(|e|format!("{e:?}"))?;
+    *campaign=staged;
+    Ok(receipt)
+}
+
+// Pure source-local fold shared by direct reentry and compatibility caller.
+fn collect_mentions(packet:&ArticlePacket,html:&[u8],panel:&Value,language:&str,ledger:&MentionLedger)
+    ->Result<(Vec<Association>,Vec<(String,String)>,Value),String>{
+    let chart=article_chart(packet,html)?;
+    validate_inventory(panel,&chart.canonical_text)?;
     let mut associations=Vec::new();
     let mut nominations=Vec::new();
     let mut rows=Vec::new();
@@ -381,12 +396,9 @@ pub fn attach_mentions(campaign:&mut Campaign,graph:&mut GapWorldGraph,packet:&A
         }
         rows.push(json!({"demand_ref":id,"status":status,"continuation":continuation,"alternatives":alternatives}));
     }
-    staged.nominate_many(&chart.parent,nominations)?;
-    let next=graph.extended(associations).map_err(|e|format!("{e:?}"))?;
-    *campaign=staged;*graph=next;
-    Ok(json!({"schema":"slr.recursive-mention-bridge.v1","source_revision_ref":panel["source_revision_ref"],
+    Ok((associations,nominations,json!({"schema":"slr.recursive-mention-bridge.v1","source_revision_ref":panel["source_revision_ref"],
         "rows":rows,"candidate_only":true,"identity_paid":false,"world_truth_paid":false,
-        "all_identity_candidates_paid":false}))
+        "all_identity_candidates_paid":false})))
 }
 
 #[cfg(test)]

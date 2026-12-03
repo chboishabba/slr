@@ -483,3 +483,69 @@ mod revision_slice_tests {
         );
     }
 }
+
+/// G0 read-only audit of the *actual* native graph owner. Catalog rows
+/// describe installed objects, not a hypothetical migration. EXPLAIN without
+/// ANALYZE does not execute the neighbourhood or establish examined-row cost.
+/// Never install missing tables or silently substitute another database.
+pub fn audit_latent_world_graph(config:&DatabaseConfig,seed_refs:&[String],
+    context_slice:Option<&ContextRevisionWorldSlice>)->Result<serde_json::Value,LatentWorldError>{
+    if seed_refs.is_empty()||seed_refs.iter().any(|s|s.trim().is_empty()){
+        return Err(LatentWorldError::EmptySeed);
+    }
+    if let Some(slice)=context_slice{slice.validate()?;}
+    let mut client=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start()?;
+    tx.batch_execute("SET LOCAL statement_timeout = '75s'; SET LOCAL lock_timeout = '5s'")?;
+    let names:Vec<String>=[
+        "algebra.relation","execution.dependency","context.reviewed_relation_receipt",
+        "legal_ir.graph_revision","legal_ir.semantic_build","legal_ir.projection","legal_ir.observation",
+        "pnf.graph","pnf.statement_candidate_batch","pnf.statement_candidate_factor",
+        "pnf.candidate_semantic_product","corpus.document","corpus.span",
+        "semantic.investigation_acquisition_obligation","semantic.investigation_acquisition_route",
+        "semantic.investigation_acquisition_update","semantic.investigation_selective_reopening",
+        "semantic.investigation_graph_binding","ingest.source_report_route_scope",
+        "ingest.source_report_route_support","execution.slr_recursive_formal_wake",
+        "execution.slr_recursive_query_licence","formal.proof_gap"
+    ].iter().map(|s|s.to_string()).collect();
+    let tables:serde_json::Value=tx.query_one(
+        "SELECT COALESCE(jsonb_agg(jsonb_build_object('name',wanted.name,
+            'installed',c.oid IS NOT NULL,'kind',c.relkind::text,'estimated_rows',c.reltuples,
+            'columns',COALESCE((SELECT jsonb_agg(jsonb_build_object('name',a.attname,
+                'type',format_type(a.atttypid,a.atttypmod),'not_null',a.attnotnull) ORDER BY a.attnum)
+                FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped),'[]'::jsonb),
+            'constraints',COALESCE((SELECT jsonb_agg(jsonb_build_object('name',k.conname,
+                'definition',pg_get_constraintdef(k.oid),'validated',k.convalidated) ORDER BY k.conname)
+                FROM pg_constraint k WHERE k.conrelid=c.oid),'[]'::jsonb),
+            'indices',COALESCE((SELECT jsonb_agg(jsonb_build_object('name',ix.relname,
+                'definition',pg_get_indexdef(i.indexrelid),'valid',i.indisvalid,'ready',i.indisready) ORDER BY ix.relname)
+                FROM pg_index i JOIN pg_class ix ON ix.oid=i.indexrelid WHERE i.indrelid=c.oid),'[]'::jsonb),
+            'triggers',COALESCE((SELECT jsonb_agg(jsonb_build_object('name',t.tgname,
+                'definition',pg_get_triggerdef(t.oid),'enabled',t.tgenabled::text) ORDER BY t.tgname)
+                FROM pg_trigger t WHERE t.tgrelid=c.oid AND NOT t.tgisinternal),'[]'::jsonb))
+            ORDER BY wanted.name),'[]'::jsonb)
+         FROM unnest($1::text[]) AS wanted(name)
+         LEFT JOIN pg_class c ON c.oid=to_regclass(wanted.name)",&[&names])?.get(0);
+    let required=&names[..7];
+    let missing:Vec<_>=required.iter().filter(|name|!tables.as_array().is_some_and(|rows|
+        rows.iter().any(|r|r["name"].as_str()==Some(name.as_str())&&r["installed"]==true))).cloned().collect();
+    let mut plans=serde_json::Map::new();
+    if missing.is_empty(){
+        let limit=128_i64;
+        let sql=format!("EXPLAIN (FORMAT JSON) {NEIGHBOUR_SQL}");
+        let plan:serde_json::Value=tx.query_one(&sql,&[&seed_refs,&limit])?.get(0);
+        plans.insert("neighbour".into(),plan);
+        if let Some(slice)=context_slice{
+            let (sources,revisions)=slice.parallel_arrays();
+            let sql=format!("EXPLAIN (FORMAT JSON) {REVISION_SLICED_NEIGHBOUR_SQL}");
+            let plan:serde_json::Value=tx.query_one(&sql,&[&seed_refs,&limit,&sources,&revisions])?.get(0);
+            plans.insert("revision_sliced_neighbour".into(),plan);
+        }
+    }
+    tx.rollback()?;
+    Ok(serde_json::json!({"schema":"slr.graph-owner-audit.v1","tables":tables,
+        "missing_required_neighbour_tables":missing,"plans":plans,
+        "seed_count":seed_refs.len(),"read_only":true,"explain_analyze":false,
+        "actual_examined_rows_measured":false,"creates_semantic_authority":false}))
+}

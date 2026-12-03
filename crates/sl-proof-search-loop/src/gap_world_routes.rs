@@ -170,16 +170,44 @@ impl RoutePlan {
 #[derive(Debug, Clone)]
 pub struct GapWorldGraph {
     associations: BTreeMap<String, Association>,
-    adjacency: BTreeMap<Node, Vec<(Node, String)>>,
+    adjacency: BTreeMap<Node, BTreeSet<(Node, String)>>,
+    coordinate_index: BTreeMap<String, Node>,
 }
 
 impl GapWorldGraph {
     pub fn original_associations(&self) -> impl Iterator<Item=&Association> { self.associations.values() }
     /// Append observations while preserving all existing original inverse rows.
     pub fn extended(&self, rows: impl IntoIterator<Item=Association>) -> Result<Self, RouteError> {
-        Self::from_associations(self.associations.values().cloned().chain(rows))
+        let mut next=self.clone();
+        next.append_checked(rows)?;
+        Ok(next)
     }
 
+    /// Validate the entire incoming delta before changing any index. Replay
+    /// of an exact request_ref is a no-op; conflicts leave every index intact.
+    /// Work visits only incoming associations and their endpoint postings.
+    pub fn append_checked(&mut self, rows: impl IntoIterator<Item=Association>)
+        -> Result<usize,RouteError>{
+        let mut pending=BTreeMap::<String,Association>::new();
+        for row in rows{
+            if !row.valid(){return Err(RouteError::InvalidAssociation);}
+            let key=row.observation.request_ref.clone();
+            if let Some(old)=self.associations.get(&key).or_else(||pending.get(&key)){
+                if old!=&row{return Err(RouteError::ConflictingObservation);}
+            }else{pending.insert(key,row);}
+        }
+        let inserted=pending.len();
+        for (key,row) in pending{
+            for (from,to) in [(&row.left,&row.right),(&row.right,&row.left)]{
+                self.coordinate_index.entry(from.coordinate()).or_insert_with(||from.clone());
+                self.adjacency.entry(from.clone()).or_default().insert((to.clone(),key.clone()));
+            }
+            self.associations.insert(key,row);
+        }
+        Ok(inserted)
+    }
+
+    // Independent full rebuild retained as reference and initial reopen.
     pub fn from_associations(rows: impl IntoIterator<Item=Association>) -> Result<Self, RouteError> {
         let mut associations = BTreeMap::<String, Association>::new();
         for row in rows {
@@ -191,13 +219,13 @@ impl GapWorldGraph {
             }
             associations.insert(key, row);
         }
-        let mut adjacency = BTreeMap::<Node, Vec<(Node,String)>>::new();
+        let mut adjacency = BTreeMap::<Node, BTreeSet<(Node,String)>>::new();
         for (key,row) in &associations {
-            adjacency.entry(row.left.clone()).or_default().push((row.right.clone(),key.clone()));
-            adjacency.entry(row.right.clone()).or_default().push((row.left.clone(),key.clone()));
+            adjacency.entry(row.left.clone()).or_default().insert((row.right.clone(),key.clone()));
+            adjacency.entry(row.right.clone()).or_default().insert((row.left.clone(),key.clone()));
         }
-        for neighbors in adjacency.values_mut() { neighbors.sort(); }
-        Ok(Self { associations, adjacency })
+        let coordinate_index=adjacency.keys().map(|n|(n.coordinate(),n.clone())).collect();
+        Ok(Self { associations, adjacency, coordinate_index })
     }
 
     /// Bounded undirected *discovery* walk over exact incidences. Traversing
@@ -263,6 +291,19 @@ impl GapWorldGraph {
     pub fn plan(&self, breadth_roots: &[Node], residuals: &[ProofResidual],
         already_read: &BTreeSet<Node>, max_hops: usize) -> Result<RoutePlan, RouteError>
     {
+        self.plan_inner(breadth_roots,residuals,already_read,max_hops,true)
+    }
+
+    /// Selection-only view. Unlike plan(), this deliberately does not export
+    /// the complete original ledger. Every returned route retains its exact
+    /// observation references and is independently verifiable on this graph.
+    pub fn plan_selection(&self, breadth_roots:&[Node], residuals:&[ProofResidual],
+        already_read:&BTreeSet<Node>, max_hops:usize)->Result<RoutePlan,RouteError>{
+        self.plan_inner(breadth_roots,residuals,already_read,max_hops,false)
+    }
+
+    fn plan_inner(&self,breadth_roots:&[Node],residuals:&[ProofResidual],
+        already_read:&BTreeSet<Node>,max_hops:usize,export_originals:bool)->Result<RoutePlan,RouteError>{
         let mut targets = BTreeMap::<Node, TargetRoute>::new();
         let mut roots = breadth_roots.to_vec();
         roots.sort(); roots.dedup();
@@ -286,8 +327,8 @@ impl GapWorldGraph {
         for residual in residuals {
             if !residual_ids.insert(&residual.residual_ref) { return Err(RouteError::DuplicateResidual); }
             if residual.status != ResidualStatus::Open { continue; }
-            let anchors: Vec<_> = self.adjacency.keys().filter(|node|
-                residual.dependency_refs.contains(&node.coordinate())).cloned().collect();
+            let anchors:BTreeSet<_>=residual.dependency_refs.iter()
+                .filter_map(|coordinate|self.coordinate_index.get(coordinate).cloned()).collect();
             if anchors.is_empty() { missing.push(residual.residual_ref.clone()); continue; }
             let mut found = false;
             for anchor in anchors {
@@ -320,7 +361,7 @@ impl GapWorldGraph {
         missing.sort(); empty.sort();
         Ok(RoutePlan { targets, open_gaps_without_anchor: missing,
             anchored_gaps_without_target: empty, max_graph_hops: max_hops,
-            original_associations: self.associations.values().cloned().collect() })
+            original_associations: if export_originals{self.associations.values().cloned().collect()}else{vec![]} })
     }
 }
 
@@ -514,6 +555,42 @@ mod tests {
         let plan=graph.plan(&[],&[closed,unbound],&BTreeSet::new(),4).unwrap();
         assert!(plan.targets.is_empty());
         assert_eq!(plan.open_gaps_without_anchor,vec!["unbound"]);
+    }
+
+    #[test]
+    fn checked_append_is_atomic_and_matches_independent_rebuild(){
+        let a=Node::event("r","x");let b=node(NodeKind::Mention,"b");
+        let c=node(NodeKind::Article,"c");let d=node(NodeKind::Article,"d");
+        let initial=edge("a",a.clone(),b.clone());
+        let additions=[edge("b",b.clone(),c.clone()),edge("c",a.clone(),d.clone()),
+            edge("d",d.clone(),c.clone()),edge("e",b.clone(),c.clone())];
+        for mask in 0..(1usize<<additions.len()){
+            let chosen=additions.iter().enumerate().filter(|(i,_)|mask&(1<<i)!=0)
+                .map(|(_,e)|e.clone()).collect::<Vec<_>>();
+            let expected=GapWorldGraph::from_associations(std::iter::once(initial.clone()).chain(chosen.clone())).unwrap();
+            let mut actual=GapWorldGraph::from_associations([initial.clone()]).unwrap();
+            assert_eq!(actual.append_checked(chosen.iter().rev().cloned()).unwrap(),chosen.len());
+            assert_eq!(actual.append_checked(chosen).unwrap(),0);
+            assert_eq!(actual.associations,expected.associations);
+            assert_eq!(actual.adjacency,expected.adjacency);
+            assert_eq!(actual.coordinate_index,expected.coordinate_index);
+            for hops in 0..5{
+                let residuals=[gap("g",&a)];let read=BTreeSet::new();
+                let full=expected.plan(&[],&residuals,&read,hops).unwrap();
+                let mut selection=actual.plan_selection(&[],&residuals,&read,hops).unwrap();
+                assert!(selection.original_associations.is_empty());
+                selection.original_associations=full.original_associations.clone();
+                assert_eq!(selection,full);
+            }
+            let before=actual.plan(&[],&[gap("g",&a)],&BTreeSet::new(),3).unwrap();
+            let good=edge("new",a.clone(),c.clone());
+            let conflict=edge("a",a.clone(),d.clone());
+            assert_eq!(actual.append_checked([good.clone(),conflict]),Err(RouteError::ConflictingObservation));
+            assert_eq!(actual.append_checked([good.clone(),edge("new",b.clone(),d.clone())]),Err(RouteError::ConflictingObservation));
+            let mut invalid=edge("invalid",a.clone(),d.clone());invalid.original=Value::Null;
+            assert_eq!(actual.append_checked([good,invalid]),Err(RouteError::InvalidAssociation));
+            assert_eq!(actual.plan(&[],&[gap("g",&a)],&BTreeSet::new(),3).unwrap(),before);
+        }
     }
 
     #[test]

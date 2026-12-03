@@ -250,7 +250,7 @@ pub use discovery_lineage::{
     DiscoveryLineageInput, DiscoveryLineageMaterializationReceipt, DiscoveryLineageRow,
 };
 pub use latent_world::{
-    load_latent_world_rows, load_latent_world_rows_with_budget,
+    audit_latent_world_graph, load_latent_world_rows, load_latent_world_rows_with_budget,
     load_latent_world_rows_with_context_revision_slice, ContextRevisionWorldSlice,
     LatentWorldBudget, LatentWorldEdgeRow, LatentWorldError, LatentWorldRows,
 };

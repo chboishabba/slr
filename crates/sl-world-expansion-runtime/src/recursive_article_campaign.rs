@@ -147,7 +147,7 @@ impl Campaign{
         if self.outcomes.len()>=bounds.max_attempts{return Ok(None);}
         let read=self.outcomes.iter().filter_map(|(r,o)|if matches!(o,Outcome::Acquired(_)){
             Some(Node{kind:NodeKind::Article,reference:r.clone()})}else{None}).collect();
-        let plan=graph.plan(&[],&frontier.residuals,&read,bounds.graph_hops).map_err(|e|format!("{e:?}"))?;
+        let plan=graph.plan_selection(&[],&frontier.residuals,&read,bounds.graph_hops).map_err(|e|format!("{e:?}"))?;
         let indexed=plan.targets.iter().map(|t|(&t.target,t)).collect::<BTreeMap<_,_>>();
         let mut ranked=Vec::new();
         for (route,_) in &self.origins{
