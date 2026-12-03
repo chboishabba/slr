@@ -205,7 +205,7 @@ pub use scale1_auto_event_store::{
 pub use context_federation::{
     bounded_wikidata_relation_type, mabo_wikidata_property_ref,
     materialize_reviewed_context_edges, review_bounded_wikidata_candidate,
-    review_mabo_wikidata_candidate, reviewed_context_edge, ContextFederationError,
+    review_mabo_wikidata_candidate, review_persisted_source_context, reviewed_context_edge, ContextFederationError,
     ContextMaterializationReceipt, ContextReviewDecision, ReviewedContextEdge, SourceFamily,
 };
 pub use gwb_chronology_capstone::{
