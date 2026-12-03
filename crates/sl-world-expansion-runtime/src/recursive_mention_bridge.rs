@@ -5,7 +5,8 @@
 use crate::recursive_article_campaign::{ArticleKey,ArticlePacket,Campaign};
 use sensiblaw_core::source_ingest::SourceFamily;
 use sensiblaw_pg_source_store::{DatabaseConfig,prepare_db_native_long_source,
-    load_generic_text_source,inspect_original_source_page_demands,query_native_original_predicates_with_moments,query_native_source_report_with_moments};
+    load_generic_text_source,inspect_original_source_page_demands,query_native_original_predicates_with_moments,query_native_source_report_with_moments,
+    query_native_source_report_with_moments_and_delta};
 use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph,Node,NodeKind,native_predicate_name_inventory};
 use sensiblaw_proof_search_loop::world_observation::{WorldObservation,GetterBackend,
     FreshnessStatus,RetrievalStatus,ProvenanceClass};
@@ -96,6 +97,42 @@ pub fn reenter_article_source_report(db:&DatabaseConfig,campaign:&mut Campaign,g
     packet:&ArticlePacket,html:&[u8],revision:&str,parser_run:&str,consumer:&str,language:&str,
     ledger:&MentionLedger)->Result<Value,String>{
     let chart=article_chart(packet,html)?;
+    if std::env::var("SLR_NATIVE_GRAPH_DELTA").as_deref()==Ok("1"){
+        // Guarded migration path, not a migrated campaign checkpoint.
+        let mut staged=None;
+        let (_,_,_,pg_receipt)=query_native_source_report_with_moments_and_delta(db,revision,parser_run,consumer,
+            &digest(chart.canonical_text.as_bytes()),&chart.source_ref,&chart.acquisition_ref,
+            &sensiblaw_proof_search_loop::world_observation::source_report_batch_feature_row,
+            &sensiblaw_proof_search_loop::world_observation::source_mp_incremental_diagnostic,
+            std::env::var("SLR_NATIVE_MP_VERIFY_FULL").as_deref()==Ok("1"),
+            |names,native,moments|{
+                validate_inventory(names,&chart.canonical_text)?;
+                if native["source_revision_ref"]!=revision||native["parser_run_ref"]!=parser_run
+                    ||native["historical_packet_anchor_reopened"]!=false||native["exact_persisted_packet_readback"]!=false{
+                    return Err("foreign original source report".into());
+                }
+                let (next,associations,nominations,receipt)=stage_source_report_reentry(campaign,packet,html,
+                    revision,parser_run,language,ledger,names.clone(),native.clone(),moments.clone())?;
+                graph.check_append(&associations).map_err(|e|format!("{e:?}"))?;
+                let rows=receipt["mention_routes"]["rows"].as_array().ok_or("missing original mention routing rows")?;
+                if receipt["page_subject_routes"]["status"]=="entity_pending"||
+                    rows.iter().any(|r|matches!(r["status"].as_str(),Some("search_pending"|"continuation_pending"))
+                        ||r["alternatives"].as_array().is_some_and(|a|a.iter().any(|x|x["state"]=="entity_pending"))){
+                    return Err("original mention frontier still pending; rebuild workset and resume".into());
+                }
+                let delta=json!({"schema":"slr.source-candidate-delta.v1",
+                    "article_route":packet.receipt["candidate_route"],"associations":associations,
+                    "nominations":nominations,"candidate_only":true,"proof_payment_created":false,"world_truth_paid":false});
+                staged=Some((next,associations,receipt));
+                Ok(Some(delta))
+            }).map_err(|e|e.to_string())?;
+        let (next,associations,mut receipt)=staged.ok_or("missing staged source delta")?;
+        let pg_receipt=pg_receipt.ok_or("missing committed source delta receipt")?;
+        graph.append_checked(associations).map_err(|e|format!("{e:?}"))?;
+        *campaign=next;
+        receipt["native_graph_delta"]=pg_receipt;
+        return Ok(receipt);
+    }
     let (names,native,moments)=query_native_source_report_with_moments(db,revision,parser_run,consumer,
         &digest(chart.canonical_text.as_bytes()),&chart.source_ref,&chart.acquisition_ref,
         &sensiblaw_proof_search_loop::world_observation::source_report_batch_feature_row,
@@ -112,6 +149,16 @@ pub fn reenter_article_source_report(db:&DatabaseConfig,campaign:&mut Campaign,g
 fn reenter_checked_source_report(campaign:&mut Campaign,graph:&mut GapWorldGraph,
     packet:&ArticlePacket,html:&[u8],revision:&str,parser_run:&str,language:&str,
     ledger:&MentionLedger,names:Value,native:Value,moments:Value)->Result<Value,String>{
+    let (staged,associations,_,receipt)=stage_source_report_reentry(campaign,packet,html,revision,parser_run,
+        language,ledger,names,native,moments)?;
+    graph.append_checked(associations).map_err(|e|format!("{e:?}"))?;
+    *campaign=staged;
+    Ok(receipt)
+}
+
+fn stage_source_report_reentry(campaign:&Campaign,packet:&ArticlePacket,html:&[u8],
+    revision:&str,parser_run:&str,language:&str,ledger:&MentionLedger,names:Value,native:Value,moments:Value)
+    ->Result<(Campaign,Vec<Association>,Vec<Value>,Value),String>{
     let inventory=native_predicate_name_inventory(&native,&names).map_err(|e|format!("{e:?}"))?;
     let chart=article_chart(packet,html)?;
     let source_report_only=native["historical_packet_anchor_reopened"]==false;
@@ -179,18 +226,16 @@ fn reenter_checked_source_report(campaign:&mut Campaign,graph:&mut GapWorldGraph
     let (mention_associations,mention_nominations,receipt)=collect_mentions(packet,html,&names,language,ledger)?;
     associations.extend(mention_associations);
     let mut staged=campaign.clone();
-    staged.nominate_many(&chart.parent,subject_nomination)?;
-    staged.nominate_many(&chart.parent,mention_nominations)?;
-    // All original mention/provider inverses and nominations are checked
-    // before the one atomic in-memory graph append. No full graph clone.
-    graph.append_checked(associations).map_err(|e|format!("{e:?}"))?;
-    *campaign=staged;
-    Ok(json!({"schema":"slr.recursive-native-discovery-reentry.v1","source_revision_ref":revision,
+    staged.nominate_many(&chart.parent,subject_nomination.clone())?;
+    staged.nominate_many(&chart.parent,mention_nominations.clone())?;
+    let nominations=subject_nomination.into_iter().chain(mention_nominations).collect::<BTreeSet<_>>()
+        .into_iter().map(|(route,witness_ref)|json!({"route":route,"witness_ref":witness_ref})).collect();
+    Ok((staged,associations,nominations,json!({"schema":"slr.recursive-native-discovery-reentry.v1","source_revision_ref":revision,
         "parser_run_ref":parser_run,"event_dependency_coordinates":event_refs,
         "name_inventory":names,"recorded_relation_query":native,"mention_routes":receipt,"page_subject_routes":subject_receipt,
         "persistent_candidate_moments":moments,"direct_original_source_report":source_report_only,
         "numeric_publication_required_for_discovery":false,
-        "candidate_only":true,"proof_payment_created":false,"world_truth_paid":false}))
+        "candidate_only":true,"proof_payment_created":false,"world_truth_paid":false})))
 }
 
 fn validate_inventory(panel:&Value,text:&str)->Result<(),String>{

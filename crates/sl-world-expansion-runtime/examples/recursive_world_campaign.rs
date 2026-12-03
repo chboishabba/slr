@@ -488,8 +488,19 @@ fn main()->Res<()>{
                     &s.consumer,required(&pubn,"numeric_run_ref")?,required(&pubn,"document_ref")?,
                     required(&pubn,"snapshot_ref")?,required(&pubn,"packet_sha256")?,language,&s.ledger())?
             }else{
-                reenter_article_source_report(&db,&mut c,&mut g,s.packet()?,&html,revision,parser,
-                    &s.consumer,language,&s.ledger())?
+                match reenter_article_source_report(&db,&mut c,&mut g,s.packet()?,&html,revision,parser,
+                    &s.consumer,language,&s.ledger()){
+                    Ok(receipt)=>receipt,
+                    Err(e)=>{
+                        // Guarded source transaction rejects pending work
+                        // before commit; preserve the original cache invalidation.
+                        if e.contains("original mention frontier still pending; rebuild workset and resume"){
+                            let cache=dir.join(format!("search-workset-{}.json",sha(language.as_bytes())));
+                            if cache.exists(){fs::remove_file(cache)?;}
+                        }
+                        return Err(e.into());
+                    }
+                }
             };
             let rows=receipt["mention_routes"]["rows"].as_array().ok_or("missing original mention routing rows")?;
             if receipt["page_subject_routes"]["status"]=="entity_pending" || rows.iter().any(|r|matches!(r["status"].as_str(),Some("search_pending"|"continuation_pending"))||

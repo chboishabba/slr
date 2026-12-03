@@ -209,6 +209,20 @@ impl GapWorldGraph {
     /// Work visits only incoming associations and their endpoint postings.
     pub fn append_checked(&mut self, rows: impl IntoIterator<Item=Association>)
         -> Result<usize,RouteError>{
+        let pending=self.checked_pending(rows)?;
+        let inserted=pending.len();
+        for (key,row) in pending{self.insert_checked(key,row);}
+        Ok(inserted)
+    }
+
+    /// Validate before the original PG transaction commits, without mutating
+    /// the local compatibility mirror or cloning its existing world.
+    pub fn check_append(&self,rows:&[Association])->Result<(),RouteError>{
+        self.checked_pending(rows.iter().cloned()).map(|_|())
+    }
+
+    fn checked_pending(&self,rows:impl IntoIterator<Item=Association>)
+        ->Result<BTreeMap<String,Association>,RouteError>{
         let mut pending=BTreeMap::<String,Association>::new();
         for row in rows{
             if !row.valid(){return Err(RouteError::InvalidAssociation);}
@@ -217,8 +231,10 @@ impl GapWorldGraph {
                 if old!=&row{return Err(RouteError::ConflictingObservation);}
             }else{pending.insert(key,row);}
         }
-        let inserted=pending.len();
-        for (key,row) in pending{
+        Ok(pending)
+    }
+
+    fn insert_checked(&mut self,key:String,row:Association){
             for (from,to) in [(&row.left,&row.right),(&row.right,&row.left)]{
                 if !self.coordinate_index.contains_key(&from.coordinate()){
                     self.coordinate_index.insert(from.coordinate(),from.clone());
@@ -231,8 +247,6 @@ impl GapWorldGraph {
                 self.adjacency.entry(from.clone()).or_default().insert((to.clone(),key.clone()));
             }
             self.associations.insert(key,row);
-        }
-        Ok(inserted)
     }
 
     // Independent full rebuild retained as reference and initial reopen.
