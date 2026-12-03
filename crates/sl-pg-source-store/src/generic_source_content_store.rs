@@ -1131,3 +1131,37 @@ pub fn advance_scoped_source_selection_formal(
         "demand_ref":demand_ref,"formal_premise_paid":true,"wake":wake,
         "permanent_semantic_admission_paid":false}))
 }
+
+
+/// One original registered demand per bounded pass. The continuation is
+/// a deterministic enumeration cursor, NOT a proof/coverage checkpoint.
+/// Restart at None to revisit awaiting-referee and newly registered work.
+/// Each successful wake is durable in the original wake history.
+pub fn advance_scoped_source_selection_formal_next(
+    config:&DatabaseConfig,request:&ScopedSourceSelection,after:Option<&str>,
+    checker:Option<&dyn Fn(&serde_json::Value)->Result<serde_json::Value,String>>,
+)->Result<serde_json::Value,String>{
+    use serde_json::json;
+    if after.is_some_and(|s|s.trim().is_empty()){return Err("empty formal continuation".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(selection_pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start().map_err(selection_pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='15000ms'").map_err(selection_pg)?;
+    let (_,transition,_)=require_selection_head_tx(&mut tx,request)?;
+    // Indexable positive incidence; use the original formal decoder on
+    // the chosen demand inside the execution transaction, never a copied row.
+    let row=tx.query_opt("SELECT d.demand_ref FROM formal_bridge.demand d
+        JOIN legal_controversy.proof_obligation o USING(obligation_ref)
+        WHERE d.consumer_ref=$1 AND d.source_revision_refs @> ARRAY[$2::text] AND o.is_open
+          AND ($3::text IS NULL OR d.demand_ref COLLATE \"C\">$3::text COLLATE \"C\")
+        ORDER BY d.demand_ref COLLATE \"C\" LIMIT 1",
+        &[&request.consumer_ref,&request.next_revision_ref,&after]).map_err(selection_pg)?;
+    tx.commit().map_err(selection_pg)?;
+    let Some(row)=row else{return Ok(json!({"transition_ref":transition,
+        "status":"registered_formal_pass_exhausted","continuation":null,
+        "formal_frontier_closed":false,"late_registration_catchup_required":true}));};
+    let id:String=row.get(0);
+    let receipt=advance_scoped_source_selection_formal(config,request,&id,checker)?;
+    Ok(json!({"transition_ref":transition,"status":"registered_formal_step_observed",
+        "continuation":id,"step":receipt,"formal_frontier_closed":false}))
+}
