@@ -413,6 +413,8 @@ pub(crate) fn seal_step_provider_refs_on_tx(tx:&mut Transaction<'_>,c:&str,reque
                 .collect::<std::collections::BTreeMap<_,_>>();
             if checked.len()!=ordered.len()||ordered.iter().any(|(k,v)|checked.get(k).and_then(|x|x.as_ref())!=Some(v)){
                 return Err("retrieval workset differs from original final readset".into());}
+        }else if request.get("provider_workset_binding").is_some(){
+            return Err("requested retrieval workset missing at source publication".into());
         }
         // Only compare current immutable byte identities, not every raw
         // search/RDF body again. Missing or changed key rolls back source CAS.
