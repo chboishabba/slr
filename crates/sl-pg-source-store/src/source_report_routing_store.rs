@@ -742,9 +742,26 @@ pub fn record_recursive_formal_wake_checked(config:&DatabaseConfig,consumer:&str
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable)
         .start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='10000ms'").map_err(pg)?;
-    let mut wake=authenticated_consumer_formal_payment_tx(&mut tx,consumer,residual,proposition,evidence,locator)?;
+    let result=record_recursive_formal_wake_checked_on_tx(&mut tx,consumer,residual,proposition,evidence,locator,checker,None)?;
+    tx.commit().map_err(pg)?;
+    Ok(result)
+}
+
+/// Same authenticated consumer receiver, with an optional exact source-work
+/// binding. The caller owns the serializable transaction; an old nomination
+/// cannot pay a different live demand even with the same proposition label.
+pub(crate) fn record_recursive_formal_wake_checked_on_tx(tx:&mut Transaction<'_>,consumer:&str,
+    residual:&str,proposition:&str,evidence:&str,locator:&crate::RefereeReceiptLocator,
+    checker:Option<&dyn Fn(&Value)->Result<Value,String>>,nomination:Option<&Value>)
+    ->Result<Value,String>{
+    let mut wake=authenticated_consumer_formal_payment_tx(tx,consumer,residual,proposition,evidence,locator)?;
+    if let Some(nomination)=nomination{
+        crate::source_report_registered_work::check_nomination_matches_wake(nomination,&wake)?;
+        // Causal context is bound before hashing/recording the same wake.
+        wake["registered_source_work"]=nomination.clone();
+    }
     let wake_ref=digest(&wake)?;
-    let raw=sensiblaw_formal_proof_bridge::read_source_bound_referee_receipt(&mut tx,locator)
+    let raw=sensiblaw_formal_proof_bridge::read_source_bound_referee_receipt(tx,locator)
         .map_err(|e|e.to_string())?;
     let referee:Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
     let outcome=match referee.get("slr_numeric_query_binding"){
@@ -768,7 +785,7 @@ pub fn record_recursive_formal_wake_checked(config:&DatabaseConfig,consumer:&str
                 // Savepoint rolls back trial writes even if the native probe
                 // errors. The parent transaction keeps the authenticated wake.
                 match crate::numeric_pnf_identity_audit::probe_authenticated_native_query_admission_tx(
-                    &mut tx,&run,&doc,&sha,id,consumer,&query,horizon,evidence,locator){
+                    tx,&run,&doc,&sha,id,consumer,&query,horizon,evidence,locator){
                     Ok(probe)=>json!({"status":"domain_rollback_probe_observed","probe":probe,"identity_delta":identity_delta}),
                     Err(e)=>json!({"status":"held_domain_probe","reason":e.to_string(),"identity_delta":identity_delta}),
                 }
@@ -791,7 +808,6 @@ pub fn record_recursive_formal_wake_checked(config:&DatabaseConfig,consumer:&str
     let attempt:i64=tx.query_one("INSERT INTO execution.slr_recursive_formal_wake
         (wake_ref,consumer_ref,residual_ref,evidence_ref,observation) VALUES ($1,$2,$3,$4,$5)
         RETURNING attempt_id",&[&wake_ref,&consumer,&residual,&evidence,&wake]).map_err(pg)?.get(0);
-    tx.commit().map_err(pg)?;
     wake["attempt_id"]=json!(attempt);
     Ok(wake)
 }

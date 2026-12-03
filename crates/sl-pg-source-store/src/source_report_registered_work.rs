@@ -117,3 +117,86 @@ pub fn inspect_native_registered_source_work(config:&DatabaseConfig,c:&str,g:&st
     let work=reopen_on_tx(&mut tx,c,g,op)?;tx.rollback().map_err(pg)?;
     Ok(json!({"work":work,"candidate_only":true,"live_revalidation_required":true}))
 }
+
+/// Bind every original live demand coordinate, not merely residual/proposition.
+/// A positive publication nomination is not a proof, nor permission to invent
+/// an evidence locator or substitute an authenticated receipt from another job.
+pub(crate) fn check_nomination_matches_wake(n:&Value,w:&Value)->Result<(),String>{
+    if n["schema"]!="slr.registered-source-publication-work.v1"||n["candidate_only"]!=true
+        ||n["proof_payment_created"]!=false||n["revision_invalidation_paid"]!=false
+        ||n["consumer_re_evaluation_required"]!=true||n["same_snapshot_consumer_admission_paid"]!=false{
+        return Err("invalid registered source work boundary".into());}
+    for key in ["consumer_ref","demand_ref","obligation_ref","pnf_revision_ref","residual_ref",
+        "proposition_ref","statement_digest","source_revision_refs","dependent_refs"]{
+        if n.get(key).is_none()||n[key]!=w[key]{return Err(format!("registered work changed live {key}"));}
+    }
+    if w["formal_premise_observed_authenticated"]!=true
+        ||!n["source_revision_refs"].as_array().is_some_and(|a|a.contains(&n["source_revision_ref"])){
+        return Err("registered work source or authenticated premise missing".into());
+    }
+    Ok(())
+}
+
+/// Explicit consumer handoff for one original positive source nomination.
+/// Reopen its sealed source step and exact authenticated evidence in the same
+/// serializable transaction as the existing wake/guarded-licence receiver.
+/// General revision invalidation and independent coverage remain unpaid.
+/// Repeated invocations retain the original wake attempt history.
+pub fn record_native_registered_source_work_wake(config:&DatabaseConfig,c:&str,g:&str,
+    work_ref:&str,evidence:&str,locator:&crate::RefereeReceiptLocator,
+    checker:Option<&dyn Fn(&Value)->Result<Value,String>>)->Result<Value,String>{
+    if [c,g,work_ref,evidence].iter().any(|s|s.trim().is_empty()){
+        return Err("missing registered source work/evidence scope".into());
+    }
+    let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    let row=tx.query_opt("SELECT w.nomination,w.demand_ref,w.operation_ref,w.source_revision_ref,s.step_ref
+        FROM execution.slr_source_report_registered_work w
+        JOIN ingest.source_report_campaign_step s USING(consumer_ref,campaign_ref,operation_ref)
+        JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+        JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+        WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.work_ref=$3
+            AND d.sealed AND d.source_revision_ref=w.source_revision_ref
+            AND a.published_step_ref=s.step_ref",
+        &[&c,&g,&work_ref]).map_err(pg)?.ok_or("unknown sealed registered source work")?;
+    let n:Value=row.get(0);
+    if hash(&n)?!=work_ref||n["consumer_ref"]!=c||n["campaign_ref"]!=g
+        ||n["demand_ref"]!=row.get::<_,String>(1)||n["operation_ref"]!=row.get::<_,String>(2)
+        ||n["source_revision_ref"]!=row.get::<_,String>(3)||n["step_ref"]!=row.get::<_,String>(4){
+        return Err("registered work inverse mismatch".into());
+    }
+    let residual=field(&n,"residual_ref")?;let proposition=field(&n,"proposition_ref")?;
+    // The original receiver loads and validates the live open demand from
+    // the authenticated evidence; check every nominated coordinate BEFORE
+    // it can write any consumer projection, licence, or wake attempt.
+    let wake=crate::source_report_routing_store::record_recursive_formal_wake_checked_on_tx(
+        &mut tx,c,residual,proposition,evidence,locator,checker,Some(&n))?;
+    tx.commit().map_err(pg)?;
+    Ok(wake)
+}
+
+#[cfg(test)]
+mod wake_binding_tests{
+    use super::*;
+    #[test]
+    fn exact_nomination_rejects_foreign_live_coordinates(){
+        for c in ["text-consumer","structured-consumer"]{
+            let n=json!({"schema":"slr.registered-source-publication-work.v1",
+                "consumer_ref":c,"demand_ref":"d","obligation_ref":"o","pnf_revision_ref":"pnf",
+                "residual_ref":"r","proposition_ref":"p","statement_digest":"s","source_revision_ref":"src",
+                "source_revision_refs":["src"],"dependent_refs":["child"],"candidate_only":true,
+                "consumer_re_evaluation_required":true,"proof_payment_created":false,
+                "revision_invalidation_paid":false,"same_snapshot_consumer_admission_paid":false});
+            let mut wake=n.clone();wake["formal_premise_observed_authenticated"]=json!(true);
+            assert!(check_nomination_matches_wake(&n,&wake).is_ok());
+            for k in ["consumer_ref","demand_ref","obligation_ref","pnf_revision_ref","residual_ref",
+                "proposition_ref","statement_digest","source_revision_refs","dependent_refs"]{
+                let mut foreign=wake.clone();foreign[k]=json!("foreign");
+                assert!(check_nomination_matches_wake(&n,&foreign).is_err(),"{k}");
+            }
+            wake["formal_premise_observed_authenticated"]=json!(false);
+            assert!(check_nomination_matches_wake(&n,&wake).is_err());
+        }
+    }
+}
