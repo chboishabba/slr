@@ -1,6 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+verify_measured_receipt(){
+jq -e '
+  .schema == "sensiblaw.scale1.source-compile-baseline.v0_1"
+  and .parser.new_jobs == .integrity.semantic_eligible_regions
+  and .parser.same_revision_reused_jobs == 0
+  and .parser.cross_revision_reused_jobs == 0
+  and .integrity.candidate_persistence_reused == false
+  and .integrity.l2_reconciliation_reused == false
+  and .integrity.auto_event_projection_reused == false
+  and .integrity.unattempted_semantic_regions == 0
+  and .integrity.source_region_loss_count == 0
+  and .integrity.candidate_pnf_reopen_complete == true
+  and .integrity.creates_semantic_authority == false
+  and .integrity.applicability_promoted == false
+  and .integrity.claim_truth_promoted == false
+' "$1"
+}
+if [[ "${1:-}" == --verify-receipt ]];then
+  [[ $# == 2 ]] || exit 2
+  verify_measured_receipt "$2"
+  exit 0
+fi
+[[ $# == 0 ]] || exit 2
+
 : "${COLD_DATABASE_URL:?COLD_DATABASE_URL must point to an isolated migrated SensibLaw database}"
 : "${SOURCE_FAMILY:?SOURCE_FAMILY is required}"
 : "${SOURCE_TEXT:?SOURCE_TEXT must point to canonical UTF-8 text}"
@@ -24,21 +48,7 @@ export SENSIBLAW_RUNTIME_HEAD="${SENSIBLAW_RUNTIME_HEAD:-$(git rev-parse HEAD)}"
 
 "$SCALE1_BIN" compile-source   "$SOURCE_FAMILY" "$SOURCE_TEXT" "$SOURCE_REF" "$PROVIDER_REF"   "$ACQUISITION_RECEIPT_REF" "$MODEL_REF" "$CONFIG_JSON"   "$PARSER_SCRIPT" "$BATCH_SIZE" > "$OUTPUT"
 
-jq -e '
-  .schema == "sensiblaw.scale1.source-compile-baseline.v0_1"
-  and .parser.new_jobs == .integrity.semantic_eligible_regions
-  and .parser.same_revision_reused_jobs == 0
-  and .parser.cross_revision_reused_jobs == 0
-  and .integrity.candidate_persistence_reused == false
-  and .integrity.l2_reconciliation_reused == false
-  and .integrity.auto_event_projection_reused == false
-  and .integrity.unattempted_semantic_regions == 0
-  and .integrity.source_region_loss_count == 0
-  and .integrity.candidate_pnf_reopen_complete == true
-  and .integrity.creates_semantic_authority == false
-  and .integrity.applicability_promoted == false
-  and .integrity.claim_truth_promoted == false
-' "$OUTPUT"
+verify_measured_receipt "$OUTPUT"
 
 echo "SCALE1_COLD_SOURCE_BASELINE_GREEN"
 jq '{
