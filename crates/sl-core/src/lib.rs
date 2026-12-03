@@ -13,6 +13,7 @@ pub mod source_ingest;
 pub mod shared_incidence;
 pub mod balanced_ternary;
 pub mod shared_posting_codec;
+pub mod runtime_metrics;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
