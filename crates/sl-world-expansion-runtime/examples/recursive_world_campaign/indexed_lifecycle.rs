@@ -96,6 +96,23 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                 std::env::var("SLR_NATIVE_MP_VERIFY_FULL").as_deref()==Ok("1"))?;
             emit(receipt)
         }
+        "recover-indexed"=>{
+            if a.len()!=4{return Err("recover-indexed CONSUMER CAMPAIGN".into());}
+            let db=load_database_config(None)?;
+            let Some(mut p)=sensiblaw_pg_source_store::inspect_unfinished_native_candidate_acquisition(&db,&a[2],&a[3])? else{
+                return emit(json!({"unfinished":false,"candidate_only":true}));};
+            let bytes:Vec<u8>=serde_json::from_value(p.as_object_mut().ok_or("invalid recovery")?.remove("selection_bytes").ok_or("missing selection bytes")?)?;
+            let id=required(&p,"selection_ref")?;
+            if sha(&bytes)!=id{return Err("recovered selection digest mismatch".into());}
+            let dir=root.join("route-selections");fs::create_dir_all(&dir)?;
+            let path=dir.join(format!("{id}.json"));
+            if path.exists(){if fs::read(&path)?!=bytes{return Err("local original selection conflict".into());}}
+            else{write_atomic(&path,&bytes)?;}
+            let dir=root.join("acquisition-pins");fs::create_dir_all(&dir)?;
+            let bytes=serde_json::to_vec(&p)?;let path=dir.join(format!("{}.json",sha(&bytes)));
+            if !path.exists(){write_atomic(&path,&bytes)?;}
+            emit(json!({"pin":path,"unfinished":true,"provider_called":false,"candidate_only":true}))
+        }
         "seed-indexed"|"bounds-indexed"=>{
             let seed=a[1]=="seed-indexed";
             if !(if seed{a.len()==7&&a[6]=="--commit"}else{a.len()==9&&a[8]=="--commit"}){

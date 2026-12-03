@@ -504,9 +504,36 @@ pub fn inspect_native_indexed_batch_moments(config:&crate::DatabaseConfig,consum
     let index=NativeBatchMomentIndex::new(SharedIncidence::from_rows(rows.clone()).ok_or_else(invariant)?,32);
     let p=index.panel().checkpoint();
     if read_panel(&h.get::<_,Value>(2))?!=p||h.get::<_,String>(1)!=panel_digest(&p)?{return Err(invariant());}
+    // Verify every materialized inverse in the explicit audit, never in
+    // ordinary source-local updates. EXCEPT is symmetric.
+    let bad:bool=tx.query_one("WITH expected AS (
+        SELECT consumer_ref,unnest(features) AS feature,scope_ref,batch_ref
+        FROM ingest.slr_source_batch_mp_row WHERE consumer_ref=$1),
+      actual AS (SELECT consumer_ref,feature,scope_ref,batch_ref FROM ingest.slr_source_batch_mp_posting WHERE consumer_ref=$1)
+      SELECT EXISTS((SELECT * FROM expected EXCEPT SELECT * FROM actual)
+         UNION ALL (SELECT * FROM actual EXCEPT SELECT * FROM expected))",&[&consumer])?.get(0);
+    if bad{return Err(invariant());}
+    let mut counts=BTreeMap::new();let mut freq=BTreeMap::<i64,i64>::new();
+    for (f,owners) in index.incidence().coordinates(){
+        let c=i64n(owners.len())?;counts.insert(f.clone(),c);add_count(&mut freq,c,1)?;
+    }
+    if !counts.is_empty(){freq.insert(0,i64n(counts.len())?);}
+    let actual=tx.query("SELECT feature,support FROM ingest.slr_source_batch_mp_support WHERE consumer_ref=$1",&[&consumer])?
+        .into_iter().map(|r|(r.get::<_,String>(0),r.get::<_,i64>(1))).collect::<BTreeMap<_,_>>();
+    let actual_freq=tx.query("SELECT support,feature_count FROM ingest.slr_source_batch_mp_frequency WHERE consumer_ref=$1",&[&consumer])?
+        .into_iter().map(|r|(r.get::<_,i64>(0),r.get::<_,i64>(1))).collect::<BTreeMap<_,_>>();
+    if actual!=counts||actual_freq!=freq{return Err(invariant());}
+    let mut by_scope=BTreeMap::<String,Rows>::new();
+    for (k,v) in &rows{by_scope.entry(k.0.clone()).or_default().insert(k.clone(),v.clone());}
+    for r in tx.query("SELECT scope_ref,scope_rows_sha256 FROM ingest.slr_source_batch_mp_scope WHERE consumer_ref=$1",&[&consumer])?{
+        let scope:String=r.get(0);let expected=rows_digest(&by_scope.remove(&scope).unwrap_or_default())?;
+        if r.get::<_,Option<String>>(1).as_deref()!=Some(expected.as_str()){return Err(invariant());}
+    }
+    if !by_scope.is_empty(){return Err(invariant());}
     let out=json!({"schema":"slr.native-indexed-mp-explicit-audit.v2","revision":h.get::<_,i64>(0),
       "integer_panel":panel_value(&p),"owner_order":rows.keys().collect::<Vec<_>>(),
-      "diagnostic":diagnostic(&index),"full_rebuild_reference_checked":true,"candidate_only":true,
+      "diagnostic":diagnostic(&index),"full_rebuild_reference_checked":true,
+      "transpose_support_frequency_scope_hashes_checked":true,"candidate_only":true,
       "whole_campaign_mp_coverage_paid":false});
     tx.rollback()?;Ok(out)
 }

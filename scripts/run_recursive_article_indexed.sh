@@ -27,9 +27,13 @@ driver(){ call "$DRIVER" "$root" "$@"; }
 pointer="$root/indexed-active-pin"
 tmp="$root/indexed-operation.json.tmp"
 if [[ ! -s "$pointer" ]];then
-  driver plan-indexed "$SLR_CAMPAIGN_REF" "$SLR_ORIGINAL_RESIDUAL_JSON" --commit >"$tmp"
-  if jq -e '.held!=null' "$tmp" >/dev/null;then cat "$tmp";exit 4;fi
-  if jq -e '.stop==true' "$tmp" >/dev/null;then cat "$tmp";exit 0;fi
+  consumer="$(jq -er '.consumer_ref' "$SLR_ORIGINAL_RESIDUAL_JSON")"
+  driver recover-indexed "$consumer" "$SLR_CAMPAIGN_REF" >"$tmp"
+  if jq -e '.unfinished==false' "$tmp" >/dev/null;then
+    driver plan-indexed "$SLR_CAMPAIGN_REF" "$SLR_ORIGINAL_RESIDUAL_JSON" --commit >"$tmp"
+    if jq -e '.held!=null' "$tmp" >/dev/null;then cat "$tmp";exit 4;fi
+    if jq -e '.stop==true' "$tmp" >/dev/null;then cat "$tmp";exit 0;fi
+  fi
   jq -er '.pin' "$tmp" >"$pointer.tmp"
   mv "$pointer.tmp" "$pointer"
 fi

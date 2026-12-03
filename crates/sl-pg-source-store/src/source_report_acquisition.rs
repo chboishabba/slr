@@ -326,3 +326,29 @@ mod tests{
         assert_eq!(count,0);
     }
 }
+
+
+/// Recover the sole unfinished native operation directly from its original
+/// PG selection bytes. No provider call, lease mutation or local mirror.
+pub fn inspect_unfinished_native_candidate_acquisition(config:&DatabaseConfig,c:&str,g:&str)->Result<Option<Value>,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let row=tx.query_opt("SELECT a.operation_ref,a.expected_sequence,a.expected_head_ref,a.route,a.selection_ref,a.selection_bytes,
+      h.sequence,h.head_ref FROM ingest.source_report_acquisition a JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+      WHERE a.consumer_ref=$1 AND a.campaign_ref=$2 AND
+      (a.outcome IS NULL OR (a.outcome->'result' ? 'Ok' AND a.published_step_ref IS NULL))",
+      &[&c,&g]).map_err(pg)?;
+    let result=if let Some(r)=row{
+        let op:String=r.get(0);let seq:i64=r.get(1);let head:String=r.get(2);
+        let route:String=r.get(3);let selection:String=r.get(4);let bytes:Vec<u8>=r.get(5);
+        if seq!=r.get::<_,i64>(6)||head!=r.get::<_,String>(7)
+          ||check_selection(c,&bytes)?!=(route,selection.clone())
+          ||digest(&json!(["slr.candidate-acquisition.v1",c,g,seq,head,selection]))?!=op{
+            return Err("unfinished acquisition inverse mismatch".into());}
+        Some(json!({"schema":"slr.native-candidate-acquisition-pin.v1","consumer_ref":c,"campaign_ref":g,
+            "expected_sequence":seq,"expected_head_ref":head,"selection_ref":selection,"operation_ref":op,
+            "selection_bytes":bytes}))
+    }else{None};
+    tx.rollback().map_err(pg)?;Ok(result)
+}
