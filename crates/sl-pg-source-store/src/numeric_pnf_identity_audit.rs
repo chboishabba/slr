@@ -5986,6 +5986,39 @@ pub fn inspect_native_source_report_inputs(config:&crate::DatabaseConfig,revisio
     Ok(report)
 }
 
+/// Candidate-only recursive report and MP projection from the original
+/// persisted parser and PNF owners, without a numeric publication prerequisite.
+/// The legacy historical-packet consumer remains separate and unchanged.
+pub fn query_native_source_report_with_moments(config:&crate::DatabaseConfig,revision:&str,
+    parser_run:&str,consumer:&str,expected_sha:&str,expected_source:&str,expected_acquisition:&str,
+    feature:&dyn Fn(&serde_json::Value)->Option<BTreeSet<String>>,
+    diagnostic:&dyn Fn(&crate::native_batch_moments::NativeBatchMomentIndex)->serde_json::Value,
+    verify_full:bool,
+)->Result<(serde_json::Value,serde_json::Value,serde_json::Value),NativeNumericAuditError>{
+    let bad=||NativeNumericAuditError::ForeignSource;
+    let mut db=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='10000ms'")?;
+    let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,revision)
+        .map_err(|_|bad())?;
+    let snapshot=crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot::load(
+        &mut tx,revision,parser_run,"slr-strict-numeric-pnf-v1").map_err(|_|bad())?;
+    if source.source_ref!=expected_source||source.acquisition_receipt_ref!=expected_acquisition
+        ||source.document_ref!=snapshot.manifest.document_ref||text!=snapshot.text
+        ||snapshot.manifest.canonical_content_sha256!=expected_sha{return Err(bad());}
+    let evidence=snapshot.restrict(&mut tx,None,None).map_err(|_|bad())?;
+    let native=project_recorded_source_predicates_indexed_on_tx(&mut tx,revision,parser_run,
+        &snapshot.manifest.document_ref,expected_sha,&snapshot.text,&snapshot.bounds,None,&evidence,false)?;
+    let names=project_original_source_name_demands_with_policy(&evidence,&snapshot.text,&snapshot.bounds,
+        revision,parser_run,consumer,true)?;
+    if names["full_document_parser_coverage"]!=true||native["full_document_parser_coverage"]!=true
+        ||native["complete_recorded_parser_region_batch_coverage"]!=true{return Err(bad());}
+    let moments=crate::native_batch_moments::apply_checked_batch_moments_tx(
+        &mut tx,consumer,&native,feature,diagnostic,verify_full,false)?;
+    tx.commit()?;
+    Ok((names,native,moments))
+}
+
 /// Same original source and checked PNF owners, but a bounded parser job
 /// window. All names and factors use the same borrowed evidence and the
 /// same read-only transaction. No global coverage or absence is paid.
