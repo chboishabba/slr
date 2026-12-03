@@ -186,6 +186,7 @@ pub fn install_native_source_candidate_delta(config:&DatabaseConfig)->Result<(),
     let mut tx=db.transaction().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
     tx.batch_execute(DDL).map_err(pg)?;
+    tx.batch_execute(crate::source_report_acquisition::DDL).map_err(pg)?;
     tx.commit().map_err(pg)
 }
 

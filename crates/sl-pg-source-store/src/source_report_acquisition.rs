@@ -1,0 +1,176 @@
+//! Fenced candidate acquisition lifecycle in the existing source-report owner.
+//! Provider I/O is outside the transaction; exactly-once network execution is
+//! not claimed. A committed outcome can be recovered without a provider call.
+use crate::DatabaseConfig;
+use postgres::{Client,NoTls,IsolationLevel,Transaction};
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+
+pub(crate) const DDL:&str=r#"
+CREATE TABLE IF NOT EXISTS ingest.source_report_acquisition(
+ consumer_ref text NOT NULL,campaign_ref text NOT NULL,operation_ref text NOT NULL,
+ expected_sequence bigint NOT NULL CHECK(expected_sequence>=0),expected_head_ref text NOT NULL,
+ route text NOT NULL,selection_ref text NOT NULL,selection_bytes bytea NOT NULL,
+ fence bigint NOT NULL CHECK(fence>0),lease_until timestamptz NOT NULL,
+ outcome jsonb,outcome_ref text,
+ PRIMARY KEY(consumer_ref,campaign_ref,operation_ref),
+ FOREIGN KEY(consumer_ref,campaign_ref) REFERENCES ingest.source_report_campaign_head(consumer_ref,campaign_ref),
+ CHECK((outcome IS NULL)=(outcome_ref IS NULL)));
+CREATE UNIQUE INDEX IF NOT EXISTS source_report_acquisition_one_pending
+ ON ingest.source_report_acquisition(consumer_ref,campaign_ref) WHERE outcome IS NULL;
+CREATE INDEX IF NOT EXISTS source_report_acquisition_route_idx
+ ON ingest.source_report_acquisition(consumer_ref,campaign_ref,route);
+CREATE OR REPLACE FUNCTION ingest.guard_source_report_acquisition() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP='UPDATE' THEN
+  IF OLD.outcome IS NULL AND
+    (to_jsonb(OLD)-ARRAY['fence','lease_until','outcome','outcome_ref'])=
+    (to_jsonb(NEW)-ARRAY['fence','lease_until','outcome','outcome_ref']) AND
+    ((NEW.outcome IS NULL AND NEW.fence=OLD.fence+1 AND OLD.lease_until<=clock_timestamp() AND NEW.lease_until>clock_timestamp())
+     OR (NEW.outcome IS NOT NULL AND NEW.fence=OLD.fence AND NEW.lease_until=OLD.lease_until AND OLD.lease_until>clock_timestamp()))
+  THEN RETURN NEW; END IF;
+ END IF;
+ RAISE EXCEPTION 'invalid acquisition lifecycle mutation';
+END;
+$$;
+DO $$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_acquisition'::regclass AND tgname='guard_source_report_acquisition') THEN
+ CREATE TRIGGER guard_source_report_acquisition BEFORE UPDATE OR DELETE ON ingest.source_report_acquisition
+ FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_report_acquisition();
+ END IF;
+END;
+$$;
+"#;
+fn pg(e:postgres::Error)->String{format!("{e:?}")}
+fn hash(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
+fn digest(v:&Value)->Result<String,String>{Ok(hash(&serde_json::to_vec(v).map_err(|e|e.to_string())?))}
+fn field<'a>(v:&'a Value,k:&str)->Result<&'a str,String>{
+    v[k].as_str().filter(|s|!s.trim().is_empty()).ok_or_else(||format!("missing {k}"))
+}
+fn check_selection(consumer:&str,bytes:&[u8])->Result<(String,String),String>{
+    let v:Value=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
+    if v["schema"]!="slr.recursive-route-selection.v2"||v["consumer_ref"]!=consumer
+        ||v["candidate_only"]!=true||v["proof_payment_created"]!=false{
+        return Err("foreign original candidate selection".into());}
+    let route=field(&v["selection"],"route")?.to_owned();
+    let depth=v["selection"]["depth"].as_u64().ok_or("missing selection depth")?;
+    if v["bounds"]["article_depth"].as_u64().is_none_or(|n|depth>n)
+        ||!v["origin_witnesses"].as_array().is_some_and(|a|!a.is_empty()){
+        return Err("selection outside original breadth contract".into());}
+    Ok((route,hash(bytes)))
+}
+fn lock_head(tx:&mut Transaction<'_>,consumer:&str,campaign:&str)->Result<(i64,String),String>{
+    let row=tx.query_opt("SELECT sequence,head_ref FROM ingest.source_report_campaign_head
+        WHERE consumer_ref=$1 AND campaign_ref=$2 FOR UPDATE",&[&consumer,&campaign]).map_err(pg)?
+        .ok_or("unknown campaign publication scope")?;
+    Ok((row.get(0),row.get(1)))
+}
+/// Same selection + head identifies the operation. A live lease is not stolen.
+/// Expired leases can resume with a new fence. A committed result is returned
+/// before checking the live head, and never replaced.
+pub fn reserve_native_candidate_acquisition(config:&DatabaseConfig,consumer:&str,campaign:&str,
+    sequence:i64,head:&str,selection_bytes:&[u8],lease_seconds:i64)->Result<Value,String>{
+    if sequence<0||[consumer,campaign,head].iter().any(|s|s.trim().is_empty())
+      ||!(1..=90).contains(&lease_seconds){return Err("invalid acquisition scope/lease".into());}
+    let (route,selection)=check_selection(consumer,selection_bytes)?;
+    let op=digest(&json!(["slr.candidate-acquisition.v1",consumer,campaign,sequence,head,selection]))?;
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    let current=lock_head(&mut tx,consumer,campaign)?;
+    let old=tx.query_opt("SELECT expected_sequence,expected_head_ref,route,selection_ref,selection_bytes,fence,
+      lease_until>clock_timestamp(),outcome,outcome_ref FROM ingest.source_report_acquisition
+      WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3",&[&consumer,&campaign,&op]).map_err(pg)?;
+    let mut fence=1_i64;
+    let mut replay=None;
+    if let Some(r)=old{
+        if r.get::<_,i64>(0)!=sequence||r.get::<_,String>(1)!=head||r.get::<_,String>(2)!=route
+           ||r.get::<_,String>(3)!=selection||r.get::<_,Vec<u8>>(4)!=selection_bytes{
+            return Err("changed original acquisition operation".into());}
+        fence=r.get(5);
+        let outcome:Option<Value>=r.get(7);
+        if let Some(v)=outcome{
+            if r.get::<_,Option<String>>(8).as_deref()!=Some(digest(&v)?.as_str()){
+                return Err("acquisition outcome digest mismatch".into());}
+            replay=Some(v);
+        }else{
+            if current!=(sequence,head.to_owned()){return Err("stale acquisition checkpoint".into());}
+            if r.get::<_,bool>(6){return Err("acquisition lease still live".into());}
+            fence=fence.checked_add(1).ok_or("acquisition fence overflow")?;
+            if tx.execute("UPDATE ingest.source_report_acquisition SET fence=$4,
+              lease_until=clock_timestamp()+$5::bigint*interval '1 second'
+              WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND outcome IS NULL",
+              &[&consumer,&campaign,&op,&fence,&lease_seconds]).map_err(pg)?!=1{return Err("lost acquisition lease".into());}
+        }
+    }else{
+        if current!=(sequence,head.to_owned()){return Err("stale acquisition checkpoint".into());}
+        // Unique pending slot also prevents a different selection from
+        // bypassing the original operation after timeout.
+        tx.execute("INSERT INTO ingest.source_report_acquisition
+          (consumer_ref,campaign_ref,operation_ref,expected_sequence,expected_head_ref,route,selection_ref,selection_bytes,fence,lease_until)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,1,clock_timestamp()+$9::bigint*interval '1 second')",
+          &[&consumer,&campaign,&op,&sequence,&head,&route,&selection,&selection_bytes,&lease_seconds]).map_err(pg)?;
+    }
+    let result=json!({"schema":"slr.native-candidate-acquisition-reservation.v1","consumer_ref":consumer,"campaign_ref":campaign,
+        "operation_ref":op,"route":route,"selection_ref":selection,"expected_sequence":sequence,"expected_head_ref":head,
+        "fence":fence,"committed_outcome":replay,"provider_call_required":replay.is_none(),"candidate_only":true,
+        "proof_payment_created":false});
+    tx.commit().map_err(pg)?;Ok(result)
+}
+
+/// Outcome is a candidate-only typed Result<ArticlePacket,String> encoded by
+/// the existing Rust campaign caller, after ArticlePacket::reopen + stage.
+/// This store checks envelope/route/digest, not the original provider parser.
+pub fn record_native_candidate_acquisition(config:&DatabaseConfig,consumer:&str,campaign:&str,operation:&str,
+    fence:i64,outcome:&Value)->Result<Value,String>{
+    if fence<=0||outcome["schema"]!="slr.native-candidate-acquisition-outcome.v1"
+        ||outcome["candidate_only"]!=true||outcome["proof_payment_created"]!=false{
+        return Err("invalid candidate acquisition outcome".into());}
+    let result=outcome["result"].as_object().ok_or("missing typed acquisition result")?;
+    if result.len()!=1||!(result.get("Ok").is_some_and(Value::is_object)
+        ||result.get("Err").and_then(Value::as_str).is_some_and(|s|!s.is_empty())){
+        return Err("invalid typed acquisition result".into());}
+    let sha=digest(outcome)?;
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    let current=lock_head(&mut tx,consumer,campaign)?;
+    let r=tx.query_opt("SELECT expected_sequence,expected_head_ref,route,selection_ref,fence,lease_until>clock_timestamp(),
+        outcome,outcome_ref FROM ingest.source_report_acquisition WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 FOR UPDATE",
+        &[&consumer,&campaign,&operation]).map_err(pg)?.ok_or("unknown acquisition operation")?;
+    let route:String=r.get(2);let selection:String=r.get(3);
+    if outcome["route"]!=route||outcome["selection_ref"]!=selection{return Err("foreign acquisition outcome".into());}
+    if let Some(p)=result.get("Ok"){
+        if p["receipt"]["candidate_route"]!=route{return Err("foreign article packet route".into());}
+    }
+    let prior:Option<Value>=r.get(6);let replay=prior.is_some();
+    if let Some(p)=prior{
+        if p!=*outcome||r.get::<_,Option<String>>(7).as_deref()!=Some(sha.as_str()){
+            return Err("changed committed acquisition outcome".into());}
+    }else{
+        if current!=(r.get::<_,i64>(0),r.get::<_,String>(1))||r.get::<_,i64>(4)!=fence||!r.get::<_,bool>(5){
+            return Err("stale acquisition fence or head".into());}
+        if tx.execute("UPDATE ingest.source_report_acquisition SET outcome=$4,outcome_ref=$5
+          WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND fence=$6 AND outcome IS NULL",
+          &[&consumer,&campaign,&operation,outcome,&sha,&fence]).map_err(pg)?!=1{return Err("lost acquisition result fence".into());}
+    }
+    tx.commit().map_err(pg)?;
+    Ok(json!({"operation_ref":operation,"outcome_ref":sha,"exact_replay":replay,"candidate_only":true,
+      "proof_payment_created":false,"source_publication_paid":false}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test] fn selection_scope_and_digest(){
+        let v=json!({"schema":"slr.recursive-route-selection.v2","consumer_ref":"c","candidate_only":true,
+            "proof_payment_created":false,"selection":{"route":"r","depth":1},"bounds":{"article_depth":1},
+            "origin_witnesses":[{"depth":1}]});
+        let bytes=serde_json::to_vec(&v).unwrap();
+        assert_eq!(check_selection("c",&bytes).unwrap(),("r".into(),hash(&bytes)));
+        assert!(check_selection("foreign",&bytes).is_err());
+        let mut bad=v;bad["selection"]["depth"]=json!(2);
+        assert!(check_selection("c",&serde_json::to_vec(&bad).unwrap()).is_err());
+    }
+}
