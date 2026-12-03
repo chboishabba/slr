@@ -160,16 +160,35 @@ pub(crate) fn apply_checked_batch_moments_tx(
             VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(consumer_ref,scope_ref) DO UPDATE SET inventory_sha256=EXCLUDED.inventory_sha256",
             &[&consumer,&scope,&revision,&parser,&sha,&inventory])?;
     }
+    // All changed keys are in this checked source scope. Keep one serializable
+    // transaction and the original row cardinality invariant, not per-row I/O.
+    let mut upserts=Vec::new();
+    let mut deletes=Vec::new();
     for (k,(_,after)) in &delta{
-        if let Some(features)=after{
-            let values=features.iter().cloned().collect::<Vec<_>>();
-            tx.execute("INSERT INTO ingest.slr_source_batch_mp_row(consumer_ref,scope_ref,batch_ref,features)
-                VALUES($1,$2,$3,$4) ON CONFLICT(consumer_ref,scope_ref,batch_ref) DO UPDATE SET features=EXCLUDED.features",
-                &[&consumer,&k.0,&k.1,&values])?;
-        }else if tx.execute("DELETE FROM ingest.slr_source_batch_mp_row
-            WHERE consumer_ref=$1 AND scope_ref=$2 AND batch_ref=$3",&[&consumer,&k.0,&k.1])?!=1{
-            return Err(Error::AdmissionProbeInvariant);
+        if k.0!=scope{return Err(Error::AdmissionProbeInvariant);}
+        match after{
+            Some(features)=>upserts.push(json!({"batch_ref":k.1,"features":features})),
+            None=>deletes.push(k.1.clone()),
         }
+    }
+    let mut row_write_statements=0;
+    if !upserts.is_empty(){
+        let payload=Value::Array(upserts);
+        let expected=payload.as_array().ok_or(Error::AdmissionProbeInvariant)?.len() as u64;
+        let changed=tx.execute("INSERT INTO ingest.slr_source_batch_mp_row(consumer_ref,scope_ref,batch_ref,features)
+            SELECT $1,$2,r.batch_ref,r.features
+            FROM jsonb_to_recordset($3::jsonb) AS r(batch_ref text,features text[])
+            ON CONFLICT(consumer_ref,scope_ref,batch_ref) DO UPDATE SET features=EXCLUDED.features",
+            &[&consumer,&scope,&payload])?;
+        if changed!=expected{return Err(Error::AdmissionProbeInvariant);}
+        row_write_statements+=1;
+    }
+    if !deletes.is_empty(){
+        let changed=tx.execute("DELETE FROM ingest.slr_source_batch_mp_row
+            WHERE consumer_ref=$1 AND scope_ref=$2 AND batch_ref=ANY($3::text[])",
+            &[&consumer,&scope,&deletes])?;
+        if changed!=deletes.len() as u64{return Err(Error::AdmissionProbeInvariant);}
+        row_write_statements+=1;
     }
     let p=index.panel().checkpoint();
     let revision_now=if previous_revision==0||inventory_changed||!delta.is_empty(){
@@ -188,6 +207,7 @@ pub(crate) fn apply_checked_batch_moments_tx(
         "scope_ref":scope,"original_inventory_sha256":inventory,"revision":revision_now,
         "prior_revision":previous_revision,"source_batch_rows":successor.len(),"world_batch_rows":next.len(),
         "changed_rows":delta.len(),"rank_changed":rank_changed,
+        "row_write_statements":row_write_statements,"full_world_inventory_reopened":true,
         "retained_pair_coordinates":triangle(common),"new_pair_joins":triangle(p.columns.len())-triangle(common),
         "owner_order":next.keys().collect::<Vec<_>>(),"integer_panel":panel_value(&p),
         "diagnostic":diagnostic,"full_rebuild_reference_checked":verify_full,

@@ -35,13 +35,13 @@ struct State{
     schema:String, consumer:String,bounds:Bounds,
     origins:BTreeMap<String,BTreeSet<Origin>>,outcomes:BTreeMap<String,Outcome>,
     packets:Vec<(ArticleKey,ArticlePacket)>,associations:Vec<Association>,
-    searches:Vec<(SearchKey,Result<MentionSearch,String>)>,
-    entities:Vec<(String,Result<EntityCheckpoint,String>)>,
+    #[serde(default,skip_serializing)] searches:Vec<(SearchKey,Result<MentionSearch,String>)>,
+    #[serde(default,skip_serializing)] entities:Vec<(String,Result<EntityCheckpoint,String>)>,
     residuals:Vec<ProofResidual>,
     active:Option<String>,completed:BTreeSet<String>,
-    entity_json:BTreeMap<String,Value>,
+    #[serde(default,skip_serializing)] entity_json:BTreeMap<String,Value>,
     #[serde(default)] discovery_v2_completed:BTreeSet<String>,
-    #[serde(default)] jmd_replays:BTreeMap<String,Value>,
+    #[serde(default,skip_serializing)] jmd_replays:BTreeMap<String,Value>,
     #[serde(default)] formal_wake_observations:BTreeMap<String,Value>,
 }
 impl State{
@@ -54,7 +54,6 @@ impl State{
         residuals:self.residuals.clone(),satisfied_payment_refs:vec![],contested_coordinate_refs:vec![],
         authority_blocked_refs:vec![],authority:"experimental_candidate_only"}}
     fn ledger(&self)->MentionLedger{MentionLedger{searches:self.searches.iter().cloned().collect(),entities:self.entities.iter().cloned().map(|(q,e)|(q,e.map(AcquiredEntityRdf::from))).collect()}}
-    fn update_ledger(&mut self,l:MentionLedger){self.searches=l.searches.into_iter().collect();self.entities=l.entities.into_iter().map(|(q,e)|(q,e.map(EntityCheckpoint::from))).collect();}
     fn packet(&self)->Res<&ArticlePacket>{
         let route=self.active.as_ref().ok_or("no active route")?;
         let key=match self.outcomes.get(route){Some(Outcome::Acquired(k))=>k,_=>return Err("active route not acquired".into())};
@@ -72,7 +71,76 @@ fn write_atomic(p:&Path,bytes:&[u8])->Res<()>{
     if let Some(parent)=p.parent(){fs::File::open(parent)?.sync_all()?;}
     Ok(())
 }
-fn save(root:&Path,s:&State)->Res<()>{write_atomic(&root.join("state.json"),&serde_json::to_vec(s)?)}
+const LEDGER_KINDS:[&str;4]=["search","entity","input","replay"];
+fn ledger_dir(root:&Path,kind:&str)->PathBuf{root.join("ledger-v2").join(kind)}
+fn ledger_path<K:Serialize>(root:&Path,kind:&str,key:&K)->Res<PathBuf>{
+    Ok(ledger_dir(root,kind).join(format!("{}.json",sha(&serde_json::to_vec(key)?))))
+}
+fn put_record<K:Serialize,V:Serialize>(root:&Path,kind:&str,key:&K,v:&V,install:bool)->Res<()>{
+    let path=ledger_path(root,kind,key)?;
+    let bytes=serde_json::to_vec(&(key,v))?;
+    if path.exists(){
+        let old=fs::read(&path)?;
+        if old==bytes{return Ok(());}
+        if install{return Err("conflicting legacy ledger migration record".into());}
+        // A key's own continuation may advance; do not overwrite another key.
+        let prior:Value=serde_json::from_slice(&old)?;
+        if prior.get(0)!=Some(&serde_json::to_value(key)?){return Err("ledger key collision".into());}
+    }
+    write_atomic(&path,&bytes)
+}
+fn read_records<K:Ord+Serialize+serde::de::DeserializeOwned,V:serde::de::DeserializeOwned>(
+    root:&Path,kind:&str)->Res<BTreeMap<K,V>>{
+    let mut records=BTreeMap::new();
+    for entry in fs::read_dir(ledger_dir(root,kind))?{
+        let path=entry?.path();
+        if path.extension().and_then(|x|x.to_str())!=Some("json"){continue;}
+        let (key,v):(K,V)=serde_json::from_slice(&fs::read(&path)?)?;
+        if ledger_path(root,kind,&key)?!=path||records.insert(key,v).is_some(){
+            return Err("ledger key/path mismatch or duplicate".into());
+        }
+    }
+    Ok(records)
+}
+fn create_ledger_dirs(root:&Path)->Res<()>{
+    for kind in LEDGER_KINDS{fs::create_dir_all(ledger_dir(root,kind))?;}
+    fs::File::open(root.join("ledger-v2"))?.sync_all()?;
+    fs::File::open(root)?.sync_all()?;
+    Ok(())
+}
+fn save(root:&Path,s:&State)->Res<()>{
+    if s.schema!="slr.recursive-world-checkpoint.v2"{return Err("refuse non-v2 state write".into());}
+    write_atomic(&root.join("state.json"),&serde_json::to_vec(s)?)
+}
+fn load_state(root:&Path)->Res<State>{
+    let bytes=fs::read(root.join("state.json"))?;
+    let mut s:State=serde_json::from_slice(&bytes)?;
+    if s.schema=="slr.recursive-world-checkpoint.v1"{
+        // Under the existing lifetime lock: copy, verify, publish the new
+        // schema marker last. A killed migration can resume the exact copies.
+        create_ledger_dirs(root)?;
+        let backup=root.join(format!("state-v1-{}.json",sha(&bytes)));
+        if backup.exists(){if fs::read(&backup)?!=bytes{return Err("legacy backup changed".into());}}
+        else{write_atomic(&backup,&bytes)?;}
+        for (k,v) in &s.searches{put_record(root,"search",k,v,true)?;}
+        for (k,v) in &s.entities{put_record(root,"entity",k,v,true)?;}
+        for (k,v) in &s.entity_json{put_record(root,"input",k,v,true)?;}
+        for (k,v) in &s.jmd_replays{put_record(root,"replay",k,v,true)?;}
+        if read_records::<SearchKey,Result<MentionSearch,String>>(root,"search")?.len()!=s.searches.len()
+            ||read_records::<String,Result<EntityCheckpoint,String>>(root,"entity")?.len()!=s.entities.len()
+            ||read_records::<String,Value>(root,"input")?.len()!=s.entity_json.len()
+            ||read_records::<String,Value>(root,"replay")?.len()!=s.jmd_replays.len(){
+            return Err("legacy ledger migration inventory mismatch".into());
+        }
+        s.schema="slr.recursive-world-checkpoint.v2".into();
+        save(root,&s)?;
+    }else if s.schema!="slr.recursive-world-checkpoint.v2"{return Err("unsupported checkpoint".into());}
+    s.searches=read_records(root,"search")?.into_iter().collect();
+    s.entities=read_records(root,"entity")?.into_iter().collect();
+    s.entity_json=read_records(root,"input")?;
+    s.jmd_replays=read_records(root,"replay")?;
+    Ok(s)
+}
 fn emit(v:Value)->Res<()>{println!("{}",serde_json::to_string(&v)?);Ok(())}
 fn value(p:&Path)->Res<Value>{Ok(serde_json::from_slice(&fs::read(p)?)?)}
 fn required<'a>(v:&'a Value,key:&str)->Res<&'a str>{Ok(v[key].as_str().filter(|s|!s.is_empty()).ok_or(format!("missing {key}"))?)}
@@ -150,7 +218,8 @@ fn main()->Res<()>{
         if a.len()!=7{return Err("init CONSUMER DEPTH ATTEMPTS GRAPH_HOPS SEED_URL".into());}
         fs::create_dir(root)?;fs::create_dir(root.join("articles"))?;fs::create_dir(root.join("entities"))?;
         let mut c=Campaign::default();c.seed(a[6].clone());
-        let s=State{schema:"slr.recursive-world-checkpoint.v1".into(),consumer:a[2].clone(),
+        create_ledger_dirs(root)?;
+        let s=State{schema:"slr.recursive-world-checkpoint.v2".into(),consumer:a[2].clone(),
             bounds:Bounds{article_depth:a[3].parse()?,max_attempts:a[4].parse()?,graph_hops:a[5].parse()?},
             origins:c.origins,outcomes:c.outcomes,packets:vec![],associations:vec![],searches:vec![],entities:vec![],
             residuals:vec![],active:None,completed:BTreeSet::new(),entity_json:BTreeMap::new(),discovery_v2_completed:BTreeSet::new(),jmd_replays:BTreeMap::new(),formal_wake_observations:BTreeMap::new()};
@@ -161,8 +230,7 @@ fn main()->Res<()>{
     // filename is not a live lease. Linux native host, no extra dependency.
     // Do not concurrently run the historical create_new-lock executable.
     let _guard=operator_lock(root)?;
-    let mut s:State=serde_json::from_slice(&fs::read(root.join("state.json"))?)?;
-    if s.schema!="slr.recursive-world-checkpoint.v1"{return Err("unsupported checkpoint".into());}
+    let mut s=load_state(root)?;
     match op{
         "extend-bounds"=>{
             if a.len()!=6||a[5]!="--commit"{return Err("extend-bounds DEPTH ATTEMPTS GRAPH_HOPS --commit".into());}
@@ -282,7 +350,7 @@ fn main()->Res<()>{
                 None=>true,Some(Ok(search))=>search.needs_page(),Some(Err(_))=>false
             }).collect();
             let budget:usize=a[3].parse()?;let progress=sensiblaw_core::progress::Progress::new("recursive-name-search","keys",Some(pending.len()));
-            let mut n=0;for key in pending.iter().take(budget){l.search(key.clone(),true)?;s.update_ledger(l.clone());save(root,&s)?;n+=1;progress.update(n,"durable search attempt");}
+            let mut n=0;for key in pending.iter().take(budget){l.search(key.clone(),true)?;put_record(root,"search",key,l.searches.get(key).ok_or("missing search result")?,false)?;n+=1;progress.update(n,"durable search attempt");}
             let remaining=pending.iter().filter(|k|match l.searches.get(*k){
                 None=>true,Some(Ok(search))=>search.needs_page(),Some(Err(_))=>false
             }).count();
@@ -311,9 +379,11 @@ fn main()->Res<()>{
             let mut n=0;
             for q in pending_subjects.iter().take(budget){
                 l.entities.insert(q.clone(),fetch_latest_entity_rdf_revision_receipt(q).map_err(|e|e.to_string()));
-                s.update_ledger(l.clone());save(root,&s)?;n+=1;progress.update(n,"durable page subject candidate");
+                let record=l.entities.get(q).ok_or("missing subject result")?.clone().map(EntityCheckpoint::from);
+                put_record(root,"entity",q,&record,true)?;n+=1;progress.update(n,"durable page subject candidate");
             }
-            for (qid,key) in pending.iter().take(budget.saturating_sub(n)){l.fetch_entity(key,qid,true)?;s.update_ledger(l.clone());save(root,&s)?;n+=1;progress.update(n,"durable entity attempt");}
+            for (qid,key) in pending.iter().take(budget.saturating_sub(n)){l.fetch_entity(key,qid,true)?;let record=l.entities.get(qid).ok_or("missing entity result")?.clone().map(EntityCheckpoint::from);
+                put_record(root,"entity",qid,&record,true)?;n+=1;progress.update(n,"durable entity attempt");}
             progress.finish("bounded","candidate entity only");emit(json!({"attempted":n,"remaining":total-n}))
         }
         "jmd-input"=>{
@@ -327,8 +397,14 @@ fn main()->Res<()>{
                     let file=root.join("entities").join(format!("{qid}-{rev}.json"));
                     write_atomic(&file,&raw)?;s.entity_json.insert(qid.clone(),json!({"receipt":receipt,"file":file.file_name().unwrap().to_string_lossy()}));
                 },Err(e)=>{s.entity_json.insert(qid.clone(),json!({"error":e.to_string(),"revision":rev}));}}
-                save(root,&s)?;n+=1;progress.update(n,"durable original input attempt");
+                put_record(root,"input",qid,s.entity_json.get(qid).ok_or("missing original input result")?,true)?;
+                n+=1;progress.update(n,"durable original input attempt");
             }
+            progress.finish("bounded","proof inputs only");emit(json!({"attempted":n,"remaining":pending.len()-n,
+                "proof_inputs":s.entity_json.values().filter(|v|v["file"].as_str().is_some()).count()}))
+        }
+        "jmd-manifest"=>{
+            if a.len()!=2{return Err("jmd-manifest takes no arguments".into());}
             let mut manifest=String::new();
             for (q,v) in &s.entity_json{if let Some(file)=v["file"].as_str(){
                 let file=root.join("entities").join(file);let receipt=&v["receipt"];
@@ -340,7 +416,7 @@ fn main()->Res<()>{
                 manifest.push_str(&format!("{q}\t{p}\t{}\n",required(receipt,"entity_sha256")?));
             }}
             write_atomic(&root.join("jmd-input.tsv"),manifest.as_bytes())?;
-            progress.finish("bounded","proof inputs only");emit(json!({"attempted":n,"remaining":pending.len()-n,"proof_inputs":manifest.lines().count()}))
+            emit(json!({"proof_inputs":manifest.lines().count(),"manifest":root.join("jmd-input.tsv")}))
         }
         "jmd-next"=>{
             if a.len()!=3||!head_valid(&a[2]){return Err("jmd-next GOLDEN_HEAD".into());}
@@ -381,7 +457,11 @@ fn main()->Res<()>{
             let artifact=root.join("entities").join(format!("jmd-{}",sha(key.as_bytes())));
             if let Some(old)=s.jmd_replays.get(&key){
                 if old!=&receipt||fs::read(&artifact)?!=bytes{return Err("conflicting replay; retain original receipt".into());}
-            }else{write_atomic(&artifact,&bytes)?;s.jmd_replays.insert(key,receipt.clone());save(root,&s)?;}
+            }else{
+                if artifact.exists(){if fs::read(&artifact)?!=bytes{return Err("conflicting interrupted replay artifact".into());}}
+                else{write_atomic(&artifact,&bytes)?;}
+                put_record(root,"replay",&key,&receipt,true)?;
+            }
             emit(receipt)
         }
         "reenter"=>{

@@ -71,12 +71,12 @@ exhausted=0; start=$SECONDS
 for ((i=1;i<=STEPS;i++));do
   status=0; bash scripts/run_recursive_article_native.sh --commit >"$OUT/step.json.tmp" 2>>"$OUT/steps.log" || status=$?
   mv "$OUT/step.json.tmp" "$OUT/step.json"
-  call "$DRIVER" "$SLR_WORLD_ROOT" report >"$OUT/world.json.tmp"; mv "$OUT/world.json.tmp" "$OUT/world.json"
   printf "P0 step=%s/%s elapsed=%ss status=%s\n" "$i" "$STEPS" "$((SECONDS-start))" "$status" >&2
   if [[ "$status" != 0 && "$status" != 3 && "$status" != 4 ]];then hold "recursive worker exit $status"; break; fi
   if [[ "$status" == 4 ]] || jq -e -s 'any(.[]; .stop==true)' "$OUT/step.json" >/dev/null 2>&1;then exhausted=1; break;fi
 done
 ((exhausted==1)) || hold "acquisition budget or step limit not exhausted"
+call "$DRIVER" "$SLR_WORLD_ROOT" report >"$OUT/world.json.tmp"; mv "$OUT/world.json.tmp" "$OUT/world.json"
 jq -e '.active==null and .report.pending_in_depth==0 and .report.failed_routes==0 and .report.breadth_exhausted==true
   and .completed_native_discovery==.report.attempted_routes
   and (.acquisition_holds|type=="object" and all(.[]; .==0))' "$OUT/world.json" >/dev/null ||
@@ -87,6 +87,18 @@ if [[ -s "$OUT/gap-audit.json" ]];then
   jq -e '.verified_article_paths>0 and (.verified_reentered_residuals|length)>0 and .proof_payment_created==false' "$OUT/gap-audit.json" >/dev/null ||
     hold "no exercised original proof-gap article route"
 fi
+# Preserve the original golden gate, but do not serialize it with acquisition.
+# A separate bounded replay budget permits restart without reacquisition.
+JMD_STEPS="${SLR_P0_MAX_JMD_STEPS:-$STEPS}"
+[[ "$JMD_STEPS" =~ ^[1-9][0-9]*$ ]] || exit 2
+for ((i=1;i<=JMD_STEPS;i++));do
+  status=0; bash scripts/run_recursive_jmd_native.sh --commit >"$OUT/jmd-step.json.tmp" 2>>"$OUT/jmd-steps.log" || status=$?
+  mv "$OUT/jmd-step.json.tmp" "$OUT/jmd-step.json"
+  printf 'P0 golden replay step=%s/%s status=%s\n' "$i" "$JMD_STEPS" "$status" >&2
+  if [[ "$status" == 0 ]];then break;fi
+  if [[ "$status" != 3 ]];then hold "golden replay worker exit $status";break;fi
+done
+call "$DRIVER" "$SLR_WORLD_ROOT" jmd-manifest >"$OUT/jmd-manifest.json" || hold "original JMD manifest export held"
 call "$DRIVER" "$SLR_WORLD_ROOT" jmd-audit "$SLR_GOLDEN_LEAN_HEAD" >"$OUT/jmd-audit.json"
 jq -e '.inputs>0 and .pending==0 and .held_or_failed==0 and .audited==.inputs' "$OUT/jmd-audit.json" >/dev/null || hold "golden entity replays pending or failed"
 count=0
