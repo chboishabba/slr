@@ -11,6 +11,39 @@ SLR is the production SensibLaw runtime. DASHI/Agda is the golden semantic and
 architectural reference. The old Python SensibLaw code remains useful product
 and historical evidence, but it is not the production runtime authority.
 
+## 2026-12-03 — PR reconciliation and main convergence (P0)
+
+**One production branch and one indexed world.** The [graph-first P0 ledger](roadmap/graph_first_incremental_world_p0.md) controls implementation. This reconciliation is an administrative/source audit, not a fresh runtime, kernel or PostgreSQL certification. Do not open a parallel replacement PR for a retained owner. Preserve history, original authorship, exact receipts and negative controls; no branch deletion.
+
+### Audit and disposition
+
+52 open draft PRs were inspected. At audit baseline main `bc4aae10cb603d0ed1928d76e435193ce70b50c9`, the following exact PR heads were already main ancestors (zero ahead, zero changed paths). Closed administratively without replay or source deletion: #2, #3, #4, #6, #7, #8, #9, #11, #13, #14, #15, #17, #18, #19, #21–25, #29, #33, #34, #42, #44, #46, #47, #54, #55 (28). GitHub may report closed/unmerged because their original bases were historical stack branches; ancestry, not that badge, is the integration witness.
+
+| Existing owner | Required reconciliation / merge gate |
+|---|---|
+| #79 → #80 | Primary world/PNF/graph integration. #79 has 80 unique commits / 31 paths vs audit main; #80 has 491 unique commits and comparison was capped at 300 paths. #72 and #76 are exact ancestors of #79 and #80; don't replay them separately. #79 is an ancestor of #80. Reconcile against newest main, especially graph-first planning, use existing source-report and graph/PG owners. Finish R01–R15 and the full controlling ledger, then local exact-head checks before merging the integrated stack in dependency order. |
+| #1, #5, #12, #16, #20 | Historical tails, not whole baseline merges: #1 six unique commits (metrics/verification/Cargo); #5 one unique relation-row export commit; #12 six provider/CI commits; #16 one test-only commit; #20 five context-federation commits. Compare individual files/functions against modern equivalents, transplant only missing compatible deltas and original tests. Do not introduce CI or duplicate providers. |
+| #10 | 51 unique source-unit/Nat commits: compare with native #79/#80 and current S29 source/payment owners; retain missing source-bundle and original provenance/reopen tests; local PG gate remains open. |
+| #36, #59 | #36 has 20 unique commits (legal case battery, adversarial proof search, shared world); #59 116 unique commits (controversy, Woogaroo). Reconcile with current native shared-world, legal runtime and S29/REL, preserving one graph and exact matter/review scope. No separate legal store. |
+| #35, #38, #39, #50 | Digital-ESD: #35 reports three divergent commits but zero net comparison paths; verify source/history before closure. #38 live retrieval, #39 document text materialisation, #50 PG corpus world: retain only necessary generic native ingestion/graph seams, Python thin interface/reference only. Preserve actual study screening and full-text authority boundaries. |
+| #71, #73 | Archived chat source references and native world compile: compare against existing #46 ancestry and graph-first source intake. No duplicate archive authority or canonical JSON/SQLite world. |
+| #75, #82, #83 | Protected fleet draft, native signed-cut kernel, native attempt/CAS/PG journal: combine at existing SLR proof frontier; #82 and #83 both modify scheduler lib; #75 intersects graph/proof boundaries. No new dispatch/store; test candidate-only/no-resend, failure/restart, exact scoped receipts. #82/#83 source-written, not locally accepted. |
+| #77 | Read-only Leech grammar export: retain source/run/Unicode/revision identity; audit against Rust-native parser/graph read ABI. Python transport only, no semantic ownership. |
+| #81 | Indexed modal candidate consumer: integrate after graph/evidence owner changes; verify missing context residual, source identity, no semantic promotion. Source-written tests unexecuted. |
+| #74 | Documentation-only cockpit intent absorbed into this main roadmap below with current owner boundary; no runtime feature promoted. |
+
+### Cockpit / fleet interface (reconciles #74)
+
+SLR owns production source, semantic admission, proof-demand routing, candidate scheduling and native execution lifecycle; ITIR MCP/AO is integration and authorised operator transport, StatiBaker is temporal observer, itir-dioxus owns operator views and wgpu interaction. Trace mission/obligation → competing attempts → source/revision/span → proof-frontier delta → reviewed evidence/payment → exact compiler/kernel receipt → next residual. Keep unsuccessful attempts, explicit abstentions, scope and independent verification, time and cost dimensions. Operator actions go through governed native commands, not direct semantic writes. P0: bounded typed graph-indexed projection, restart/replay and exact deep links on a persisted mission; P1: typed Dioxus VisualisationIr projection and independent status/cost/gap axes; P2: candidate strategy experiments only, held-out tests and explicit budgets/negative results. Preserve original #74 sources/research references in its PR history. No JSON semantic ABI, no second store, no implied certification or external action.
+
+### Merge acceptance sequence
+
+1. Preserve main as authority, compare current pinned heads and per-file deltas; no stale-base wholesale merge, no speculative replacement.
+2. First reconcile #79/#80 against current main and graph-first ledger; resolve unique historical donor tails and mark absorbed PRs only after their exact content is retained or explicitly superseded by a tested equivalent. Keep #72/#76 open until integration into main is confirmed.
+3. Reconcile legal, ESD, chat, fleet, modal and Leech tails by canonical owner, not branch chronology. Reuse actual interfaces; avoid auxiliary canonical stores.
+4. Before any runtime merge: local Rust workspace/focused tests, original graph-first cold/exact replay/small edit/same-domain document and warm campaign performance gates, live disposable PostgreSQL transaction/reconnect and exact-head golden kernel checks where required. Preserve source-written vs executed status. No GitHub CI dispatch.
+5. Recheck ancestry and regression receipts after every merge. Close only absorbed/zero-delta PRs; preserve unique unmerged work and branches. Freeze unnecessary new PR creation until this cut converges.
+
 ## Program invariant
 
 ```text
