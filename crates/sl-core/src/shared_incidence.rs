@@ -152,6 +152,14 @@ impl<C:Ord+Clone> BinaryPanelMoments<C>{
     }
 }
 
+/// Transport a retained binary pair through a checked signed row delta.
+/// The caller authenticates the prior pair and the old row supports.
+pub fn transport_binary_pair<O:Ord,C:Ord>(prior:usize,a:&C,b:&C,delta:&CheckedRowDelta<O,C>)->Option<usize>{
+    let removed=delta.values().filter(|(before,_)|before.as_ref().is_some_and(|r|r.contains(a)&&r.contains(b))).count();
+    let added=delta.values().filter(|(_,after)|after.as_ref().is_some_and(|r|r.contains(a)&&r.contains(b))).count();
+    prior.checked_sub(removed)?.checked_add(added)
+}
+
 /// Own the incidence and its moments together: an external writer cannot
 /// invalidate the moment cache. Only a checked signed row delta mutates it.
 /// A changing selected panel is refreshed using exact posting intersections,
@@ -205,14 +213,7 @@ impl<O:Ord+Clone,C:Ord+Clone> IncrementalBinaryMoments<O,C>{
                     let ca=&columns[a].0;let cb=&columns[b].0;
                     let value=match (previous.get(ca),previous.get(cb)){
                         (Some(&i),Some(&j))=>{
-                            let mut count=self.panel.pairs[i][j];
-                            for (before,_) in delta.values(){
-                                if before.as_ref().is_some_and(|r|r.contains(ca)&&r.contains(cb)){count-=1;}
-                            }
-                            for (_,after) in delta.values(){
-                                if after.as_ref().is_some_and(|r|r.contains(ca)&&r.contains(cb)){count+=1;}
-                            }
-                            count
+                            transport_binary_pair(self.panel.pairs[i][j],ca,cb,delta).expect("owned prior pair and checked delta")
                         },
                         _=>self.incidence.coordinates()[ca].intersection(&self.incidence.coordinates()[cb]).count(),
                     };

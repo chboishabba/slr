@@ -70,7 +70,7 @@ pub use parser_annotation_storage::install_parser_annotation_storage;
 pub use native_lexical_storage_audit::inspect_native_lexical_storage;
 mod numeric_pnf_pipeline;
 mod native_batch_moments;
-pub use native_batch_moments::NativeBatchMomentIndex;
+pub use native_batch_moments::{NativeBatchMomentIndex,migrate_native_batch_moment_index,inspect_native_indexed_batch_moments};
 mod numeric_pnf_identity_audit;
 mod numeric_pnf_endpoint_replay;
 pub use numeric_pnf_endpoint_replay::{prepare_native_endpoint_replay,NativeEndpointReplaySession,NativeEndpointReplayError};

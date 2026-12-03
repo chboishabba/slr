@@ -108,6 +108,11 @@ pub(crate) fn apply_checked_batch_moments_tx(
     tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-source-batch-mp-v1'),hashtext($1))",&[&consumer])?;
     let head=tx.query_opt("SELECT revision,rows_sha256,panel_sha256,panel FROM ingest.slr_source_batch_mp_head
         WHERE consumer_ref=$1 FOR UPDATE",&[&consumer])?;
+    // Old full writer must not mutate the explicitly migrated indexed owner.
+    let indexed:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='ingest.slr_source_batch_mp_head'::regclass AND attname='state_format' AND NOT attisdropped)",&[])?.get(0);
+    if indexed&&tx.query_opt("SELECT 1 FROM ingest.slr_source_batch_mp_head WHERE consumer_ref=$1 AND state_format<>'full-v1'",&[&consumer])?.is_some(){
+        return Err(Error::AdmissionProbeInvariant);
+    }
     let mut prior=Rows::new();
     for row in tx.query("SELECT scope_ref,batch_ref,features FROM ingest.slr_source_batch_mp_row
         WHERE consumer_ref=$1 ORDER BY scope_ref,batch_ref LIMIT 1000001",&[&consumer])?{
@@ -213,4 +218,284 @@ pub(crate) fn apply_checked_batch_moments_tx(
         "diagnostic":diagnostic,"full_rebuild_reference_checked":verify_full,
         "source_scope":"all retained pinned source/parser snapshots for this consumer",
         "candidate_only":true,"omission_authorized":false,"world_truth_paid":false}))
+}
+
+// V2 is an explicitly migrated mode of the SAME row/scope/head owner.
+// The legacy writer refuses V2, rather than maintaining two live inventories.
+const INDEX_DDL:&str=r#"
+ALTER TABLE ingest.slr_source_batch_mp_head ADD COLUMN IF NOT EXISTS state_format text NOT NULL DEFAULT 'full-v1';
+ALTER TABLE ingest.slr_source_batch_mp_scope ADD COLUMN IF NOT EXISTS scope_rows_sha256 text;
+CREATE TABLE IF NOT EXISTS ingest.slr_source_batch_mp_support(
+ consumer_ref text NOT NULL,feature text NOT NULL,support bigint NOT NULL CHECK(support>0),
+ PRIMARY KEY(consumer_ref,feature));
+CREATE INDEX IF NOT EXISTS slr_mp_support_rank_idx
+ ON ingest.slr_source_batch_mp_support(consumer_ref,support DESC,feature COLLATE "C");
+CREATE TABLE IF NOT EXISTS ingest.slr_source_batch_mp_frequency(
+ consumer_ref text NOT NULL,support bigint NOT NULL CHECK(support>0),feature_count bigint NOT NULL CHECK(feature_count>0),
+ PRIMARY KEY(consumer_ref,support));
+CREATE TABLE IF NOT EXISTS ingest.slr_source_batch_mp_posting(
+ consumer_ref text NOT NULL,feature text NOT NULL,scope_ref text NOT NULL,batch_ref text NOT NULL,
+ PRIMARY KEY(consumer_ref,feature,scope_ref,batch_ref),
+ FOREIGN KEY(consumer_ref,scope_ref,batch_ref) REFERENCES ingest.slr_source_batch_mp_row(consumer_ref,scope_ref,batch_ref));
+CREATE INDEX IF NOT EXISTS slr_mp_posting_owner_idx ON ingest.slr_source_batch_mp_posting(consumer_ref,scope_ref,batch_ref,feature);
+"#;
+fn invariant()->Error{Error::AdmissionProbeInvariant}
+fn i64n(n:usize)->Result<i64,Error>{i64::try_from(n).map_err(|_|invariant())}
+fn usize_n(n:i64)->Result<usize,Error>{usize::try_from(n).map_err(|_|invariant())}
+fn change_count(n:usize,delta:i64)->Result<usize,Error>{
+    usize_n(i64n(n)?.checked_add(delta).ok_or_else(invariant)?)
+}
+fn read_rows(tx:&mut Transaction<'_>,consumer:&str,scope:Option<&str>)->Result<Rows,Error>{
+    let rows=if let Some(scope)=scope{
+        tx.query("SELECT scope_ref,batch_ref,features FROM ingest.slr_source_batch_mp_row
+            WHERE consumer_ref=$1 AND scope_ref=$2 ORDER BY batch_ref LIMIT 1000001",&[&consumer,&scope])?
+    }else{
+        tx.query("SELECT scope_ref,batch_ref,features FROM ingest.slr_source_batch_mp_row
+            WHERE consumer_ref=$1 ORDER BY scope_ref,batch_ref LIMIT 1000001",&[&consumer])?
+    };
+    if rows.len()>1000000{return Err(invariant());}
+    let mut out=Rows::new();
+    for r in rows{
+        let features:Vec<String>=r.get(2);let n=features.len();let set=features.into_iter().collect::<BTreeSet<_>>();
+        if n!=set.len()||out.insert((r.get(0),r.get(1)),set).is_some(){return Err(invariant());}
+    }
+    Ok(out)
+}
+fn lock_mp(tx:&mut Transaction<'_>,consumer:&str)->Result<(),Error>{
+    if consumer.trim().is_empty(){return Err(Error::ForeignSource);}
+    let isolation:String=tx.query_one("SHOW transaction_isolation",&[])?.get(0);
+    if isolation!="serializable"{return Err(invariant());}
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-source-batch-mp-v1'),hashtext($1))",&[&consumer])?;
+    Ok(())
+}
+/// Cold migration verifies the entire old owner independently once. Existing
+/// rows remain authoritative; no duplicate world or synthetic source scope.
+pub fn migrate_native_batch_moment_index(config:&crate::DatabaseConfig,consumer:&str)->Result<Value,Error>{
+    use postgres::{Client,NoTls,IsolationLevel};
+    let mut db=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start()?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'")?;
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-source-batch-mp-schema-v1'))",&[])?;
+    tx.batch_execute(DDL)?;tx.batch_execute(INDEX_DDL)?;lock_mp(&mut tx,consumer)?;
+    let h=tx.query_opt("SELECT revision,rows_sha256,panel_sha256,panel,state_format FROM ingest.slr_source_batch_mp_head
+        WHERE consumer_ref=$1 FOR UPDATE",&[&consumer])?;
+    if let Some(h)=&h{
+        if h.get::<_,String>(4)=="indexed-v2"{tx.rollback()?;return Ok(json!({"already_migrated":true,"candidate_only":true}));}
+        if h.get::<_,String>(4)!="full-v1"{return Err(invariant());}
+    }
+    let rows=read_rows(&mut tx,consumer,None)?;
+    let incidence=SharedIncidence::from_rows(rows.clone()).ok_or_else(invariant)?;
+    let full=NativeBatchMomentIndex::new(incidence,32);
+    let panel=full.panel().checkpoint();
+    let rev=if let Some(h)=h{
+        if h.get::<_,String>(1)!=rows_digest(&rows)?||h.get::<_,String>(2)!=panel_digest(&panel)?
+            ||read_panel(&h.get::<_,Value>(3))?!=panel{return Err(invariant());}
+        h.get::<_,i64>(0)
+    }else{if !rows.is_empty(){return Err(invariant());}1};
+    for table in ["slr_source_batch_mp_support","slr_source_batch_mp_frequency","slr_source_batch_mp_posting"]{
+        let n:i64=tx.query_one(&format!("SELECT count(*) FROM ingest.{table} WHERE consumer_ref=$1"),&[&consumer])?.get(0);
+        if n!=0{return Err(invariant());}
+    }
+    tx.execute("INSERT INTO ingest.slr_source_batch_mp_posting(consumer_ref,feature,scope_ref,batch_ref)
+      SELECT consumer_ref,unnest(features),scope_ref,batch_ref FROM ingest.slr_source_batch_mp_row WHERE consumer_ref=$1",&[&consumer])?;
+    tx.execute("INSERT INTO ingest.slr_source_batch_mp_support(consumer_ref,feature,support)
+      SELECT consumer_ref,feature,count(*) FROM ingest.slr_source_batch_mp_posting WHERE consumer_ref=$1 GROUP BY consumer_ref,feature",&[&consumer])?;
+    tx.execute("INSERT INTO ingest.slr_source_batch_mp_frequency(consumer_ref,support,feature_count)
+      SELECT consumer_ref,support,count(*) FROM ingest.slr_source_batch_mp_support WHERE consumer_ref=$1 GROUP BY consumer_ref,support",&[&consumer])?;
+    let mut by_scope=BTreeMap::<String,Rows>::new();
+    for (k,v) in &rows{by_scope.entry(k.0.clone()).or_default().insert(k.clone(),v.clone());}
+    let scopes=tx.query("SELECT scope_ref FROM ingest.slr_source_batch_mp_scope WHERE consumer_ref=$1",&[&consumer])?;
+    let mut roots=Vec::new();
+    for r in scopes{
+        let k:String=r.get(0);let hash=rows_digest(&by_scope.remove(&k).unwrap_or_default())?;
+        tx.execute("UPDATE ingest.slr_source_batch_mp_scope SET scope_rows_sha256=$3 WHERE consumer_ref=$1 AND scope_ref=$2",&[&consumer,&k,&hash])?;
+        roots.push((k,hash));
+    }
+    if !by_scope.is_empty(){return Err(invariant());}
+    roots.sort();let root=digest(&("indexed-v2-genesis",roots))?;
+    let ph=panel_digest(&panel)?;let pv=panel_value(&panel);
+    tx.execute("INSERT INTO ingest.slr_source_batch_mp_head(consumer_ref,revision,rows_sha256,panel_sha256,panel,state_format)
+      VALUES($1,$2,$3,$4,$5,'indexed-v2') ON CONFLICT(consumer_ref) DO UPDATE SET
+      rows_sha256=EXCLUDED.rows_sha256,panel_sha256=EXCLUDED.panel_sha256,panel=EXCLUDED.panel,state_format=EXCLUDED.state_format",
+      &[&consumer,&rev,&root,&ph,&pv])?;
+    // Count distinct features from the existing incidence once at migration.
+    // Support bucket zero is reserved for total distinct positive features.
+    tx.batch_execute("ALTER TABLE ingest.slr_source_batch_mp_frequency DROP CONSTRAINT IF EXISTS slr_source_batch_mp_frequency_support_check;
+      ALTER TABLE ingest.slr_source_batch_mp_frequency ADD CONSTRAINT slr_source_batch_mp_frequency_support_check CHECK(support>=0)")?;
+    let distinct=i64n(full.incidence().coordinates().len())?;
+    if distinct>0{tx.execute("INSERT INTO ingest.slr_source_batch_mp_frequency VALUES($1,0,$2)",&[&consumer,&distinct])?;}
+    tx.commit()?;
+    Ok(json!({"schema":"slr.native-mp-index-migration.v1","rows":rows.len(),"revision":rev,
+      "full_reference_checked":true,"candidate_only":true,"proof_payment_created":false}))
+}
+
+fn add_count<K:Ord>(m:&mut BTreeMap<K,i64>,k:K,n:i64)->Result<(),Error>{
+    let x=m.entry(k).or_default();*x=x.checked_add(n).ok_or_else(invariant)?;Ok(())
+}
+fn validate_panel(p:&BinaryPanelCheckpoint<String>)->Result<(),Error>{
+    let k=p.columns.len();
+    if k!=p.eligible.min(32)||p.pairs.len()!=k||p.pairs.iter().any(|r|r.len()!=k){return Err(invariant());}
+    for i in 0..k{
+        let a=p.columns[i].1;
+        if a==0||a>=p.n{return Err(invariant());}
+        if i>0&&(p.columns[i-1].1<a||(p.columns[i-1].1==a&&p.columns[i-1].0>=p.columns[i].0)){return Err(invariant());}
+        for j in 0..k{
+            let b=p.columns[j].1;let v=p.pairs[i][j];
+            if b>p.n||v!=p.pairs[j][i]||v>a.min(b)||v<a.saturating_sub(p.n-b)||(i==j&&v!=a){return Err(invariant());}
+        }
+    }
+    Ok(())
+}
+fn apply_frequency(tx:&mut Transaction<'_>,c:&str,changes:BTreeMap<i64,i64>)->Result<(),Error>{
+    let keys=changes.keys().copied().collect::<Vec<_>>();
+    let old=tx.query("SELECT support,feature_count FROM ingest.slr_source_batch_mp_frequency
+      WHERE consumer_ref=$1 AND support=ANY($2::bigint[])",&[&c,&keys])?
+      .into_iter().map(|r|(r.get::<_,i64>(0),r.get::<_,i64>(1))).collect::<BTreeMap<_,_>>();
+    let mut put=Vec::new();let mut del=Vec::new();
+    for (k,d) in changes{if d==0{continue;}
+        let v=old.get(&k).copied().unwrap_or(0).checked_add(d).ok_or_else(invariant)?;
+        if v<0{return Err(invariant());}
+        if v==0{del.push(k);}else{put.push(json!({"support":k,"feature_count":v}));}
+    }
+    tx.execute("DELETE FROM ingest.slr_source_batch_mp_frequency WHERE consumer_ref=$1 AND support=ANY($2::bigint[])",&[&c,&del])?;
+    tx.execute("INSERT INTO ingest.slr_source_batch_mp_frequency(consumer_ref,support,feature_count)
+      SELECT $1,x.* FROM jsonb_to_recordset($2::jsonb) AS x(support bigint,feature_count bigint)
+      ON CONFLICT(consumer_ref,support) DO UPDATE SET feature_count=EXCLUDED.feature_count",&[&c,&json!(put)])?;
+    Ok(())
+}
+/// Source-local signed update on the migrated owner. No full row read, owner
+/// order export, score vector, or global feature enumeration on this path.
+pub(crate) fn apply_indexed_batch_moments_tx(tx:&mut Transaction<'_>,consumer:&str,packet:&Value,
+    feature:&dyn Fn(&Value)->Option<BTreeSet<String>>)->Result<Value,Error>{
+    if packet["schema"]!="slr.original-relation-query.v1"||packet["scope"]!="complete_recorded_checked_pnf_batches"
+      ||packet["complete_recorded_query"]!=true||packet["historical_packet_anchor_reopened"]!=false
+      ||packet["exact_persisted_packet_readback"]!=false||!packet["numeric_run_ref"].is_null()
+      ||!packet["snapshot_ref"].is_null()||!packet["packet_sha256"].is_null()
+      ||packet["full_document_parser_coverage"]!=true||packet["complete_recorded_parser_region_batch_coverage"]!=true
+      ||packet["world_truth_paid"]!=false||packet["governed_identity_paid"]!=false{return Err(Error::ForeignSource);}
+    lock_mp(tx,consumer)?;
+    let h=tx.query_opt("SELECT revision,rows_sha256,panel_sha256,panel,state_format FROM ingest.slr_source_batch_mp_head
+      WHERE consumer_ref=$1 FOR UPDATE",&[&consumer])?.ok_or_else(invariant)?;
+    if h.get::<_,String>(4)!="indexed-v2"{return Err(invariant());}
+    let rev:i64=h.get(0);let root:String=h.get(1);let p=read_panel(&h.get::<_,Value>(3))?;
+    validate_panel(&p)?;if h.get::<_,String>(2)!=panel_digest(&p)?{return Err(invariant());}
+    let revision=required(packet,"source_revision_ref")?;let parser=required(packet,"parser_run_ref")?;
+    let sha=required(packet,"source_sha256")?;let inventory=required(packet,"recorded_inventory_sha256")?;
+    let scope=digest(&(revision,parser,sha))?;
+    let prior=read_rows(tx,consumer,Some(&scope))?;
+    let old=tx.query_opt("SELECT source_revision_ref,parser_run_ref,source_sha256,inventory_sha256,scope_rows_sha256
+      FROM ingest.slr_source_batch_mp_scope WHERE consumer_ref=$1 AND scope_ref=$2",&[&consumer,&scope])?;
+    let prior_hash=rows_digest(&prior)?;
+    let inventory_changed=if let Some(r)=old{
+        if r.get::<_,String>(0)!=revision||r.get::<_,String>(1)!=parser||r.get::<_,String>(2)!=sha
+          ||r.get::<_,Option<String>>(4).as_deref()!=Some(prior_hash.as_str()){return Err(invariant());}
+        r.get::<_,String>(3)!=inventory
+    }else{if !prior.is_empty(){return Err(invariant());}true};
+    let mut next=Rows::new();
+    for batch in packet["original_factor_batches"].as_array().ok_or(Error::ForeignSource)?{
+        let k=(scope.clone(),required(batch,"batch_ref")?.to_owned());
+        if next.insert(k,feature(batch).ok_or(Error::ForeignSource)?).is_some(){return Err(invariant());}
+    }
+    if next.len()>1000000{return Err(invariant());}
+    let delta=prior.keys().chain(next.keys()).collect::<BTreeSet<_>>().into_iter()
+      .filter_map(|k|{let a=prior.get(k);let b=next.get(k);(a!=b).then(|| (k.clone(),(a.cloned(),b.cloned())))})
+      .collect::<CheckedRowDelta<Owner,String>>();
+    if delta.is_empty()&&!inventory_changed{
+        return Ok(json!({"schema":"slr.native-indexed-batch-panel.v2","revision":rev,"scope_ref":scope,"changed_rows":0,
+          "integer_panel":panel_value(&p),"exact_replay":true,"full_world_inventory_reopened":false,
+          "scores_materialized":false,"candidate_only":true,"whole_campaign_mp_coverage_paid":false}));
+    }
+    let n=change_count(p.n,i64n(next.len())?-i64n(prior.len())?)?;
+    if n>1000000{return Err(invariant());}
+    let mut supports=BTreeMap::new();let mut touched=Vec::new();let mut put=Vec::new();let mut del=Vec::new();
+    for (k,(a,b)) in &delta{
+        touched.push(k.1.clone());
+        if let Some(a)=a{for f in a{add_count(&mut supports,f.clone(),-1)?;}}
+        if let Some(b)=b{for f in b{add_count(&mut supports,f.clone(),1)?;}put.push(json!({"batch_ref":k.1,"features":b}));}
+        else{del.push(k.1.clone());}
+    }
+    let features=supports.keys().cloned().collect::<Vec<_>>();
+    let counts=tx.query("SELECT feature,support FROM ingest.slr_source_batch_mp_support
+      WHERE consumer_ref=$1 AND feature=ANY($2::text[])",&[&consumer,&features])?.into_iter()
+      .map(|r|(r.get::<_,String>(0),r.get::<_,i64>(1))).collect::<BTreeMap<_,_>>();
+    let mut freq=BTreeMap::new();let mut support_put=Vec::new();let mut support_del=Vec::new();
+    for (f,d) in supports{if d==0{continue;}
+        let a=counts.get(&f).copied().unwrap_or(0);let b=a.checked_add(d).ok_or_else(invariant)?;
+        if b<0||b>i64n(n)?{return Err(invariant());}
+        if a>0{add_count(&mut freq,a,-1)?;}else if b>0{add_count(&mut freq,0,1)?;}
+        if b>0{add_count(&mut freq,b,1)?;support_put.push(json!({"feature":f,"support":b}));}
+        else{support_del.push(f);add_count(&mut freq,0,-1)?;}
+    }
+    let next_hash=rows_digest(&next)?;
+    tx.execute("INSERT INTO ingest.slr_source_batch_mp_scope(consumer_ref,scope_ref,source_revision_ref,parser_run_ref,source_sha256,inventory_sha256,scope_rows_sha256)
+      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(consumer_ref,scope_ref) DO UPDATE SET inventory_sha256=EXCLUDED.inventory_sha256,scope_rows_sha256=EXCLUDED.scope_rows_sha256",
+      &[&consumer,&scope,&revision,&parser,&sha,&inventory,&next_hash])?;
+    tx.execute("DELETE FROM ingest.slr_source_batch_mp_posting WHERE consumer_ref=$1 AND scope_ref=$2 AND batch_ref=ANY($3::text[])",&[&consumer,&scope,&touched])?;
+    tx.execute("DELETE FROM ingest.slr_source_batch_mp_row WHERE consumer_ref=$1 AND scope_ref=$2 AND batch_ref=ANY($3::text[])",&[&consumer,&scope,&del])?;
+    tx.execute("INSERT INTO ingest.slr_source_batch_mp_row(consumer_ref,scope_ref,batch_ref,features)
+      SELECT $1,$2,x.* FROM jsonb_to_recordset($3::jsonb) AS x(batch_ref text,features text[])
+      ON CONFLICT(consumer_ref,scope_ref,batch_ref) DO UPDATE SET features=EXCLUDED.features",&[&consumer,&scope,&json!(put)])?;
+    tx.execute("INSERT INTO ingest.slr_source_batch_mp_posting(consumer_ref,feature,scope_ref,batch_ref)
+      SELECT consumer_ref,unnest(features),scope_ref,batch_ref FROM ingest.slr_source_batch_mp_row
+      WHERE consumer_ref=$1 AND scope_ref=$2 AND batch_ref=ANY($3::text[])",&[&consumer,&scope,&touched])?;
+    tx.execute("DELETE FROM ingest.slr_source_batch_mp_support WHERE consumer_ref=$1 AND feature=ANY($2::text[])",&[&consumer,&support_del])?;
+    tx.execute("INSERT INTO ingest.slr_source_batch_mp_support(consumer_ref,feature,support)
+      SELECT $1,x.* FROM jsonb_to_recordset($2::jsonb) AS x(feature text,support bigint)
+      ON CONFLICT(consumer_ref,feature) DO UPDATE SET support=EXCLUDED.support",&[&consumer,&json!(support_put)])?;
+    apply_frequency(tx,consumer,freq)?;
+    let ni=i64n(n)?;
+    let distinct:i64=tx.query_one("SELECT COALESCE((SELECT feature_count FROM ingest.slr_source_batch_mp_frequency WHERE consumer_ref=$1 AND support=0),0)",&[&consumer])?.get(0);
+    let universal:i64=if n==0{0}else{tx.query_one("SELECT COALESCE((SELECT feature_count FROM ingest.slr_source_batch_mp_frequency WHERE consumer_ref=$1 AND support=$2),0)",&[&consumer,&ni])?.get(0)};
+    let eligible=usize_n(distinct.checked_sub(universal).ok_or_else(invariant)?)?;
+    let columns=tx.query("SELECT feature,support FROM ingest.slr_source_batch_mp_support WHERE consumer_ref=$1 AND support<$2
+      ORDER BY support DESC,feature COLLATE \"C\" LIMIT 32",&[&consumer,&ni])?.into_iter()
+      .map(|r|Ok((r.get::<_,String>(0),usize_n(r.get(1))?))).collect::<Result<Vec<_>,Error>>()?;
+    let old_cols=p.columns.iter().enumerate().map(|(i,(f,_))|(f,i)).collect::<BTreeMap<_,_>>();
+    let k=columns.len();let mut pairs=vec![vec![0;k];k];let mut joins=Vec::new();
+    for i in 0..k{for j in i..k{
+        let a=&columns[i].0;let b=&columns[j].0;
+        if let (Some(&x),Some(&y))=(old_cols.get(a),old_cols.get(b)){
+            let v=sensiblaw_core::shared_incidence::transport_binary_pair(p.pairs[x][y],a,b,&delta).ok_or_else(invariant)?;
+            pairs[i][j]=v;pairs[j][i]=v;
+        }else{joins.push(json!({"i":i,"j":j,"a":a,"b":b}));}
+    }}
+    // Exact posting intersection only for pairs touching entering columns.
+    for r in tx.query("SELECT x.i,x.j,(SELECT count(*) FROM ingest.slr_source_batch_mp_posting a
+      JOIN ingest.slr_source_batch_mp_posting b USING(consumer_ref,scope_ref,batch_ref)
+      WHERE a.consumer_ref=$1 AND a.feature=x.a AND b.feature=x.b)
+      FROM jsonb_to_recordset($2::jsonb) AS x(i bigint,j bigint,a text,b text)",&[&consumer,&json!(joins)])?{
+        let i=usize_n(r.get(0))?;let j=usize_n(r.get(1))?;let v=usize_n(r.get(2))?;
+        pairs[i][j]=v;pairs[j][i]=v;
+    }
+    let panel=BinaryPanelCheckpoint{n,eligible,columns,pairs};validate_panel(&panel)?;
+    let new_rev=rev.checked_add(1).ok_or_else(invariant)?;
+    let ph=panel_digest(&panel)?;let pv=panel_value(&panel);
+    let next_root=digest(&("indexed-v2-step",root,new_rev,&scope,prior_hash,next_hash,inventory,&ph))?;
+    tx.execute("UPDATE ingest.slr_source_batch_mp_head SET revision=$2,rows_sha256=$3,panel_sha256=$4,panel=$5
+      WHERE consumer_ref=$1 AND state_format='indexed-v2'",&[&consumer,&new_rev,&next_root,&ph,&pv])?;
+    Ok(json!({"schema":"slr.native-indexed-batch-panel.v2","revision":new_rev,"scope_ref":scope,
+      "changed_rows":delta.len(),"prior_source_rows":prior.len(),"source_batch_rows":next.len(),
+      "integer_panel":pv,"new_pair_joins":joins.len(),"exact_replay":false,"full_world_inventory_reopened":false,
+      "scores_materialized":false,"candidate_only":true,"whole_campaign_mp_coverage_paid":false,
+      "actual_examined_rows_measured":false}))
+}
+
+/// Explicit cold reference/score receiver, never used for an ordinary update.
+pub fn inspect_native_indexed_batch_moments(config:&crate::DatabaseConfig,consumer:&str,
+    diagnostic:&dyn Fn(&NativeBatchMomentIndex)->Value)->Result<Value,Error>{
+    use postgres::{Client,NoTls,IsolationLevel};
+    let mut db=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start()?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'")?;
+    let h=tx.query_one("SELECT revision,panel_sha256,panel,state_format FROM ingest.slr_source_batch_mp_head WHERE consumer_ref=$1",&[&consumer])?;
+    if h.get::<_,String>(3)!="indexed-v2"{return Err(invariant());}
+    let rows=read_rows(&mut tx,consumer,None)?;
+    let index=NativeBatchMomentIndex::new(SharedIncidence::from_rows(rows.clone()).ok_or_else(invariant)?,32);
+    let p=index.panel().checkpoint();
+    if read_panel(&h.get::<_,Value>(2))?!=p||h.get::<_,String>(1)!=panel_digest(&p)?{return Err(invariant());}
+    let out=json!({"schema":"slr.native-indexed-mp-explicit-audit.v2","revision":h.get::<_,i64>(0),
+      "integer_panel":panel_value(&p),"owner_order":rows.keys().collect::<Vec<_>>(),
+      "diagnostic":diagnostic(&index),"full_rebuild_reference_checked":true,"candidate_only":true,
+      "whole_campaign_mp_coverage_paid":false});
+    tx.rollback()?;Ok(out)
 }
