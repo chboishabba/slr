@@ -264,6 +264,7 @@ fn advance_campaign_on_tx(tx:&mut Transaction<'_>,consumer:&str,delta_ref:&str,r
         "operation_ref":operation,"sequence":next,"prior_ref":prior,"step_ref":step,"delta_ref":delta_ref,
         "active_route":active,"selection_ref":selection,"exact_replay":replay,
         "head_advanced":!replay,"nomination_count":reopened.len(),"candidate_only":true,
+        "current_sequence":if replay{current}else{next},"current_head_ref":if replay{&current_ref}else{&step},
         "registered_dependency_dispatch_paid":false,"legacy_migration_paid":false}))
 }
 
@@ -533,6 +534,68 @@ mod tests{
         assert!(checked_rows(&delta(vec![promoted])).is_err());
         let mut wrong=e;wrong["right"]["reference"]=json!("other");
         assert!(checked_rows(&delta(vec![wrong])).is_err());
+    }
+
+    #[test]
+    fn campaign_request_requires_nonnegative_predecessor_and_exact_identity(){
+        let mut v=json!({"schema":"slr.candidate-campaign-step.v1","campaign_ref":"c","operation_ref":"op",
+            "expected_sequence":0,"expected_head_ref":"genesis","active_route":"a","selection_ref":"sel"});
+        assert_eq!(campaign_request(&v).unwrap(),("c","op",0,"genesis","a","sel"));
+        v["expected_sequence"]=json!(-1);assert!(campaign_request(&v).is_err());
+        v["expected_sequence"]=json!(0);v["selection_ref"]=json!("");assert!(campaign_request(&v).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires installed graph schema and SLR_GRAPH_TEST_SOURCE_REVISION in local PG"]
+    fn pg_campaign_cas_replay_stale_and_rollback(){
+        let config=crate::load_database_config(None).unwrap();
+        let revision=std::env::var("SLR_GRAPH_TEST_SOURCE_REVISION").unwrap();
+        let mut db=Client::connect(config.database_url(),NoTls).unwrap();
+        let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().unwrap();
+        tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").unwrap();
+        let (source,_)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,&revision).unwrap();
+        let consumer=format!("test:campaign-cas:{}:{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        tx.execute("INSERT INTO ingest.source_report_campaign_head(consumer_ref,campaign_ref,genesis_ref,head_ref)
+            VALUES($1,'campaign','genesis','head0')",&[&consumer]).unwrap();
+        let request=|op:&str,sequence:i64,prior:&str|json!({"schema":"slr.candidate-campaign-step.v1",
+            "consumer_ref":consumer,"source_revision_ref":revision,"parser_run_ref":"test:parser",
+            "campaign_ref":"campaign","operation_ref":op,"expected_sequence":sequence,
+            "expected_head_ref":prior,"active_route":"a","selection_ref":"selection"});
+        let mut d=delta(vec![edge()]);
+        d["nominations"]=json!([{"route":"b","witness_ref":"original:witness"}]);
+        d["campaign_step"]=request("op1",0,"head0");
+        let first=publish_on_tx(&mut tx,&consumer,&revision,"test:parser",&source.content_digest_ref,"test:inventory",&d).unwrap();
+        let h=first["candidate_campaign_step"]["step_ref"].as_str().unwrap();
+        assert_eq!(first["campaign_checkpoint_advanced"],true);
+        let replay=publish_on_tx(&mut tx,&consumer,&revision,"test:parser",&source.content_digest_ref,"test:inventory",&d).unwrap();
+        assert_eq!(replay["candidate_campaign_step"]["exact_replay"],true);
+        assert_eq!(replay["campaign_checkpoint_advanced"],false);
+        let mut second=d.clone();second["campaign_step"]=request("op2",1,h);
+        let second=publish_on_tx(&mut tx,&consumer,&revision,"test:parser",&source.content_digest_ref,"test:inventory",&second).unwrap();
+        assert_eq!(second["candidate_campaign_step"]["sequence"],2);
+        let old=publish_on_tx(&mut tx,&consumer,&revision,"test:parser",&source.content_digest_ref,"test:inventory",&d).unwrap();
+        assert_eq!(old["candidate_campaign_step"]["current_sequence"],2);
+        assert_eq!(old["candidate_campaign_step"]["sequence"],1);
+        tx.batch_execute("SAVEPOINT stale").unwrap();
+        let mut stale=d.clone();stale["campaign_step"]=request("stale",0,"head0");
+        assert!(publish_on_tx(&mut tx,&consumer,&revision,"test:parser",&source.content_digest_ref,"test:inventory",&stale).is_err());
+        tx.batch_execute("ROLLBACK TO SAVEPOINT stale").unwrap();
+        tx.batch_execute("SAVEPOINT changed").unwrap();
+        let mut changed=d.clone();changed["campaign_step"]["selection_ref"]=json!("different");
+        assert!(publish_on_tx(&mut tx,&consumer,&revision,"test:parser",&source.content_digest_ref,"test:inventory",&changed).is_err());
+        tx.batch_execute("ROLLBACK TO SAVEPOINT changed").unwrap();
+        tx.batch_execute("SAVEPOINT late").unwrap();
+        assert!(tx.execute("INSERT INTO ingest.source_report_campaign_nomination VALUES($1,'campaign','op1','late','late')",&[&consumer]).is_err());
+        tx.batch_execute("ROLLBACK TO SAVEPOINT late").unwrap();
+        let count:i64=tx.query_one("SELECT count(*) FROM ingest.source_report_campaign_step WHERE consumer_ref=$1",&[&consumer]).unwrap().get(0);
+        assert_eq!(count,2);
+        tx.rollback().unwrap();
+        for table in ["source_report_campaign_head","source_report_campaign_step","source_report_campaign_nomination",
+            "source_report_candidate_incidence","source_report_candidate_delta","source_report_candidate_delta_member"]{
+            let count:i64=db.query_one(&format!("SELECT count(*) FROM ingest.{table} WHERE consumer_ref=$1"),&[&consumer]).unwrap().get(0);
+            assert_eq!(count,0);
+        }
     }
 
     // Explicit operator test: installed schema and existing native source FK.

@@ -137,6 +137,11 @@ pub fn reenter_article_source_report_with_checkpoint(db:&DatabaseConfig,campaign
             }).map_err(|e|e.to_string())?;
         let (next,associations,mut receipt)=staged.ok_or("missing staged source delta")?;
         let pg_receipt=pg_receipt.ok_or("missing committed source delta receipt")?;
+        if let Some(step)=pg_receipt.get("candidate_campaign_step").filter(|v|!v.is_null()){
+            if step["current_sequence"]!=step["sequence"]{
+                return Err("historical campaign operation recovered; local mirror is behind current PG head".into());
+            }
+        }
         graph.append_checked(associations).map_err(|e|format!("{e:?}"))?;
         *campaign=next;
         receipt["native_graph_delta"]=pg_receipt;
