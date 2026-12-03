@@ -7,6 +7,9 @@ use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
 
 pub(crate) const DDL:&str=r#"
+CREATE INDEX IF NOT EXISTS source_report_campaign_import_state_key_idx
+ ON ingest.source_report_campaign_import_record(consumer_ref,campaign_ref,manifest_ref,record_key text_pattern_ops)
+ WHERE kind='state';
 CREATE TABLE IF NOT EXISTS ingest.source_report_campaign_adoption(
  consumer_ref text NOT NULL,campaign_ref text NOT NULL,manifest_ref text NOT NULL,
  bounds jsonb NOT NULL,attempted bigint NOT NULL CHECK(attempted>=0),
@@ -145,7 +148,7 @@ fn compile_baseline(records:Vec<(Value,Value)>)->Result<Baseline,String>{
 /// Explicit cold adoption of a sealed, quiescent genesis manifest. No parser
 /// execution or new provider calls. One serializable transaction; if the
 /// bounded cold import is too large it rolls back rather than half activating.
-pub fn adopt_native_candidate_campaign(config:&DatabaseConfig,c:&str,g:&str,manifest:&str)->Result<Value,String>{
+pub fn adopt_native_candidate_campaign(config:&DatabaseConfig,c:&str,g:&str,manifest:&str,original_state_sha256:&str)->Result<Value,String>{
     let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
@@ -154,7 +157,8 @@ pub fn adopt_native_candidate_campaign(config:&DatabaseConfig,c:&str,g:&str,mani
       WHERE h.consumer_ref=$1 AND h.campaign_ref=$2 AND m.manifest_ref=$3 FOR UPDATE OF h",
       &[&c,&g,&manifest]).map_err(pg)?.ok_or("unknown sealed campaign manifest")?;
     let header:Value=h.get(3);
-    if !h.get::<_,bool>(4){return Err("unsealed legacy manifest".into());}
+    if !h.get::<_,bool>(4)||header["original_state_sha256"]!=original_state_sha256{
+        return Err("unsealed or changed original legacy state".into());}
     if let Some(row)=tx.query_opt("SELECT manifest_ref FROM ingest.source_report_campaign_adoption WHERE consumer_ref=$1 AND campaign_ref=$2",
         &[&c,&g]).map_err(pg)?{
         if row.get::<_,String>(0)!=manifest{return Err("different adopted baseline".into());}
@@ -362,6 +366,36 @@ pub fn read_native_candidate_route_origins(config:&DatabaseConfig,c:&str,g:&str,
         WHERE a.consumer_ref=$1 AND a.campaign_ref=$2",&[&c,&g]).map_err(pg)?.ok_or("unknown adopted scope")?;
     if r.get::<_,i64>(0)!=epoch||r.get::<_,i64>(1)!=sequence||r.get::<_,String>(2)!=head{return Err("stale route snapshot".into());}
     let result=read_origins_on_tx(&mut tx,c,g,route)?;
+    tx.rollback().map_err(pg)?;Ok(result)
+}
+
+/// Exact archived residual inventory. This is a transitional immutable
+/// frontier pin; registered native residual changes must be welded before
+/// permitting changes. No arbitrary omission or promotion from routing.
+pub fn read_native_candidate_adopted_residuals(config:&DatabaseConfig,c:&str,g:&str)->Result<Vec<Value>,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let scope=tx.query_opt("SELECT manifest_ref FROM ingest.source_report_campaign_adoption
+        WHERE consumer_ref=$1 AND campaign_ref=$2",&[&c,&g]).map_err(pg)?.ok_or("unknown adopted scope")?;
+    let manifest:String=scope.get(0);
+    let prefix="[\"residuals\",%";
+    let rows=tx.query("SELECT r.record_key,b.bytes,b.payload_sha256 FROM ingest.source_report_campaign_import_record r
+        JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+        WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.manifest_ref=$3 AND r.kind='state'
+        AND r.record_key LIKE $4 ORDER BY r.record_key COLLATE \"C\" LIMIT 10001",
+        &[&c,&g,&manifest,&prefix]).map_err(pg)?;
+    if rows.len()>10000{return Err("archived residual scope exceeds bound".into());}
+    let mut result=Vec::new();
+    for row in rows{
+        use sha2::{Digest,Sha256};
+        let key:Value=serde_json::from_str(&row.get::<_,String>(0)).map_err(|e|e.to_string())?;
+        let bytes:Vec<u8>=row.get(1);
+        if format!("{:x}",Sha256::digest(&bytes))!=row.get::<_,String>(2){return Err("archived residual digest mismatch".into());}
+        let residual:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
+        if key[1]!=residual["residual_ref"]{return Err("foreign archived residual key".into());}
+        result.push(residual);
+    }
     tx.rollback().map_err(pg)?;Ok(result)
 }
 

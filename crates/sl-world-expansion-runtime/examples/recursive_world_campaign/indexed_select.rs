@@ -3,13 +3,14 @@
 //! receiver does not certify its completeness or pay proof coverage.
 use super::*;
 use sensiblaw_pg_source_store::{adopt_native_candidate_campaign,read_native_candidate_route_workset,
-    read_native_candidate_campaign_neighbourhood,read_native_candidate_route_origins,inspect_consumer_formal_frontier};
+    read_native_candidate_campaign_neighbourhood,read_native_candidate_route_origins,read_native_candidate_adopted_residuals,inspect_consumer_formal_frontier};
 
 pub(super) fn run(root:&Path,a:&[String])->Res<()>{
     if a[1]=="pg-adopt"{
         if a.len()!=6||a[5]!="--commit"{return Err("pg-adopt CONSUMER CAMPAIGN MANIFEST_REF --commit".into());}
         let db=load_database_config(None)?;
-        return emit(adopt_native_candidate_campaign(&db,&a[2],&a[3],&a[4])?);
+        let original=fs::read(root.join("state.json"))?;
+        return emit(adopt_native_candidate_campaign(&db,&a[2],&a[3],&a[4],&sha(&original))?);
     }
     if a.len()!=5||a[1]!="plan-indexed"||a[4]!="--commit"{
         return Err("plan-indexed CAMPAIGN ORIGINAL_RESIDUAL_JSON --commit".into());
@@ -24,6 +25,11 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
         authority:"experimental_candidate_only"};
     let db=load_database_config(None)?;
     let campaign=&a[2];
+    let mut archived:Vec<ProofResidual>=read_native_candidate_adopted_residuals(&db,consumer,campaign)?
+        .into_iter().map(serde_json::from_value).collect::<Result<_,_>>()?;
+    archived.sort_by(|a,b|a.residual_ref.cmp(&b.residual_ref));
+    frontier.residuals.sort_by(|a,b|a.residual_ref.cmp(&b.residual_ref));
+    if archived!=frontier.residuals{return Err("original residual inventory changed; native registered frontier update not yet admitted".into());}
     let w=read_native_candidate_route_workset(&db,consumer,campaign,10000)?;
     if w["unfinished_acquisition"]==true{return emit(json!({"held":"unfinished native acquisition","candidate_only":true}));}
     if w["truncated"]==true{return Err("minimum-depth workset truncated; selection held".into());}
