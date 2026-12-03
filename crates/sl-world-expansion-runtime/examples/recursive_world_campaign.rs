@@ -240,7 +240,7 @@ fn main()->Res<()>{
         return legacy_import::run(root,&a);
     }
     if matches!(op,"pg-adopt"|"plan-indexed"){return indexed_select::run(root,&a);}
-    if matches!(op,"next-indexed"|"prepare-indexed"|"retrieve-indexed"|"reenter-indexed"|"mp-indexed"){return indexed_lifecycle::run(root,&a);}
+    if matches!(op,"next-indexed"|"prepare-indexed"|"retrieve-indexed"|"reenter-indexed"|"mp-indexed"|"mp-migrate-indexed"|"mp-panel-indexed"|"mp-audit-indexed"){return indexed_lifecycle::run(root,&a);}
     let mut s=load_state(root)?;
     match op{
         "extend-bounds"=>{

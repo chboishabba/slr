@@ -231,7 +231,7 @@ CREATE TABLE IF NOT EXISTS ingest.slr_source_batch_mp_support(
 CREATE INDEX IF NOT EXISTS slr_mp_support_rank_idx
  ON ingest.slr_source_batch_mp_support(consumer_ref,support DESC,feature COLLATE "C");
 CREATE TABLE IF NOT EXISTS ingest.slr_source_batch_mp_frequency(
- consumer_ref text NOT NULL,support bigint NOT NULL CHECK(support>0),feature_count bigint NOT NULL CHECK(feature_count>0),
+ consumer_ref text NOT NULL,support bigint NOT NULL CHECK(support>=0),feature_count bigint NOT NULL CHECK(feature_count>0),
  PRIMARY KEY(consumer_ref,support));
 CREATE TABLE IF NOT EXISTS ingest.slr_source_batch_mp_posting(
  consumer_ref text NOT NULL,feature text NOT NULL,scope_ref text NOT NULL,batch_ref text NOT NULL,
@@ -320,8 +320,6 @@ pub fn migrate_native_batch_moment_index(config:&crate::DatabaseConfig,consumer:
       &[&consumer,&rev,&root,&ph,&pv])?;
     // Count distinct features from the existing incidence once at migration.
     // Support bucket zero is reserved for total distinct positive features.
-    tx.batch_execute("ALTER TABLE ingest.slr_source_batch_mp_frequency DROP CONSTRAINT IF EXISTS slr_source_batch_mp_frequency_support_check;
-      ALTER TABLE ingest.slr_source_batch_mp_frequency ADD CONSTRAINT slr_source_batch_mp_frequency_support_check CHECK(support>=0)")?;
     let distinct=i64n(full.incidence().coordinates().len())?;
     if distinct>0{tx.execute("INSERT INTO ingest.slr_source_batch_mp_frequency VALUES($1,0,$2)",&[&consumer,&distinct])?;}
     tx.commit()?;

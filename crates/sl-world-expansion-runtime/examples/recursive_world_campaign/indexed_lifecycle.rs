@@ -70,6 +70,23 @@ fn source_ledger(db:&DatabaseConfig,c:&str,g:&str,packet:&ArticlePacket,html:&[u
 }
 pub(super) fn run(root:&Path,a:&[String])->Res<()>{
     match a[1].as_str(){
+        "mp-migrate-indexed"=>{
+            if a.len()!=4||a[3]!="--commit"{return Err("mp-migrate-indexed CONSUMER --commit".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::migrate_native_batch_moment_index(&db,&a[2])?)
+        }
+        "mp-panel-indexed"=>{
+            if a.len()!=5||a[4]!="--commit"{return Err("mp-panel-indexed CONSUMER DELTA_REF --commit".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::materialize_native_candidate_delta_panel(&db,&a[2],&a[3],
+                &sensiblaw_proof_search_loop::world_observation::source_report_batch_feature_row)?)
+        }
+        "mp-audit-indexed"=>{
+            if a.len()!=3{return Err("mp-audit-indexed CONSUMER".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::inspect_native_indexed_batch_moments(&db,&a[2],
+                &sensiblaw_proof_search_loop::world_observation::source_mp_incremental_diagnostic)?)
+        }
         "mp-indexed"=>{
             if a.len()!=5||a[4]!="--commit"{return Err("mp-indexed CONSUMER DELTA_REF --commit".into());}
             let db=load_database_config(None)?;

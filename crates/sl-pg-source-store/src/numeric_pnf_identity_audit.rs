@@ -6063,7 +6063,7 @@ pub fn query_native_source_report_with_moments_and_delta(
         ->Result<Option<serde_json::Value>,String>,
 )->Result<(serde_json::Value,serde_json::Value,serde_json::Value,Option<serde_json::Value>),NativeNumericAuditError>{
     query_native_source_report_transaction(config,revision,parser_run,consumer,expected_sha,expected_source,
-        expected_acquisition,Some((feature,diagnostic,verify_full)),build)
+        expected_acquisition,Some((feature,Some(diagnostic),verify_full)),build)
 }
 
 /// Discovery-only source publication. Does not touch the MP owner, even for
@@ -6083,7 +6083,7 @@ fn query_native_source_report_transaction(
     config:&crate::DatabaseConfig,revision:&str,parser_run:&str,consumer:&str,
     expected_sha:&str,expected_source:&str,expected_acquisition:&str,
     mp:Option<(&dyn Fn(&serde_json::Value)->Option<BTreeSet<String>>,
-        &dyn Fn(&crate::native_batch_moments::NativeBatchMomentIndex)->serde_json::Value,bool)>,
+        Option<&dyn Fn(&crate::native_batch_moments::NativeBatchMomentIndex)->serde_json::Value>,bool)>,
     build:impl FnOnce(&serde_json::Value,&serde_json::Value,&serde_json::Value)
         ->Result<Option<serde_json::Value>,String>,
 )->Result<(serde_json::Value,serde_json::Value,serde_json::Value,Option<serde_json::Value>),NativeNumericAuditError>{
@@ -6106,8 +6106,10 @@ fn query_native_source_report_transaction(
     if names["full_document_parser_coverage"]!=true||native["full_document_parser_coverage"]!=true
         ||native["complete_recorded_parser_region_batch_coverage"]!=true{return Err(bad());}
     let moments=match mp{
-        Some((feature,diagnostic,verify_full))=>crate::native_batch_moments::apply_checked_batch_moments_tx(
+        Some((feature,Some(diagnostic),verify_full))=>crate::native_batch_moments::apply_checked_batch_moments_tx(
             &mut tx,consumer,&native,feature,diagnostic,verify_full,false)?,
+        Some((feature,None,false))=>crate::native_batch_moments::apply_indexed_batch_moments_tx(&mut tx,consumer,&native,feature)?,
+        Some((_,None,true))=>return Err(NativeNumericAuditError::AdmissionProbeInvariant),
         None=>serde_json::json!({"schema":"slr.source-report-mp-deferred.v1",
             "global_mp_paid":false,"moment_checkpoint_advanced":false,"reason":"explicit discovery-only publication"}),
     };
@@ -6151,6 +6153,35 @@ pub fn materialize_native_candidate_delta_moments(
         })?;
     if graph.is_some(){return Err(bad());}
     Ok(serde_json::json!({"schema":"slr.native-candidate-delta-mp-materialization.v1",
+        "consumer_ref":consumer,"delta_ref":delta_ref,"source_revision_ref":revision,
+        "parser_run_ref":parser,"inventory_sha256":expected_inventory,"moments":moments,
+        "source_delta_advanced":false,"whole_campaign_mp_coverage_paid":false,
+        "candidate_only":true,"proof_payment_created":false}))
+}
+
+/// Scoped panel update of a sealed original source. Requires explicit indexed migration.
+pub fn materialize_native_candidate_delta_panel(
+    config:&crate::DatabaseConfig,consumer:&str,delta_ref:&str,
+    feature:&dyn Fn(&serde_json::Value)->Option<BTreeSet<String>>,
+)->Result<serde_json::Value,NativeNumericAuditError>{
+    let sealed=crate::source_report_candidate_delta::reopen_native_source_candidate_delta(config,consumer,delta_ref)
+        .map_err(NativeNumericAuditError::CandidateGraphDelta)?;
+    let bad=||NativeNumericAuditError::ForeignSource;
+    let revision=sealed["source_revision_ref"].as_str().ok_or_else(bad)?;
+    let parser=sealed["parser_run_ref"].as_str().ok_or_else(bad)?;
+    let sha=sealed["source_sha256"].as_str().ok_or_else(bad)?;
+    let expected_inventory=sealed["inventory_sha256"].as_str().ok_or_else(bad)?;
+    let (source,_)=crate::generic_source_content_store::load_generic_text_source(config,revision).map_err(|_|bad())?;
+    let (_,_,moments,graph)=query_native_source_report_transaction(config,revision,parser,consumer,
+        sha,&source.source_ref,&source.acquisition_receipt_ref,Some((feature,None,false)),
+        |_,native,_|{
+            if native["recorded_inventory_sha256"]!=expected_inventory{
+                return Err("sealed source delta inventory no longer matches original producer".into());
+            }
+            Ok(None)
+        })?;
+    if graph.is_some(){return Err(bad());}
+    Ok(serde_json::json!({"schema":"slr.native-candidate-delta-panel-materialization.v2",
         "consumer_ref":consumer,"delta_ref":delta_ref,"source_revision_ref":revision,
         "parser_run_ref":parser,"inventory_sha256":expected_inventory,"moments":moments,
         "source_delta_advanced":false,"whole_campaign_mp_coverage_paid":false,
