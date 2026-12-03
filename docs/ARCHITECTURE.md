@@ -46,3 +46,7 @@ where:
 - canonical logic must be reproducible from source revision + parser observation stream + policy version;
 - cryptographic digest/signature work belongs at the receipt boundary, not inside semantic inference;
 - GPU/accelerator use may speed learned enrichment, but cannot acquire promotion authority.
+
+## Controlling persistence and graph locality
+
+See [graph-first source/world architecture §8](architecture/slr_source_world_architecture.md#8-controlling-graph-first-reconciliation--2026-12-03). The existing ITIR sole PostgreSQL mandate governs runtime persistence. Closed outward deltas extend the indexed graph; retrieval, MP, numeric projections and proof dispatch are graph-indexed consumers, not alternate canonical stores. Global audit/export is an explicit demand, not an ordinary source arrival prerequisite. Existing authority, candidate and dependency distinctions remain binding.
