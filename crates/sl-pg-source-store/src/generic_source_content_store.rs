@@ -577,6 +577,23 @@ CREATE TABLE IF NOT EXISTS ingest.generic_source_selection_transition(
     CHECK((before_revision_ref IS NULL)=(previous_transition_ref IS NULL)),
     CHECK(before_revision_ref IS DISTINCT FROM after_revision_ref)
 );
+CREATE OR REPLACE FUNCTION ingest.guard_generic_source_selection_history()
+RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+  RAISE EXCEPTION 'source selection history is immutable';
+END;
+$;
+DO $
+BEGIN
+  IF NOT EXISTS(SELECT 1 FROM pg_trigger
+      WHERE tgrelid='ingest.generic_source_selection_transition'::regclass
+        AND tgname='guard_generic_source_selection_history') THEN
+    CREATE TRIGGER guard_generic_source_selection_history
+      BEFORE UPDATE OR DELETE ON ingest.generic_source_selection_transition
+      FOR EACH ROW EXECUTE FUNCTION ingest.guard_generic_source_selection_history();
+  END IF;
+END;
+$;
 "#;
 
 #[derive(Debug,Clone,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
@@ -816,4 +833,32 @@ pub(crate) fn check_scoped_source_selection_tx(tx:&mut postgres::Transaction<'_>
         return Err("guarded query source selection no longer current".into());
     }
     Ok(())
+}
+
+
+/// Read the selected scope and its current review disposition in one
+/// snapshot. A historical transition is not itself a live licence.
+pub fn inspect_scoped_source_selection(config:&DatabaseConfig,request:&ScopedSourceSelection)
+    ->Result<serde_json::Value,String>{
+    use serde_json::{json,Value};
+    let (scope,_)=request.coordinates()?;
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(selection_pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start().map_err(selection_pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(selection_pg)?;
+    let row=tx.query_opt("SELECT t.receipt,t.transition_ref,t.after_revision_ref,i.current_status_ref
+        FROM ingest.generic_source_selection_transition t
+        JOIN semantic.review_receipt r ON r.command_ref=t.review_command_ref
+        JOIN semantic.review_item i ON i.review_item_ref=r.review_item_ref
+        WHERE t.scope_ref=$1 ORDER BY t.sequence DESC LIMIT 1",&[&scope]).map_err(selection_pg)?;
+    let result=if let Some(r)=row{
+        let receipt:Value=r.get(0);let head:String=r.get(1);let revision:String=r.get(2);let status:String=r.get(3);
+        if receipt["scope_ref"]!=scope||receipt["transition_ref"]!=head||receipt["after_revision_ref"]!=revision{
+            return Err("source selection receipt inverse mismatch".into());
+        }
+        json!({"scope_ref":scope,"head":receipt,"review_status":status,
+            "selection_review_currently_accepted":status=="accepted","semantic_authority_paid":false})
+    }else{json!({"scope_ref":scope,"head":null,"selection_review_currently_accepted":false,"semantic_authority_paid":false})};
+    tx.commit().map_err(selection_pg)?;
+    Ok(result)
 }

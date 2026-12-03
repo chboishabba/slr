@@ -5,6 +5,29 @@ use sensiblaw_proof_search_loop::source_open::{open_local_source,archive_and_ope
 
 pub fn run(args:&[String])->Result<(),String>{
     let out=match args{
+        [mode,flag] if mode=="install-selection"&&flag=="--commit"=>{
+            let db=sensiblaw_pg_source_store::load_database_config(None).map_err(|e|e.to_string())?;
+            sensiblaw_pg_source_store::install_scoped_source_selection_schema(&db)?;
+            json!({"installed":true,"source_selection_changed":false})
+        }
+        [mode,file,flag] if mode=="prepare-selection"&&flag=="--commit"=>{
+            let request=read_selection(file)?;
+            let db=sensiblaw_pg_source_store::load_database_config(None).map_err(|e|e.to_string())?;
+            let item=sensiblaw_pg_source_store::prepare_scoped_source_selection(&db,&request)?;
+            json!({"review_item_ref":item.review_item_ref,"semantic_ref":item.semantic_ref,
+                "source_refs":item.source_refs,"consumer_refs":item.affected_consumer_refs,
+                "review_status":format!("{:?}",item.current_status),"selection_changed":false})
+        }
+        [mode,file,receipt,flag] if mode=="commit-selection"&&flag=="--commit"=>{
+            let request=read_selection(file)?;
+            let db=sensiblaw_pg_source_store::load_database_config(None).map_err(|e|e.to_string())?;
+            sensiblaw_pg_source_store::commit_scoped_source_selection(&db,&request,receipt)?
+        }
+        [mode,file] if mode=="inspect-selection"=>{
+            let request=read_selection(file)?;
+            let db=sensiblaw_pg_source_store::load_database_config(None).map_err(|e|e.to_string())?;
+            sensiblaw_pg_source_store::inspect_scoped_source_selection(&db,&request)?
+        }
         [mode,format,path] if mode=="inspect"=>{
             let source=open_local_source(Path::new(path),format)?;
             json!({"opening":source.receipt,"canonical_text":source.canonical_text,
@@ -49,7 +72,7 @@ pub fn run(args:&[String])->Result<(),String>{
                 "newly_enqueued_job_count":prepared.newly_enqueued_job_count,
                 "candidate_only":true,"semantic_authority_paid":false,"writes_database":true})
         }
-        _=>return Err("source-open inspect FORMAT FILE | source-open prepare FORMAT FILE SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit | source-open prepare-archived FORMAT FILE ARCHIVE_ROOT SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit | source-open prepare-archived-pinned FORMAT FILE ARCHIVE_ROOT SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON RAW_SHA256 --commit | source-open reopen SOURCE_REV ARCHIVE_ROOT".into())
+        _=>return Err("source-open inspect FORMAT FILE | source-open prepare FORMAT FILE SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit | source-open prepare-archived FORMAT FILE ARCHIVE_ROOT SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit | source-open prepare-archived-pinned FORMAT FILE ARCHIVE_ROOT SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON RAW_SHA256 --commit | source-open reopen SOURCE_REV ARCHIVE_ROOT | source-open install-selection --commit | source-open prepare-selection REQUEST_JSON_FILE --commit | source-open commit-selection REQUEST_JSON_FILE REVIEW_COMMAND_REF --commit | source-open inspect-selection REQUEST_JSON_FILE".into())
     };
     println!("{}",serde_json::to_string(&out).map_err(|e|e.to_string())?);
     Ok(())
@@ -84,4 +107,10 @@ fn source_family(s:&str)->Result<SourceFamily,String>{
         "note_research"=>SourceFamily::NoteResearch,
         _=>return Err("unsupported generic text source family".into())
     })
+}
+
+
+fn read_selection(file:&str)->Result<sensiblaw_pg_source_store::ScopedSourceSelection,String>{
+    let bytes=std::fs::read(file).map_err(|e|e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e|e.to_string())
 }

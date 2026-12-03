@@ -31,6 +31,10 @@ USAGE:
   sensiblaw source-open prepare FORMAT FILE SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit
   sensiblaw source-open prepare-archived FORMAT FILE ARCHIVE_ROOT SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit
   sensiblaw source-open reopen SOURCE_REV ARCHIVE_ROOT
+  sensiblaw source-open install-selection --commit
+  sensiblaw source-open prepare-selection REQUEST_JSON_FILE --commit
+  sensiblaw source-open commit-selection REQUEST_JSON_FILE REVIEW_COMMAND_REF --commit
+  sensiblaw source-open inspect-selection REQUEST_JSON_FILE
   sensiblaw pnf-candidate TSV_PATH SPAN_REF START_CHAR END_CHAR
   sensiblaw pnf-db-checked PARSER_RUN STATEMENT_REF DOCUMENT_REF SOURCE_REV REGION_REF START_CHAR END_CHAR LITERAL_FILE
   sensiblaw relational-family CONSUMER_REF ACCESS_CONSTRAINT_REF SELECTOR_REF SELECTOR_REF [SELECTOR_REF ...]
