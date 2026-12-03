@@ -4,7 +4,7 @@
 use super::*;
 use sensiblaw_pg_source_store::{DatabaseConfig,reserve_native_candidate_acquisition,
     record_native_candidate_acquisition,reopen_native_candidate_acquisition,
-    read_native_candidate_provider_record,record_native_candidate_provider_record,
+    read_native_candidate_provider_records,record_native_candidate_provider_record,
     reopen_native_candidate_campaign_step,reopen_native_source_candidate_delta};
 
 fn pinned(root:&Path,path:&Path)->Res<(Value,Vec<u8>,Selection)>{
@@ -21,12 +21,12 @@ fn pinned(root:&Path,path:&Path)->Res<(Value,Vec<u8>,Selection)>{
     Ok((pin,bytes,s))
 }
 fn record<K:Serialize+serde::de::DeserializeOwned+PartialEq,V:serde::de::DeserializeOwned>(
-    db:&DatabaseConfig,c:&str,g:&str,kind:&str,key:&K,refs:&mut BTreeMap<(String,String),String>)->Res<Option<V>>{
+    records:&BTreeMap<String,Vec<u8>>,kind:&str,key:&K,refs:&mut BTreeMap<(String,String),String>)->Res<Option<V>>{
     let k=serde_json::to_string(key)?;
-    if let Some(bytes)=read_native_candidate_provider_record(db,c,g,kind,&k)?{
-        let (actual,v):(K,V)=serde_json::from_slice(&bytes)?;
+    if let Some(bytes)=records.get(&k){
+        let (actual,v):(K,V)=serde_json::from_slice(bytes)?;
         if &actual!=key{return Err("foreign keyed provider record".into());}
-        refs.insert((kind.into(),k),sha(&bytes));
+        refs.insert((kind.into(),k),sha(bytes));
         Ok(Some(v))
     }else{Ok(None)}
 }
@@ -45,8 +45,10 @@ fn source_ledger(db:&DatabaseConfig,c:&str,g:&str,packet:&ArticlePacket,html:&[u
     }
     let mut ledger=MentionLedger::default();let mut qids=BTreeSet::new();let mut refs=BTreeMap::new();
     if let Some(qid)=reopen_discovery_page_subject(&packet.receipt,&packet.discovery)?{qids.insert(qid);}
+    let search_keys=keys.iter().map(serde_json::to_string).collect::<Result<Vec<_>,_>>()?;
+    let searches=read_native_candidate_provider_records(db,c,g,"search",&search_keys)?;
     for key in &keys{
-        let v:Option<Result<MentionSearch,String>>=record(db,c,g,"search",key,&mut refs)?;
+        let v:Option<Result<MentionSearch,String>>=record(&searches,"search",key,&mut refs)?;
         if let Some(v)=v{
             if let Ok(search)=&v{
                 for (page,_) in search.checked_pages(key)?{
@@ -58,8 +60,10 @@ fn source_ledger(db:&DatabaseConfig,c:&str,g:&str,packet:&ArticlePacket,html:&[u
             ledger.searches.insert(key.clone(),v);
         }
     }
+    let entity_keys=qids.iter().map(serde_json::to_string).collect::<Result<Vec<_>,_>>()?;
+    let entities=read_native_candidate_provider_records(db,c,g,"entity",&entity_keys)?;
     for qid in &qids{
-        let v:Option<Result<EntityCheckpoint,String>>=record(db,c,g,"entity",qid,&mut refs)?;
+        let v:Option<Result<EntityCheckpoint,String>>=record(&entities,"entity",qid,&mut refs)?;
         if let Some(v)=v{ledger.entities.insert(qid.clone(),v.map(AcquiredEntityRdf::from));}
     }
     Ok(SourceLedger{ledger,keys,qids,refs})

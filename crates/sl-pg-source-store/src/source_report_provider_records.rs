@@ -30,8 +30,27 @@ CREATE TABLE IF NOT EXISTS ingest.source_report_campaign_step_provider(
 CREATE OR REPLACE FUNCTION ingest.guard_source_report_provider_history() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'provider record history is immutable'; END;
 $$;
+CREATE OR REPLACE FUNCTION ingest.guard_source_report_step_provider_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM ingest.source_report_campaign_step s
+     JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+     JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+     WHERE s.consumer_ref=NEW.consumer_ref AND s.campaign_ref=NEW.campaign_ref
+       AND s.operation_ref=NEW.operation_ref AND s.step_ref=h.head_ref
+       AND s.sequence=h.sequence AND a.published_step_ref IS NULL
+       AND a.outcome->'result' ? 'Ok') THEN
+   RAISE EXCEPTION 'provider readset is sealed or foreign';
+ END IF;
+ RETURN NEW;
+END;
+$$;
 DO $$
 BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_campaign_step_provider'::regclass
+   AND tgname='guard_source_report_step_provider_insert') THEN
+ CREATE TRIGGER guard_source_report_step_provider_insert BEFORE INSERT ON ingest.source_report_campaign_step_provider
+ FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_report_step_provider_insert();
+ END IF;
  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_provider_record_history'::regclass
    AND tgname='guard_source_report_provider_history') THEN
  CREATE TRIGGER guard_source_report_provider_history BEFORE UPDATE OR DELETE ON ingest.source_report_provider_record_history
@@ -42,7 +61,7 @@ BEGIN
  CREATE TRIGGER guard_source_report_provider_history BEFORE UPDATE OR DELETE ON ingest.source_report_campaign_step_provider
  FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_report_provider_history();
  END IF;
-END $;
+END; $$;
 "#;
 fn pg(e:postgres::Error)->String{format!("{e:?}")}
 fn hash(b:&[u8])->String{format!("{:x}",Sha256::digest(b))}
@@ -84,6 +103,51 @@ pub fn read_native_candidate_provider_record(config:&DatabaseConfig,c:&str,g:&st
     let result=read_on_tx(&mut tx,c,g,kind,key)?.map(|(_,_,b)|b);
     tx.rollback().map_err(pg)?;Ok(result)
 }
+/// Exact source-local batch. Metadata bounds the byte read before fetching
+/// immutable payloads. Two statements in one read-only snapshot, independent
+/// of accumulated provider history. Missing keys remain missing.
+pub fn read_native_candidate_provider_records(config:&DatabaseConfig,c:&str,g:&str,kind:&str,keys:&[String])
+    ->Result<std::collections::BTreeMap<String,Vec<u8>>,String>{
+    use std::collections::{BTreeMap,BTreeSet};
+    if keys.len()>10000{return Err("provider workset key cap exceeded".into());}
+    let distinct:BTreeSet<_>=keys.iter().cloned().collect();
+    for k in &distinct{scope(c,g,kind,k)?;}
+    if distinct.is_empty(){return Ok(BTreeMap::new());}
+    let keys=distinct.into_iter().collect::<Vec<_>>();
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let rows=tx.query("SELECT k.record_key,b.payload_sha256,b.byte_count FROM unnest($4::text[]) AS k(record_key)
+       JOIN ingest.source_report_campaign_adoption a ON a.consumer_ref=$1 AND a.campaign_ref=$2
+       LEFT JOIN ingest.source_report_provider_record r ON r.consumer_ref=$1 AND r.campaign_ref=$2
+         AND r.kind=$3 AND r.record_key=k.record_key
+       LEFT JOIN ingest.source_report_campaign_import_record i ON i.consumer_ref=$1 AND i.campaign_ref=$2
+         AND i.manifest_ref=a.manifest_ref AND i.kind=$3 AND i.record_key=k.record_key
+       JOIN ingest.source_report_campaign_import_bytes b ON b.consumer_ref=$1
+         AND b.payload_sha256=COALESCE(r.payload_sha256,i.payload_sha256)",
+      &[&c,&g,&kind,&keys]).map_err(pg)?;
+    let mut total=0usize;let mut pointers=BTreeMap::new();let mut hashes=BTreeSet::new();
+    for r in rows{
+        let k:String=r.get(0);let h:String=r.get(1);
+        let size=usize::try_from(r.get::<_,i64>(2)).map_err(|_|"invalid provider size")?;
+        total=total.checked_add(size).ok_or("provider size overflow")?;
+        if total>256*1024*1024{return Err("provider source-local byte cap exceeded; hold".into());}
+        if pointers.insert(k,h.clone()).is_some(){return Err("duplicate provider pointer".into());}
+        hashes.insert(h);
+    }
+    let hashes=hashes.into_iter().collect::<Vec<_>>();
+    let mut payloads=BTreeMap::new();
+    for r in tx.query("SELECT payload_sha256,bytes FROM ingest.source_report_campaign_import_bytes
+       WHERE consumer_ref=$1 AND payload_sha256=ANY($2::text[])",&[&c,&hashes]).map_err(pg)?{
+        let h:String=r.get(0);let b:Vec<u8>=r.get(1);
+        if hash(&b)!=h{return Err("provider payload digest mismatch".into());}
+        payloads.insert(h,b);
+    }
+    let result=pointers.into_iter().map(|(k,h)|Ok((k,payloads.get(&h).ok_or("missing immutable provider payload")?.clone())))
+      .collect::<Result<BTreeMap<_,_>,String>>()?;
+    tx.rollback().map_err(pg)?;Ok(result)
+}
+
 /// Caller is the original typed provider adapter: it must reopen original
 /// search/continuation or RDF bytes and preserve prior history before commit.
 /// This owner checks key, immutable payload identity, active source and CAS;
@@ -153,7 +217,13 @@ pub fn record_native_candidate_provider_record(config:&DatabaseConfig,c:&str,g:&
 /// still see the same current values. Historical replay checks the immutable
 /// original readset rather than present-day provider pointers.
 pub(crate) fn seal_step_provider_refs_on_tx(tx:&mut Transaction<'_>,c:&str,request:&Value,step:&Value)->Result<(),String>{
-    let Some(refs)=request.get("provider_record_refs") else{return Ok(());};
+    let Some(refs)=request.get("provider_record_refs") else{
+        if step["head_advanced"]==true&&crate::source_report_route_index::adopted(tx,c,
+            request["campaign_ref"].as_str().ok_or("missing campaign")?)?{
+            return Err("adopted source publication requires exact provider readset".into());
+        }
+        return Ok(());
+    };
     let g=request["campaign_ref"].as_str().ok_or("missing campaign")?;
     let op=request["operation_ref"].as_str().ok_or("missing operation")?;
     let rows=refs.as_array().ok_or("invalid provider readset")?;
@@ -165,12 +235,19 @@ pub(crate) fn seal_step_provider_refs_on_tx(tx:&mut Transaction<'_>,c:&str,reque
         let sha=r["payload_sha256"].as_str().ok_or("missing provider digest")?;
         scope(c,g,kind,key)?;
         if ordered.insert((kind.to_owned(),key.to_owned()),sha.to_owned()).is_some(){return Err("duplicate provider readset key".into());}
-        if step["head_advanced"]==true{
-            let found=read_on_tx(tx,c,g,kind,key)?.ok_or("missing current provider record")?;
-            if found.1!=sha{return Err("provider readset changed before source publication".into());}
-        }
     }
     if step["head_advanced"]==true{
+        // Only compare current immutable byte identities, not every raw
+        // search/RDF body again. Missing or changed key rolls back source CAS.
+        let matched:i64=tx.query_one("SELECT count(*) FROM jsonb_to_recordset($3::jsonb)
+          AS x(kind text,record_key text,payload_sha256 text)
+          JOIN ingest.source_report_campaign_adoption a ON a.consumer_ref=$1 AND a.campaign_ref=$2
+          LEFT JOIN ingest.source_report_provider_record r ON r.consumer_ref=$1 AND r.campaign_ref=$2
+            AND r.kind=x.kind AND r.record_key=x.record_key
+          LEFT JOIN ingest.source_report_campaign_import_record i ON i.consumer_ref=$1 AND i.campaign_ref=$2
+            AND i.manifest_ref=a.manifest_ref AND i.kind=x.kind AND i.record_key=x.record_key
+          WHERE x.payload_sha256=COALESCE(r.payload_sha256,i.payload_sha256)",&[&c,&g,refs]).map_err(pg)?.get(0);
+        if matched!=ordered.len() as i64{return Err("provider readset changed before source publication".into());}
         let inserted=tx.execute("INSERT INTO ingest.source_report_campaign_step_provider
           (consumer_ref,campaign_ref,operation_ref,kind,record_key,payload_sha256)
           SELECT $1,$2,$3,x.* FROM jsonb_to_recordset($4::jsonb) AS x(kind text,record_key text,payload_sha256 text)",

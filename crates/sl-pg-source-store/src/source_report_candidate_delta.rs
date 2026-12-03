@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS ingest.source_report_campaign_nomination(
  REFERENCES ingest.source_report_campaign_step(consumer_ref,campaign_ref,operation_ref));
 CREATE INDEX IF NOT EXISTS source_report_campaign_nomination_route_idx
  ON ingest.source_report_campaign_nomination(consumer_ref,campaign_ref,route,operation_ref);
-CREATE OR REPLACE FUNCTION ingest.guard_source_report_campaign_head() RETURNS trigger LANGUAGE plpgsql AS $
+CREATE OR REPLACE FUNCTION ingest.guard_source_report_campaign_head() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='UPDATE' THEN
   IF NEW.consumer_ref=OLD.consumer_ref AND NEW.campaign_ref=OLD.campaign_ref
@@ -74,8 +74,8 @@ BEGIN
  END IF;
  RAISE EXCEPTION 'campaign head must advance through sealed consecutive source step';
 END;
-$;
-CREATE OR REPLACE FUNCTION ingest.guard_source_report_campaign_nomination() RETURNS trigger LANGUAGE plpgsql AS $
+$$;
+CREATE OR REPLACE FUNCTION ingest.guard_source_report_campaign_nomination() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE bad BOOLEAN;
 BEGIN
  WITH locked AS MATERIALIZED(
@@ -88,7 +88,7 @@ BEGIN
  IF bad THEN RAISE EXCEPTION 'campaign nomination history is sealed'; END IF;
  RETURN NULL;
 END;
-$;
+$$;
 CREATE OR REPLACE FUNCTION ingest.guard_source_candidate_delta_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_TABLE_NAME='source_report_candidate_delta' AND TG_OP='UPDATE' THEN
@@ -192,10 +192,10 @@ pub fn install_native_source_candidate_delta(config:&DatabaseConfig)->Result<(),
     tx.batch_execute(crate::source_report_provider_records::DDL).map_err(pg)?;
     // Existing formal owner may already be installed. This is an explicit
     // schema migration, never a per-source or routing hot-path DDL.
-    tx.batch_execute("DO $ BEGIN IF to_regclass('formal_bridge.demand') IS NOT NULL THEN
+    tx.batch_execute("DO $$ BEGIN IF to_regclass('formal_bridge.demand') IS NOT NULL THEN
         CREATE INDEX IF NOT EXISTS formal_bridge_demand_consumer_residual_proposition_idx
         ON formal_bridge.demand(consumer_ref,residual_ref,proposition_ref,demand_ref);
-        END IF; END $;").map_err(pg)?;
+        END IF; END; $$;").map_err(pg)?;
     tx.commit().map_err(pg)
 }
 
@@ -534,11 +534,16 @@ pub fn reopen_native_candidate_campaign_step(config:&DatabaseConfig,consumer:&st
       &[&consumer,&campaign,&operation]).map_err(pg)?;
     let nominations=rows.iter().map(|r|json!({"route":r.get::<_,String>(0),"witness_ref":r.get::<_,String>(1)})).collect::<Vec<_>>();
     if json!(nominations)!=r.get::<_,Value>(8){return Err("campaign nomination inverse mismatch".into());}
+    let provider_refs=tx.query("SELECT kind,record_key,payload_sha256 FROM ingest.source_report_campaign_step_provider
+      WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 ORDER BY kind,record_key",
+      &[&consumer,&campaign,&operation]).map_err(pg)?.into_iter()
+      .map(|r|json!({"kind":r.get::<_,String>(0),"record_key":r.get::<_,String>(1),
+          "payload_sha256":r.get::<_,String>(2)})).collect::<Vec<_>>();
     tx.rollback().map_err(pg)?;
     Ok(json!({"schema":"slr.candidate-campaign-step-reopen.v1","consumer_ref":consumer,"campaign_ref":campaign,
       "operation_ref":operation,"sequence":seq,"prior_ref":prior,"step_ref":step,"delta_ref":delta,
       "active_route":active,"selection_ref":selection,"nominations":nominations,
-      "current_sequence":current,"current_head_ref":current_ref,"candidate_only":true,"legacy_migration_paid":false,
+      "provider_record_refs":provider_refs,"current_sequence":current,"current_head_ref":current_ref,"candidate_only":true,"legacy_migration_paid":false,
       "registered_dependency_dispatch_paid":false}))
 }
 
