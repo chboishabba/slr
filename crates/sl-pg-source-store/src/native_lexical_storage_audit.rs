@@ -174,17 +174,91 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
             "shared_product_factor_rows_in_scope":r.get::<_,i64>(6)})
     }else{json!({"status":"pnf_product_schema_unavailable"})};
     progress.update(3,"existing product-backed candidate factor store");
-    let physical=tx.query("SELECT n.nspname,c.relname,pg_total_relation_size(c.oid)
-        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-        WHERE (n.nspname,c.relname) IN (
-         ('corpus','canonical_content'),('ingest','parser_job'),('ingest','parser_token'),('ingest','parser_entity'),
-         ('ingest','parser_artifact'),('ingest','source_report_route_scope'),('ingest','source_report_route_window'),
-         ('ingest','source_report_route_support'),('ingest','source_report_route_block'),('pnf','candidate_semantic_product'),('pnf','candidate_semantic_product_factor'),
-         ('pnf','statement_candidate_batch'),('pnf','statement_candidate_factor'),('pnf','direct_numeric_candidate_product'),
-         ('execution','semantic_symbol'),('execution','semantic_morph_set'),('execution','semantic_morph_set_member'),
-         ('execution','semantic_parser_token'),('execution','slr_native_parser_sentence_receipt'))
-        ORDER BY n.nspname,c.relname",&[]).map_err(pg)?.iter().map(|r|json!({"schema":r.get::<_,String>(0),
-            "table":r.get::<_,String>(1),"total_allocated_bytes":r.get::<_,i64>(2)})).collect::<Vec<_>>();
+    // Same existing read-only audit, extended to the actual graph-first
+    // owners. Table allocation includes TOAST; its separate breakdown is
+    // informational and must not be added again. Missing owners are explicit.
+    let physical_rows=tx.query("WITH expected(schema_name,table_name) AS (VALUES
+          ('corpus','canonical_content'),
+          ('ingest','parser_job'),
+          ('ingest','parser_token'),
+          ('ingest','parser_entity'),
+          ('ingest','parser_artifact'),
+          ('ingest','source_report_route_scope'),
+          ('ingest','source_report_route_window'),
+          ('ingest','source_report_route_support'),
+          ('ingest','source_report_route_block'),
+          ('pnf','candidate_semantic_product'),
+          ('pnf','candidate_semantic_product_factor'),
+          ('pnf','statement_candidate_batch'),
+          ('pnf','statement_candidate_factor'),
+          ('pnf','direct_numeric_candidate_product'),
+          ('execution','semantic_symbol'),
+          ('execution','semantic_morph_set'),
+          ('execution','semantic_morph_set_member'),
+          ('execution','semantic_parser_token'),
+          ('execution','slr_native_parser_sentence_receipt'),
+          ('ingest','generic_source_revision'),
+          ('ingest','generic_source_opening'),
+          ('ingest','source_report_provider_record'),
+          ('ingest','source_report_provider_record_history'),
+          ('ingest','source_report_campaign_step_provider'),
+          ('ingest','source_report_provider_workset'),
+          ('ingest','source_report_provider_workset_key'),
+          ('ingest','source_report_campaign_import'),
+          ('ingest','source_report_campaign_import_bytes'),
+          ('ingest','source_report_campaign_import_record'),
+          ('ingest','source_report_candidate_incidence'),
+          ('ingest','source_report_candidate_delta'),
+          ('ingest','source_report_candidate_delta_member'),
+          ('ingest','source_report_campaign_head'),
+          ('ingest','source_report_campaign_step'),
+          ('ingest','source_report_campaign_nomination'),
+          ('ingest','source_report_acquisition'),
+          ('ingest','source_report_campaign_adoption'),
+          ('ingest','source_report_campaign_baseline_edge'),
+          ('ingest','source_report_campaign_route'),
+          ('ingest','source_report_campaign_origin'),
+          ('ingest','source_report_campaign_article_depth'),
+          ('ingest','slr_source_batch_mp_head'),
+          ('ingest','slr_source_batch_mp_scope'),
+          ('ingest','slr_source_batch_mp_row'),
+          ('ingest','slr_source_batch_mp_support'),
+          ('ingest','slr_source_batch_mp_frequency'),
+          ('ingest','slr_source_batch_mp_posting'),
+          ('execution','slr_source_report_registered_work'),
+          ('execution','dependency'),
+          ('formal_bridge','demand'),
+          ('formal_bridge','route_receipt'),
+          ('formal_bridge','evidence'),
+          ('formal_bridge','payment'))
+        SELECT e.schema_name,e.table_name,pg_total_relation_size(c.oid),
+            pg_relation_size(c.oid),pg_table_size(c.oid),pg_indexes_size(c.oid),
+            CASE WHEN c.oid IS NULL THEN NULL WHEN c.reltoastrelid=0 THEN 0::bigint
+                 ELSE pg_total_relation_size(c.reltoastrelid) END
+        FROM expected e LEFT JOIN pg_namespace n ON n.nspname=e.schema_name
+        LEFT JOIN pg_class c ON c.relnamespace=n.oid AND c.relname=e.table_name
+            AND c.relkind IN ('r','m','p')
+        ORDER BY e.schema_name,e.table_name",&[]).map_err(pg)?;
+    let mut physical=Vec::new();
+    let mut physical_missing=Vec::new();
+    let mut selected_total=0u128;
+    for r in physical_rows{
+        let schema:String=r.get(0);let table:String=r.get(1);
+        let Some(total)=r.get::<_,Option<i64>>(2) else {
+            physical_missing.push(json!({"schema":schema,"table":table}));
+            continue;
+        };
+        let main:i64=r.get(3);let table_bytes:i64=r.get(4);
+        let indexes:i64=r.get(5);let toast:i64=r.get(6);
+        // Size functions observe concurrent physical allocation, not an MVCC
+        // logical snapshot. Report disagreement, never certify an exact split.
+        let split_matches=table_bytes.checked_add(indexes)==Some(total);
+        selected_total+=u128::try_from(total).map_err(|_|"negative relation size".to_owned())?;
+        physical.push(json!({"schema":schema,"table":table,"total_allocated_bytes":total,
+            "main_fork_bytes":main,"table_including_toast_bytes":table_bytes,
+            "indexes_bytes":indexes,"toast_including_its_indexes_bytes_subset":toast,
+            "allocation_split_matches_total":split_matches}));
+    }
     progress.update(4,"database-wide selected relation allocation");
     tx.commit().map_err(pg)?;
     progress.finish("complete","read-only audit; no migration authorized");
@@ -197,7 +271,10 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
             "comparison":"ordered relative token and entity payload; original annotation strings, nullable morphology/TAG, offsets and heads",
             "parser_artifact_equality_checked":false,"source_literal_product_inverse_checked":false,
             "all_consumers_reference_only_ready":false,"deletion_authorized":false},
-        "candidate_pnf":pnf,"shared_parser_bindings":bindings,"physical_relations_database_wide":physical,"physical_budget_paid":false,
+        "candidate_pnf":pnf,"shared_parser_bindings":bindings,"physical_relations_database_wide":physical,"physical_expected_owners_missing":physical_missing,
+        "physical_selected_relations_total_bytes":selected_total.to_string(),
+        "physical_allocation_scope":"selected relation allocations across database; not source-attributed, not all DB, not write amplification; partition descendants not enumerated",
+        "physical_budget_paid":false,
         "scope":"selected original parser run; sibling succeeded product jobs across revisions; physical sizes database-wide",
         "source_byte_gap_inverse_measured_here":false,"writes_database":false,"semantic_omission_authorized":false}))
 }
