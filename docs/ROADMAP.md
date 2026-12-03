@@ -36,6 +36,13 @@ and historical evidence, but it is not the production runtime authority.
 
 SLR owns production source, semantic admission, proof-demand routing, candidate scheduling and native execution lifecycle; ITIR MCP/AO is integration and authorised operator transport, StatiBaker is temporal observer, itir-dioxus owns operator views and wgpu interaction. Trace mission/obligation → competing attempts → source/revision/span → proof-frontier delta → reviewed evidence/payment → exact compiler/kernel receipt → next residual. Keep unsuccessful attempts, explicit abstentions, scope and independent verification, time and cost dimensions. Operator actions go through governed native commands, not direct semantic writes. P0: bounded typed graph-indexed projection, restart/replay and exact deep links on a persisted mission; P1: typed Dioxus VisualisationIr projection and independent status/cost/gap axes; P2: candidate strategy experiments only, held-out tests and explicit budgets/negative results. Preserve original #74 sources/research references in its PR history. No JSON semantic ABI, no second store, no implied certification or external action.
 
+### 2026-12-03 — actual branch reconciliation checkpoint
+
+- #79: [9b9f07f](https://github.com/chboishabba/slr/commit/9b9f07f80108ae46e88ce0373b01b22739f17428) incorporates main a79e6c252, preserving the runtime tree (five documentation paths changed relative to prior #79 head). Main subsequently advanced its canonical G0/G1 ledger.
+- #80: [c7c434e](https://github.com/chboishabba/slr/commit/c7c434e08c2ddbc152dd6af597a65406a0a86feb) incorporates reconciled #79 and main 120b97d4; the ledger blob was byte-identical on both sides. Only docs/ROADMAP.md changed relative to first parent 8254b911. Concurrent event-anchor index and finite reference evidence preserved. Zero commits behind both pinned main and #79. GitHub mergeability metadata still reports false; no release acceptance inferred.
+- #35 closed as net-empty: full non-truncated tree of c58d006b equals its merge base b0608008 (375 path/mode/blob entries). No branch deletion or loss of historical receipt. #38/#39/#50 remain open.
+- No runtime merge to main, no CI, native Rust/PG/kernel acceptance not executed here. Continue G0–G5 and exact donor reconciliation; avoid concurrent uncoordinated ref writers.
+
 ### Merge acceptance sequence
 
 1. Preserve main as authority, compare current pinned heads and per-file deltas; no stale-base wholesale merge, no speculative replacement.
