@@ -621,6 +621,51 @@ fn persist_review_receipt_with_client(
             &[&receipt.review_item_ref,&status_db(after),&status_db(before)])?;
         if updated!=1{return Err(ReviewWorkstationStoreError::ExistingRowConflict);}
     }
+    // A new substantive review receipt can alter evidence/qualification
+    // even when the workflow status tag stays the same. Navigation and
+    // exact historical replay do not enqueue work.
+    if !matches!(receipt.action,ReviewAction::OpenSource|ReviewAction::FollowAuthority){
+        reopen_registered_review_work(client,&receipt.review_item_ref)?;
+    }
+    Ok(())
+}
+
+/// Reuse the existing numeric consumer queue, not graph adjacency or a
+/// guessed source-revision replacement. The native producer registers
+/// original_review_item_ref as query_ref and its exact consumer scope.
+fn reopen_registered_review_work(
+    client:&mut impl GenericClient,item_ref:&str,
+)->Result<(),ReviewWorkstationStoreError>{
+    let installed:bool=client.query_one("SELECT to_regclass('execution.semantic_pnf_consumer_horizon_work_queue') IS NOT NULL",&[])?.get(0);
+    if !installed{return Ok(());} // review may predate numeric registration
+    // Lock a bounded exact key set before mutation; over-cap reviews fail
+    // atomically rather than acknowledging a partial consumer frontier.
+    let rows=client.query("SELECT w.demand_id,w.consumer_ref,w.query_ref,w.policy_ref,w.horizon
+        FROM execution.semantic_pnf_consumer_horizon_work_queue w
+        JOIN semantic.review_item_consumer c ON c.consumer_ref=w.consumer_ref
+          AND c.review_item_ref=w.query_ref
+        WHERE c.review_item_ref=$1
+        ORDER BY w.demand_id,w.consumer_ref,w.query_ref,w.policy_ref,w.horizon LIMIT 4097
+        FOR UPDATE OF w",&[&item_ref])?;
+    if rows.len()>4096{return Err(ReviewWorkstationStoreError::InvalidDomainObject);}
+    // The row lock preserves the selection; the exact registered key
+    // tuple is the unit of work. No new demand or licence is invented.
+    let mut keys=Vec::with_capacity(rows.len());
+    for row in rows{
+        keys.push(serde_json::json!({"demand_id":row.get::<_,i64>(0),
+            "consumer_ref":row.get::<_,String>(1),"query_ref":row.get::<_,String>(2),
+            "policy_ref":row.get::<_,String>(3),"horizon":row.get::<_,i16>(4)}));
+    }
+    if !keys.is_empty(){
+        client.execute("UPDATE execution.semantic_pnf_consumer_horizon_work_queue w
+            SET work_state=1,completed_at=NULL
+            FROM jsonb_to_recordset($1::jsonb) AS k(demand_id bigint,consumer_ref text,
+                query_ref text,policy_ref text,horizon smallint)
+            WHERE (w.demand_id,w.consumer_ref,w.query_ref,w.policy_ref,w.horizon)=
+                (k.demand_id,k.consumer_ref,k.query_ref,k.policy_ref,k.horizon)
+              AND (w.work_state<>1 OR w.completed_at IS NOT NULL)",
+            &[&serde_json::json!(keys)])?;
+    }
     Ok(())
 }
 
