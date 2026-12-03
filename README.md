@@ -2,6 +2,10 @@
 
 From-scratch Rust foundation for SensibLaw, built against the current DASHI/SensibLaw proof and optimisation contracts rather than porting the legacy Python module graph one-for-one.
 
+## Architecture and production performance
+
+Read the [SLR source/world architecture overview](docs/architecture/slr_source_world_architecture.md) and [shared-carrier dataflow](docs/architecture/slr_source_world_architecture.puml) before modifying parser, PNF, recursive discovery or proof interfaces. The original parser/PNF carrier serves candidate discovery directly; numeric publication is a separate live proof-demand lane. The overview records authority boundaries, retained compatibility paths and the existing four economy regression gates.
+
 ## Current slice
 
 - `sensiblaw-core`: revision-scoped spans, packed fibre-local sentence carrier, typed head failures, candidate semantic fibres, direct PNF deltas/residuals, natural child-to-parent transport, outward-only paragraph fusion, and fail-closed generation publication.
