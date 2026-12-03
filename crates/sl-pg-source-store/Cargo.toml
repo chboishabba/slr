@@ -22,3 +22,12 @@ unicode-casefold = "0.2"
 sensiblaw-legal-runtime = { path = "../sl-legal-runtime" }
 sensiblaw-evidence-payment = { path = "../sl-evidence-payment" }
 tempfile = "3"
+
+# Thin operational entrypoints, deliberately separate from src/.
+[[example]]
+name = "install_native_source_candidate_delta"
+path = "wrappers/install_native_source_candidate_delta.rs"
+
+[[example]]
+name = "reopen_native_source_candidate_delta"
+path = "wrappers/reopen_native_source_candidate_delta.rs"

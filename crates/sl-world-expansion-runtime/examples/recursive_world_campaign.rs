@@ -219,7 +219,7 @@ fn search_workset(root:&Path,s:&State,language:&str)->Res<BTreeSet<SearchKey>>{
 fn main()->Res<()>{
     let operation=std::env::args().nth(2).unwrap_or_default();
     let mut timer=sensiblaw_core::runtime_metrics::OperationTimer::new(&operation);
-    let allocation=if matches!(operation.as_str(),"prepare-indexed"|"reenter-indexed"|"mp-panel-indexed"|"mp-migrate-indexed"|"pg-adopt"|"seed-indexed"|"bounds-indexed"){
+    let allocation=if matches!(operation.as_str(),"next-indexed"|"prepare-indexed"|"retrieve-indexed"|"reenter-indexed"|"mp-indexed"|"mp-panel-indexed"|"mp-migrate-indexed"|"pg-adopt"|"seed-indexed"|"bounds-indexed"){
         let config=load_database_config(None).ok();
         Some(sensiblaw_pg_source_store::PgAllocationObserver::begin(config.as_ref()))
     }else{None};

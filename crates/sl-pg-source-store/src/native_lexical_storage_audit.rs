@@ -394,6 +394,11 @@ fn allocation_checkpoint(client:&mut Client)->Option<BTreeMap<u32,Allocation>>{
     }
     Some(result)
 }
+// Allocation composition only; zero denominator is unknown.
+fn allocation_share_bps(part:i128,total:i128)->Option<i128>{
+    if total<=0 || part<0 || part>total{return None;}
+    part.checked_mul(10_000).map(|scaled|scaled/total)
+}
 fn allocation_delta(before:&BTreeMap<u32,Allocation>,after:&BTreeMap<u32,Allocation>)->Value{
     let totals=|m:&BTreeMap<u32,Allocation>|{
         m.values().fold([0i128;5],|mut t,a|{
@@ -415,6 +420,14 @@ fn allocation_delta(before:&BTreeMap<u32,Allocation>,after:&BTreeMap<u32,Allocat
             "before_toast_bytes_subset":old.map(|v|v.toast),"after_toast_bytes_subset":new.map(|v|v.toast)}))
     }).collect::<Vec<_>>();
     json!({"status":"observed","before_total_bytes":b[0],"after_total_bytes":a[0],
+        "before_heap_main_bytes":b[1],"after_heap_main_bytes":a[1],
+        "before_index_bytes":b[2],"after_index_bytes":a[2],
+        "before_table_including_toast_bytes":b[3],"after_table_including_toast_bytes":a[3],
+        "before_toast_subset_bytes":b[4],"after_toast_subset_bytes":a[4],
+        "before_index_share_basis_points":allocation_share_bps(b[2],b[0]),
+        "after_index_share_basis_points":allocation_share_bps(a[2],a[0]),
+        "before_toast_share_basis_points":allocation_share_bps(b[4],b[0]),
+        "after_toast_share_basis_points":allocation_share_bps(a[4],a[0]),
         "delta_total_bytes":a[0]-b[0],"delta_heap_main_bytes":a[1]-b[1],
         "delta_index_bytes":a[2]-b[2],"delta_table_including_toast_bytes":a[3]-b[3],
         "delta_toast_subset_bytes":a[4]-b[4],"before_relations":before.len(),"after_relations":after.len(),
@@ -476,5 +489,12 @@ mod allocation_tests{
         assert_eq!(v["delta_toast_subset_bytes"],15);
         assert_eq!(v["changed_relations"].as_array().unwrap().len(),3);
         assert_eq!(v["operation_exclusive_attribution"],false);
+        assert_eq!(v["before_index_bytes"],25);
+        assert_eq!(v["after_index_bytes"],30);
+        assert_eq!(v["before_index_share_basis_points"],1923);
+        assert_eq!(v["after_toast_share_basis_points"],1785);
+        assert_eq!(allocation_share_bps(0,0),None);
+        assert_eq!(allocation_share_bps(0,10),Some(0));
+        assert_eq!(allocation_share_bps(11,10),None);
     }
 }
