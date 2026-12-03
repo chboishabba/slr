@@ -18,6 +18,8 @@ type Res<T> = Result<T,Box<dyn std::error::Error>>;
 mod legacy_import;
 #[path="recursive_world_campaign/indexed_select.rs"]
 mod indexed_select;
+#[path="recursive_world_campaign/indexed_lifecycle.rs"]
+mod indexed_lifecycle;
 // Keep transport serialization here; no new provider dependency or lockfile edit.
 #[derive(Clone,Serialize,Deserialize)]
 struct EntityCheckpoint{
@@ -238,6 +240,7 @@ fn main()->Res<()>{
         return legacy_import::run(root,&a);
     }
     if matches!(op,"pg-adopt"|"plan-indexed"){return indexed_select::run(root,&a);}
+    if matches!(op,"next-indexed"|"reenter-indexed"){return indexed_lifecycle::run(root,&a);}
     let mut s=load_state(root)?;
     match op{
         "extend-bounds"=>{

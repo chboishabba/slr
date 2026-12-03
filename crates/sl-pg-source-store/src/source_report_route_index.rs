@@ -289,11 +289,68 @@ fn propagate(tx:&mut Transaction<'_>,c:&str,g:&str,initial:Vec<(String,i64)>)->R
     }
     Ok(())
 }
+
+/// Match the retained immutable manifestation, not the alias route's
+/// transport receipt. Existing packet bytes are reopened by one exact key.
+/// This retains the original Campaign::stage alias conflict rule.
+fn verify_retained_packet_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,article:&Value,key:&str,packet:&Value)->Result<(),String>{
+    let manifest_key=json!(["packets",article]).to_string();
+    let archived=tx.query_opt("SELECT b.bytes,b.payload_sha256
+      FROM ingest.source_report_campaign_adoption a
+      JOIN ingest.source_report_campaign_import_record r USING(consumer_ref,campaign_ref,manifest_ref)
+      JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+      WHERE a.consumer_ref=$1 AND a.campaign_ref=$2 AND r.kind='state' AND r.record_key=$3",
+      &[&c,&g,&manifest_key]).map_err(pg)?;
+    let old=if let Some(row)=archived{
+        use sha2::{Digest,Sha256};
+        let bytes:Vec<u8>=row.get(0);
+        if format!("{:x}",Sha256::digest(&bytes))!=row.get::<_,String>(1){return Err("archived packet digest mismatch".into());}
+        Some(serde_json::from_slice::<Value>(&bytes).map_err(|e|e.to_string())?)
+    }else{
+        let row=tx.query_opt("SELECT a.outcome->'result'->'Ok' FROM ingest.source_report_campaign_route r
+          JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,route)
+          WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.article_key=$3
+          AND a.outcome->'result' ? 'Ok' ORDER BY a.expected_sequence,a.operation_ref LIMIT 1",
+          &[&c,&g,&key]).map_err(pg)?;
+        row.map(|r|r.get::<_,Value>(0))
+    };
+    if let Some(old)=old{
+        if old["wikitext"]!=packet["wikitext"]||old["links"]["rows"]!=packet["links"]["rows"]{
+            return Err("conflicting exact article revision or link manifestation".into());
+        }
+    }else if tx.query_opt("SELECT 1 FROM ingest.source_report_campaign_article_depth
+        WHERE consumer_ref=$1 AND campaign_ref=$2 AND article_key=$3",&[&c,&g,&key]).map_err(pg)?.is_some(){
+        return Err("known article missing retained packet inverse".into());
+    }
+    Ok(())
+}
+
+/// Reopen one exact adopted archival key, without reading a manifest or
+/// campaign inventory. Missing keys remain missing; no latest inference.
+pub fn read_native_candidate_adopted_record(config:&DatabaseConfig,c:&str,g:&str,kind:&str,key:&str)->Result<Option<Vec<u8>>,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let row=tx.query_opt("SELECT b.bytes,b.payload_sha256 FROM ingest.source_report_campaign_adoption a
+      JOIN ingest.source_report_campaign_import_record r USING(consumer_ref,campaign_ref,manifest_ref)
+      JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+      WHERE a.consumer_ref=$1 AND a.campaign_ref=$2 AND r.kind=$3 AND r.record_key=$4",&[&c,&g,&kind,&key]).map_err(pg)?;
+    let result=if let Some(row)=row{
+        use sha2::{Digest,Sha256};
+        let bytes:Vec<u8>=row.get(0);
+        if format!("{:x}",Sha256::digest(&bytes))!=row.get::<_,String>(1){return Err("adopted record digest mismatch".into());}
+        Some(bytes)
+    }else{None};
+    tx.rollback().map_err(pg)?;Ok(result)
+}
+
 /// A committed acquisition changes only one route and its affected alias cone.
 pub(crate) fn record_route_outcome_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,route:&str,outcome:&Value)->Result<(),String>{
     if !adopted(tx,c,g)?{return Ok(());}
     let (typed,key)=if let Some(packet)=outcome["result"].get("Ok"){
-        let a=packet_key(packet)?;(json!({"Acquired":a}),Some(article_key(&a)?))
+        let a=packet_key(packet)?;let key=article_key(&a)?;
+        verify_retained_packet_on_tx(tx,c,g,&a,&key,packet)?;
+        (json!({"Acquired":a}),Some(key))
     }else{(json!({"Failed":field(&outcome["result"],"Err")?}),None)};
     let row=tx.query_opt("UPDATE ingest.source_report_campaign_route SET outcome=$4,article_key=$5
        WHERE consumer_ref=$1 AND campaign_ref=$2 AND route=$3 AND outcome IS NULL RETURNING depth",
