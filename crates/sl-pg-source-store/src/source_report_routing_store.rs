@@ -1564,6 +1564,45 @@ fn inspect_native_report_source_edit_impl(config:&DatabaseConfig,before:&str,aft
     receipt["original_dependency_frontier"]=json!({"before_binding":ob_receipt,"after_binding":nb_receipt,
         "before":before_frontier,"after":after_frontier,"before_dirty_spans":old_spans,"after_dirty_spans":new_spans,
         "consumer_reuse_authorized":false,"publication_authorized":false});
+    // The sealed edit comparator can reopen direct registered incidence in
+    // the SAME snapshot as the original source/PNF geometry. Do not repeat
+    // this inventory on every relative-payload audit page. A declared splice
+    // proves neither historical supersession nor review authorisation.
+    if payload_page.is_none(){
+        let consumer=field(ah,"consumer_ref")?;
+        if field(bh,"consumer_ref")?!=consumer{return Err("foreign edit consumer".into());}
+        let before_revision=field(ah,"source_revision_ref")?;
+        let after_revision=field(bh,"source_revision_ref")?;
+        let present=tx.query_one("SELECT to_regclass('formal_bridge.demand') IS NOT NULL,
+            to_regclass('legal_controversy.proof_obligation') IS NOT NULL",&[]).map_err(pg)?;
+        let formal:bool=present.get(0);let obligations:bool=present.get(1);
+        let direct=if same_revision{
+            json!({"status":"same_source_revision","demands":[]})
+        }else if !formal{
+            json!({"status":"held_formal_owner_absent","demands":null})
+        }else{
+            if !obligations{return Err("partial formal owner schema".into());}
+            let demands=sensiblaw_formal_proof_bridge::load_open_source_demands_tx(
+                &mut tx,consumer,&[before_revision.to_owned(),after_revision.to_owned()])
+                .map_err(|e|e.to_string())?;
+            json!({"status":"observed_direct_open_source_incidence","demands":
+                demands.into_iter().map(|d|json!({
+                    "before_member":d.source_revision_refs.iter().any(|r|r==before_revision),
+                    "after_member":d.source_revision_refs.iter().any(|r|r==after_revision),
+                    "demand_ref":d.demand_ref,"obligation_ref":d.obligation_ref,
+                    "consumer_ref":d.consumer_ref,"pnf_revision_ref":d.pnf_revision_ref,
+                    "residual_ref":d.residual_ref,"proposition_ref":d.proposition_ref,
+                    "statement_digest":d.statement_digest,"source_revision_refs":d.source_revision_refs,
+                    "dependent_refs":d.dependent_refs})).collect::<Vec<_>>()})
+        };
+        receipt["registered_source_edit_incidence"]=json!({
+            "consumer_ref":consumer,"before_source_revision_ref":before_revision,
+            "after_source_revision_ref":after_revision,"direct":direct,
+            "same_read_snapshot":true,"candidate_only":true,
+            "historical_supersession_authorized":false,"absence_discovery_coverage_paid":false,
+            "transitive_dependency_closure_paid":false,"automatic_dispatch_paid":false,
+            "licence_withdrawal_paid":false});
+    }
     if let Some((offset,limit))=payload_page{
         receipt["relative_parser_payload_page"]=verify_transported_payload_page(&mut tx,&old,&new,&regions,offset,limit,
             ob.as_ref(),nb.as_ref())?;
