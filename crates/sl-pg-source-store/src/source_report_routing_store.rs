@@ -1392,7 +1392,7 @@ pub fn inspect_native_report_routing_delta(config:&DatabaseConfig,before:&str,af
 // is verified against the two original canonical byte owners; it is NOT
 // claimed to be the unique historical edit script.
 #[derive(Debug,Clone,Copy)]
-struct CheckedSplice{start:usize,old_end:usize,new_end:usize}
+pub(crate) struct CheckedSplice{start:usize,old_end:usize,new_end:usize}
 impl CheckedSplice{
     fn verify(old:&str,old_bounds:&[usize],new:&str,new_bounds:&[usize],
         start:usize,old_end:usize,new_end:usize)->Result<Self,String>{
@@ -1406,7 +1406,7 @@ impl CheckedSplice{
         }
         Ok(Self{start,old_end,new_end})
     }
-    fn transport(&self,span:(i64,i64))->Option<(i64,i64)>{
+    pub(crate) fn transport(&self,span:(i64,i64))->Option<(i64,i64)>{
         let a=usize::try_from(span.0).ok()?;let b=usize::try_from(span.1).ok()?;
         if a>=b{return None;}
         if b<=self.start{return Some(span);}
@@ -1419,15 +1419,10 @@ impl CheckedSplice{
 /// Reuse the sealed-edit chart for original numeric demand anchors.
 /// A changed anchor stays unresolved; matching coordinates are nominations,
 /// not transported evidence or a semantic identity theorem.
-pub(crate) fn checked_source_splice_transport(old:&str,new:&str,
-    edit:[usize;3],spans:&[(i64,i64)])->Result<Vec<Option<(i64,i64)>>,String>{
+pub(crate) fn checked_source_splice(old:&str,new:&str,edit:[usize;3])->Result<(CheckedSplice,usize),String>{
     let bounds=|s:&str|s.char_indices().map(|(i,_)|i).chain(std::iter::once(s.len())).collect::<Vec<_>>();
     let ob=bounds(old);let nb=bounds(new);
-    let chart=CheckedSplice::verify(old,&ob,new,&nb,edit[0],edit[1],edit[2])?;
-    if spans.iter().any(|&(a,b)|a<0||b<=a||usize::try_from(b).ok().is_none_or(|z|z>=ob.len())){
-        return Err("foreign original anchor span".into());
-    }
-    Ok(spans.iter().map(|&span|chart.transport(span)).collect())
+    Ok((CheckedSplice::verify(old,&ob,new,&nb,edit[0],edit[1],edit[2])?,ob.len()-1))
 }
 
 /// Non-overlapping job coordinates admit at most one exact target span.

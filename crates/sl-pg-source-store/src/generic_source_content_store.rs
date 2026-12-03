@@ -922,7 +922,7 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
     // predecessors. Every token must belong to that exact source run/doc.
     let rows=tx.query("SELECT DISTINCT i.demand_id,i.run_ref,i.document_ref,i.parser_run_ref,
         d.residual_type_symbol_id,d.expected_target_kind,d.recency_class,
-        i.start_char,i.end_char
+        i.start_char,i.end_char,d.role_symbol_id
         FROM execution.slr_native_consumer_source_interval i
         JOIN execution.semantic_pnf_demand d USING(demand_id)
         JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
@@ -937,6 +937,7 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
           &old.content_digest_ref.strip_prefix("sha256:").ok_or("invalid original digest")?,
           &old.document_ref]).map_err(selection_pg)?;
     if rows.len()>4096{return Err("successor predecessor budget exceeded".into());}
+    let (chart,old_codepoints)=crate::source_report_routing_store::checked_source_splice(&old_text,&new_text,edit)?;
     let mut anchors=Vec::new();let mut residuals=Vec::new();
     let mut focus:Option<i64>=None;
     for row in rows{
@@ -955,8 +956,10 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
             spans.push((t.get::<_,i64>(2),t.get::<_,i64>(3)));
         }
         if spans.is_empty(){residuals.push(json!({"before_demand_id":id,"reason":"missing_original_token_anchor"}));continue;}
-        let mapped=crate::source_report_routing_store::checked_source_splice_transport(&old_text,&new_text,edit,&spans)?;
-        let Some(targets)=mapped.into_iter().collect::<Option<Vec<_>>>() else{
+        if spans.iter().any(|&(a,b)|a<0||b<=a||usize::try_from(b).ok().is_none_or(|z|z>old_codepoints)){
+            return Err("foreign original anchor span".into());
+        }
+        let Some(targets)=spans.iter().map(|&s|chart.transport(s)).collect::<Option<Vec<_>>>() else{
             residuals.push(json!({"before_demand_id":id,"reason":"changed_anchor_requires_query_reconstruction"}));continue;
         };
         // The original prefix owner includes the whole containing sentence.
@@ -967,7 +970,7 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
             "before_parser_run_ref":row.get::<_,String>(3),"before_spans":spans,
             "after_spans":targets,"residual_type_symbol_id":row.get::<_,i64>(4),
             "expected_target_kind":row.get::<_,i16>(5),"recency_class":row.get::<_,i16>(6),
-            "before_interval":[row.get::<_,i64>(7),row.get::<_,i64>(8)]}));
+            "before_interval":[row.get::<_,i64>(7),row.get::<_,i64>(8)],"role_symbol_id":row.get::<_,Option<i64>>(9)}));
     }
     tx.commit().map_err(selection_pg)?;
     let Some(focus)=focus else{return Ok(json!({"status":"held_no_transportable_original_anchor",
@@ -994,6 +997,7 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
             let ends=spans.iter().map(|s|s.1).collect::<Vec<_>>();
             let residual=anchor["residual_type_symbol_id"].as_i64().ok_or("missing residual kind")?;
             let kind=i16::try_from(anchor["expected_target_kind"].as_i64().ok_or("missing target kind")?).map_err(|_|"target kind overflow")?;
+            let role=anchor["role_symbol_id"].as_i64();
             let recency=i16::try_from(anchor["recency_class"].as_i64().ok_or("missing recency class")?).map_err(|_|"recency class overflow")?;
             // Exact ordered token-support inverse on independently produced
             // demands. Same shape is not a proof of semantic equivalence.
@@ -1003,13 +1007,13 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
                 JOIN execution.semantic_pnf_object_token_support s ON s.object_id=d.source_object_id
                 JOIN execution.semantic_parser_token t USING(token_id)
                 WHERE r.run_ref=$1 AND r.document_ref=$2 AND d.residual_type_symbol_id=$3
-                  AND d.expected_target_kind=$4 AND d.recency_class=$5
+                  AND d.expected_target_kind=$4 AND d.recency_class=$5 AND d.role_symbol_id IS NOT DISTINCT FROM $8::bigint
                 GROUP BY d.demand_id
                 HAVING bool_and(t.run_ref=$1 AND t.document_ref=$2 AND t.representation_version=2)
                   AND array_agg(t.start_char ORDER BY t.start_char,t.end_char,t.token_id)=$6::bigint[]
                   AND array_agg(t.end_char ORDER BY t.start_char,t.end_char,t.token_id)=$7::bigint[]
                 ORDER BY d.demand_id LIMIT 2",
-                &[&publication.numeric_run_ref,&new.document_ref,&residual,&kind,&recency,&starts,&ends])
+                &[&publication.numeric_run_ref,&new.document_ref,&residual,&kind,&recency,&starts,&ends,&role])
                 .map_err(selection_pg)?;
             if candidates.len()!=1{
                 residuals.push(json!({"before_demand_id":anchor["before_demand_id"],
@@ -1017,7 +1021,19 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
                 continue;
             }
             let id:i64=candidates[0].get(0);
+            let registered:bool=tx.query_one("SELECT EXISTS(
+                SELECT 1 FROM execution.slr_native_consumer_source_interval i
+                JOIN execution.semantic_pnf_consumer_horizon_work_queue w
+                  ON w.demand_id=i.demand_id AND w.consumer_ref=i.consumer_ref
+                  AND w.query_ref=i.query_ref AND w.policy_ref=i.policy_ref
+                WHERE i.demand_id=$1 AND i.run_ref=$2 AND i.document_ref=$3
+                  AND i.source_revision_ref=$4 AND i.source_sha256=$5 AND i.parser_run_ref=$6
+                  AND i.consumer_ref=$7 AND i.query_ref=$8 AND i.policy_ref=$9)",
+                &[&id,&publication.numeric_run_ref,&new.document_ref,&request.next_revision_ref,
+                  &publication.original_source_sha256,&successor_parser_run,&request.consumer_ref,&request.query_ref,&request.policy_ref])
+                .map_err(selection_pg)?.get(0);
             nominations.push(json!({"anchor":anchor,"after_demand_id":id,
+                "original_successor_query_registration_present":registered,
                 "after_numeric_run_ref":publication.numeric_run_ref,
                 "after_document_ref":new.document_ref,"after_parser_run_ref":successor_parser_run,
                 "exact_coordinate_shape_candidate":true,"semantic_equivalence_paid":false}));
