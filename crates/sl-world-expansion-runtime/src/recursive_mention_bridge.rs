@@ -6,7 +6,7 @@ use crate::recursive_article_campaign::{ArticleKey,ArticlePacket,Campaign};
 use sensiblaw_core::source_ingest::SourceFamily;
 use sensiblaw_pg_source_store::{DatabaseConfig,prepare_db_native_long_source,
     load_generic_text_source,inspect_original_source_page_demands,query_native_original_predicates_with_moments,query_native_source_report_with_moments,
-    query_native_source_report_with_moments_and_delta};
+    query_native_source_report_with_moments_and_delta,query_native_source_report_with_delta};
 use sensiblaw_proof_search_loop::gap_world_routes::{Association,GapWorldGraph,Node,NodeKind,native_predicate_name_inventory};
 use sensiblaw_proof_search_loop::world_observation::{WorldObservation,GetterBackend,
     FreshnessStatus,RetrievalStatus,ProvenanceClass};
@@ -160,6 +160,51 @@ pub fn reenter_article_source_report_with_checkpoint(db:&DatabaseConfig,campaign
     reenter_checked_source_report(campaign,graph,packet,html,revision,parser_run,language,ledger,names,native,moments)
 }
 
+
+/// Native-only publication: exact source and provider inverse, no Campaign
+/// mirror or graph restore. All incidence conflicts are checked by the
+/// original serializable PostgreSQL publisher. The strict acquisition
+/// operation is required. MP is explicitly deferred, never claimed paid.
+pub fn publish_indexed_article_source_report(db:&DatabaseConfig,packet:&ArticlePacket,html:&[u8],
+    revision:&str,parser_run:&str,consumer:&str,language:&str,ledger:&MentionLedger,checkpoint:&Value)
+    ->Result<Value,String>{
+    if checkpoint["consumer_ref"]!=consumer||checkpoint["source_revision_ref"]!=revision
+        ||checkpoint["parser_run_ref"]!=parser_run||checkpoint["acquisition_operation_ref"].as_str().is_none()
+        ||checkpoint["acquisition_operation_ref"]!=checkpoint["operation_ref"]{
+        return Err("foreign strict native checkpoint".into());
+    }
+    let chart=article_chart(packet,html)?;
+    let mut receipt=None;
+    let (_,_,_,pg)=query_native_source_report_with_delta(db,revision,parser_run,consumer,
+        &digest(chart.canonical_text.as_bytes()),&chart.source_ref,&chart.acquisition_ref,
+        |names,native,moments|{
+            validate_inventory(names,&chart.canonical_text)?;
+            if native["source_revision_ref"]!=revision||native["parser_run_ref"]!=parser_run
+                ||native["historical_packet_anchor_reopened"]!=false||native["exact_persisted_packet_readback"]!=false{
+                return Err("foreign original source report".into());
+            }
+            let (associations,nominations,local)=collect_source_report_delta(packet,html,revision,parser_run,
+                language,ledger,names.clone(),native.clone(),moments.clone())?;
+            let rows=local["mention_routes"]["rows"].as_array().ok_or("missing original mention routing rows")?;
+            if local["page_subject_routes"]["status"]=="entity_pending"||
+                rows.iter().any(|r|matches!(r["status"].as_str(),Some("search_pending"|"continuation_pending"))
+                    ||r["alternatives"].as_array().is_some_and(|a|a.iter().any(|x|x["state"]=="entity_pending"))){
+                return Err("original mention frontier still pending".into());
+            }
+            let delta=json!({"schema":"slr.source-candidate-delta.v1",
+                "article_route":packet.receipt["candidate_route"],"associations":associations,
+                "nominations":nominations,"campaign_step":checkpoint,"candidate_only":true,
+                "proof_payment_created":false,"world_truth_paid":false});
+            receipt=Some(local);
+            Ok(Some(delta))
+        }).map_err(|e|e.to_string())?;
+    let mut local=receipt.ok_or("missing source-local receipt")?;
+    local["native_graph_delta"]=pg.ok_or("missing committed source receipt")?;
+    local["legacy_mirror_advanced"]=json!(false);
+    local["global_mp_paid"]=json!(false);
+    Ok(local)
+}
+
 fn reenter_checked_source_report(campaign:&mut Campaign,graph:&mut GapWorldGraph,
     packet:&ArticlePacket,html:&[u8],revision:&str,parser_run:&str,language:&str,
     ledger:&MentionLedger,names:Value,native:Value,moments:Value)->Result<Value,String>{
@@ -173,6 +218,19 @@ fn reenter_checked_source_report(campaign:&mut Campaign,graph:&mut GapWorldGraph
 fn stage_source_report_reentry(campaign:&Campaign,packet:&ArticlePacket,html:&[u8],
     revision:&str,parser_run:&str,language:&str,ledger:&MentionLedger,names:Value,native:Value,moments:Value)
     ->Result<(Campaign,Vec<Association>,Vec<Value>,Value),String>{
+    let (associations,nominations,receipt)=collect_source_report_delta(packet,html,revision,parser_run,language,ledger,names,native,moments)?;
+    let parent=article_chart(packet,html)?.parent;
+    let mut staged=campaign.clone();
+    staged.nominate_many(&parent,nominations.iter().map(|n|(
+        n["route"].as_str().unwrap_or_default().to_owned(),n["witness_ref"].as_str().unwrap_or_default().to_owned())))?;
+    Ok((staged,associations,nominations,receipt))
+}
+
+/// Pure source-local evidence fold. Both reference and native publication
+/// use this constructor; only the reference path mutates a Campaign.
+fn collect_source_report_delta(packet:&ArticlePacket,html:&[u8],revision:&str,parser_run:&str,
+    language:&str,ledger:&MentionLedger,names:Value,native:Value,moments:Value)
+    ->Result<(Vec<Association>,Vec<Value>,Value),String>{
     let inventory=native_predicate_name_inventory(&native,&names).map_err(|e|format!("{e:?}"))?;
     let chart=article_chart(packet,html)?;
     let source_report_only=native["historical_packet_anchor_reopened"]==false;
@@ -239,11 +297,8 @@ fn stage_source_report_reentry(campaign:&Campaign,packet:&ArticlePacket,html:&[u
     }
     let (mention_associations,mention_nominations,receipt)=collect_mentions(packet,html,&names,language,ledger)?;
     associations.extend(mention_associations);
-    let mut staged=campaign.clone();
-    staged.nominate_many(&chart.parent,subject_nomination.clone())?;
-    staged.nominate_many(&chart.parent,mention_nominations.clone())?;
-    // Explicit original links were already nominated by Campaign::stage.
-    // Preserve those exact witnesses in the durable source publication too.
+    // Explicit original links are retained with their exact witnesses.
+    // Re-nomination in the reference path is idempotent.
     let mut link_nominations=Vec::new();
     for row in packet.links["rows"].as_array().ok_or("missing original link rows")?{
         if let Some(route)=row["candidate_route"].as_str(){
@@ -254,7 +309,7 @@ fn stage_source_report_reentry(campaign:&Campaign,packet:&ArticlePacket,html:&[u
     }
     let nominations=subject_nomination.into_iter().chain(mention_nominations).chain(link_nominations).collect::<BTreeSet<_>>()
         .into_iter().map(|(route,witness_ref)|json!({"route":route,"witness_ref":witness_ref})).collect();
-    Ok((staged,associations,nominations,json!({"schema":"slr.recursive-native-discovery-reentry.v1","source_revision_ref":revision,
+    Ok((associations,nominations,json!({"schema":"slr.recursive-native-discovery-reentry.v1","source_revision_ref":revision,
         "parser_run_ref":parser_run,"event_dependency_coordinates":event_refs,
         "name_inventory":names,"recorded_relation_query":native,"mention_routes":receipt,"page_subject_routes":subject_receipt,
         "persistent_candidate_moments":moments,"direct_original_source_report":source_report_only,

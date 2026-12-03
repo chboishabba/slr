@@ -6062,6 +6062,31 @@ pub fn query_native_source_report_with_moments_and_delta(
     build:impl FnOnce(&serde_json::Value,&serde_json::Value,&serde_json::Value)
         ->Result<Option<serde_json::Value>,String>,
 )->Result<(serde_json::Value,serde_json::Value,serde_json::Value,Option<serde_json::Value>),NativeNumericAuditError>{
+    query_native_source_report_transaction(config,revision,parser_run,consumer,expected_sha,expected_source,
+        expected_acquisition,Some((feature,diagnostic,verify_full)),build)
+}
+
+/// Discovery-only source publication. Does not touch the MP owner, even for
+/// readback. The existing explicit moments/reference entry remains unchanged.
+/// No claim that deferred moments or full diagnostics have been paid.
+pub fn query_native_source_report_with_delta(
+    config:&crate::DatabaseConfig,revision:&str,parser_run:&str,consumer:&str,
+    expected_sha:&str,expected_source:&str,expected_acquisition:&str,
+    build:impl FnOnce(&serde_json::Value,&serde_json::Value,&serde_json::Value)
+        ->Result<Option<serde_json::Value>,String>,
+)->Result<(serde_json::Value,serde_json::Value,serde_json::Value,Option<serde_json::Value>),NativeNumericAuditError>{
+    query_native_source_report_transaction(config,revision,parser_run,consumer,expected_sha,expected_source,
+        expected_acquisition,None,build)
+}
+
+fn query_native_source_report_transaction(
+    config:&crate::DatabaseConfig,revision:&str,parser_run:&str,consumer:&str,
+    expected_sha:&str,expected_source:&str,expected_acquisition:&str,
+    mp:Option<(&dyn Fn(&serde_json::Value)->Option<BTreeSet<String>>,
+        &dyn Fn(&crate::native_batch_moments::NativeBatchMomentIndex)->serde_json::Value,bool)>,
+    build:impl FnOnce(&serde_json::Value,&serde_json::Value,&serde_json::Value)
+        ->Result<Option<serde_json::Value>,String>,
+)->Result<(serde_json::Value,serde_json::Value,serde_json::Value,Option<serde_json::Value>),NativeNumericAuditError>{
     let bad=||NativeNumericAuditError::ForeignSource;
     let mut db=Client::connect(config.database_url(),NoTls)?;
     let mut tx=db.transaction()?;
@@ -6080,8 +6105,12 @@ pub fn query_native_source_report_with_moments_and_delta(
         revision,parser_run,consumer,true)?;
     if names["full_document_parser_coverage"]!=true||native["full_document_parser_coverage"]!=true
         ||native["complete_recorded_parser_region_batch_coverage"]!=true{return Err(bad());}
-    let moments=crate::native_batch_moments::apply_checked_batch_moments_tx(
-        &mut tx,consumer,&native,feature,diagnostic,verify_full,false)?;
+    let moments=match mp{
+        Some((feature,diagnostic,verify_full))=>crate::native_batch_moments::apply_checked_batch_moments_tx(
+            &mut tx,consumer,&native,feature,diagnostic,verify_full,false)?,
+        None=>serde_json::json!({"schema":"slr.source-report-mp-deferred.v1",
+            "global_mp_paid":false,"moment_checkpoint_advanced":false,"reason":"explicit discovery-only publication"}),
+    };
     let graph_receipt=match build(&names,&native,&moments).map_err(NativeNumericAuditError::CandidateGraphDelta)?{
         None=>None,
         Some(delta)=>Some(crate::source_report_candidate_delta::publish_on_tx(
