@@ -219,6 +219,53 @@ pub fn read_native_source_candidate_neighbours(config:&DatabaseConfig,consumer:&
         "historical_observations_only":true,"proof_payment_created":false}))
 }
 
+/// Exact source-local recovery/export. Requires the committed delta identity,
+/// never selects an arbitrary "latest" among historical provider observations.
+/// Recomputes the same digest over sealed scope, nominations and original rows.
+pub fn reopen_native_source_candidate_delta(config:&DatabaseConfig,consumer:&str,delta_ref:&str)->Result<Value,String>{
+    if consumer.trim().is_empty()||delta_ref.trim().is_empty(){return Err("empty candidate delta identity".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let p=tx.query_opt("SELECT source_revision_ref,parser_run_ref,source_sha256,inventory_sha256,article_route,
+        association_count,nominations,sealed FROM ingest.source_report_candidate_delta
+        WHERE consumer_ref=$1 AND delta_ref=$2",&[&consumer,&delta_ref]).map_err(pg)?
+        .ok_or("unknown candidate delta")?;
+    if !p.get::<_,bool>(7){return Err("unsealed candidate delta".into());}
+    let (revision,parser,source_sha,inventory,route):(String,String,String,String,String)=
+        (p.get(0),p.get(1),p.get(2),p.get(3),p.get(4));
+    let count=p.get::<_,i64>(5);
+    let nominations=p.get::<_,Value>(6);
+    let rows=tx.query("SELECT i.request_ref,i.left_coordinate,i.right_coordinate,i.association
+      FROM ingest.source_report_candidate_delta_member m
+      JOIN ingest.source_report_candidate_incidence i USING(consumer_ref,request_ref)
+      WHERE m.consumer_ref=$1 AND m.delta_ref=$2 ORDER BY i.request_ref COLLATE \"C\"",
+      &[&consumer,&delta_ref]).map_err(pg)?;
+    if i64::try_from(rows.len()).ok()!=Some(count){return Err("candidate delta count changed".into());}
+    let mut inverse=BTreeMap::new();
+    for r in rows{
+        let key:String=r.get(0);
+        let row=json!({"request_ref":key,"left_coordinate":r.get::<_,String>(1),
+            "right_coordinate":r.get::<_,String>(2),"association":r.get::<_,Value>(3)});
+        if inverse.insert(key,row).is_some(){return Err("duplicate candidate inverse".into());}
+    }
+    let associations=inverse.values().map(|r|r["association"].clone()).collect::<Vec<_>>();
+    let delta=json!({"schema":"slr.source-candidate-delta.v1","article_route":route,
+        "associations":associations,"nominations":nominations,"candidate_only":true,
+        "proof_payment_created":false,"world_truth_paid":false});
+    if checked_rows(&delta)?!=inverse{return Err("candidate inverse coordinate mismatch".into());}
+    let ordered=inverse.values().collect::<Vec<_>>();
+    if digest(&json!([consumer,revision,parser,source_sha,inventory,route,&ordered,nominations]))?!=delta_ref{
+        return Err("candidate delta digest mismatch".into());
+    }
+    tx.rollback().map_err(pg)?;
+    Ok(json!({"schema":"slr.native-source-candidate-delta-reopen.v1","consumer_ref":consumer,
+        "delta_ref":delta_ref,"source_revision_ref":revision,"parser_run_ref":parser,
+        "source_sha256":source_sha,"inventory_sha256":inventory,"delta":delta,
+        "exact_source_delta_readback":true,"candidate_only":true,"proof_payment_created":false,
+        "campaign_checkpoint_advanced":false}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
