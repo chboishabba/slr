@@ -16,6 +16,8 @@ use std::collections::{BTreeMap,BTreeSet};
 pub enum NativeNumericAuditError{
     #[error("numeric PostgreSQL: {0}")]
     Database(String),
+    #[error("candidate graph delta refused: {0}")]
+    CandidateGraphDelta(String),
     #[error("original source-relative linguistic receipt invalid for this audit")]
     SourcePolicy,
     #[error("numeric run is tied to a different canonical source manifestation")]
@@ -6043,6 +6045,23 @@ pub fn query_native_source_report_with_moments(config:&crate::DatabaseConfig,rev
     diagnostic:&dyn Fn(&crate::native_batch_moments::NativeBatchMomentIndex)->serde_json::Value,
     verify_full:bool,
 )->Result<(serde_json::Value,serde_json::Value,serde_json::Value),NativeNumericAuditError>{
+    query_native_source_report_with_moments_and_delta(config,revision,parser_run,consumer,expected_sha,
+        expected_source,expected_acquisition,feature,diagnostic,verify_full,|_,_,_|Ok(None))
+        .map(|(names,native,moments,_)|(names,native,moments))
+}
+
+/// Same original producer transaction, optionally publishing checked candidate
+/// incidence before commit. Callback must be a pure local staging operation;
+/// no external I/O, authority mutation or nested database transaction.
+pub fn query_native_source_report_with_moments_and_delta(
+    config:&crate::DatabaseConfig,revision:&str,parser_run:&str,consumer:&str,
+    expected_sha:&str,expected_source:&str,expected_acquisition:&str,
+    feature:&dyn Fn(&serde_json::Value)->Option<BTreeSet<String>>,
+    diagnostic:&dyn Fn(&crate::native_batch_moments::NativeBatchMomentIndex)->serde_json::Value,
+    verify_full:bool,
+    build:impl FnOnce(&serde_json::Value,&serde_json::Value,&serde_json::Value)
+        ->Result<Option<serde_json::Value>,String>,
+)->Result<(serde_json::Value,serde_json::Value,serde_json::Value,Option<serde_json::Value>),NativeNumericAuditError>{
     let bad=||NativeNumericAuditError::ForeignSource;
     let mut db=Client::connect(config.database_url(),NoTls)?;
     let mut tx=db.transaction()?;
@@ -6063,8 +6082,15 @@ pub fn query_native_source_report_with_moments(config:&crate::DatabaseConfig,rev
         ||native["complete_recorded_parser_region_batch_coverage"]!=true{return Err(bad());}
     let moments=crate::native_batch_moments::apply_checked_batch_moments_tx(
         &mut tx,consumer,&native,feature,diagnostic,verify_full,false)?;
+    let graph_receipt=match build(&names,&native,&moments).map_err(NativeNumericAuditError::CandidateGraphDelta)?{
+        None=>None,
+        Some(delta)=>Some(crate::source_report_candidate_delta::publish_on_tx(
+            &mut tx,consumer,revision,parser_run,expected_sha,
+            native["recorded_inventory_sha256"].as_str().ok_or_else(bad)?,&delta)
+            .map_err(NativeNumericAuditError::CandidateGraphDelta)?),
+    };
     tx.commit()?;
-    Ok((names,native,moments))
+    Ok((names,native,moments,graph_receipt))
 }
 
 /// Same original source and checked PNF owners, but a bounded parser job
