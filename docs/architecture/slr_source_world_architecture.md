@@ -1,0 +1,80 @@
+# SLR architecture overview — source, geometry, discovery and proof
+
+Status: P0 architecture decision and migration contract, not a performance acceptance receipt.
+Audited branch: PR #80, `8af05d1b0ccfed68b863acb4d8a912bf854b6634`.
+Parent: [README](../../README.md); active [world-model roadmap](../roadmap/world_formalism_actor_event_maxcut_20261127.md).
+Historical prototype standards: [hot-path constitution](https://github.com/chboishabba/SensibLaw/blob/main/docs/architecture/SEMANTIC_HOT_PATH_OPTIMISATION_STYLE_GUIDE.md), [numeric optimisation status](https://github.com/chboishabba/SensibLaw/blob/main/docs/architecture/NUMERIC_PNF_OPTIMISATION_STATUS.md), [incremental economy](https://github.com/chboishabba/SensibLaw/blob/main/docs/numeric_incremental_runtime_economy.md).
+SLR is the production Rust owner; SensibLaw is a historical donor; ITIR is glue; independently checked Agda/Lean evidence owns formal payment.
+
+## 1. System context
+
+The objective is to ingest an original source once, preserve an exact reversible observation carrier, and use that carrier to drive a world model with unresolved alternatives and targeted acquisition. A source claim is not world truth. Discovery is not proof payment. A historical numeric packet is not a current semantic licence.
+
+| Actor/system | Responsibility |
+|---|---|
+| Operator / ITIR | Explicitly authorize acquisition and supply scope, consumer and budget; thin interfaces |
+| SLR | Source archive binding, parser observation intake, candidate PNF, indexed incidence, world expansion, durable work and consumer routing |
+| PostgreSQL | Native relational storage, unique product identities, transactions, indices and durable queues |
+| Parser backend | Exact original observations only; Rust owns scheduling, validation and semantics. Existing spaCy process may be a thin model adapter, not an additional semantic compiler |
+| Wikimedia | Original revision, links, search alternatives, RDF sitelinks; candidate evidence only |
+| Agda/Lean and independent referee | Checked theorem/receipt, source/consumer/residual binding, payment/withdrawal conditions |
+
+See [container/dataflow diagram](slr_source_world_architecture.puml).
+
+## 2. Interface and authority audit
+
+All paths below are within SLR. "Authoritative" means authoritative for the stated recorded coordinate, not for external factual truth.
+
+| Interface | Owner / persisted carrier | Authority and consumers | Disposition |
+|---|---|---|---|
+| Provider acquisition -> immutable canonical source | [generic_source_content_store.rs](../../crates/sl-pg-source-store/src/generic_source_content_store.rs), original source/revision, corpus canonical content/document | Exact canonical bytes and manifestation provenance, not history or identity | Retain; share bytes by digest, never collapse independent manifestations |
+| Source -> structural/parser jobs | [db_native_parser.rs](../../crates/sl-pg-source-store/src/db_native_parser.rs), ingest.parser_run/job, parser_token_effective/entity_effective | Original model/config, region and exact payload; alias to original root | Retain; one job per required original region, reuse exact products |
+| Parser -> candidate factors | [db_native_long_document.rs](../../crates/sl-pg-source-store/src/db_native_long_document.rs), [candidate_pnf_store.rs](../../crates/sl-pg-source-store/src/candidate_pnf_store.rs) | Original statement spans and reversible candidate batches/shared semantic products; exact stage receipts | Retain; no regenerated M12 or writes on unchanged replay |
+| Candidate factors -> L2/review/auto event | [corpus_reconciliation_store.rs](../../crates/sl-pg-source-store/src/corpus_reconciliation_store.rs), [scale1_auto_event_store.rs](../../crates/sl-pg-source-store/src/scale1_auto_event_store.rs) | Derived fingerprints, original review identities and pair work; independent status retained | Retain original live obligations; batch and checkpoint; do not conflate event candidate with admitted event |
+| Parser/factors -> original report | [numeric_pnf_identity_audit.rs](../../crates/sl-pg-source-store/src/numeric_pnf_identity_audit.rs): inspect_native_source_report_inputs, project_recorded_source_predicates_indexed_on_tx, native_source_report_window_on_tx; [numeric_pnf_source_bridge.rs](../../crates/sl-pg-source-store/src/numeric_pnf_source_bridge.rs): PreparedOriginalParserSnapshot | Exact original source SHA, ordered factor/role inverse, recorded relation IDs and name coordinates; read-only candidate observation | Canonical discovery/report projection. No numeric packet/QID required by the producer |
+| Parser -> numeric registered tokens/objects/factors | [numeric_pnf_pipeline.rs](../../crates/sl-pg-source-store/src/numeric_pnf_pipeline.rs), [numeric_pnf_sql.rs](../../crates/sl-pg-source-store/src/numeric_pnf_sql.rs) | Original numeric ABI, demand work, frontier reduction, typed constraints; required by numeric consumers | Live separate demand-driven lane; not universally obsolete; don't eagerly compile all source sentences merely to discover candidates |
+| Numeric relation packet -> historical reopen | publish_native_source_relation_prefix / reopen_native_original_relation_packet / query_complete_persisted_pnf_relations_on_tx in numeric_pnf_identity_audit.rs | Independent historical packet anchor and numeric atom inverse; full report already independently reopens original parser/PNF | Retain explicit anchored path and its exact historical IDs. No invented anchor for unanchored report |
+| Report -> recursive mention/event routes | [recursive_mention_bridge.rs](../../crates/sl-world-expansion-runtime/src/recursive_mention_bridge.rs), [gap_world_routes.rs](../../crates/sl-proof-search-loop/src/gap_world_routes.rs) | Candidate original span/role incidence, route nomination and provider alternatives | Consume original report directly. Gap paths refer to exact event coordinate (source revision, relation ref) |
+| Report -> persistent MP | [native_batch_moments.rs](../../crates/sl-pg-source-store/src/native_batch_moments.rs), [shared_incidence.rs](../../crates/sl-core/src/shared_incidence.rs) | Derived signed integer moments, feature rows and diagnostic; not proof or pruning | Use same checked batches and source scope; present implementation still reads prior world rows and writes changes individually; locality not accepted |
+| Frontier -> proof / query licence | [source_report_routing_store.rs](../../crates/sl-pg-source-store/src/source_report_routing_store.rs), numeric_pnf_identity_audit.rs, [formal proof bridge](formal_proof_bridge.md) | Independent authenticated original demands, source factorisation, current evidence, original stop/withdrawal guards | Keep original numeric publication and payment requirements wherever actually demanded; no candidate-only shortcut |
+| Operators / CLI / scripts | [recursive driver](../../crates/sl-world-expansion-runtime/examples/recursive_world_campaign.rs), [article runner](../../scripts/run_recursive_article_native.sh) | Scheduling, bounds and receipt orchestration only | No duplicate semantics, no mandatory full numeric publication before discovery, no automatic proof claim |
+
+## 3. Reconciliation decision
+
+The observed runner first finalizes original candidate PNF, then runs last-source-token, repeatedly invokes compile-prefix, publishes a historical relation packet and reopens it, only then obtains the original checked PNF predicate inventory again. At 16 sentences per invocation, 3,741 sentences require at least 234 invocations. Each prefix slice has whole-prefix planning/checking exposure and individual DB leasing/token/publication work. This is an architectural dependency error, not a justification for widening timeouts.
+
+Target: direct discovery consumes one checked original source-report projection, with names and relations sharing the same prepared source snapshot. Keep existing numeric packet path available explicitly for proof consumers and historical callers. No automatic conversion of a report into numeric authority. The historical packet fields remain null on the direct candidate report, not fake references. Existing historical rows, checkpoints and routes remain reopenable; no deletion or migration of authority. New source discovery must not depend on a complete numeric prefix.
+
+### Exact weld / parity boundary
+
+For fixed source bytes, revision, parser run, consumer and checked PNF inventory, the common producer must produce equal ordered batches, answer rows (including relation IDs, spans, atom/role inverse), coverage and residuals. Historical packet fields are transport metadata, not candidate relation evidence. Participant demand IDs currently include those metadata fields; do not assert byte-identical historical vs direct IDs. Compare candidate incidence by source-local relation, mention and role/span inverse after separating transport metadata. Preserve old route witnesses; no rewriting past selections. Original formal frontier binds exact source/event coordinates, not an unverified new name demand.
+
+Before retiring any numeric producer obligation, enumerate all its actual SQL consumers (typed identity, anaphora demand, H3/H6/H9 work, original packet inverse, independent payment, licence and withdrawal). This cut removes only the *discovery prerequisite*, not those producers or their obligations. Unavailable numeric proof fibres stay pending; they are not empty/refuted or paid. Full live parity remains an explicit host gate. Existing parser residuals and missing batches block complete discovery, not evidence of absence.
+
+## 4. Performance constitution and acceptance
+
+Active work target: W_next = O(|F| + |E_touched|). Preserve exact residual/provenance and consumer observations. Reuse producer-native coordinates; narrow first, join second; set-wise transactions; numeric after parser boundary except deliberate provider/audit edges. Parallel independent fibres only after eliminating repeated work. 90 s is an interruption bound, not an acceptable latency per small slice. Record source tokens, measured parser and post-parser kernels, semantic work/token, generated/retained rows, DB roundtrips, unique/reopened products, physical bytes incl indexes/TOAST, peak memory, rate and ETA; external network time and optional reference/diagnostic time separately. No guessed metrics.
+
+Use existing local tests, not a replacement acceptance definition:
+
+| Experiment | Existing owner | Gate |
+|---|---|---|
+| Cold source | [check_scale1_cold_source_baseline.sh](../../scripts/check_scale1_cold_source_baseline.sh), [check_scale1_same_run_parser_relative.sh](../../scripts/check_scale1_same_run_parser_relative.sh) | Independently measured full post-parser / parser <= 0.10; genuinely cold; exact coverage; original candidate boundary |
+| Exact replay | [check_scale1_source_exact_replay_economy.sh](../../scripts/check_scale1_source_exact_replay_economy.sh), [book replay](../../scripts/check_scale1_exact_replay_economy.sh) | Zero new parser jobs and candidate commits/reopen queries; reused L2/review/auto stages; zero review scans |
+| Small edit | [check_scale1_small_edit_locality.sh](../../scripts/check_scale1_small_edit_locality.sh) | Exact changed-region/product locality, downstream review delta; full reference equality |
+| Same-domain fresh source | [check_scale1_same_domain_new_source.sh](../../scripts/check_scale1_same_domain_new_source.sh) | Genuinely new source, reusable products, L2 scans bounded by newly created factor rows |
+| Combined | [check_scale1_economy_closure.sh](../../scripts/check_scale1_economy_closure.sh) | Same runtime head for cold/edit/domain receipts, original closure; exact replay separate |
+| Recursive | [run_recursive_p0_acceptance.sh](../../scripts/run_recursive_p0_acceptance.sh) | Same source/consumer, represented route coverage, independent original gap paths, checked moments; proof/workload acceptance separately |
+| Scale | [check_scale1_production_scale_closure.sh](../../scripts/check_scale1_production_scale_closure.sh) | Retain existing scale/worker regressions; no claims from one article |
+
+Python in existing receipt-check scripts is test/glue, not production semantics. Run locally, not CI. Do not substitute a faster synthetic fixture for these actual acceptance workloads. The reported GWB warm finalizer pass at 9d33ae75 (3741 regions, 50200 factors, zero M12 and writes) is a different workload from cold, edit, domain or discovery acceptance. Preserve Cargo.lock and original receipts.
+
+## 5. Implementation order / release gates
+
+1. Architecture and authority map (this document); link from README and roadmap.
+2. Use existing source-report projection for recursive candidate discovery. No new parser, schema or third factor store; retain original anchored interface. Prove source/consumer/obligation parity at the relevant boundary, not universal semantic equivalence.
+3. Remove eager numeric prerequisite from candidate-only runner; preserve existing numeric partial jobs and historical packet artifacts. Proof consumers still require exact numeric fibre and independent payment. Exercise positive and negative source/coverage/anchor controls.
+4. Re-run original four economy experiments against the exact integrated head; report timings and structural work, compare direct and historical observation inverse on retained actual fixture. Do not call the campaign accepted until these gates and actual source/geometry/proof requirements pass.
+5. Remaining scope: fully selective persistent MP and graph deltas, no source-wide inventory rebuild on each provider step, actual proof-demand dispatch and six workload bindings. Only then evaluate further parallelism. No new optimisations that bypass the original performance constitution.
+
+This audit covers the named production interfaces and their immediate consumers at the pinned branch, not every SQL trigger or unrelated legal-runtime consumer. No host/DB acceptance or kernel verification follows from the document.
