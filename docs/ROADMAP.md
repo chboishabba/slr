@@ -1,55 +1,50 @@
 # SensibLaw / SLR Production Roadmap
 
+## Controlling P0 — graph-first incremental world
+
+[Graph-first P0 phases, deliverables and function-level regression ledger](roadmap/graph_first_incremental_world_p0.md) is the binding cross-sprint contract for recursive source arrival, indexed world extension and auxiliary materialisation. It preserves the original M7 and production authority boundaries, names the exact remaining regressions, and requires original measured gates plus graph-local acceptance. No canonical JSON ledger, per-article whole-world reconstruction or auxiliary store. Runtime closure remains open.
+
 **Active P0 sprint:** [ITIR informational equivalence, wiki repair and automatic proving](roadmap/itir_informational_equivalence_maxcut_20261126.md). This controls the integrated user-story roadmap, donor disposition, phases D01–D08 and consolidated acceptance. Existing GWB and producer-conformance roadmaps remain supporting owner documents.
 
-## 2026-11-26 — maximum-cut result inspection and exact evidence reopening
-
-The published v8 receipt was independently read in full from 0671a9c and its actual key sets checked (not inferred from counts). Compact derived inspection: [v8-receipt-inspection.json](../../artifacts/gwb/v8-receipt-inspection.json). 378 indexed object IDs and 124 outside-index object IDs are disjoint; their union exactly equals 502 live kind-1 keys; zero refutations. H3 and H9 each have 466 zero-phase and 36 negative-phase keys; signs are not semantic refutations. Actual inverse coverage of original index members: entity 378/378, eventuality 36/36, proposition 4/4. The rollback-only fibre contains 18 classes over 30 objects, 472 unresolved keys including 3 conflicting objects; it does not pay focus identity. Three multihead spans [110,134), [205,215), [916,932) have actual head multiplicities 3,2,2. The source-local focus has zero persisted focus-factor arguments in the rollback probe. No new native runtime or kernel result was executed here.
-
-Rechecked Agda master f3af3c036c58: QueryFactorisationSufficiency.FactorsThrough is query-indexed, not world coverage; ConsumerFibreRepairExact separation is necessary not sufficient; ProofRelevantIdentityFibres requires admitted witness with matching source/entity/authority and unit multiplicity; IdentityEvidenceProduction disallows proximity and uncorroborated name expansion. Existing formal constructors suffice for the next evidence cut; no new theorem family. SensibLaw main f9c4670e read-only; SLR #5 relation attachment and #62 consumer parity remain donors, not default replacement runtimes.
-
-Implementation pushed: 134c19b reopens exact persisted relation crosswalk from existing execution.slr_native_relation_reduction owner using numeric run/document/snapshot/packet digest, checks original typed digest, immutable raw source bytes and atom inverse, no DB writes. relation-compare accepts an independently supplied comparison packet, requires identical source/producer/scope coordinates and emits exact ordered structural differences (128 examples max; total counted); it cannot authenticate supplied producer or pay authority. ef431df preserves actual per-head morphology feature observations and all-head mismatch/agreement observations with nonempty guard; no head choice or automatic refutation. Endpoint dossier now carries actual all-kind original binding-member inverses, and exact represented-object/index partition. No production promotion. These are source-written, new Rust tests not executed here.
-
-Original TAG residual is genuine: current historical SLR worker scripts/scale1_spacy_json_parser.py artifact_for_doc omits tag; existing original_artifact_tags validates actual original artifact TAG and all inverse coordinates. Do not invent old TAG or silently change old run. An independently versioned refined parser observation would be separate evidence; alternatively prove exact consumer-relative irrelevance where possible. The independent relation reference is still absent. Reopen the packet with:
-```bash
-target/debug/sensiblaw numeric-pnf-native relation-reopen \
-  'slr-native-numeric-run:sha256:b165d42870fc0afecdc101ea8919e5c3290b0b53b4556d51b42a9f85ae8e2737' \
-  'document:sha256:7ff2ec8ffe6243871ad682e7d7060fe3b84025fb15dbe229154d7aa7f6a72b30' \
-  'slr-native-binding-index:v2:ade35c2f34e88f4ad805571dc259f66b186c82c700e6f477c863e172336eb1af' \
-  b48b875c72a98eeac24d5835c4baef28d6d7944deb0acf55cb076ec216df7828
-```
-Original result inspection belongs to the coordinating assistant: operator runs bounded local native commands and publishes actual receipts; assistant reads those receipts and determines the next cut. Do not request the operator to manually interpret results. Still unpaid: independent exact relation reference (including original TAG or explicit consumer-specific proof), actual typed dispositions/coverage across all alternatives, current original focus witness and L3 publication, integrated candidate replay and selective current authority/direct hierarchy activation. No source repair or old staging rerun. No prototype edits, main changes, CI.
-
-## 2026-11-26 — v8 source repair and finite typed projection accepted; governed cut remains
-
-Operator's Lean fix [200d642cc](https://github.com/chboishabba/dashi_lean4/commit/200d642ccab2efdccef1cf80d232cf1e572e15b7) supplies lawful CandidateKey BEq and unfolds the exact checked-refutation predicate; subsequent [fda5cf8](https://github.com/chboishabba/dashi_lean4/commit/fda5cf8f53ff845bb3bc250aa79abfcfbd2d3f3c) scopes maxRecDepth=1000000 to the generated finite theorem. Operator reports formal build and NATIVE_TYPED_EVIDENCE_GOLDEN_OK, repaired proofs no sorryAx. SLR [8bc2f81](https://github.com/chboishabba/slr/commit/8bc2f81) matches the exact generated proof source including recursion option and fixes SQL UNION lane smallint types. Operator reports 50/50 native tests and successful endpoint. Verified published [v8 endpoint packet 0671a9c](https://github.com/chboishabba/slr/blob/0671a9cd7780ccc6f81d19a9467043750031a6e9/native-numeric-binding-v8-endpoint.json), schema slr-native-antecedent-endpoint-v1. The earlier zero-lease blocker is superseded by actual complete prefix readback; its precise repair commit was not separately identified.
-
-**Paid:** original source/parser prefix repair [230,2215) and [2660,3603), 52 added regions in partition 0033b32f…; 76/76 succeeded, both coverage flags true, both gap lists empty, 975 source observations, exact entity membership/inverse; partition already acknowledged for [0,4693). Demand 22165, source object 72766, same original source/revision/parser and focus [4534,4536]. Lean typed projection kernel receipt true, 502 represented = 502 live, zero refuted, all kind 1. H3/H6 represented slice drained; original consumer authority reconciliation true with no durable debt (candidate-only, not governed focus authority). Original rollback probe admitted 71 source witnesses in rollback scope, 18 classes and 3 conflicting objects in probe projection, direct and supported Level-3 derivations with nonvacuous withdrawal/restore; focus identity false, persisted false. Do not confuse probe witness admission with a durable focus witness. Preserve earlier direct candidate acceptance f974e9e separately.
-
-**Exact remaining max-cut after repaired prefix:** dossier blockers original_typed_coverage_witness_unpaid, outside_model_possible, full_original_relation_parity_unpaid, scalar_morphology_head_residual, transported_objects_outside_typed_index_not_refuted. 378 entity-index members (64 retained, 314 deferred), 124 transported objects outside index, 36 eventuality and 4 proposition index members, four reference alternatives including expletive. 502 live object keys in current finite projection are not a complete all-kind live domain; index absence is NOT semantic refutation. Three multihead/headless morphology spans, 975 missing original TAG, 297 reconstructed relations/931 factors, independent reference not supplied; no independent supplied-prefix/whole-document relation parity. Native H9 ready work=1, semantic target/quality/contract/admitted need=0; nonadmission reason 10 recorded, provider not executed. Do not turn ready work into an external need or relabel antecedent as H9 source occurrence. Pay exact consumer-specific need only if actually required.
-
-**Next joined cut:** reuse existing original relation packet/crosswalk and independent reference owner (historical SensibLaw fixtures read-only; golden Agda/Lean, SLR implementation); resolve original TAG/morphology evidence or prove consumer-relative irrelevance, account for every outside-index and nonentity alternative via existing typed evidence/coverage contracts, preserve signed zero and open-world residuals. Use original proof-relevant class fibre, not merely one occurrence or highest score; existing covered_unique_class and CurrentFocusOwnerProof require actual complete coverage, no unresolved/conflicting classes, and independent bound owner evidence. Original focus factor argument and actual persisted supported substitution still unpaid (rollback probe showed one projected subject factor, no focus derivation). Only original witness and exact inverse/authority reconciliation can pay focus L3. Current result remains DERIVED_UNDER_NAMED_TOPIC_POLICY he -> Bush, S29 pending, governed identity/Level-3/external QID false. Do not rerun source repair or accepted one-sentence staging as substitute for remaining evidence.
-
-**Acceptance boundary:** published packet is a successful native endpoint invocation, not integrated v8 campaign acceptance: bounded_identity_parity=null, scoped_admission_parity=[], support_index=null, identity_execution_replay=null; no cold/warm endpoint comparison or full independent relation reference receipt in this packet. Keep integrated campaign, selective current authority publication/restoration and direct hierarchical activation open separately. No new runtime/kernel execution by this reconciliation; original operator receipts are the evidence. No SensibLaw implementation, no main changes, no CI.
-
 **Production implementation:** `chboishabba/slr`  
-**Golden mathematical/formal contracts:** `chboishabba/dashi_agda` and `chboishabba/dashi_lean4`
+**Golden semantic/reference contracts:** `chboishabba/dashi_agda`
 
-SLR Rust/PostgreSQL is production; DASHI Agda and Lean are golden contracts.
-The old Python SensibLaw implementation is a deprecated, read-only prototype:
-use its historical provenance, pinned differential fixtures and interface semantics,
-not its runtime execution strategy. No new implementation in SensibLaw.
-PostgreSQL is the durable publication boundary, not a mandatory internal execution bus.
-The controlling [native PNF maximum-cut reconciliation](roadmap/gwb_native_antecedent_s29_review_20261123.md)
-separates legacy compatibility acceptance from golden direct production activation.
+SLR is the production SensibLaw runtime. DASHI/Agda is the golden semantic and
+architectural reference. The old Python SensibLaw code remains useful product
+and historical evidence, but it is not the production runtime authority.
 
-## Accepted direct candidate milestone (2026-11-26)
+## 2026-12-03 — PR reconciliation and main convergence (P0)
 
-[f974e9e](https://github.com/chboishabba/slr/commit/f974e9e50deaeb68d342eab4632f04772d951afc) records exact bounded one-sentence candidate staging and warm zero recomputation/mutations. Operator reports 50/50 Rust + 1/1 CLI. Preserve this paid scope; v8 is blocked by a reported Lean compile defect, followed by genuine original source-gap repair and typed/governed witness obligations. See the [detailed maximum-cut roadmap](roadmap/gwb_native_antecedent_s29_review_20261123.md). No full direct activation or governed identity is paid.
+**One production branch and one indexed world.** The [graph-first P0 ledger](roadmap/graph_first_incremental_world_p0.md) controls implementation. This reconciliation is an administrative/source audit, not a fresh runtime, kernel or PostgreSQL certification. Do not open a parallel replacement PR for a retained owner. Preserve history, original authorship, exact receipts and negative controls; no branch deletion.
 
-## Current native PNF execution disposition (2026-11-26)
+### Audit and disposition
 
-Direct source-addressed candidate composition, exact codec inverse and candidate staging/reopen are source-written on [SLR #78](https://github.com/chboishabba/slr/pull/78); see the [detailed maximum-cut state](roadmap/gwb_native_antecedent_s29_review_20261123.md). This is not full golden direct production activation. Current authority publication, hierarchy delta transport, independent typed parity/coverage and transactional reconciliation remain unpaid; no Rust/PostgreSQL/kernel acceptance executed here. The deprecated prototype is not a runtime dependency. Preserve the existing compatibility baseline separately.
+52 open draft PRs were inspected. At audit baseline main `bc4aae10cb603d0ed1928d76e435193ce70b50c9`, the following exact PR heads were already main ancestors (zero ahead, zero changed paths). Closed administratively without replay or source deletion: #2, #3, #4, #6, #7, #8, #9, #11, #13, #14, #15, #17, #18, #19, #21–25, #29, #33, #34, #42, #44, #46, #47, #54, #55 (28). GitHub may report closed/unmerged because their original bases were historical stack branches; ancestry, not that badge, is the integration witness.
+
+| Existing owner | Required reconciliation / merge gate |
+|---|---|
+| #79 → #80 | Primary world/PNF/graph integration. #79 has 80 unique commits / 31 paths vs audit main; #80 has 491 unique commits and comparison was capped at 300 paths. #72 and #76 are exact ancestors of #79 and #80; don't replay them separately. #79 is an ancestor of #80. Reconcile against newest main, especially graph-first planning, use existing source-report and graph/PG owners. Finish R01–R15 and the full controlling ledger, then local exact-head checks before merging the integrated stack in dependency order. |
+| #1, #5, #12, #16, #20 | Historical tails, not whole baseline merges: #1 six unique commits (metrics/verification/Cargo); #5 one unique relation-row export commit; #12 six provider/CI commits; #16 one test-only commit; #20 five context-federation commits. Compare individual files/functions against modern equivalents, transplant only missing compatible deltas and original tests. Do not introduce CI or duplicate providers. |
+| #10 | 51 unique source-unit/Nat commits: compare with native #79/#80 and current S29 source/payment owners; retain missing source-bundle and original provenance/reopen tests; local PG gate remains open. |
+| #36, #59 | #36 has 20 unique commits (legal case battery, adversarial proof search, shared world); #59 116 unique commits (controversy, Woogaroo). Reconcile with current native shared-world, legal runtime and S29/REL, preserving one graph and exact matter/review scope. No separate legal store. |
+| #35, #38, #39, #50 | Digital-ESD: #35 reports three divergent commits but zero net comparison paths; verify source/history before closure. #38 live retrieval, #39 document text materialisation, #50 PG corpus world: retain only necessary generic native ingestion/graph seams, Python thin interface/reference only. Preserve actual study screening and full-text authority boundaries. |
+| #71, #73 | Archived chat source references and native world compile: compare against existing #46 ancestry and graph-first source intake. No duplicate archive authority or canonical JSON/SQLite world. |
+| #75, #82, #83 | Protected fleet draft, native signed-cut kernel, native attempt/CAS/PG journal: combine at existing SLR proof frontier; #82 and #83 both modify scheduler lib; #75 intersects graph/proof boundaries. No new dispatch/store; test candidate-only/no-resend, failure/restart, exact scoped receipts. #82/#83 source-written, not locally accepted. |
+| #77 | Read-only Leech grammar export: retain source/run/Unicode/revision identity; audit against Rust-native parser/graph read ABI. Python transport only, no semantic ownership. |
+| #81 | Indexed modal candidate consumer: integrate after graph/evidence owner changes; verify missing context residual, source identity, no semantic promotion. Source-written tests unexecuted. |
+| #74 | Documentation-only cockpit intent absorbed into this main roadmap below with current owner boundary; no runtime feature promoted. |
+
+### Cockpit / fleet interface (reconciles #74)
+
+SLR owns production source, semantic admission, proof-demand routing, candidate scheduling and native execution lifecycle; ITIR MCP/AO is integration and authorised operator transport, StatiBaker is temporal observer, itir-dioxus owns operator views and wgpu interaction. Trace mission/obligation → competing attempts → source/revision/span → proof-frontier delta → reviewed evidence/payment → exact compiler/kernel receipt → next residual. Keep unsuccessful attempts, explicit abstentions, scope and independent verification, time and cost dimensions. Operator actions go through governed native commands, not direct semantic writes. P0: bounded typed graph-indexed projection, restart/replay and exact deep links on a persisted mission; P1: typed Dioxus VisualisationIr projection and independent status/cost/gap axes; P2: candidate strategy experiments only, held-out tests and explicit budgets/negative results. Preserve original #74 sources/research references in its PR history. No JSON semantic ABI, no second store, no implied certification or external action.
+
+### Merge acceptance sequence
+
+1. Preserve main as authority, compare current pinned heads and per-file deltas; no stale-base wholesale merge, no speculative replacement.
+2. First reconcile #79/#80 against current main and graph-first ledger; resolve unique historical donor tails and mark absorbed PRs only after their exact content is retained or explicitly superseded by a tested equivalent. Keep #72/#76 open until integration into main is confirmed.
+3. Reconcile legal, ESD, chat, fleet, modal and Leech tails by canonical owner, not branch chronology. Reuse actual interfaces; avoid auxiliary canonical stores.
+4. Before any runtime merge: local Rust workspace/focused tests, original graph-first cold/exact replay/small edit/same-domain document and warm campaign performance gates, live disposable PostgreSQL transaction/reconnect and exact-head golden kernel checks where required. Preserve source-written vs executed status. No GitHub CI dispatch.
+5. Recheck ancestry and regression receipts after every merge. Close only absorbed/zero-delta PRs; preserve unique unmerged work and branches. Freeze unnecessary new PR creation until this cut converges.
 
 ## Program invariant
 
@@ -324,7 +319,7 @@ producer and independent comparator for the existing SLR/SensibLaw/ITIR world
 fabric. Integration must not create another canonical parser, PNF engine,
 semantic store, legal truth authority, reviewer, or fleet controller. SLR remains
 the production legal evidence/admission consumer; PostgreSQL is the canonical
-semantic persistence authority; DASHI Agda/Lean are the golden references; ITIR/MCP
+semantic persistence authority; DASHI/Agda is the golden reference; ITIR/MCP
 owns governed operation receipts and `itir-dioxus` M10/M11 owns new production
 user-facing projections. Producer agreement corroborates but does not prove;
 disagreement is preserved as a reviewable obligation.

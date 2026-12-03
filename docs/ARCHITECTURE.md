@@ -46,3 +46,7 @@ where:
 - canonical logic must be reproducible from source revision + parser observation stream + policy version;
 - cryptographic digest/signature work belongs at the receipt boundary, not inside semantic inference;
 - GPU/accelerator use may speed learned enrichment, but cannot acquire promotion authority.
+
+## Binding graph-local delivery contract
+
+[Graph-first P0 phases, deliverables and regression ledger](roadmap/graph_first_incremental_world_p0.md) records the sole-PG and source-local delta invariants, existing function-level regressions, phases and release gates. All auxiliary operations are indexed graph consumers, not alternate canonical stores. This is controlling across existing milestones, not a new architecture.
