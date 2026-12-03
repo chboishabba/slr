@@ -59,6 +59,8 @@ mod source_report_candidate_delta;
 mod source_report_acquisition;
 mod source_report_campaign_import;
 mod source_report_route_index;
+mod source_report_provider_records;
+pub use source_report_provider_records::{read_native_candidate_provider_record,record_native_candidate_provider_record};
 pub use source_report_route_index::{adopt_native_candidate_campaign,read_native_candidate_route_workset,read_native_candidate_route_origins,read_native_candidate_adopted_residuals,read_native_candidate_adopted_record};
 pub use source_report_campaign_import::*;
 pub use source_report_acquisition::{reserve_native_candidate_acquisition,record_native_candidate_acquisition,reopen_native_candidate_acquisition};
