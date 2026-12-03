@@ -328,7 +328,11 @@ fn load_demand_tx(tx: &mut Transaction<'_>, demand_ref: &str) -> Result<FormalPr
         "SELECT obligation_ref,consumer_ref,pnf_revision_ref,residual_ref,proposition_ref,statement_digest,statement_language,target_prover,da51_address,source_revision_refs,requested_result_kind,dependent_refs,candidate_only,creates_semantic_authority,creates_legal_authority,applicability_promoted,claim_truth_promoted FROM formal_bridge.demand WHERE demand_ref=$1",
         &[&demand_ref],
     )?;
-    Ok(FormalProofDemand {
+    Ok(decode_demand_row(demand_ref,&row))
+}
+
+fn decode_demand_row(demand_ref:&str,row:&postgres::Row)->FormalProofDemand{
+    FormalProofDemand {
         demand_ref: demand_ref.to_owned(),
         obligation_ref: row.get(0),
         consumer_ref: row.get(1),
@@ -347,7 +351,40 @@ fn load_demand_tx(tx: &mut Transaction<'_>, demand_ref: &str) -> Result<FormalPr
         creates_legal_authority: row.get(14),
         applicability_promoted: row.get(15),
         claim_truth_promoted: row.get(16),
-    })
+    }
+}
+
+
+/// Exact bounded same-snapshot batch receiver. Identical validation to
+/// load_open_demand_tx, without three database statements for each ID.
+pub fn load_open_demands_tx(tx:&mut Transaction<'_>,ids:&[String])
+    ->Result<Vec<FormalProofDemand>,FormalProofBridgeError>{
+    if ids.len()>4096||ids.iter().any(|x|x.trim().is_empty())
+        ||ids.iter().collect::<std::collections::BTreeSet<_>>().len()!=ids.len(){
+        return Err(FormalProofBridgeError::DemandMismatch);
+    }
+    if ids.is_empty(){return Ok(Vec::new());}
+    let rows=tx.query("SELECT d.obligation_ref,d.consumer_ref,d.pnf_revision_ref,d.residual_ref,
+        d.proposition_ref,d.statement_digest,d.statement_language,d.target_prover,d.da51_address,
+        d.source_revision_refs,d.requested_result_kind,d.dependent_refs,d.candidate_only,
+        d.creates_semantic_authority,d.creates_legal_authority,d.applicability_promoted,d.claim_truth_promoted,
+        d.demand_ref,COALESCE(o.is_open,false),f.factor_revision_ref IS NOT NULL
+        FROM unnest($1::text[]) WITH ORDINALITY AS k(demand_ref,ord)
+        JOIN formal_bridge.demand d ON d.demand_ref=k.demand_ref
+        LEFT JOIN legal_controversy.proof_obligation o ON o.obligation_ref=d.obligation_ref
+        LEFT JOIN algebra.factor_revision f ON f.factor_revision_ref=d.pnf_revision_ref
+        ORDER BY k.ord",&[&ids])?;
+    if rows.len()!=ids.len(){return Err(FormalProofBridgeError::DemandMismatch);}
+    let mut result=Vec::with_capacity(ids.len());
+    for (row,id) in rows.iter().zip(ids){
+        if row.get::<_,String>(17)!=*id{return Err(FormalProofBridgeError::DemandMismatch);}
+        let demand=decode_demand_row(id,row);
+        demand.validate()?;
+        if !row.get::<_,bool>(18){return Err(FormalProofBridgeError::MissingOpenObligation);}
+        if !row.get::<_,bool>(19){return Err(FormalProofBridgeError::MissingPnfRevision);}
+        result.push(demand);
+    }
+    Ok(result)
 }
 
 fn load_route_tx(tx: &mut Transaction<'_>, route_ref: &str) -> Result<FormalProofRouteReceiptInput, FormalProofBridgeError> {

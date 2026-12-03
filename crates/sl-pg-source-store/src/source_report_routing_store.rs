@@ -428,12 +428,13 @@ pub fn inspect_consumer_formal_route_demands(config:&DatabaseConfig,consumer:&st
           JOIN legal_controversy.proof_obligation o ON o.obligation_ref=d.obligation_ref AND o.is_open
           ORDER BY d.demand_ref LIMIT 4097",&[&consumer,&residuals,&propositions])?
     }else{vec![]};
+    let ids=demands.iter().map(|d|field(d,"demand_ref").map(str::to_owned)).collect::<Result<Vec<_>,_>>()?;
+    let checked_demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(&mut tx,&ids)
+        .map_err(|e|e.to_string())?;
     let mut protected=BTreeSet::new();
-    for d in &demands{
+    for (d,checked) in demands.iter().zip(checked_demands){
         let key=(field(d,"residual_ref")?.to_owned(),field(d,"proposition_ref")?.to_owned());
         if !keys.contains(&key)||!candidate_only_row(d){return Err("foreign or promotion-bearing route demand".into());}
-        let checked=sensiblaw_formal_proof_bridge::load_open_demand_tx(&mut tx,field(d,"demand_ref")?)
-            .map_err(|e|e.to_string())?;
         if checked.consumer_ref!=consumer||checked.residual_ref!=key.0||checked.proposition_ref.as_deref()!=Some(key.1.as_str()){
             return Err("changed exact route demand".into());
         }

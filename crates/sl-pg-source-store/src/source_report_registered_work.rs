@@ -83,10 +83,10 @@ pub(crate) fn nominate_registered_source_work_on_tx(tx:&mut Transaction<'_>,cons
         WHERE d.consumer_ref=$1 AND d.source_revision_refs @> ARRAY[$2::text] AND o.is_open
         ORDER BY d.demand_ref COLLATE \"C\" LIMIT 4097",&[&consumer,&revision]).map_err(pg)?;
     if rows.len()>4096{return Err("registered source work exceeds bound; publication held".into());}
+    let ids=rows.iter().map(|r|r.get::<_,String>(0)).collect::<Vec<_>>();
+    let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(tx,&ids).map_err(|e|e.to_string())?;
     let mut payload=Vec::new();
-    for row in rows{
-        let id:String=row.get(0);
-        let d=sensiblaw_formal_proof_bridge::load_open_demand_tx(tx,&id).map_err(|e|e.to_string())?;
+    for (id,d) in ids.into_iter().zip(demands){
         if d.consumer_ref!=consumer||!d.source_revision_refs.iter().any(|s|s==revision){
             return Err("foreign registered source dependency".into());
         }
