@@ -55,7 +55,7 @@ fn check_selection(consumer:&str,bytes:&[u8])->Result<(String,String),String>{
         return Err("foreign original candidate selection".into());}
     let route=field(&v["selection"],"route")?.to_owned();
     let depth=v["selection"]["depth"].as_u64().ok_or("missing selection depth")?;
-    if v["bounds"]["article_depth"].as_u64().is_none_or(|n|depth>n)
+    if v["bounds"]["article_depth"].as_u64().map_or(true,|n|depth>n)
         ||!v["origin_witnesses"].as_array().is_some_and(|a|!a.is_empty()){
         return Err("selection outside original breadth contract".into());}
     Ok((route,hash(bytes)))
@@ -119,7 +119,28 @@ pub fn reserve_native_candidate_acquisition(config:&DatabaseConfig,consumer:&str
     tx.commit().map_err(pg)?;Ok(result)
 }
 
-/// Outcome is a candidate-only typed Result<ArticlePacket,String> encoded by
+/// Optional strict lifecycle binding used by source publication. The original
+/// source owner already checked parser/PNF; this only checks the acquired
+/// original article identity and pinned predecessor/selection, not truth.
+pub(crate) fn verify_acquisition_on_tx(tx:&mut Transaction<'_>,consumer:&str,revision:&str,request:&Value)->Result<(),String>{
+    let campaign=field(request,"campaign_ref")?;
+    let operation=field(request,"acquisition_operation_ref")?;
+    if request["operation_ref"]!=operation{return Err("source step must retain acquisition operation identity".into());}
+    let r=tx.query_opt("SELECT a.expected_sequence,a.expected_head_ref,a.route,a.selection_ref,a.outcome,a.outcome_ref,g.source_ref
+        FROM ingest.source_report_acquisition a JOIN ingest.generic_source_revision g ON g.source_revision_ref=$4
+        WHERE a.consumer_ref=$1 AND a.campaign_ref=$2 AND a.operation_ref=$3",
+        &[&consumer,&campaign,&operation,&revision]).map_err(pg)?.ok_or("unknown acquired source operation")?;
+    let outcome:Value=r.get::<_,Option<Value>>(4).ok_or("acquisition outcome not committed")?;
+    if request["expected_sequence"]!=r.get::<_,i64>(0)||request["expected_head_ref"]!=r.get::<_,String>(1)
+        ||request["active_route"]!=r.get::<_,String>(2)||request["selection_ref"]!=r.get::<_,String>(3)
+        ||r.get::<_,Option<String>>(5).as_deref()!=Some(digest(&outcome)?.as_str())
+        ||outcome["result"]["Ok"]["receipt"]["original_revision_ref"]!=r.get::<_,String>(6){
+        return Err("foreign acquisition/source publication binding".into());
+    }
+    Ok(())
+}
+
+ /// Outcome is a candidate-only typed Result<ArticlePacket,String> encoded by
 /// the existing Rust campaign caller, after ArticlePacket::reopen + stage.
 /// This store checks envelope/route/digest, not the original provider parser.
 pub fn record_native_candidate_acquisition(config:&DatabaseConfig,consumer:&str,campaign:&str,operation:&str,

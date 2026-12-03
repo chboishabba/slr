@@ -343,6 +343,9 @@ pub(crate) fn publish_on_tx(tx:&mut Transaction<'_>,consumer:&str,revision:&str,
             if request["consumer_ref"]!=consumer||request["source_revision_ref"]!=revision||request["parser_run_ref"]!=parser{
                 return Err("foreign campaign source scope".into());
             }
+            if request.get("acquisition_operation_ref").is_some(){
+                crate::source_report_acquisition::verify_acquisition_on_tx(tx,consumer,revision,request)?;
+            }
             Some(advance_campaign_on_tx(tx,consumer,&delta_ref,request,nominations)?)
         },
         None=>None,

@@ -245,6 +245,86 @@ fn main()->Res<()>{
             let mut c=s.campaign();c.seed(a[2].clone());c.normalize_depths()?;s.update_campaign(c);save(root,&s)?;
             emit(json!({"seed":a[2],"candidate_only":true}))
         }
+        "plan-pg"=>{
+            if a.len()!=4||a[3]!="--commit"{return Err("plan-pg CAMPAIGN --commit".into());}
+            if s.active.is_some(){return Err("finish active acquisition first".into());}
+            if s.completed.difference(&s.discovery_v2_completed).next().is_some(){
+                return Err("historical discovery upgrade held; no reacquisition".into());}
+            let c=s.campaign();let g=s.graph()?;let db=load_database_config(None)?;
+            let mut routing=s.frontier();
+            if !s.associations.is_empty(){
+                let formal=sensiblaw_pg_source_store::inspect_consumer_formal_frontier(&db,&s.consumer)?;
+                routing.residuals=bind_original_event_dependencies(&routing.residuals,&g,&s.consumer,&formal)
+                    .map_err(|e|format!("{e:?}"))?.0;
+            }
+            let Some(selection)=c.select(s.bounds,&routing,&g)? else{
+                return emit(json!({"stop":true,"candidate_only":true}));};
+            let head=sensiblaw_pg_source_store::inspect_native_candidate_campaign(&db,&s.consumer,&a[2])?;
+            let receipt=json!({"schema":"slr.recursive-route-selection.v2","consumer_ref":s.consumer,
+                "bounds":s.bounds,"selection":selection,"origin_witnesses":c.origins.get(&selection.route),
+                "candidate_only":true,"proof_payment_created":false});
+            let bytes=serde_json::to_vec(&receipt)?;let selection_ref=sha(&bytes);
+            let dir=root.join("route-selections");fs::create_dir_all(&dir)?;
+            let path=dir.join(format!("{selection_ref}.json"));
+            if path.exists(){if fs::read(&path)?!=bytes{return Err("selection digest collision".into());}}
+            else{write_atomic(&path,&bytes)?;}
+            let pin=json!({"schema":"slr.native-candidate-acquisition-pin.v1","consumer_ref":s.consumer,
+                "campaign_ref":a[2],"expected_sequence":head["sequence"],"expected_head_ref":head["head_ref"],
+                "selection_ref":selection_ref});
+            let dir=root.join("acquisition-pins");fs::create_dir_all(&dir)?;
+            let bytes=serde_json::to_vec(&pin)?;let path=dir.join(format!("{}.json",sha(&bytes)));
+            if !path.exists(){write_atomic(&path,&bytes)?;}
+            emit(json!({"pin":path,"selection":receipt,"provider_called":false,"candidate_only":true}))
+        }
+        "next-pg"=>{
+            if a.len()!=4||a[3]!="--acquire"{return Err("next-pg PIN_JSON --acquire".into());}
+            let pin=value(Path::new(&a[2]))?;
+            if pin["schema"]!="slr.native-candidate-acquisition-pin.v1"||pin["consumer_ref"]!=s.consumer{
+                return Err("foreign acquisition pin".into());}
+            let campaign=required(&pin,"campaign_ref")?;
+            let sequence=pin["expected_sequence"].as_i64().ok_or("missing expected sequence")?;
+            let head=required(&pin,"expected_head_ref")?;
+            let selection_ref=required(&pin,"selection_ref")?;
+            if selection_ref.len()!=64||!selection_ref.bytes().all(|b|b.is_ascii_hexdigit()){
+                return Err("invalid selection digest".into());}
+            let bytes=fs::read(root.join("route-selections").join(format!("{selection_ref}.json")))?;
+            if sha(&bytes)!=selection_ref{return Err("original selection changed".into());}
+            let v:Value=serde_json::from_slice(&bytes)?;
+            let selection:Selection=serde_json::from_value(v["selection"].clone())?;
+            if v["consumer_ref"]!=s.consumer||v["bounds"]!=serde_json::to_value(s.bounds)?
+                ||v["origin_witnesses"]!=serde_json::to_value(s.origins.get(&selection.route))?{
+                return Err("foreign or changed local selection context".into());}
+            if s.active.as_ref().is_some_and(|r|r!=&selection.route){return Err("different active acquisition".into());}
+            let c=s.campaign();let db=load_database_config(None)?;
+            let reservation=sensiblaw_pg_source_store::reserve_native_candidate_acquisition(&db,&s.consumer,campaign,sequence,head,&bytes,90)?;
+            let operation=required(&reservation,"operation_ref")?;
+            let fence=reservation["fence"].as_i64().ok_or("missing fence")?;
+            let result:Result<ArticlePacket,String>=if reservation["provider_call_required"]==true{
+                if s.outcomes.contains_key(&selection.route){return Err("local outcome exists without committed PG outcome".into());}
+                NativeArticleProvider{acquisition_authorized:true}.acquire(&selection.route)
+            }else{serde_json::from_value(reservation["committed_outcome"]["result"].clone())?};
+            if let Some(old)=s.outcomes.get(&selection.route){
+                // Crash after local save: validate original outcome and do
+                // not stage the same route or contact provider again.
+                let matches=match (&result,old){
+                    (Err(e),Outcome::Failed(f))=>e==f,
+                    (Ok(p),Outcome::Acquired(k))=>p.reopen(&selection.route)?==*k
+                        &&c.packets.get(k).is_some_and(|old|old.wikitext==p.wikitext&&old.links["rows"]==p.links["rows"]),
+                    _=>false,
+                };
+                if !matches{return Err("local/PG acquisition outcome mismatch".into());}
+                return emit(json!({"operation_ref":operation,"active":s.active,"exact_replay":true,"provider_called":false}));
+            }
+            let staged=c.stage(s.bounds,&selection,result.clone())?;
+            let outcome=json!({"schema":"slr.native-candidate-acquisition-outcome.v1","route":selection.route,
+                "selection_ref":selection_ref,"result":result,"candidate_only":true,"proof_payment_created":false});
+            let recorded=sensiblaw_pg_source_store::record_native_candidate_acquisition(&db,&s.consumer,campaign,operation,fence,&outcome)?;
+            s.update_campaign(staged);
+            if matches!(s.outcomes.get(&selection.route),Some(Outcome::Acquired(_))){s.active=Some(selection.route.clone());}
+            save(root,&s)?;
+            emit(json!({"active":s.active,"acquisition":recorded,"provider_called":reservation["provider_call_required"],
+                "expected_sequence":sequence,"expected_head_ref":head,"selection_ref":selection_ref,"candidate_only":true}))
+        }
         "next"=>{
             if a.get(2).map(String::as_str)!=Some("--acquire"){return Err("explicit --acquire required".into());}
             if s.active.is_none(){
