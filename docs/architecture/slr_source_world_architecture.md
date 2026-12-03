@@ -78,3 +78,29 @@ Python in existing receipt-check scripts is test/glue, not production semantics.
 5. Remaining scope: fully selective persistent MP and graph deltas, no source-wide inventory rebuild on each provider step, actual proof-demand dispatch and six workload bindings. Only then evaluate further parallelism. No new optimisations that bypass the original performance constitution.
 
 This audit covers the named production interfaces and their immediate consumers at the pinned branch, not every SQL trigger or unrelated legal-runtime consumer. No host/DB acceptance or kernel verification follows from the document.
+
+
+## 6. Implemented cut and operator release procedure
+
+The ordinary article runner now calls `reenter --commit` directly after its original candidate finalization and provider work, rather than last-source-token / compile-prefix / publish-relation-prefix / relation-reopen. It only requires the existing model adapter when there are missing parser jobs. The explicit historical `reenter PUBLICATION_JSON --commit` entry remains. Historical completed discovery upgrade no longer requires a numeric publication file. Original candidate finalization receipt and exact source/revision/acquisition/parser checks are mandatory. Direct report names and predicates share one serializable snapshot with the existing candidate MP update. Full recorded parser/batch coverage is required; an incomplete source is held. Existing numeric packet APIs and independent proof admission remain unchanged.
+
+The historical comparison is an explicit read-only CLI command:
+
+```sh
+sensiblaw numeric-pnf-native source-report-discovery-parity \
+  SOURCE_REV PARSER_RUN CONSUMER NUMERIC_RUN DOCUMENT SNAPSHOT PACKET_SHA256 SOURCE_SHA256
+```
+
+Use a retained actual historical publication fixture with nonzero name/event incidence. It checks the original historical anchor, all ordered report contents except five explicitly named transport metadata fields, and exact source-local name/event/role incidence after separating transport-derived participant IDs. The direct and anchored report share the original projector. This is a candidate observation comparison, not independent proof admission or proof of all SQL obligations. Do not create a whole new numeric prefix merely to exercise this comparator.
+
+The original cold, parser-relative, source exact replay and same-domain scripts also accept `--verify-receipt FILE`; the original jq predicates are unchanged. The existing combined economy check validates small-edit and same-domain/cold receipts at one runtime head. The P0 release runner requires:
+
+- `SAME_RUN_RECEIPT` (genuinely cold, original cold and same-run relative gates, 0.10 target), `SMALL_EDIT_RECEIPT`, `SAME_DOMAIN_RECEIPT` (actual same-domain new source) and `SLR_P0_EXACT_REPLAY_RECEIPT` (original source exact replay).
+- All four at the integrated SLR runtime head. Use the original local scripts to produce them; do not relabel historical receipts. The isolated cold database is operator-owned.
+- `SLR_P0_PARITY_PUBLICATION`: existing publication JSON, `SLR_P0_PARITY_CONSUMER`: actual consumer for that fixture. The release runner performs the explicit comparison and requires nonzero incidence before entering the large acquisition loop. An unavailable fixture or failed comparison holds the release rather than fabricating parity.
+
+An individual bounded invocation of `scripts/run_recursive_article_native.sh --commit` is a production-path pilot, not full acceptance. The separate release runner `scripts/run_recursive_p0_acceptance.sh --commit --acquisition-only` cannot mark the campaign accepted without these preflight checks. Original proof and workload gates remain in the full invocation.
+
+Static checks executed against actual pushed files: 11/11 (four exact original jq predicates preserved, eager numeric commands absent, five original predicate/publication/admission functions unchanged, common discovery fold present). These are not kernel, Rust compilation, PostgreSQL, live incidence or latency tests. No host run in this author session. No new thread configuration or parser semantics.
+
+Remaining architecture review: current MP restores prior world inventory and writes changed rows individually; graph and retrieval ledgers are persisted source-wide in local files; JMD proof replay is still interleaved with acquisition and may be a separate scheduling dependency. These must be measured and their live obligations audited before further optimisation or parallelisation. There is not yet a complete audit of all numeric SQL trigger side-effects, and the existing proof-demand path may still require numeric publication for particular original consumers. Retaining those interfaces is deliberate. Neither discovery nor a green performance gate retires an actual numeric demand.
