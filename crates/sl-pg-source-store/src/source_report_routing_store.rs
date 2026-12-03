@@ -581,6 +581,29 @@ pub(crate) fn withdraw_stale_identity_licences_tx(tx:&mut Transaction<'_>,
     Ok(())
 }
 
+/// Retire only guarded handles for the same explicit query/policy/source
+/// scope, never all historical consumers of a revision. Initial selection
+/// also retires previously issued nonselected generic revision handles.
+pub(crate) fn withdraw_nonselected_source_licences_tx(tx:&mut Transaction<'_>,
+    consumer:&str,query:&str,policy:&str,source:&str,provider:&str,selected:&str)->Result<u64,String>{
+    let installed:bool=tx.query_one("SELECT to_regclass('execution.slr_recursive_query_licence') IS NOT NULL",&[])
+        .map_err(pg)?.get(0);
+    if !installed{return Ok(0);}
+    tx.execute("WITH retired AS (
+        UPDATE execution.slr_recursive_query_licence l
+        SET withdrawn_at=clock_timestamp(),withdrawal_reason='scoped_source_selection_changed'
+        WHERE l.consumer_ref=$1 AND l.withdrawn_at IS NULL
+          AND l.binding->'numeric_binding'->>'query_ref'=$2
+          AND l.binding->'numeric_binding'->>'policy_ref'=$3
+          AND EXISTS(SELECT 1 FROM ingest.generic_source_revision r
+            WHERE r.source_revision_ref=l.binding->'numeric_binding'->>'source_revision_ref'
+              AND r.source_ref=$4 AND r.provider_ref=$5 AND r.source_revision_ref<>$6)
+        RETURNING licence_ref
+      ) INSERT INTO execution.slr_recursive_query_licence_history(licence_ref,event_kind,reason)
+        SELECT licence_ref,'withdrawn','scoped_source_selection_changed' FROM retired",
+        &[&consumer,&query,&policy,&source,&provider,&selected]).map_err(pg)
+}
+
 fn withdraw_recursive_query_licence_tx(tx:&mut Transaction<'_>,consumer:&str,licence:&str,reason:&str)->Result<bool,String>{
     if reason.trim().is_empty(){return Err("missing withdrawal reason".into());}
     let count=tx.execute("WITH retired AS (
@@ -619,6 +642,10 @@ fn record_guarded_query_licence_tx(tx:&mut Transaction<'_>,wake:&Value,outcome:&
     let consumer=field(wake,"consumer_ref")?;
     let scope=field(&transport,"scope_ref")?;
     let revision=transport["after_revision"].as_i64().ok_or("invalid projection revision")?;
+    let numeric=&binding["numeric_binding"];
+    crate::generic_source_content_store::check_scoped_source_selection_tx(tx,consumer,
+        field(numeric,"query_ref")?,numeric["policy_ref"].as_str().ok_or("missing policy")?,
+        field(numeric,"source_revision_ref")?)?;
     ensure_recursive_licence_schema(tx)?;
     let inserted=tx.execute("INSERT INTO execution.slr_recursive_query_licence
         (licence_ref,consumer_ref,scope_ref,projection_revision,binding) VALUES($1,$2,$3,$4,$5)
@@ -671,6 +698,8 @@ pub fn revalidate_recursive_query_licence(config:&DatabaseConfig,consumer:&str,l
                 field(&binding,"residual_ref")?,field(&binding,"proposition_ref")?,evidence,&locator)?;
             let numeric=&binding["numeric_binding"];
             let (run,doc,sha,id,query,horizon)=numeric_probe_coordinates(numeric,&wake)?;
+            crate::generic_source_content_store::check_scoped_source_selection_tx(&mut local,consumer,&query,
+                numeric["policy_ref"].as_str().ok_or("missing policy")?,field(numeric,"source_revision_ref")?)?;
             let delta=crate::numeric_pnf_identity_audit::record_native_identity_projection_checked_tx(
                 &mut local,&run,&doc,&sha,id,consumer,&query,"",Some(checker)).map_err(|e|e.to_string())?;
             let transport=crate::numeric_pnf_identity_audit::native_identity_transport_binding_tx(&mut local,&delta)

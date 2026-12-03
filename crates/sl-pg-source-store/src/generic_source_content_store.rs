@@ -754,10 +754,14 @@ pub fn commit_scoped_source_selection(config:&DatabaseConfig,request:&ScopedSour
             &[&request.consumer_ref,&request.query_ref,&request.policy_ref,&ids,&horizons]).map_err(selection_pg)?;
         (Some(rows.len()),Some(written))
     }else{(None,None)};
+    let retired=crate::source_report_routing_store::withdraw_nonselected_source_licences_tx(
+        &mut tx,&request.consumer_ref,&request.query_ref,&request.policy_ref,
+        &request.source_ref,&request.provider_ref,&request.next_revision_ref)?;
     let receipt=json!({"schema":"slr.scoped-source-selection.v1","scope_ref":scope,"transition_ref":transition,
         "sequence":sequence,"request":request,"before_revision_ref":before,"after_revision_ref":request.next_revision_ref,
         "review_command_ref":review_command_ref,"direct_formal_incidence":formal,
         "registered_numeric_work_keys":matched,"queue_rows_written":written,
+        "guarded_licences_withdrawn":retired,
         "candidate_only":true,"global_supersession_authorized":false,
         "successor_consumer_execution_paid":false,"guarded_licence_currentness_paid":false,
         "late_registration_catchup_paid":false});
@@ -786,4 +790,30 @@ mod scoped_selection_tests{
         assert_eq!(scope,same_scope);assert_ne!(first,return_to_r1);
         a.query_ref="other".into();assert_ne!(scope,a.coordinates().unwrap().0);
     }
+}
+
+
+/// The existing guarded numeric licence owner calls this within its own
+/// serializable snapshot. Only explicitly selected generic source scopes
+/// are covered; other provider/legal owners retain their current contracts.
+/// A revoked selection review is not a licence to fall back to an old head.
+pub(crate) fn check_scoped_source_selection_tx(tx:&mut postgres::Transaction<'_>,
+    consumer:&str,query:&str,policy:&str,revision:&str)->Result<(),String>{
+    let installed:bool=tx.query_one("SELECT to_regclass('ingest.generic_source_selection_transition') IS NOT NULL",&[])
+        .map_err(selection_pg)?.get(0);
+    if !installed{return Ok(());}
+    let Some(origin)=tx.query_opt("SELECT source_ref,provider_ref FROM ingest.generic_source_revision
+        WHERE source_revision_ref=$1",&[&revision]).map_err(selection_pg)? else {return Ok(());};
+    let source:String=origin.get(0);let provider:String=origin.get(1);
+    let scope=selection_hash("generic-source-selection-scope:v1",&[&source,&provider,consumer,query,policy]);
+    let Some(head)=tx.query_opt("SELECT t.after_revision_ref,i.current_status_ref
+        FROM ingest.generic_source_selection_transition t
+        JOIN semantic.review_receipt r ON r.command_ref=t.review_command_ref
+        JOIN semantic.review_item i ON i.review_item_ref=r.review_item_ref
+        WHERE t.scope_ref=$1 ORDER BY t.sequence DESC LIMIT 1",&[&scope]).map_err(selection_pg)?
+        else{return Ok(());};
+    if head.get::<_,String>(0)!=revision||head.get::<_,String>(1)!="accepted"{
+        return Err("guarded query source selection no longer current".into());
+    }
+    Ok(())
 }
