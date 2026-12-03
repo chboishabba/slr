@@ -332,3 +332,88 @@ mod tests{
         assert!(SharedIncidence::from_rows([rows[0].clone(),rows[0].clone()]).is_none());
     }
 }
+
+/// Directed, proof-bearing finite affected closure over the declared relation.
+/// Formal owner: DASHI.Core.AffectedDependencyClosureExact. A path is
+/// oriented prerequisite -> dependent. A reached root needs no edge.
+/// Completeness is relative to the supplied postings; this does not prove
+/// that producers registered every semantic dependency or create authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AffectedClosure<N: Ord, W> {
+    pub roots: BTreeSet<N>,
+    pub reached: BTreeSet<N>,
+    pub predecessor: BTreeMap<N, (N, W)>,
+    pub returned_edges: usize,
+}
+
+/// Each callback must return ALL outgoing registered edges, or fail if
+/// its remaining edge allowance cannot hold them. Never return a partial
+/// result as a closed cone. Each vertex is expanded once, including cycles.
+/// The witness forest retains one exact path from a changed root per vertex.
+pub fn try_affected_closure<N: Ord + Clone, W>(
+    roots: BTreeSet<N>, max_nodes: usize, max_edges: usize,
+    mut outgoing: impl FnMut(&N, usize) -> Result<Vec<(N, W)>, String>,
+) -> Result<AffectedClosure<N, W>, String> {
+    use std::collections::VecDeque;
+    if roots.len() > max_nodes { return Err("affected root budget exceeded".into()); }
+    let mut reached = roots.clone();
+    let mut queue: VecDeque<_> = roots.iter().cloned().collect();
+    let mut predecessor = BTreeMap::new();
+    let mut returned_edges = 0usize;
+    while let Some(source) = queue.pop_front() {
+        let remaining = max_edges - returned_edges;
+        let rows = outgoing(&source, remaining)?;
+        if rows.len() > remaining { return Err("affected edge budget exceeded".into()); }
+        returned_edges += rows.len();
+        for (target, witness) in rows {
+            if reached.contains(&target) { continue; }
+            if reached.len() >= max_nodes { return Err("affected node budget exceeded".into()); }
+            reached.insert(target.clone());
+            predecessor.insert(target.clone(), (source.clone(), witness));
+            queue.push_back(target);
+        }
+    }
+    Ok(AffectedClosure { roots, reached, predecessor, returned_edges })
+}
+
+#[cfg(test)]
+mod affected_closure_tests {
+    use super::*;
+    #[test]
+    fn exhaustive_directed_closure_and_path_witnesses() {
+        let pairs = [(0,1),(1,0),(1,2),(2,1),(2,3),(3,0),(0,3),(3,2)];
+        for mask in 0..256usize {
+            let edges: Vec<_> = pairs.iter().copied().enumerate()
+                .filter(|(i,_)| mask & (1 << i) != 0).collect();
+            for root_mask in 1..16usize {
+                let roots: BTreeSet<_> = (0..4).filter(|i|root_mask & (1 << i) != 0).collect();
+                let result = try_affected_closure(roots.clone(),4,8,|u,_|
+                    Ok(edges.iter().filter(|(_, (a,_))|a==u)
+                        .map(|(i,(_,b))|(*b,*i)).collect())).unwrap();
+                let mut reference = roots.clone();
+                loop {
+                    let before = reference.clone();
+                    for (_, (a,b)) in &edges { if before.contains(a) { reference.insert(*b); } }
+                    if before == reference { break; }
+                }
+                assert_eq!(result.reached, reference);
+                for mut node in result.reached.iter().copied() {
+                    let mut steps = 0;
+                    while !roots.contains(&node) {
+                        let (prior, index) = result.predecessor[&node];
+                        assert_eq!(pairs[index],(prior,node));
+                        assert_ne!(mask & (1 << index),0);
+                        node = prior; steps += 1; assert!(steps < 4);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn budget_and_provider_failure_never_return_closed_prefix() {
+        let roots=BTreeSet::from([0]);
+        assert!(try_affected_closure(roots.clone(),1,1,|_,_|Ok(vec![(1,())])).is_err());
+        assert!(try_affected_closure(roots.clone(),2,0,|_,_|Ok(vec![(1,())])).is_err());
+        assert!(try_affected_closure::<_,()>(roots,2,1,|_,_|Err("held posting".into())).is_err());
+    }
+}

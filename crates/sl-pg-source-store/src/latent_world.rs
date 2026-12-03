@@ -554,3 +554,50 @@ pub fn audit_latent_world_graph(config:&DatabaseConfig,seed_refs:&[String],
         "seed_count":seed_refs.len(),"read_only":true,"explain_analyze":false,
         "actual_examined_rows_measured":false,"creates_semantic_authority":false}))
 }
+
+
+/// Exact directed registered execution closure, on one read-only snapshot.
+/// Do not use the mixed latent-world adjacency here: citation, candidate
+/// incidence and reviewed relations are not registered execution dependencies.
+/// No scope/currentness/registration completeness, proof payment, dispatch
+/// or physical examined-row claim follows from this diagnostic.
+pub fn inspect_registered_execution_closure(config:&DatabaseConfig, roots:&[String],
+    max_nodes:usize,max_edges:usize)->Result<serde_json::Value,String>{
+    use sensiblaw_core::shared_incidence::try_affected_closure;
+    if roots.is_empty()||roots.iter().any(|r|r.trim().is_empty())
+        ||!(1..=10000).contains(&max_nodes)||max_edges>100000{
+        return Err("invalid registered dependency closure scope/budget".into());
+    }
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start().map_err(|e|e.to_string())?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'")
+        .map_err(|e|e.to_string())?;
+    let closure=try_affected_closure(roots.iter().cloned().collect(),max_nodes,max_edges,|source,remaining|{
+        let cap=(remaining+1) as i64;
+        let rows=tx.query("SELECT dependent_ref,operation_ref,operation_version
+            FROM execution.dependency WHERE prerequisite_ref=$1
+            ORDER BY dependent_ref,operation_ref,operation_version LIMIT $2",
+            &[source,&cap]).map_err(|e|e.to_string())?;
+        if rows.len()>remaining{return Err("registered dependency edge budget exceeded".into());}
+        let mut result=Vec::new();
+        for row in rows{
+            let target:String=row.get(0);let op:String=row.get(1);let version:String=row.get(2);
+            if [&target,&op,&version].iter().any(|r|r.trim().is_empty()){
+                return Err("invalid registered dependency witness".into());
+            }
+            result.push((target,(op,version)));
+        }
+        Ok(result)
+    })?;
+    let paths=closure.predecessor.iter().map(|(target,(source,(op,version)))|
+        serde_json::json!({"prerequisite_ref":source,"dependent_ref":target,
+            "operation_ref":op,"operation_version":version})).collect::<Vec<_>>();
+    tx.rollback().map_err(|e|e.to_string())?;
+    Ok(serde_json::json!({"schema":"slr.registered-execution-closure.v1",
+        "roots":closure.roots,"reached":closure.reached,"path_witnesses":paths,
+        "returned_dependency_rows":closure.returned_edges,
+        "declared_relation_exhausted":true,"registration_completeness_paid":false,
+        "consumer_currentness_paid":false,"actual_examined_rows_measured":false,
+        "candidate_only":true,"proof_payment_created":false,"dispatch_created":false}))
+}

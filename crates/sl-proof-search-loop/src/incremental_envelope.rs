@@ -118,24 +118,19 @@ impl<C:Ord+Clone,A:Ord+Clone> ProjectedEnvelope<C,A> {
     /// The result is a sound overapproximation only under dependency coverage.
     pub fn affected(&self,changed:&BTreeSet<EnvelopeDependency<C>>,
         added:&BTreeSet<C>,removed:&BTreeSet<C>)->BTreeSet<C>{
-        let mut pending=changed.clone();
-        pending.extend(added.iter().chain(removed).cloned().map(EnvelopeDependency::Projected));
-        let mut seen=BTreeSet::new();
-        let mut affected=BTreeSet::new();
-        while let Some(d)=pending.pop_first(){
-            if !seen.insert(d.clone()){continue;}
-            if let EnvelopeDependency::Projected(c)=&d {
-                if self.refs.contains_key(c)||added.contains(c){affected.insert(c.clone());}
-            }
-            if let Some(owners)=self.dependency.owners_for(&d){
-                for c in owners {
-                    if affected.insert(c.clone()){
-                        pending.insert(EnvelopeDependency::Projected(c.clone()));
-                    }
-                }
-            }
-        }
-        affected
+        let mut roots=changed.clone();
+        roots.extend(added.iter().chain(removed).cloned().map(EnvelopeDependency::Projected));
+        // Shared formal closure kernel; only projected row membership can
+        // become an affected row. Source and discovery roots are not rows.
+        let closure=sensiblaw_core::shared_incidence::try_affected_closure(
+            roots,usize::MAX,usize::MAX,|d,_|Ok(
+                self.dependency.owners_for(d).into_iter().flatten()
+                    .cloned().map(|c|(EnvelopeDependency::Projected(c),())).collect()))
+            .expect("in-memory declared postings and unbounded finite closure");
+        closure.reached.into_iter().filter_map(|d|match d{
+            EnvelopeDependency::Projected(c) if self.refs.contains_key(&c)||added.contains(&c)=>Some(c),
+            _=>None,
+        }).collect()
     }
 
     /// Pure in-memory transaction: stage every affected successor row before
