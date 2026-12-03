@@ -250,19 +250,29 @@ pub fn transport_binary_panel<O:Ord,C:Ord+Clone>(
     let rank_changed=!columns.iter().map(|x|&x.0).eq(prior.columns.iter().map(|x|&x.0));
     let p=columns.len();
     let mut pairs=vec![vec![0;p];p];
+    let retained=columns.iter().map(|(c,_)|old.get(c).copied()).collect::<Vec<_>>();
     for a in 0..p{for b in a..p{
-        let ca=&columns[a].0;let cb=&columns[b].0;
-        let count=match(old.get(ca),old.get(cb)){
-            (Some(&i),Some(&j))=>{
-                let minus=delta.values().filter(|(before,_)|
-                    before.as_ref().is_some_and(|r|r.contains(ca)&&r.contains(cb))).count();
-                let plus=delta.values().filter(|(_,after)|
-                    after.as_ref().is_some_and(|r|r.contains(ca)&&r.contains(cb))).count();
-                prior.pairs[i][j].checked_sub(minus)?.checked_add(plus)?
-            }
-            _=>intersection(ca,cb)?,
-        };
-        pairs[a][b]=count;pairs[b][a]=count;
+        if let (Some(i),Some(j))=(retained[a],retained[b]){
+            pairs[a][b]=prior.pairs[i][j];pairs[b][a]=pairs[a][b];
+        }
+    }}
+    // Preserve the original sparse row-hit update economy: visit each
+    // changed support once per sign, not each row again for every pair.
+    for (before,_) in delta.values(){if let Some(row)=before{
+        let hit=(0..p).filter(|&a|retained[a].is_some()&&row.contains(&columns[a].0))
+            .collect::<Vec<_>>();
+        for &a in &hit{for &b in &hit{pairs[a][b]=pairs[a][b].checked_sub(1)?;}}
+    }}
+    for (_,after) in delta.values(){if let Some(row)=after{
+        let hit=(0..p).filter(|&a|retained[a].is_some()&&row.contains(&columns[a].0))
+            .collect::<Vec<_>>();
+        for &a in &hit{for &b in &hit{pairs[a][b]=pairs[a][b].checked_add(1)?;}}
+    }}
+    for a in 0..p{for b in a..p{
+        if retained[a].is_none()||retained[b].is_none(){
+            let count=intersection(&columns[a].0,&columns[b].0)?;
+            pairs[a][b]=count;pairs[b][a]=count;
+        }
     }}
     let next=BinaryPanelCheckpoint{n,eligible,columns,pairs};
     valid(&next,cap).then_some((next,rank_changed))
