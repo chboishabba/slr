@@ -2,6 +2,7 @@
 //! Parser output is observation evidence; it is never semantic authority.
 
 pub mod canonical_evidence;
+pub mod legal_controversy;
 #[path = "matter_consumer_projection_public.rs"]
 pub mod matter_consumer_projection;
 pub mod chronology_contestation;

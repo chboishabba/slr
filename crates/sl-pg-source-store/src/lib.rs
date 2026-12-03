@@ -552,3 +552,9 @@ mod public_gwb_capstone_manifest_api_tests {
 
 /// Independent referee coordinate used by the native query admission endpoint.
 pub use sensiblaw_formal_proof_bridge::RefereeReceiptLocator;
+
+// Source-unpaid explicit Woogaroo case/reference projections; no Matter persistence owner.
+mod woogaroo_case;
+mod woogaroo_legal_closure;
+pub use woogaroo_case::*;
+pub use woogaroo_legal_closure::*;
