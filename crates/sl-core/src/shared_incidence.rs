@@ -201,47 +201,99 @@ impl<O:Ord+Clone,C:Ord+Clone> IncrementalBinaryMoments<O,C>{
     pub fn apply_checked_row_delta(&mut self,delta:&CheckedRowDelta<O,C>)->Option<bool>{
         self.incidence.apply_checked_row_delta(delta)?;
         let (eligible,columns)=BinaryPanelMoments::selection(&self.incidence,self.cap);
-        if !columns.iter().map(|x|&x.0).eq(self.panel.columns.iter().map(|x|&x.0)){
-            // Reordering is a coordinate permutation, not loss of evidence.
-            // Only pairs touching a newly selected column need a posting join.
-            let previous=self.panel.columns.iter().enumerate()
-                .map(|(i,(c,_))|(c.clone(),i)).collect::<BTreeMap<_,_>>();
-            let p=columns.len();
-            let mut pairs=vec![vec![0;p];p];
-            for a in 0..p{
-                for b in a..p{
-                    let ca=&columns[a].0;let cb=&columns[b].0;
-                    let value=match (previous.get(ca),previous.get(cb)){
-                        (Some(&i),Some(&j))=>{
-                            transport_binary_pair(self.panel.pairs[i][j],ca,cb,delta).expect("owned prior pair and checked delta")
-                        },
-                        _=>self.incidence.coordinates()[ca].intersection(&self.incidence.coordinates()[cb]).count(),
-                    };
-                    pairs[a][b]=value;pairs[b][a]=value;
-                }
-            }
-            self.panel=BinaryPanelMoments{n:self.incidence.owners().len(),eligible,columns,pairs};
-            return Some(true);
+        let (next,rank_changed)=transport_binary_panel(
+            &self.panel.checkpoint(),self.incidence.owners().len(),eligible,columns,
+            self.cap,delta,|a,b|Some(self.incidence.coordinates()[a]
+                .intersection(&self.incidence.coordinates()[b]).count()))
+            .expect("checked incidence and its private prior moment invariant");
+        self.panel=BinaryPanelMoments{n:next.n,eligible:next.eligible,
+            columns:next.columns,pairs:next.pairs};
+        Some(rank_changed)
+    }
+}
+
+
+/// Transfer exact integer moments without reconstructing the owner universe.
+/// The producer must bind the prior checkpoint and checked old/new row delta
+/// to the same authoritative transaction, and supply exact successor ranked
+/// marginals and intersections. This function checks arithmetic and shape,
+/// not the external completeness or authenticity of those inputs.
+/// Only pairs involving newly selected columns invoke the posting receiver.
+pub fn transport_binary_panel<O:Ord,C:Ord+Clone>(
+    prior:&BinaryPanelCheckpoint<C>, n:usize, eligible:usize,
+    columns:Vec<(C,usize)>, cap:usize, delta:&CheckedRowDelta<O,C>,
+    mut intersection:impl FnMut(&C,&C)->Option<usize>,
+)->Option<(BinaryPanelCheckpoint<C>,bool)> {
+    fn valid<C:Ord>(p:&BinaryPanelCheckpoint<C>,cap:usize)->bool {
+        let k=p.columns.len();
+        if k!=p.eligible.min(cap) || p.pairs.len()!=k
+            || p.pairs.iter().any(|r|r.len()!=k)
+            || p.columns.iter().any(|(_,s)|*s==0||*s>=p.n)
+            || p.columns.windows(2).any(|w|w[0].1<w[1].1
+                ||(w[0].1==w[1].1&&w[0].0>=w[1].0))
+            || p.columns.iter().map(|(c,_)|c).collect::<BTreeSet<_>>().len()!=k {
+            return false;
         }
-        // Remove every old contribution before adding any new one. This
-        // keeps intermediate counts nonnegative and bounded by owner count.
-        let p=columns.len();
-        for (before,_) in delta.values(){
-            if let Some(row)=before{
-                let hit=(0..p).filter(|&a|row.contains(&columns[a].0)).collect::<Vec<_>>();
-                for &a in &hit{for &b in &hit{self.panel.pairs[a][b]-=1;}}
+        for i in 0..k { for j in 0..k {
+            let a=p.columns[i].1;let b=p.columns[j].1;let v=p.pairs[i][j];
+            if v!=p.pairs[j][i]||v>a.min(b)||v<a.saturating_sub(p.n-b)
+                ||(i==j&&v!=a){return false;}
+        }}
+        true
+    }
+    if !valid(prior,cap) || columns.len()!=eligible.min(cap) {return None;}
+    let removed=delta.values().filter(|(a,b)|a.is_some()&&b.is_none()).count();
+    let added=delta.values().filter(|(a,b)|a.is_none()&&b.is_some()).count();
+    if prior.n.checked_sub(removed)?.checked_add(added)?!=n{return None;}
+    let old=prior.columns.iter().enumerate().map(|(i,(c,_))|(c,i))
+        .collect::<BTreeMap<_,_>>();
+    let rank_changed=!columns.iter().map(|x|&x.0).eq(prior.columns.iter().map(|x|&x.0));
+    let p=columns.len();
+    let mut pairs=vec![vec![0;p];p];
+    for a in 0..p{for b in a..p{
+        let ca=&columns[a].0;let cb=&columns[b].0;
+        let count=match(old.get(ca),old.get(cb)){
+            (Some(&i),Some(&j))=>{
+                let minus=delta.values().filter(|(before,_)|
+                    before.as_ref().is_some_and(|r|r.contains(ca)&&r.contains(cb))).count();
+                let plus=delta.values().filter(|(_,after)|
+                    after.as_ref().is_some_and(|r|r.contains(ca)&&r.contains(cb))).count();
+                prior.pairs[i][j].checked_sub(minus)?.checked_add(plus)?
             }
-        }
-        for (_,after) in delta.values(){
-            if let Some(row)=after{
-                let hit=(0..p).filter(|&a|row.contains(&columns[a].0)).collect::<Vec<_>>();
-                for &a in &hit{for &b in &hit{self.panel.pairs[a][b]+=1;}}
-            }
-        }
-        self.panel.n=self.incidence.owners().len();
-        self.panel.eligible=eligible;
-        self.panel.columns=columns;
-        Some(false)
+            _=>intersection(ca,cb)?,
+        };
+        pairs[a][b]=count;pairs[b][a]=count;
+    }}
+    let next=BinaryPanelCheckpoint{n,eligible,columns,pairs};
+    valid(&next,cap).then_some((next,rank_changed))
+}
+
+#[cfg(test)]
+mod panel_transport_tests {
+    use super::*;
+    #[test]
+    fn local_transport_uses_no_postings_for_retained_pairs() {
+        let prior=BinaryPanelCheckpoint{n:3,eligible:2,columns:vec![("a",2),("b",1)],
+            pairs:vec![vec![2,1],vec![1,1]]};
+        let delta=CheckedRowDelta::from([(0,(Some(BTreeSet::from(["a"])),Some(BTreeSet::from(["b"]))))]);
+        let (next,changed)=transport_binary_panel(&prior,3,2,vec![("b",2),("a",1)],2,&delta,
+            |_,_|panic!("retained pairs must not reopen postings")).unwrap();
+        assert!(changed);
+        assert_eq!(next.pairs,vec![vec![2,1],vec![1,1]]);
+        assert!(transport_binary_panel(&prior,4,2,vec![("b",2),("a",1)],2,&delta,
+            |_,_|None).is_none());
+    }
+    #[test]
+    fn entering_column_queries_only_new_pairs() {
+        let prior=BinaryPanelCheckpoint{n:4,eligible:3,columns:vec![("a",3),("b",2)],
+            pairs:vec![vec![3,1],vec![1,2]]};
+        let delta=CheckedRowDelta::from([(0,(Some(BTreeSet::from(["a","b","c"])),Some(BTreeSet::from(["a","c"]))))]);
+        let mut calls=Vec::new();
+        let (next,changed)=transport_binary_panel(&prior,4,3,vec![("a",3),("c",2)],2,&delta,
+            |a,b|{calls.push((*a,*b));Some(if a==b{2}else{1})}).unwrap();
+        assert!(changed);
+        assert_eq!(calls,vec![("a","c"),("c","c")]);
+        assert_eq!(next.pairs,vec![vec![3,1],vec![1,2]]);
     }
 }
 
