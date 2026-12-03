@@ -784,11 +784,27 @@ pub(crate) fn record_recursive_formal_wake_checked_on_tx(tx:&mut Transaction<'_>
     residual:&str,proposition:&str,evidence:&str,locator:&crate::RefereeReceiptLocator,
     checker:Option<&dyn Fn(&Value)->Result<Value,String>>,nomination:Option<&Value>)
     ->Result<Value,String>{
+    record_recursive_formal_wake_context_on_tx(tx,consumer,residual,proposition,evidence,locator,checker,nomination,None)
+}
+
+/// The existing wake owner records the reviewed selection as causal context
+/// before hashing the attempt. This does not turn the selection into proof.
+pub(crate) fn record_recursive_formal_wake_context_on_tx(tx:&mut Transaction<'_>,consumer:&str,
+    residual:&str,proposition:&str,evidence:&str,locator:&crate::RefereeReceiptLocator,
+    checker:Option<&dyn Fn(&Value)->Result<Value,String>>,nomination:Option<&Value>,
+    selection:Option<&Value>)->Result<Value,String>{
     let mut wake=authenticated_consumer_formal_payment_tx(tx,consumer,residual,proposition,evidence,locator)?;
     if let Some(nomination)=nomination{
         crate::source_report_registered_work::check_nomination_matches_wake(nomination,&wake)?;
         // Causal context is bound before hashing/recording the same wake.
         wake["registered_source_work"]=nomination.clone();
+    }
+    if let Some(selection)=selection{
+        if selection["consumer_ref"]!=consumer||selection["demand_ref"]!=wake["demand_ref"]
+            ||!wake["source_revision_refs"].as_array().is_some_and(|a|a.contains(&selection["source_revision_ref"])){
+            return Err("foreign selected consumer wake".into());
+        }
+        wake["scoped_source_selection"]=selection.clone();
     }
     let wake_ref=digest(&wake)?;
     let raw=sensiblaw_formal_proof_bridge::read_source_bound_referee_receipt(tx,locator)
@@ -796,9 +812,15 @@ pub(crate) fn record_recursive_formal_wake_checked_on_tx(tx:&mut Transaction<'_>
     let referee:Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
     let outcome=match referee.get("slr_numeric_query_binding"){
         None=>json!({"status":"held_missing_numeric_domain_binding"}),
+        Some(binding) if selection.is_some_and(|s|binding["query_ref"]!=s["query_ref"]
+            ||binding["policy_ref"]!=s["policy_ref"]||binding["source_revision_ref"]!=s["source_revision_ref"])=>{
+            json!({"status":"held_foreign_selected_numeric_scope"})
+        },
         Some(binding)=>match numeric_probe_coordinates(binding,&wake){
             Err(reason)=>json!({"status":"held_invalid_numeric_domain_binding","reason":reason}),
             Ok((run,doc,sha,id,query,horizon))=>{
+                crate::generic_source_content_store::check_scoped_source_selection_tx(tx,consumer,&query,
+                    "",field(binding,"source_revision_ref")?)?;
                 // Reuse the actual producer-side identity projection. Its
                 // journal and envelope check are in the same transaction as
                 // the wake, independently of whether the premise suffices.

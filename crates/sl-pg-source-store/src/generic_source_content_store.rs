@@ -1063,3 +1063,71 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
         "candidate_only":true,"query_registration_paid":false,"successor_execution_paid":false,
         "independent_support_transport_paid":false,"formal_payment_paid":false}))
 }
+
+
+/// One resumable execution step over an original registered formal demand.
+/// No caller evidence, locator or payment assertion is accepted. The
+/// independent receipt store nominates the premise, the original bridge
+/// authenticates/persists it, and the original numeric receiver evaluates
+/// its independently supplied domain binding. A held domain does not
+/// invalidate an independently checked mathematical premise.
+pub fn advance_scoped_source_selection_formal(
+    config:&DatabaseConfig,request:&ScopedSourceSelection,demand_ref:&str,
+    checker:Option<&dyn Fn(&serde_json::Value)->Result<serde_json::Value,String>>,
+)->Result<serde_json::Value,String>{
+    use serde_json::{json,Value};
+    use sensiblaw_formal_proof_bridge::{
+        load_open_demand_tx,discover_authenticated_formal_evidence_tx,
+        persist_authenticated_formal_evidence_tx,read_source_bound_referee_receipt,
+    };
+    if demand_ref.trim().is_empty(){return Err("missing formal demand".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(selection_pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable)
+        .start().map_err(selection_pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(selection_pg)?;
+    let (scope,transition,before)=require_selection_head_tx(&mut tx,request)?;
+    let d=load_open_demand_tx(&mut tx,demand_ref).map_err(|e|e.to_string())?;
+    if d.consumer_ref!=request.consumer_ref||!d.source_revision_refs.contains(&request.next_revision_ref){
+        return Err("formal demand is not registered on selected successor".into());
+    }
+    // A premise explicitly requiring the predecessor may be a comparison,
+    // not a successor-only proof. That needs a different consumer contract.
+    if before.as_ref().is_some_and(|r|d.source_revision_refs.contains(r)){
+        return Ok(json!({"status":"held_predecessor_dependent_formal_demand","demand_ref":demand_ref,
+            "transition_ref":transition,"formal_premise_paid":false}));
+    }
+    let Some((evidence,locator))=discover_authenticated_formal_evidence_tx(&mut tx,demand_ref)
+        .map_err(|e|e.to_string())? else{
+        return Ok(json!({"status":"awaiting_independent_referee","demand_ref":demand_ref,
+            "transition_ref":transition,"formal_premise_paid":false}));
+    };
+    let raw=read_source_bound_referee_receipt(&mut tx,&locator).map_err(|e|e.to_string())?;
+    let referee:Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
+    let Some(binding)=referee.get("slr_numeric_query_binding") else{
+        return Ok(json!({"status":"held_missing_selected_domain_binding","demand_ref":demand_ref,
+            "transition_ref":transition,"formal_premise_paid":false}));
+    };
+    if binding["consumer_ref"]!=request.consumer_ref||binding["query_ref"]!=request.query_ref
+        ||binding["policy_ref"]!=request.policy_ref||binding["source_revision_ref"]!=request.next_revision_ref
+        ||binding["formal_demand_ref"]!=demand_ref{
+        return Err("independent receipt binds a foreign selected query".into());
+    }
+    let Some(proposition)=d.proposition_ref.as_deref() else{
+        return Ok(json!({"status":"held_missing_original_proposition","demand_ref":demand_ref,
+            "transition_ref":transition,"formal_premise_paid":false}));
+    };
+    let checked=persist_authenticated_formal_evidence_tx(&mut tx,&evidence,&locator)
+        .map_err(|e|e.to_string())?;
+    if !checked.payment().formal_premise_paid{return Err("formal payment inverse mismatch".into());}
+    let context=json!({"scope_ref":scope,"transition_ref":transition,"consumer_ref":request.consumer_ref,
+        "query_ref":request.query_ref,"policy_ref":request.policy_ref,
+        "source_revision_ref":request.next_revision_ref,"demand_ref":demand_ref});
+    let wake=crate::source_report_routing_store::record_recursive_formal_wake_context_on_tx(
+        &mut tx,&request.consumer_ref,&d.residual_ref,proposition,&evidence.evidence_ref,&locator,
+        checker,None,Some(&context))?;
+    require_selection_head_tx(&mut tx,request)?;
+    tx.commit().map_err(selection_pg)?;
+    Ok(json!({"schema":"slr.scoped-selection-formal-execution.v1","transition_ref":transition,
+        "demand_ref":demand_ref,"formal_premise_paid":true,"wake":wake,
+        "permanent_semantic_admission_paid":false}))
+}

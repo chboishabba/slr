@@ -35,6 +35,7 @@ USAGE:
   sensiblaw source-open prepare-selection REQUEST_JSON_FILE --commit
   sensiblaw source-open commit-selection REQUEST_JSON_FILE REVIEW_COMMAND_REF --commit
   sensiblaw source-open inspect-selection REQUEST_JSON_FILE
+  sensiblaw source-open advance-selection-formal REQUEST_JSON_FILE DEMAND_REF --commit
   sensiblaw source-open advance-selection-pnf REQUEST_JSON_FILE PARSER_RUN SOURCE_ROOT START OLD_END NEW_END MAX_SENTENCES --commit
   sensiblaw pnf-candidate TSV_PATH SPAN_REF START_CHAR END_CHAR
   sensiblaw pnf-db-checked PARSER_RUN STATEMENT_REF DOCUMENT_REF SOURCE_REV REGION_REF START_CHAR END_CHAR LITERAL_FILE
