@@ -60,3 +60,6 @@ pub mod world_observation_adapters;
 #[path = "legacy.rs"]
 mod legacy;
 pub use legacy::*;
+
+// Explicit candidate-only source handoff and historical comparison contracts.
+pub mod source_handoff;
