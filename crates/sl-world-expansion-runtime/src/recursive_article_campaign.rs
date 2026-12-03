@@ -352,12 +352,12 @@ pub fn select_indexed_article_route(
     let mut frontier=ProofFrontier{consumer_ref:consumer.into(),frontier_ref:"recursive:recorded-frontier".into(),
         residuals,satisfied_payment_refs:vec![],contested_coordinate_refs:vec![],authority_blocked_refs:vec![],
         authority:"experimental_candidate_only"};
-    let mut archived:Vec<ProofResidual>=read_native_candidate_adopted_residuals((db,consumer,campaign))?
+    let mut archived:Vec<ProofResidual>=read_native_candidate_adopted_residuals(db,consumer,campaign)?
         .into_iter().map(serde_json::from_value).collect::<Result<_,_>>()?;
     archived.sort_by(|a,b|a.residual_ref.cmp(&b.residual_ref));
     frontier.residuals.sort_by(|a,b|a.residual_ref.cmp(&b.residual_ref));
     if archived!=frontier.residuals{return Err("original residual inventory changed; native registered frontier update not yet admitted".into());}
-    let w=read_native_candidate_route_workset((db,consumer,campaign),10000)?;
+    let w=read_native_candidate_route_workset(db,consumer,campaign,10000)?;
     if w["unfinished_acquisition"]==true{return Ok(IndexedArticlePlan::Held);}
     if w["truncated"]==true{return Err("minimum-depth workset truncated; selection held".into());}
     let bounds:Bounds=serde_json::from_value(w["bounds"].clone())?;
@@ -373,7 +373,7 @@ pub fn select_indexed_article_route(
     // undirected h-neighbourhood. Union over all minimum-depth targets.
     // At h=0 a target may itself be an existing anchor; fetch incident
     // edges with h=1 solely to recover exact existence, then rank at h=0.
-    let neighbourhood=read_native_candidate_campaign_neighbourhood((db,consumer,campaign),seq,head,
+    let neighbourhood=read_native_candidate_campaign_neighbourhood(db,consumer,campaign,seq,head,
         &seeds,bounds.graph_hops.max(1),10000,10000)?;
     if neighbourhood["truncated"]==true{return Err("candidate neighbourhood truncated; selection held".into());}
     let associations:Vec<Association>=serde_json::from_value(neighbourhood["associations"].clone())?;
@@ -386,7 +386,7 @@ pub fn select_indexed_article_route(
     // only excludes targets, not intermediate BFS nodes.
     let selection=Campaign::rank_candidates(bounds,&frontier,&graph,&BTreeSet::new(),candidates)?
         .ok_or("missing minimum-depth selection")?;
-    let raw=read_native_candidate_route_origins((db,consumer,campaign),&selection.route,epoch,seq,head)?;
+    let raw=read_native_candidate_route_origins(db,consumer,campaign,&selection.route,epoch,seq,head)?;
     let origins:BTreeSet<Origin>=raw.into_iter().map(serde_json::from_value).collect::<Result<_,_>>()?;
     let receipt=json!({"schema":"slr.recursive-route-selection.v2","consumer_ref":consumer,
         "bounds":bounds,"selection":selection,"origin_witnesses":origins,"native_route_epoch":epoch,
