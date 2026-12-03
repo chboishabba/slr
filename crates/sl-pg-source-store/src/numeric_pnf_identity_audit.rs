@@ -1997,6 +1997,106 @@ pub(crate) fn register_native_h3_dependencies(tx:&mut postgres::Transaction<'_>,
     Ok(written)
 }
 
+/// The original scoped H6 producer and exact positive dependency
+/// registration are shared by all native consumer adapters.
+fn produce_registered_native_h6(tx:&mut postgres::Transaction<'_>,demand:i64,
+    consumer:&str,query:&str,policy:&str)->Result<i64,NativeNumericAuditError>{
+        let inserted:i64=tx.query_one("SELECT execution.slr_produce_native_h6_for_demand($1,$2,$3,$4)",
+            &[&demand,&consumer,&query,&policy])?.get(0);
+        // Register exact H6 evidence coordinates after materialization.
+        // Existing lower-horizon dependencies retain their earlier minimum.
+        tx.execute("INSERT INTO execution.semantic_pnf_consumer_reverse_dependency
+            (source_kind,source_id,demand_id,consumer_ref,query_ref,policy_ref,minimum_horizon,dependency_kind)
+            SELECT c.kind,c.id,$1,$2,$3,$4,6,1 FROM (
+              SELECT 6::smallint AS kind,e.evidence_id AS id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=6
+              UNION SELECT 4::smallint,e.source_region_id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=6
+              UNION SELECT 5::smallint,e.source_interface_id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=6
+            ) c WHERE c.id IS NOT NULL ON CONFLICT DO NOTHING",&[&demand,&consumer,&query,&policy])?;
+    Ok(inserted)
+}
+
+
+/// A generic H6 pass is authorized by the original durable completed H3
+/// outcome, not a caller-provided drained flag. Only planner-owned H3
+/// fibres are supported here; named-topic and other H3 producers retain
+/// their original revalidation contracts. No proof/sufficiency is issued.
+pub(crate) fn advance_registered_native_h6_tx(
+    tx:&mut postgres::Transaction<'_>,demand:i64,run_ref:&str,document_ref:&str,
+    consumer:&str,query:&str,policy:&str,
+)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let row=tx.query_one("SELECT r.run_id,r.document_id FROM execution.semantic_pnf_demand d
+        JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+        WHERE d.demand_id=$1 AND r.run_ref=$2 AND r.document_ref=$3",
+        &[&demand,&run_ref,&document_ref])?;
+    let run:i64=row.get(0);let doc:i64=row.get(1);
+    // m110 advances a whole scope. Never acknowledge foreign sibling work.
+    let foreign:bool=tx.query_one("SELECT EXISTS(
+        SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue w
+        JOIN execution.semantic_pnf_demand d USING(demand_id)
+        JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+        WHERE r.run_id=$1 AND r.document_id=$2 AND w.consumer_ref=$3
+          AND w.query_ref=$4 AND w.policy_ref=$5 AND w.demand_id<>$6)",
+        &[&run,&doc,&consumer,&query,&policy,&demand])?.get(0);
+    let held=|reason:&str|json!({"status":reason,"demand_id":demand,"h6_processed":false,
+        "typed_coverage_paid":false,"formal_payment_paid":false});
+    if foreign{return Ok(held("held_multi_demand_scope_requires_joint_advance"));}
+    let ready=|db:&mut postgres::Transaction<'_>,h:i16,state:i16|
+        ->Result<bool,NativeNumericAuditError>{
+        Ok(db.query_one("SELECT EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue
+            WHERE demand_id=$1 AND consumer_ref=$2 AND query_ref=$3 AND policy_ref=$4
+            AND horizon=$5 AND work_state=$6)",&[&demand,&consumer,&query,&policy,&h,&state])?.get(0))
+    };
+    if !ready(tx,6,1)?{return Ok(held("no_ready_h6_work"));}
+    if !ready(tx,3,2)?{return Ok(held("held_original_h3_producer_not_complete"));}
+    let h3_outcome:bool=tx.query_one("SELECT EXISTS(
+        SELECT 1 FROM execution.semantic_pnf_consumer_horizon_outcome
+        WHERE demand_id=$1 AND consumer_ref=$2 AND query_ref=$3 AND policy_ref=$4
+          AND horizon=3 AND residual_required AND NOT proof_unique AND NOT consumer_sufficient)",
+        &[&demand,&consumer,&query,&policy])?.get(0);
+    if !h3_outcome{return Ok(held("held_original_h3_residual_not_current"));}
+    ensure_native_h6_current_authority(tx,demand)?;
+    let h3=native_h3_owner_inventory(tx,demand)?;
+    if !h3.known_owner_inventory_exact||h3.native_owned_atom_count!=0||!h3.other_owner_evidence_ids.is_empty(){
+        return Ok(held("held_h3_requires_original_producer_revalidation"));
+    }
+    let authority_free:bool=tx.query_one("SELECT execution.slr_native_candidate_only_authority_absent($1)",&[&demand])?.get(0);
+    if !authority_free{return Ok(held("held_original_authority_revalidation_required"));}
+    let validity=reopen_native_h6_validity(tx,demand)?;
+    if !validity.current_projection_exact||!validity.original_consumer_authority_reconciled
+        ||validity.durable_nonmonotone_authority_pending||!ready(tx,3,2)?||!ready(tx,6,1)?{
+        return Ok(held("held_current_validity_or_new_h3_wake"));
+    }
+    // The historical H3 outcome must still describe the current evidence
+    // inventory. A later change cannot be acknowledged by this H6 pass.
+    let exact:bool=tx.query_one("SELECT EXISTS(
+        SELECT 1 FROM execution.semantic_pnf_consumer_horizon_outcome o
+        WHERE o.demand_id=$1 AND o.consumer_ref=$2 AND o.query_ref=$3 AND o.policy_ref=$4 AND o.horizon=3
+        AND o.evidence_count=(SELECT count(*) FROM execution.slr_native_current_candidate_evidence_v1 e
+            WHERE e.demand_id=$1 AND e.horizon<=3)
+        AND o.represented_candidate_count=(SELECT count(*) FROM execution.semantic_pnf_candidate_universe u
+            WHERE u.demand_id=$1))",&[&demand,&consumer,&query,&policy])?.get(0);
+    if !exact{return Ok(held("held_h3_inventory_changed"));}
+    let inserted=produce_registered_native_h6(tx,demand,consumer,query,policy)?;
+    let after=reopen_native_h6_validity(tx,demand)?;
+    tx.query_one("SELECT execution.slr_refresh_native_preference($1,6::smallint)",&[&demand])?;
+    tx.query_one("SELECT execution.slr_refresh_native_preference($1,9::smallint)",&[&demand])?;
+    // An inserted atom may wake H3. Commit the candidate evidence and
+    // leave the new work pending; never use old readiness to consume it.
+    let mut advanced=false;
+    if after.current_projection_exact&&after.original_consumer_authority_reconciled
+        &&!after.durable_nonmonotone_authority_pending&&ready(tx,3,2)?&&ready(tx,6,1)?{
+        tx.query_one("SELECT execution.advance_numeric_pnf_horizon_work_for_consumer($1,$2,6::smallint,$3,$4,$5)",
+            &[&run,&doc,&consumer,&query,&policy])?;
+        advanced=ready(tx,6,2)?;
+        if !advanced{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    }
+    Ok(json!({"status":if advanced{"registered_h6_processed"}else{"registered_h6_evidence_pending_reentry"},
+        "demand_id":demand,"h6_processed":advanced,"h6_evidence_inserted":inserted,
+        "h3_ready":ready(tx,3,1)?,"h6_ready":ready(tx,6,1)?,"h9_residual_ready":ready(tx,9,1)?,
+        "current_validity":after,"candidate_only":true,"typed_coverage_paid":false,"formal_payment_paid":false}))
+}
+
 fn process_original_native_consumer_horizons(
     tx:&mut postgres::Transaction<'_>,demand:i64,run_ref:&str,answer:&NativeSourceLocalAnswer,
     represented_slice_drained:bool,inputs_changed:bool,nonmonotone:bool,
@@ -2109,17 +2209,7 @@ fn process_original_native_consumer_horizons(
         // Use the actual scoped evidence owner and original scoped advance.
         // Existing H6 evidence remains append-only, preserving signed/zero H3.
         h6_invocations=1;
-        h6_evidence_inserted=tx.query_one("SELECT execution.slr_produce_native_h6_for_demand($1,$2,$3,$4)",
-            &[&demand,&consumer,query,policy])?.get(0);
-        // Register exact H6 evidence coordinates after materialization.
-        // Existing lower-horizon dependencies retain their earlier minimum.
-        tx.execute("INSERT INTO execution.semantic_pnf_consumer_reverse_dependency
-            (source_kind,source_id,demand_id,consumer_ref,query_ref,policy_ref,minimum_horizon,dependency_kind)
-            SELECT c.kind,c.id,$1,$2,$3,$4,6,1 FROM (
-              SELECT 6::smallint AS kind,e.evidence_id AS id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=6
-              UNION SELECT 4::smallint,e.source_region_id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=6
-              UNION SELECT 5::smallint,e.source_interface_id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=6
-            ) c WHERE c.id IS NOT NULL ON CONFLICT DO NOTHING",&[&demand,&consumer,query,policy])?;
+        h6_evidence_inserted=produce_registered_native_h6(tx,demand,consumer,query,policy)?;
         h6_validity=reopen_native_h6_validity(tx,demand)?;
         h6_validity.native_h3_state_rows_changed=h3_changed;
         tx.query_one("SELECT execution.slr_refresh_native_preference($1,6::smallint)",&[&demand])?;

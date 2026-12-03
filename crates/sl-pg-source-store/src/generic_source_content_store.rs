@@ -1208,3 +1208,41 @@ pub fn advance_scoped_source_selection_formal_next(
     Ok(json!({"transition_ref":transition,"status":"registered_formal_step_observed",
         "continuation":id,"step":receipt,"formal_frontier_closed":false}))
 }
+
+
+/// Advance a ready original numeric H6 key within the selected source
+/// scope. The exact original interval and completed H3 producer outcome
+/// are mandatory. No caller can supply a readiness or payment flag.
+pub fn advance_scoped_source_selection_numeric(
+    config:&DatabaseConfig,request:&ScopedSourceSelection,demand_id:i64,
+)->Result<serde_json::Value,String>{
+    use serde_json::json;
+    if demand_id<=0{return Err("invalid numeric demand".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(selection_pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable)
+        .start().map_err(selection_pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(selection_pg)?;
+    let (scope,transition,_)=require_selection_head_tx(&mut tx,request)?;
+    let rows=tx.query("SELECT DISTINCT i.run_ref,i.document_ref
+        FROM execution.slr_native_consumer_source_interval i
+        JOIN ingest.generic_source_revision g ON g.source_revision_ref=i.source_revision_ref
+        JOIN execution.semantic_parser_source s ON s.run_ref=i.run_ref AND s.document_ref=i.document_ref
+        JOIN execution.semantic_pnf_demand d USING(demand_id)
+        JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+        WHERE i.demand_id=$1 AND i.consumer_ref=$2 AND i.query_ref=$3 AND i.policy_ref=$4
+          AND i.source_revision_ref=$5 AND g.document_ref=i.document_ref
+          AND g.content_digest_ref='sha256:'||i.source_sha256 AND encode(s.content_sha256,'hex')=i.source_sha256
+          AND r.run_ref=i.run_ref AND r.document_ref=i.document_ref LIMIT 2",
+        &[&demand_id,&request.consumer_ref,&request.query_ref,&request.policy_ref,&request.next_revision_ref])
+        .map_err(selection_pg)?;
+    if rows.len()!=1{return Err("missing or ambiguous registered successor numeric demand".into());}
+    let run:String=rows[0].get(0);let doc:String=rows[0].get(1);
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))",&[&run,&doc]).map_err(selection_pg)?;
+    let receipt=crate::numeric_pnf_identity_audit::advance_registered_native_h6_tx(
+        &mut tx,demand_id,&run,&doc,&request.consumer_ref,&request.query_ref,&request.policy_ref)
+        .map_err(|e|e.to_string())?;
+    require_selection_head_tx(&mut tx,request)?;
+    tx.commit().map_err(selection_pg)?;
+    Ok(json!({"schema":"slr.scoped-selection-native-numeric-step.v1","scope_ref":scope,
+        "transition_ref":transition,"step":receipt,"semantic_admission_paid":false}))
+}

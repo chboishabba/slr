@@ -5,6 +5,12 @@ use sensiblaw_proof_search_loop::source_open::{open_local_source,archive_and_ope
 
 pub fn run(args:&[String])->Result<(),String>{
     let out=match args{
+        [mode,file,demand,flag] if mode=="advance-selection-numeric"&&flag=="--commit"=>{
+            let request=read_selection(file)?;
+            let db=sensiblaw_pg_source_store::load_database_config(None).map_err(|e|e.to_string())?;
+            sensiblaw_pg_source_store::advance_scoped_source_selection_numeric(&db,&request,
+                demand.parse::<i64>().map_err(|_|"invalid demand ID".to_owned())?)?
+        }
         [mode,file,after,flag] if mode=="next-selection-formal"&&flag=="--commit"=>{
             let request=read_selection(file)?;
             let db=sensiblaw_pg_source_store::load_database_config(None).map_err(|e|e.to_string())?;
