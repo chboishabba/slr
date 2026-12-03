@@ -49,13 +49,13 @@ if ! jq -e '.acquired==true' "$tmp" >/dev/null;then
   jq -e '.acquired==false and .acquisition.outcome_ref!=null' "$tmp" >/dev/null
   rm "$pointer";exit 3
 fi
-# Check exact historical publication first; no render/parser/retrieval replay
-# is necessary once the guarded reentry receipt has been archived locally.
-if [[ -s "$dir/published.json" ]];then
-  jq -e '.candidate_only==true' "$dir/published.json" >/dev/null
-  cat "$dir/published.json";rm "$pointer";exit 3
+# Reopen authoritative published step before trusting a local receipt.
+driver render-indexed "$pin" "$dir" --acquire >"$dir/render-status.json.tmp"
+mv "$dir/render-status.json.tmp" "$dir/render-status.json"
+if jq -e '.published==true and .candidate_only==true' "$dir/render-status.json" >/dev/null;then
+  cat "$dir/render-status.json";rm "$pointer";exit 3
 fi
-driver render-indexed "$pin" "$dir" --acquire >"$tmp"
+jq -e '.render_ready==true and .candidate_only==true' "$dir/render-status.json" >/dev/null
 if [[ ! -s "$dir/prepared.json" ]];then
   driver prepare-indexed "$pin" "$dir/render.html" spacy "$SLR_PARSER_VERSION" "$SLR_PARSER_MODEL" "$SLR_PARSER_CONFIG_JSON" --commit >"$dir/prepared.json.tmp"
   mv "$dir/prepared.json.tmp" "$dir/prepared.json"
@@ -77,14 +77,12 @@ if [[ ! -s "$dir/final.json" ]];then
   mv "$dir/final.json.tmp" "$dir/final.json"
 fi
 lang="$(jq -er '.projection.site | sub("\\.wikipedia\\.org$";"")' "$dir/prepared.json")"
-# If the process died after PG publication, exact reentry can reopen its
-# historical receipt. Retrieval is only for an unpublished acquired source.
-driver reenter-indexed "$pin" "$dir/prepared.json" "$dir/render.html" "$lang" --commit >"$dir/published.json.tmp" 2>"$dir/reenter-error.log" && status=0 || status=$?
-if ((status!=0));then
-  if ! grep -q 'original mention frontier still pending' "$dir/reenter-error.log";then cat "$dir/reenter-error.log" >&2;exit "$status";fi
-  driver retrieve-indexed "$pin" "$dir/prepared.json" "$dir/render.html" "$lang" --acquire >"$tmp"
-  cat "$tmp";exit 3
-fi
+# Cached finalizer receipt remains a coordinate guard, not a payment.
+jq -e --arg p "$parser" --arg r "$rev" '.parser_run_ref==$p and .source_revision_ref==$r and .canonical_bytes_reload_identically and .every_region_reloaded and .candidate_pnf_reopen_complete and .candidate_only==true and .creates_semantic_authority==false' "$dir/final.json" >/dev/null
+# Do not rederive and attempt the full source report before every provider key.
+driver retrieve-indexed "$pin" "$dir/prepared.json" "$dir/render.html" "$lang" --acquire >"$tmp"
+if ! jq -e '.source_retrieval_exhausted==true' "$tmp" >/dev/null;then cat "$tmp";exit 3;fi
+driver reenter-indexed "$pin" "$dir/prepared.json" "$dir/render.html" "$lang" --commit >"$dir/published.json.tmp"
 jq -e '.candidate_only==true and (.exact_replay==true or .native_graph_delta.exact_source_delta_readback==true)' "$dir/published.json.tmp" >/dev/null
 mv "$dir/published.json.tmp" "$dir/published.json"
 cat "$dir/published.json"

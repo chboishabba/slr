@@ -125,28 +125,6 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             emit(sensiblaw_pg_source_store::extend_native_candidate_scope(&db,&a[2],&a[3],epoch,
                 bounds.as_ref(),if seed{Some(a[5].as_str())}else{None})?)
         }
-        "render-indexed"=>{
-            if a.len()!=5||a[4]!="--acquire"{return Err("render-indexed PIN_JSON ARTIFACT_DIR --acquire".into());}
-            let (pin,bytes,selection)=pinned(root,Path::new(&a[2]))?;
-            let db=load_database_config(None)?;
-            let r=reopen_native_candidate_acquisition(&db,required(&pin,"consumer_ref")?,required(&pin,"campaign_ref")?,
-                pin["expected_sequence"].as_i64().ok_or("missing predecessor")?,required(&pin,"expected_head_ref")?,&bytes)?;
-            let packet:ArticlePacket=serde_json::from_value(r["committed_outcome"]["result"]["Ok"].clone())?;
-            packet.reopen(&selection.route)?;
-            let dir=Path::new(&a[3]);fs::create_dir_all(dir)?;
-            let html=dir.join("render.html");let receipt=dir.join("render-receipt.json");
-            if html.exists()&&receipt.exists(){
-                let raw=fs::read(&html)?;
-                article_chart(&packet,&raw)?;
-                return emit(json!({"html":html,"provider_called":false,"candidate_only":true}));
-            }
-            if html.exists()||receipt.exists(){return Err("incomplete render artifact; explicit recovery required".into());}
-            let (r,raw,_)=fetch_selected_article_rendering(&selection.route,&packet.receipt)?;
-            article_chart(&packet,&raw)?;
-            write_atomic(&receipt,&serde_json::to_vec(&r)?)?;
-            write_atomic(&html,&raw)?;
-            emit(json!({"html":html,"provider_called":true,"candidate_only":true}))
-        }
         "next-indexed"=>{
             if a.len()!=4||a[3]!="--acquire"{return Err("next-indexed PIN_JSON --acquire".into());}
             let (pin,bytes,selection)=pinned(root,Path::new(&a[2]))?;
@@ -207,7 +185,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             };
             let chart=article_chart(&packet,&html)?;
             emit(json!({"render_ready":true,"operation_ref":op,"html_sha256":sha(&html),
-                "projection":chart.projection,"render_provider_called":!cached,
+                "html":html_path,"projection":chart.projection,"provider_called":!cached,"render_provider_called":!cached,
                 "candidate_only":true}))
         }
         "prepare-indexed"=>{
@@ -237,31 +215,95 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let packet:ArticlePacket=serde_json::from_value(r["committed_outcome"]["result"]["Ok"].clone())?;
             packet.reopen(&selection.route)?;
             let prep=value(Path::new(&a[3]))?;let html=fs::read(&a[4])?;
-            let mut local=source_ledger(&db,c,g,&packet,&html,required(&prep,"source_revision_ref")?,
-                required(&prep,"parser_run_ref")?,&a[5])?;
+            use sensiblaw_pg_source_store::{initialize_native_provider_workset,
+                inspect_native_provider_workset,complete_native_provider_workset_key,
+                read_native_candidate_provider_record};
             let op=required(&r,"operation_ref")?;
-            if let Some(key)=local.keys.iter().find(|k|match local.ledger.searches.get(*k){
-                None=>true,Some(Ok(s))=>s.needs_page(),Some(Err(_))=>false}).cloned(){
-                local.ledger.search(key.clone(),true)?;
-                let result=local.ledger.searches.get(&key).ok_or("missing original search outcome")?;
-                if let Ok(s)=result{s.checked_pages(&key)?;}
-                let k=serde_json::to_string(&key)?;
-                let bytes=serde_json::to_vec(&(&key,result))?;
-                let prior=local.refs.get(&("search".into(),k.clone())).map(String::as_str);
-                let receipt=record_native_candidate_provider_record(&db,c,g,op,"search",&k,prior,&bytes)?;
-                return emit(json!({"kind":"search","key":key,"record":receipt,"candidate_only":true}));
+            let revision=required(&prep,"source_revision_ref")?;
+            let parser=required(&prep,"parser_run_ref")?;
+            if prep["acquisition_operation_ref"]!=op||prep["render_sha256"]!=sha(&html){
+                return Err("foreign prepared source/render for retrieval".into());
             }
-            if let Some(qid)=local.qids.iter().find(|q|!local.ledger.entities.contains_key(*q)).cloned(){
-                // All qids came from the original page-subject or checked search
-                // alternatives above. Retain the original RDF receipt, not a guessed entity.
-                let result:Result<EntityCheckpoint,String>=fetch_latest_entity_rdf_revision_receipt(&qid)
-                    .map(EntityCheckpoint::from).map_err(|e|e.to_string());
-                let k=serde_json::to_string(&qid)?;
-                let bytes=serde_json::to_vec(&(&qid,&result))?;
-                let receipt=record_native_candidate_provider_record(&db,c,g,op,"entity",&k,None,&bytes)?;
-                return emit(json!({"kind":"entity","key":qid,"record":receipt,"candidate_only":true}));
+            let binding=json!({"source_revision_ref":revision,"parser_run_ref":parser,
+                "render_sha256":sha(&html),"language":a[5]});
+            let progress=match inspect_native_provider_workset(&db,c,g,op,&binding)?{
+                Some(progress)=>progress,
+                None=>{
+                    // Original source demand enumeration is performed once.
+                    let panel=load_article_mentions(&db,&packet,&html,revision,parser,c)?;
+                    let mut searches=BTreeSet::new();
+                    for d in panel["demands"].as_array().ok_or("missing original demands")?{
+                        if d["page_search_candidate"]==true{
+                            searches.insert(serde_json::to_string(&SearchKey{
+                                literal:required(d,"candidate_search_literal")?.into(),language:a[5].clone()})?);
+                        }
+                    }
+                    let mut subjects=Vec::new();
+                    if let Some(qid)=reopen_discovery_page_subject(&packet.receipt,&packet.discovery)?{
+                        subjects.push(serde_json::to_string(&qid)?);
+                    }
+                    initialize_native_provider_workset(&db,c,g,op,&binding,
+                        &searches.into_iter().collect::<Vec<_>>(),&subjects)?;
+                    inspect_native_provider_workset(&db,c,g,op,&binding)?.ok_or("missing initialized retrieval workset")?
+                }
+            };
+            if progress["source_retrieval_exhausted"]==true{return emit(progress);}
+            let kind=required(&progress["next"],"kind")?;
+            let key=required(&progress["next"],"key")?;
+            let prior=read_native_candidate_provider_record(&db,c,g,kind,key)?;
+            let prior_sha=prior.as_ref().map(|b|sha(b));
+            let mut called=false;
+            let mut terminal=true;
+            let mut entities=BTreeSet::new();
+            let payload=if kind=="search"{
+                let key:SearchKey=serde_json::from_str(key)?;
+                let mut ledger=MentionLedger::default();
+                if let Some(bytes)=&prior{
+                    let (actual,result):(SearchKey,Result<MentionSearch,String>)=serde_json::from_slice(bytes)?;
+                    if actual!=key{return Err("foreign persisted search key".into());}
+                    if let Ok(s)=&result{s.checked_pages(&key)?;}
+                    ledger.searches.insert(key.clone(),result);
+                }
+                if match ledger.searches.get(&key){None=>true,Some(Ok(s))=>s.needs_page(),Some(Err(_))=>false}{
+                    ledger.search(key.clone(),true)?;
+                    called=true;
+                }
+                let result=ledger.searches.get(&key).ok_or("missing original search outcome")?;
+                if let Ok(s)=result{
+                    terminal=!s.needs_page();
+                    if terminal{
+                        for (page,_) in s.checked_pages(&key)?{
+                            for hit in page["candidates"].as_array().ok_or("missing checked hits")?{
+                                entities.insert(serde_json::to_string(required(hit,"qid_candidate")?)?);
+                            }
+                        }
+                    }else{s.checked_pages(&key)?;}
+                }
+                if called{serde_json::to_vec(&(&key,result))?}else{prior.clone().ok_or("missing persisted search")?}
+            }else if kind=="entity"{
+                let qid:String=serde_json::from_str(key)?;
+                if let Some(bytes)=&prior{
+                    let (actual,_result):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(bytes)?;
+                    if actual!=qid{return Err("foreign persisted entity key".into());}
+                    bytes.clone()
+                }else{
+                    called=true;
+                    let result:Result<EntityCheckpoint,String>=fetch_latest_entity_rdf_revision_receipt(&qid)
+                        .map(EntityCheckpoint::from).map_err(|e|e.to_string());
+                    serde_json::to_vec(&(&qid,&result))?
+                }
+            }else{return Err("foreign retrieval key kind".into());};
+            if called{
+                record_native_candidate_provider_record(&db,c,g,op,kind,key,prior_sha.as_deref(),&payload)?;
             }
-            emit(json!({"source_retrieval_exhausted":true,"provider_called":false,"candidate_only":true}))
+            if terminal{
+                complete_native_provider_workset_key(&db,c,g,op,&binding,kind,key,&sha(&payload),
+                    &entities.into_iter().collect::<Vec<_>>())?;
+            }
+            let mut progress=inspect_native_provider_workset(&db,c,g,op,&binding)?.ok_or("lost retrieval workset")?;
+            progress["processed_kind"]=json!(kind);progress["processed_key"]=json!(key);
+            progress["provider_called"]=json!(called);progress["terminal_key"]=json!(terminal);
+            emit(progress)
         }
         "reenter-indexed"=>{
             if a.len()!=7||a[6]!="--commit"{return Err("reenter-indexed PIN_JSON PREPARED_JSON RENDER_HTML LANGUAGE --commit".into());}
@@ -290,12 +332,21 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                 return emit(json!({"exact_replay":true,"step":step,"delta":delta,"provider_called":false,
                     "source_report_regenerated":false,"candidate_only":true}));
             }
+            if prepared["acquisition_operation_ref"]!=op||prepared["render_sha256"]!=sha(&html){
+                return Err("foreign prepared source/render for publication".into());
+            }
+            let binding=json!({"source_revision_ref":revision,"parser_run_ref":parser,
+                "render_sha256":sha(&html),"language":a[5]});
+            let progress=sensiblaw_pg_source_store::inspect_native_provider_workset(&db,c,g,op,&binding)?
+                .ok_or("original retrieval workset not initialized")?;
+            if progress["source_retrieval_exhausted"]!=true{return Err("original retrieval workset still pending".into());}
             let local=source_ledger(&db,c,g,&packet,&html,revision,parser,&a[5])?;
             let refs=local.refs.into_iter().map(|((kind,key),sha)|json!({"kind":kind,"record_key":key,"payload_sha256":sha})).collect::<Vec<_>>();
             let checkpoint=json!({"schema":"slr.candidate-campaign-step.v1","consumer_ref":c,"campaign_ref":g,
                 "operation_ref":op,"acquisition_operation_ref":op,"expected_sequence":seq,"expected_head_ref":head,
                 "active_route":selection.route,"selection_ref":pin["selection_ref"],
-                "source_revision_ref":revision,"parser_run_ref":parser,"provider_record_refs":refs});
+                "source_revision_ref":revision,"parser_run_ref":parser,"provider_record_refs":refs,
+                "provider_workset_binding":binding});
             let receipt=publish_indexed_article_source_report(&db,&packet,&html,revision,parser,c,&a[5],&local.ledger,&checkpoint)?;
             emit(receipt)
         }

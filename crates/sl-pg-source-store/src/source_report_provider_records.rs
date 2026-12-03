@@ -62,6 +62,30 @@ BEGIN
  FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_report_provider_history();
  END IF;
 END; $$;
+
+-- Derived operation-local retrieval scheduling; original provider payloads
+-- and immutable history remain in the existing owner above.
+CREATE TABLE IF NOT EXISTS ingest.source_report_provider_workset(
+ consumer_ref text NOT NULL,campaign_ref text NOT NULL,operation_ref text NOT NULL,
+ binding jsonb NOT NULL,seed_sha256 text NOT NULL,total_keys bigint NOT NULL CHECK(total_keys>=0 AND total_keys<=20000),
+ completed_keys bigint NOT NULL DEFAULT 0 CHECK(completed_keys>=0 AND completed_keys<=total_keys),
+ search_keys bigint NOT NULL CHECK(search_keys>=0 AND search_keys<=10000 AND search_keys<=total_keys AND total_keys-search_keys<=10000),
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY(consumer_ref,campaign_ref,operation_ref),
+ FOREIGN KEY(consumer_ref,campaign_ref,operation_ref)
+ REFERENCES ingest.source_report_acquisition(consumer_ref,campaign_ref,operation_ref));
+CREATE TABLE IF NOT EXISTS ingest.source_report_provider_workset_key(
+ consumer_ref text NOT NULL,campaign_ref text NOT NULL,operation_ref text NOT NULL,
+ kind text NOT NULL CHECK(kind IN ('search','entity')),record_key text NOT NULL,
+ payload_sha256 text,
+ PRIMARY KEY(consumer_ref,campaign_ref,operation_ref,kind,record_key),
+ FOREIGN KEY(consumer_ref,campaign_ref,operation_ref)
+ REFERENCES ingest.source_report_provider_workset(consumer_ref,campaign_ref,operation_ref),
+ FOREIGN KEY(consumer_ref,payload_sha256)
+ REFERENCES ingest.source_report_campaign_import_bytes(consumer_ref,payload_sha256));
+CREATE INDEX IF NOT EXISTS source_report_provider_workset_pending_idx
+ ON ingest.source_report_provider_workset_key(consumer_ref,campaign_ref,operation_ref,kind DESC,record_key COLLATE "C")
+ WHERE payload_sha256 IS NULL;
 "#;
 fn pg(e:postgres::Error)->String{format!("{e:?}")}
 fn hash(b:&[u8])->String{format!("{:x}",Sha256::digest(b))}
@@ -181,6 +205,13 @@ pub fn record_native_candidate_provider_record(config:&DatabaseConfig,c:&str,g:&
         return Ok(json!({"payload_sha256":sha,"exact_replay":true,"candidate_only":true}));
     }
     if old.as_ref().map(|(_,h,_)|h.as_str())!=prior_sha{return Err("provider record predecessor changed".into());}
+    if tx.query_opt("SELECT 1 FROM ingest.source_report_provider_workset WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3",
+        &[&c,&g,&operation]).map_err(pg)?.is_some(){
+        let row=tx.query_opt("SELECT payload_sha256 FROM ingest.source_report_provider_workset_key
+            WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND kind=$4 AND record_key=$5",
+            &[&c,&g,&operation,&kind,&key]).map_err(pg)?.ok_or("provider key outside registered retrieval workset")?;
+        if row.get::<_,Option<String>>(0).is_some(){return Err("completed retrieval key cannot be extended".into());}
+    }
     // Entities and final provider failures retain their original outcome;
     // only a checked search continuation may extend a prior search record.
     if let Some((_,_,old_bytes))=&old{
@@ -213,6 +244,133 @@ pub fn record_native_candidate_provider_record(config:&DatabaseConfig,c:&str,g:&
     Ok(json!({"payload_sha256":sha,"revision":rev,"exact_replay":false,"candidate_only":true,"proof_payment_created":false}))
 }
 
+
+
+/// Exact active acquisition fence shared with the provider record writer.
+/// A successful source publication and any stale predecessor both hold work.
+fn lock_workset_source(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str)->Result<(),String>{
+    let row=tx.query_opt("SELECT h.sequence,h.head_ref,a.expected_sequence,a.expected_head_ref
+      FROM ingest.source_report_campaign_head h JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref)
+      WHERE h.consumer_ref=$1 AND h.campaign_ref=$2 AND a.operation_ref=$3
+        AND a.outcome->'result' ? 'Ok' AND a.published_step_ref IS NULL FOR UPDATE OF h",
+        &[&c,&g,&op]).map_err(pg)?.ok_or("no active source for retrieval workset")?;
+    if row.get::<_,i64>(0)!=row.get::<_,i64>(2)||row.get::<_,String>(1)!=row.get::<_,String>(3){
+        return Err("stale retrieval workset source".into());
+    }
+    Ok(())
+}
+fn workset_binding(binding:&Value)->Result<(),String>{
+    for k in ["source_revision_ref","parser_run_ref","render_sha256","language"]{
+        if binding[k].as_str().map_or(true,|s|s.trim().is_empty()){
+            return Err(format!("missing retrieval workset {k}"));
+        }
+    }
+    Ok(())
+}
+fn workset_tx(config:&DatabaseConfig)->Result<Client,String>{
+    Client::connect(config.database_url(),NoTls).map_err(pg)
+}
+/// The original typed adapter derives initial search keys and page subject
+/// once from its checked source report. The final publication independently
+/// reopens the original producer and checks exact completed readset parity.
+pub fn initialize_native_provider_workset(config:&DatabaseConfig,c:&str,g:&str,op:&str,
+    binding:&Value,searches:&[String],subjects:&[String])->Result<(),String>{
+    workset_binding(binding)?;
+    if searches.len()>10000||subjects.len()>10000{return Err("source workset cap".into());}
+    let mut keys=std::collections::BTreeSet::new();
+    for (kind,items) in [("search",searches),("entity",subjects)]{
+        for key in items{scope(c,g,kind,key)?;keys.insert((kind,key.as_str()));}
+    }
+    let seed=hash(&serde_json::to_vec(&(binding,&keys)).map_err(|e|e.to_string())?);
+    let rows=keys.iter().map(|(kind,key)|json!({"kind":kind,"record_key":key})).collect::<Vec<_>>();
+    let mut db=workset_tx(config)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    lock_workset_source(&mut tx,c,g,op)?;
+    if let Some(r)=tx.query_opt("SELECT binding,seed_sha256 FROM ingest.source_report_provider_workset
+        WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3",&[&c,&g,&op]).map_err(pg)?{
+        if r.get::<_,Value>(0)!=*binding||r.get::<_,String>(1)!=seed{return Err("changed retrieval workset seed".into());}
+        tx.rollback().map_err(pg)?;return Ok(());
+    }
+    let total=i64::try_from(rows.len()).map_err(|_|"workset size")?;
+    let search_count=i64::try_from(keys.iter().filter(|(kind,_)|*kind=="search").count()).map_err(|_|"search count")?;
+    tx.execute("INSERT INTO ingest.source_report_provider_workset(consumer_ref,campaign_ref,operation_ref,binding,seed_sha256,total_keys,search_keys)
+        VALUES($1,$2,$3,$4,$5,$6,$7)",&[&c,&g,&op,binding,&seed,&total,&search_count]).map_err(pg)?;
+    let count=tx.execute("INSERT INTO ingest.source_report_provider_workset_key(consumer_ref,campaign_ref,operation_ref,kind,record_key)
+        SELECT $1,$2,$3,x.kind,x.record_key FROM jsonb_to_recordset($4::jsonb) AS x(kind text,record_key text)",
+        &[&c,&g,&op,&json!(rows)]).map_err(pg)?;
+    if count!=total as u64{return Err("workset seed count mismatch".into());}
+    tx.commit().map_err(pg)
+}
+/// One pending key, not a restored source ledger. Search keys precede entity
+/// keys because a checked terminal search can expand the entity workset.
+pub fn inspect_native_provider_workset(config:&DatabaseConfig,c:&str,g:&str,op:&str,
+    binding:&Value)->Result<Option<Value>,String>{
+    workset_binding(binding)?;
+    let mut db=workset_tx(config)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let Some(r)=tx.query_opt("SELECT w.binding,w.total_keys,w.completed_keys,
+        extract(epoch from clock_timestamp()-w.created_at)::double precision
+      FROM ingest.source_report_provider_workset w
+      JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+      JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+      WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3
+        AND a.published_step_ref IS NULL AND a.outcome->'result' ? 'Ok'
+        AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref",
+        &[&c,&g,&op]).map_err(pg)? else{tx.rollback().map_err(pg)?;return Ok(None);};
+    if r.get::<_,Value>(0)!=*binding{return Err("foreign retrieval workset binding".into());}
+    let total:i64=r.get(1);let done:i64=r.get(2);let seconds:f64=r.get(3);
+    let next=tx.query_opt("SELECT kind,record_key FROM ingest.source_report_provider_workset_key
+      WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND payload_sha256 IS NULL
+      ORDER BY kind DESC,record_key COLLATE \"C\" LIMIT 1",&[&c,&g,&op]).map_err(pg)?;
+    if (done==total)!=next.is_none(){return Err("retrieval workset count mismatch".into());}
+    let rate=if seconds>0.0&&done>0{Some(done as f64/seconds)}else{None};
+    let result=json!({"next":next.map(|r|json!({"kind":r.get::<_,String>(0),"key":r.get::<_,String>(1)})),
+        "completed_keys":done,"total_discovered_keys":total,"remaining_known_keys":total-done,
+        "keys_per_second":rate,"eta_known_keys_seconds":rate.map(|v|(total-done) as f64/v),
+        "total_may_grow":done!=total,"source_retrieval_exhausted":done==total,"candidate_only":true});
+    tx.rollback().map_err(pg)?;Ok(Some(result))
+}
+/// Advance only after the original typed adapter has validated a terminal
+/// provider record. A crash after provider CAS but before this transition
+/// simply reopens the committed record, without another provider request.
+pub fn complete_native_provider_workset_key(config:&DatabaseConfig,c:&str,g:&str,op:&str,
+    binding:&Value,kind:&str,key:&str,sha:&str,entities:&[String])->Result<(),String>{
+    workset_binding(binding)?;scope(c,g,kind,key)?;
+    if (kind!="search"&&!entities.is_empty())||entities.len()>10000{return Err("invalid retrieval expansion".into());}
+    let mut distinct=std::collections::BTreeSet::new();
+    for e in entities{scope(c,g,"entity",e)?;distinct.insert(e);}
+    let mut db=workset_tx(config)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    lock_workset_source(&mut tx,c,g,op)?;
+    let header=tx.query_one("SELECT binding,total_keys,completed_keys,search_keys FROM ingest.source_report_provider_workset
+        WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 FOR UPDATE",&[&c,&g,&op]).map_err(pg)?;
+    if header.get::<_,Value>(0)!=*binding{return Err("foreign retrieval workset binding".into());}
+    let current=read_on_tx(&mut tx,c,g,kind,key)?.ok_or("missing durable provider result")?;
+    if current.1!=sha{return Err("provider result changed before workset advance".into());}
+    let old:Option<String>=tx.query_one("SELECT payload_sha256 FROM ingest.source_report_provider_workset_key
+        WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND kind=$4 AND record_key=$5",
+        &[&c,&g,&op,&kind,&key]).map_err(pg)?.get(0);
+    if let Some(old)=old{
+        if old!=sha{return Err("completed retrieval key changed".into());}
+        tx.rollback().map_err(pg)?;return Ok(());
+    }
+    let keys=distinct.into_iter().cloned().collect::<Vec<_>>();
+    let added=tx.execute("INSERT INTO ingest.source_report_provider_workset_key(consumer_ref,campaign_ref,operation_ref,kind,record_key)
+        SELECT $1,$2,$3,'entity',x FROM unnest($4::text[]) AS t(x) ON CONFLICT DO NOTHING",
+        &[&c,&g,&op,&keys]).map_err(pg)?;
+    let total=header.get::<_,i64>(1).checked_add(i64::try_from(added).map_err(|_|"workset count")?).ok_or("workset count overflow")?;
+    if total>20000||total-header.get::<_,i64>(3)>10000{return Err("expanded source workset cap".into());}
+    if tx.execute("UPDATE ingest.source_report_provider_workset_key SET payload_sha256=$6
+        WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND kind=$4 AND record_key=$5 AND payload_sha256 IS NULL",
+        &[&c,&g,&op,&kind,&key,&sha]).map_err(pg)?!=1{return Err("lost retrieval workset advance".into());}
+    if tx.execute("UPDATE ingest.source_report_provider_workset SET total_keys=$4,completed_keys=completed_keys+1
+        WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3",&[&c,&g,&op,&total]).map_err(pg)?!=1{
+        return Err("lost retrieval workset header".into());}
+    tx.commit().map_err(pg)
+}
 /// Pin the exact provider records used for this source. New publication must
 /// still see the same current values. Historical replay checks the immutable
 /// original readset rather than present-day provider pointers.
@@ -237,6 +395,25 @@ pub(crate) fn seal_step_provider_refs_on_tx(tx:&mut Transaction<'_>,c:&str,reque
         if ordered.insert((kind.to_owned(),key.to_owned()),sha.to_owned()).is_some(){return Err("duplicate provider readset key".into());}
     }
     if step["head_advanced"]==true{
+        // A new guarded workset is a derived scheduling index, not the
+        // source report authority. Require exact independent final parity.
+        if let Some(w)=tx.query_opt("SELECT total_keys,completed_keys,binding
+            FROM ingest.source_report_provider_workset WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3",
+            &[&c,&g,&op]).map_err(pg)?{
+            let binding:Value=w.get(2);
+            if w.get::<_,i64>(0)!=w.get::<_,i64>(1)||w.get::<_,i64>(0)!=ordered.len() as i64
+                ||binding["source_revision_ref"]!=request["source_revision_ref"]
+                ||binding["parser_run_ref"]!=request["parser_run_ref"]
+                ||request.get("provider_workset_binding").is_some_and(|v|v!=&binding){
+                return Err("retrieval workset not exhausted or foreign".into());
+            }
+            let checked=tx.query("SELECT kind,record_key,payload_sha256 FROM ingest.source_report_provider_workset_key
+                WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 LIMIT 20001",&[&c,&g,&op]).map_err(pg)?
+                .into_iter().map(|r|((r.get::<_,String>(0),r.get::<_,String>(1)),r.get::<_,Option<String>>(2)))
+                .collect::<std::collections::BTreeMap<_,_>>();
+            if checked.len()!=ordered.len()||ordered.iter().any(|(k,v)|checked.get(k).and_then(|x|x.as_ref())!=Some(v)){
+                return Err("retrieval workset differs from original final readset".into());}
+        }
         // Only compare current immutable byte identities, not every raw
         // search/RDF body again. Missing or changed key rolls back source CAS.
         let matched:i64=tx.query_one("SELECT count(*) FROM jsonb_to_recordset($3::jsonb)
