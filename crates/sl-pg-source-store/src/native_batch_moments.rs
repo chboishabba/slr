@@ -448,24 +448,37 @@ pub(crate) fn apply_indexed_batch_moments_tx(tx:&mut Transaction<'_>,consumer:&s
     let columns=tx.query("SELECT feature,support FROM ingest.slr_source_batch_mp_support WHERE consumer_ref=$1 AND support<$2
       ORDER BY support DESC,feature COLLATE \"C\" LIMIT 32",&[&consumer,&ni])?.into_iter()
       .map(|r|Ok((r.get::<_,String>(0),usize_n(r.get(1))?))).collect::<Result<Vec<_>,Error>>()?;
-    let old_cols=p.columns.iter().enumerate().map(|(i,(f,_))|(f,i)).collect::<BTreeMap<_,_>>();
-    let k=columns.len();let mut pairs=vec![vec![0;k];k];let mut joins=Vec::new();
+    let old_cols=p.columns.iter().map(|(f,_)|f).collect::<BTreeSet<_>>();
+    let k=columns.len();
+    let mut joins=Vec::new();
+    let mut requested=BTreeSet::new();
     for i in 0..k{for j in i..k{
         let a=&columns[i].0;let b=&columns[j].0;
-        if let (Some(&x),Some(&y))=(old_cols.get(a),old_cols.get(b)){
-            let v=sensiblaw_core::shared_incidence::transport_binary_pair(p.pairs[x][y],a,b,&delta).ok_or_else(invariant)?;
-            pairs[i][j]=v;pairs[j][i]=v;
-        }else{joins.push(json!({"i":i,"j":j,"a":a,"b":b}));}
+        if !old_cols.contains(a)||!old_cols.contains(b){
+            joins.push(json!({"i":i,"j":j,"a":a,"b":b}));
+            requested.insert((i,j));
+        }
     }}
-    // Exact posting intersection only for pairs touching entering columns.
-    for r in tx.query("SELECT x.i,x.j,(SELECT count(*) FROM ingest.slr_source_batch_mp_posting a
-      JOIN ingest.slr_source_batch_mp_posting b USING(consumer_ref,scope_ref,batch_ref)
-      WHERE a.consumer_ref=$1 AND a.feature=x.a AND b.feature=x.b)
-      FROM jsonb_to_recordset($2::jsonb) AS x(i bigint,j bigint,a text,b text)",&[&consumer,&json!(joins)])?{
-        let i=usize_n(r.get(0))?;let j=usize_n(r.get(1))?;let v=usize_n(r.get(2))?;
-        pairs[i][j]=v;pairs[j][i]=v;
+    // Retain the set-wise SQL receiver. Verify every requested coordinate
+    // exactly once before the common transport operator consumes it.
+    let mut intersections=BTreeMap::new();
+    if !joins.is_empty(){
+        for r in tx.query("SELECT x.i,x.j,(SELECT count(*) FROM ingest.slr_source_batch_mp_posting a
+          JOIN ingest.slr_source_batch_mp_posting b USING(consumer_ref,scope_ref,batch_ref)
+          WHERE a.consumer_ref=$1 AND a.feature=x.a AND b.feature=x.b)
+          FROM jsonb_to_recordset($2::jsonb) AS x(i bigint,j bigint,a text,b text)",&[&consumer,&json!(joins)])?{
+            let i=usize_n(r.get(0))?;let j=usize_n(r.get(1))?;let v=usize_n(r.get(2))?;
+            if !requested.remove(&(i,j))||intersections.insert((columns[i].0.clone(),columns[j].0.clone()),v).is_some(){
+                return Err(invariant());
+            }
+        }
     }
-    let panel=BinaryPanelCheckpoint{n,eligible,columns,pairs};validate_panel(&panel)?;
+    if !requested.is_empty(){return Err(invariant());}
+    let (panel,_rank_changed)=sensiblaw_core::shared_incidence::transport_binary_panel(
+        &p,n,eligible,columns,32,&delta,|a,b|intersections.remove(&(a.clone(),b.clone())))
+        .ok_or_else(invariant)?;
+    if !intersections.is_empty(){return Err(invariant());}
+    validate_panel(&panel)?;
     let new_rev=rev.checked_add(1).ok_or_else(invariant)?;
     let ph=panel_digest(&panel)?;let pv=panel_value(&panel);
     let next_root=digest(&("indexed-v2-step",root,new_rev,&scope,prior_hash,next_hash,inventory,&ph))?;
