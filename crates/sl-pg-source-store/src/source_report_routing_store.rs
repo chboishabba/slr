@@ -398,6 +398,56 @@ pub fn inspect_consumer_formal_frontier(config:&DatabaseConfig,consumer:&str)->R
     tx.commit().map_err(pg)?;
     Ok(result)
 }
+
+/// Routing-only receiver for exact supplied live residual/proposition pairs.
+/// This is NOT the consumer-wide protection inventory used by publication,
+/// and does not authenticate or read route/evidence/payment pointers.
+pub fn inspect_consumer_formal_route_demands(config:&DatabaseConfig,consumer:&str,pairs:&[(String,String)])
+    ->Result<Value,String>{
+    if consumer.trim().is_empty()||pairs.len()>CAPSULE_MAX_ROWS||
+        pairs.iter().any(|(r,p)|r.trim().is_empty()||p.trim().is_empty()){
+        return Err("invalid exact formal route demand scope".into());
+    }
+    let keys:BTreeSet<_>=pairs.iter().cloned().collect();
+    let residuals=keys.iter().map(|(r,_)|r.clone()).collect::<Vec<_>>();
+    let propositions=keys.iter().map(|(_,p)|p.clone()).collect::<Vec<_>>();
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    let schema=tx.query_one("SELECT to_regclass('legal_controversy.proof_obligation') IS NOT NULL,
+        to_regclass('formal_bridge.demand') IS NOT NULL,to_regclass('formal_bridge.route_receipt') IS NOT NULL,
+        to_regclass('formal_bridge.evidence') IS NOT NULL,to_regclass('formal_bridge.payment') IS NOT NULL",&[]).map_err(pg)?;
+    let obligations:bool=schema.get(0);
+    let present=(1..5).map(|i|schema.get::<_,bool>(i)).collect::<Vec<_>>();
+    let formal_store=present.iter().all(|x|*x);
+    if (present.iter().any(|x|*x)&&!formal_store)||(formal_store&&!obligations){return Err("partial formal owner schema".into());}
+    let demands=if formal_store&&!keys.is_empty(){
+        capsule_rows(&mut tx,"SELECT to_jsonb(d) FROM unnest($2::text[],$3::text[]) AS k(residual_ref,proposition_ref)
+          JOIN formal_bridge.demand d ON d.consumer_ref=$1 AND d.residual_ref=k.residual_ref AND d.proposition_ref=k.proposition_ref
+          JOIN legal_controversy.proof_obligation o ON o.obligation_ref=d.obligation_ref AND o.is_open
+          ORDER BY d.demand_ref LIMIT 4097",&[&consumer,&residuals,&propositions])?
+    }else{vec![]};
+    let mut protected=BTreeSet::new();
+    for d in &demands{
+        let key=(field(d,"residual_ref")?.to_owned(),field(d,"proposition_ref")?.to_owned());
+        if !keys.contains(&key)||!candidate_only_row(d){return Err("foreign or promotion-bearing route demand".into());}
+        let checked=sensiblaw_formal_proof_bridge::load_open_demand_tx(&mut tx,field(d,"demand_ref")?)
+            .map_err(|e|e.to_string())?;
+        if checked.consumer_ref!=consumer||checked.residual_ref!=key.0||checked.proposition_ref.as_deref()!=Some(key.1.as_str()){
+            return Err("changed exact route demand".into());
+        }
+        protected.insert(field(d,"obligation_ref")?.to_owned());
+    }
+    tx.rollback().map_err(pg)?;
+    Ok(json!({"schema":"slr.source-report-observed-formal-frontier.v1","source_revision_ref":null,
+        "consumer_ref":consumer,"scope":"routing_only_exact_open_residual_proposition_pairs",
+        "formal_store_present":formal_store,"obligation_store_present":obligations,"demands":demands,
+        "protected_open_obligation_refs":protected,"requested_pairs":keys,
+        "formal_pointer_authentication_paid":false,"global_protection_inventory_complete":false,
+        "route_evidence_payment_pointers_read":false,"actual_examined_rows_measured":false}))
+}
+
 /// Reopen a genuinely independent formal-premise payment in the original
 /// database, bind it to the exact live consumer/residual/proposition and emit
 /// explicit wake nominations. No whole-fibre closure or persistent admission.

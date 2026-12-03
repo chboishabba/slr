@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS formal_bridge.demand (
   claim_truth_promoted BOOLEAN NOT NULL CHECK (NOT claim_truth_promoted)
 );
 
+CREATE INDEX IF NOT EXISTS formal_bridge_demand_consumer_residual_proposition_idx
+ ON formal_bridge.demand(consumer_ref,residual_ref,proposition_ref,demand_ref);
 CREATE TABLE IF NOT EXISTS formal_bridge.route_receipt (
   route_ref TEXT PRIMARY KEY,
   demand_ref TEXT NOT NULL REFERENCES formal_bridge.demand(demand_ref),

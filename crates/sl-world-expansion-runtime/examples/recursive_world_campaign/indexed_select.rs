@@ -3,7 +3,7 @@
 //! receiver does not certify its completeness or pay proof coverage.
 use super::*;
 use sensiblaw_pg_source_store::{adopt_native_candidate_campaign,read_native_candidate_route_workset,
-    read_native_candidate_campaign_neighbourhood,read_native_candidate_route_origins,read_native_candidate_adopted_residuals,inspect_consumer_formal_frontier};
+    read_native_candidate_campaign_neighbourhood,read_native_candidate_route_origins,read_native_candidate_adopted_residuals,inspect_consumer_formal_route_demands};
 
 pub(super) fn run(root:&Path,a:&[String])->Res<()>{
     if a[1]=="pg-adopt"{
@@ -51,7 +51,8 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
     if neighbourhood["truncated"]==true{return Err("candidate neighbourhood truncated; selection held".into());}
     let associations:Vec<Association>=serde_json::from_value(neighbourhood["associations"].clone())?;
     let graph=GapWorldGraph::from_associations(associations).map_err(|e|format!("{e:?}"))?;
-    let formal=inspect_consumer_formal_frontier(&db,consumer)?;
+    let pairs=frontier.residuals.iter().map(|r|(r.residual_ref.clone(),r.proposition_ref.clone())).collect::<Vec<_>>();
+    let formal=inspect_consumer_formal_route_demands(&db,consumer,&pairs)?;
     let (residuals,_)=bind_original_event_dependencies(&frontier.residuals,&graph,consumer,&formal).map_err(|e|format!("{e:?}"))?;
     frontier.residuals=residuals;
     // All supplied candidates are unattempted. Original already-read set

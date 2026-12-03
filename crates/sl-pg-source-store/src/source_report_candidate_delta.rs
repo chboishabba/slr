@@ -189,6 +189,12 @@ pub fn install_native_source_candidate_delta(config:&DatabaseConfig)->Result<(),
     tx.batch_execute(crate::source_report_acquisition::DDL).map_err(pg)?;
     tx.batch_execute(crate::source_report_campaign_import::DDL).map_err(pg)?;
     tx.batch_execute(crate::source_report_route_index::DDL).map_err(pg)?;
+    // Existing formal owner may already be installed. This is an explicit
+    // schema migration, never a per-source or routing hot-path DDL.
+    tx.batch_execute("DO $ BEGIN IF to_regclass('formal_bridge.demand') IS NOT NULL THEN
+        CREATE INDEX IF NOT EXISTS formal_bridge_demand_consumer_residual_proposition_idx
+        ON formal_bridge.demand(consumer_ref,residual_ref,proposition_ref,demand_ref);
+        END IF; END $;").map_err(pg)?;
     tx.commit().map_err(pg)
 }
 
