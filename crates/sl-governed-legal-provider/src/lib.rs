@@ -236,6 +236,22 @@ impl ResolutionStage {
         }
     }
 
+    /// Exact candidate operation for this resolution stage; does not execute transport.
+    pub const fn operation(&self) -> Option<ProviderOperation> {
+        match self {
+            Self::Persisted { .. } => Some(ProviderOperation::LocalLookup),
+            Self::OalcExactMnc { .. } => Some(ProviderOperation::CorpusExactMediumNeutralCitationLookup),
+            Self::OfficialHighCourt { .. } | Self::OfficialFederalCourt { .. } =>
+                Some(ProviderOperation::OfficialExactMediumNeutralCitationLookup),
+            Self::ExplicitAustLII { .. } => Some(ProviderOperation::ExplicitReference),
+            Self::JadeExactMnc { .. } => Some(ProviderOperation::ExactMediumNeutralCitationLookup),
+            Self::DeterministicMncToAustLII { .. } =>
+                Some(ProviderOperation::DeterministicMediumNeutralCitationLowering),
+            Self::AustLIIReferenceSearch { .. } => Some(ProviderOperation::TextReferenceSearch),
+            Self::Unresolved => None,
+        }
+    }
+
     pub const fn is_live_candidate(&self) -> bool {
         matches!(
             self,
