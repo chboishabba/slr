@@ -284,4 +284,36 @@ mod tests{
         let mut wrong=e;wrong["right"]["reference"]=json!("other");
         assert!(checked_rows(&delta(vec![wrong])).is_err());
     }
+
+    // Explicit operator test: installed schema and existing native source FK.
+    // Synthetic candidate payload, always rolled back; does not establish
+    // original producer correspondence or live workload acceptance.
+    #[test]
+    #[ignore = "requires installed graph schema and SLR_GRAPH_TEST_SOURCE_REVISION in local PG"]
+    fn pg_candidate_delta_replay_and_rollback(){
+        let config=crate::load_database_config(None).unwrap();
+        let revision=std::env::var("SLR_GRAPH_TEST_SOURCE_REVISION").unwrap();
+        let mut db=Client::connect(config.database_url(),NoTls).unwrap();
+        let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().unwrap();
+        tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").unwrap();
+        let (source,_)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,&revision).unwrap();
+        let consumer=format!("test:source-candidate-delta:{}:{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let e=edge();
+        let d=delta(vec![e.clone()]);
+        let first=publish_on_tx(&mut tx,&consumer,&revision,"test:parser",&source.content_digest_ref,"test:inventory",&d).unwrap();
+        assert_eq!(first["new_incidence_rows"],1);
+        assert_eq!(first["new_delta"],true);
+        let second=publish_on_tx(&mut tx,&consumer,&revision,"test:parser",&source.content_digest_ref,"test:inventory",&d).unwrap();
+        assert_eq!(second["delta_ref"],first["delta_ref"]);
+        assert_eq!(second["new_incidence_rows"],0);
+        assert_eq!(second["new_delta"],false);
+        let mut changed=e;changed["original"]["raw_ref"]=json!("conflict");
+        assert!(publish_on_tx(&mut tx,&consumer,&revision,"test:parser",&source.content_digest_ref,"test:inventory",&delta(vec![changed])).is_err());
+        tx.rollback().unwrap();
+        for table in ["source_report_candidate_incidence","source_report_candidate_delta","source_report_candidate_delta_member"]{
+            let count:i64=db.query_one(&format!("SELECT count(*) FROM ingest.{table} WHERE consumer_ref=$1"),&[&consumer]).unwrap().get(0);
+            assert_eq!(count,0);
+        }
+    }
 }
