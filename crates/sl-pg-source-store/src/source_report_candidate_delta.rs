@@ -190,11 +190,14 @@ pub fn install_native_source_candidate_delta(config:&DatabaseConfig)->Result<(),
     tx.batch_execute(crate::source_report_campaign_import::DDL).map_err(pg)?;
     tx.batch_execute(crate::source_report_route_index::DDL).map_err(pg)?;
     tx.batch_execute(crate::source_report_provider_records::DDL).map_err(pg)?;
+    tx.batch_execute(crate::source_report_registered_work::DDL).map_err(pg)?;
     // Existing formal owner may already be installed. This is an explicit
     // schema migration, never a per-source or routing hot-path DDL.
     tx.batch_execute("DO $$ BEGIN IF to_regclass('formal_bridge.demand') IS NOT NULL THEN
         CREATE INDEX IF NOT EXISTS formal_bridge_demand_consumer_residual_proposition_idx
         ON formal_bridge.demand(consumer_ref,residual_ref,proposition_ref,demand_ref);
+        CREATE INDEX IF NOT EXISTS formal_bridge_demand_source_revision_idx
+        ON formal_bridge.demand USING gin(source_revision_refs);
         END IF; END; $$;").map_err(pg)?;
     tx.commit().map_err(pg)
 }
@@ -361,9 +364,11 @@ pub(crate) fn publish_on_tx(tx:&mut Transaction<'_>,consumer:&str,revision:&str,
             }else{
                 crate::source_report_acquisition::guard_legacy_campaign_step(tx,consumer,request)?;
             }
-            let step=advance_campaign_on_tx(tx,consumer,&delta_ref,request,nominations)?;
+            let mut step=advance_campaign_on_tx(tx,consumer,&delta_ref,request,nominations)?;
             crate::source_report_provider_records::seal_step_provider_refs_on_tx(tx,consumer,request,&step)?;
             crate::source_report_route_index::publish_route_nominations_on_tx(tx,consumer,request,nominations,&step)?;
+            let work=crate::source_report_registered_work::nominate_registered_source_work_on_tx(tx,consumer,revision,request,&step)?;
+            step["registered_source_work"]=work;
             if strict{crate::source_report_acquisition::mark_acquisition_published_on_tx(tx,consumer,request,&step)?;}
             Some(step)
         },

@@ -60,6 +60,8 @@ mod source_report_acquisition;
 mod source_report_campaign_import;
 mod source_report_route_index;
 mod source_report_provider_records;
+mod source_report_registered_work;
+pub use source_report_registered_work::inspect_native_registered_source_work;
 pub use source_report_provider_records::{read_native_candidate_provider_record,read_native_candidate_provider_records,record_native_candidate_provider_record};
 pub use source_report_route_index::{adopt_native_candidate_campaign,read_native_candidate_route_workset,read_native_candidate_route_origins,read_native_candidate_adopted_residuals,read_native_candidate_adopted_record};
 pub use source_report_campaign_import::*;
