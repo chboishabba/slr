@@ -217,6 +217,13 @@ fn search_workset(root:&Path,s:&State,language:&str)->Res<BTreeSet<SearchKey>>{
     Ok(keys)
 }
 fn main()->Res<()>{
+    let operation=std::env::args().nth(2).unwrap_or_default();
+    let mut timer=sensiblaw_core::runtime_metrics::OperationTimer::new(&operation);
+    let result=run();
+    timer.finish(result.is_ok());
+    result
+}
+fn run()->Res<()>{
     let a:Vec<String>=std::env::args().skip(1).collect();
     if a.len()<2{return Err("usage: recursive_world_campaign ROOT init|next|prepare|search|entity|jmd-input|reenter|frontier|report ...".into());}
     let root=Path::new(&a[0]);let op=a[1].as_str();
@@ -240,7 +247,7 @@ fn main()->Res<()>{
         return legacy_import::run(root,&a);
     }
     if matches!(op,"pg-adopt"|"plan-indexed"){return indexed_select::run(root,&a);}
-    if matches!(op,"next-indexed"|"render-indexed"|"prepare-indexed"|"retrieve-indexed"|"reenter-indexed"|"mp-indexed"|"mp-migrate-indexed"|"mp-panel-indexed"|"mp-audit-indexed"|"seed-indexed"|"bounds-indexed"|"render-indexed"|"recover-indexed"){return indexed_lifecycle::run(root,&a);}
+    if matches!(op,"next-indexed"|"render-indexed"|"prepare-indexed"|"retrieve-indexed"|"reenter-indexed"|"mp-indexed"|"mp-migrate-indexed"|"mp-panel-indexed"|"mp-audit-indexed"|"seed-indexed"|"bounds-indexed"|"recover-indexed"){return indexed_lifecycle::run(root,&a);}
     let mut s=load_state(root)?;
     match op{
         "extend-bounds"=>{

@@ -20,7 +20,29 @@ BATCH_SIZE="${SLR_PARSER_BATCH_SIZE:-16}"
 root="$(realpath "$SLR_WORLD_ROOT")"
 exec 9>"$root/runner.lock"
 flock -n 9 || exit 2
-call(){ timeout --kill-after=5s "$LIMIT" "$@"; }
+# Default per-command wall telemetry retained in stderr and a separate
+# append-only operator log. No database or source inventory restoration.
+# Checkout head is NOT proof of the invoked binary build identity.
+checkout_head="$(git rev-parse HEAD)"
+metrics="$root/indexed-runtime-metrics.log"
+call(){
+  local executable="$1" operation status=0 elapsed
+  if [[ "$executable" == "$DRIVER" ]];then operation="$3";else operation="$2";fi
+  if [[ "${SLR_METRICS:-1}" == 0 ]];then
+    timeout --kill-after=5s "$LIMIT" "$@";return
+  fi
+  local start="$SECONDS"
+  timeout --kill-after=5s "$LIMIT" "$@" 2> >(while IFS= read -r line || [[ -n "$line" ]];do
+    printf '%s\n' "$line" >&2 || :
+    case "$line" in
+      '[slr-metrics]'*|'[slr-pg-metrics]'*) printf '%s\n' "$line" >>"$metrics" || :;;
+    esac
+  done) || status=$?
+  elapsed=$((SECONDS-start))
+  printf '[slr-runner-metrics] checkout_head=%s operation=%s exit=%s elapsed_seconds_coarse=%s\n' "$checkout_head" "$operation" "$status" "$elapsed" >&2
+  printf '[slr-runner-metrics] checkout_head=%s operation=%s exit=%s elapsed_seconds_coarse=%s\n' "$checkout_head" "$operation" "$status" "$elapsed" >>"$metrics" || :
+  return "$status"
+}
 driver(){ call "$DRIVER" "$root" "$@"; }
 # A pin is immutable archived selection evidence. The PG reservation/outcome,
 # not this pointer, decides whether provider I/O or publication is required.
@@ -60,6 +82,9 @@ if [[ ! -s "$dir/prepared.json" ]];then
   driver prepare-indexed "$pin" "$dir/render.html" spacy "$SLR_PARSER_VERSION" "$SLR_PARSER_MODEL" "$SLR_PARSER_CONFIG_JSON" --commit >"$dir/prepared.json.tmp"
   mv "$dir/prepared.json.tmp" "$dir/prepared.json"
 fi
+jq -e --arg v "$SLR_PARSER_VERSION" --arg m "$SLR_PARSER_MODEL" --arg c "$SLR_PARSER_CONFIG_JSON" \
+  --slurpfile r "$dir/render-status.json" '.parser_identity=={parser:"spacy",version:$v,model:$m,config:$c}
+    and .acquisition_operation_ref==$r[0].operation_ref and .render_sha256==$r[0].html_sha256' "$dir/prepared.json" >/dev/null
 rev="$(jq -er '.source_revision_ref' "$dir/prepared.json")"
 parser="$(jq -er '.parser_run_ref' "$dir/prepared.json")"
 if [[ ! -s "$dir/final.json" ]];then

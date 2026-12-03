@@ -301,3 +301,53 @@ mod tests{
         assert_eq!(morph.finish()["null_occurrences"],1);
     }
 }
+
+
+/// Operational sample, not semantic evidence. The transaction statistics
+/// view is backend-local; it counts tuples returned/accessed by PG stats,
+/// not EXPLAIN actual examined rows or durable mutations. No table data
+/// is scanned. A savepoint isolates an unavailable statistics receiver.
+pub(crate) fn observe_transaction_economy(tx:&mut postgres::Transaction<'_>)
+    ->serde_json::Value{
+    use serde_json::json;
+    let start=std::time::Instant::now();
+    if std::env::var("SLR_METRICS").as_deref()==Ok("0"){
+        return json!({"status":"disabled"});
+    }
+    let observed=(||->Result<Vec<serde_json::Value>,postgres::Error>{
+        let mut sample=tx.transaction()?;
+        let result=sample.query("SELECT schemaname,relname,seq_scan,seq_tup_read,
+          idx_scan,idx_tup_fetch,n_tup_ins,n_tup_upd,n_tup_del,n_tup_hot_upd
+          FROM pg_stat_xact_user_tables
+          WHERE COALESCE(seq_scan,0)+COALESCE(idx_scan,0)+n_tup_ins+n_tup_upd+n_tup_del>0
+          ORDER BY schemaname,relname",&[]);
+        // Do not let a statistics-query failure poison the source transaction.
+        sample.rollback()?;
+        let rows=result?;
+        Ok(rows.into_iter().map(|r|json!({
+            "schema":r.get::<_,String>(0),"relation":r.get::<_,String>(1),
+            "sequential_scans":r.get::<_,Option<i64>>(2),
+            "sequential_tuples_read":r.get::<_,Option<i64>>(3),
+            "index_scans":r.get::<_,Option<i64>>(4),
+            "index_heap_tuples_fetched":r.get::<_,Option<i64>>(5),
+            "tuples_inserted":r.get::<_,i64>(6),"tuples_updated":r.get::<_,i64>(7),
+            "tuples_deleted":r.get::<_,i64>(8),"hot_updates":r.get::<_,i64>(9)
+        })).collect())
+    })();
+    match observed{
+        Ok(relations)=>json!({"status":"observed","relations":relations,
+            "sample_elapsed_ns":start.elapsed().as_nanos(),
+            "scope":"backend transaction statistics before commit",
+            "physical_examined_rows_measured":false,"durable_rows_measured":false,
+            "wal_bytes":null,"physical_allocation_delta_bytes":null}),
+        Err(_)=>json!({"status":"unavailable","sample_elapsed_ns":start.elapsed().as_nanos()}),
+    }
+}
+
+/// Keep telemetry off authoritative receipt identity and stdout.
+pub(crate) fn emit_transaction_economy(operation:&str,metrics:&serde_json::Value){
+    if std::env::var("SLR_METRICS").as_deref()==Ok("0"){return;}
+    use std::io::Write;
+    let _=writeln!(std::io::stderr().lock(),"[slr-pg-metrics] {}",
+        serde_json::json!({"operation":operation,"observation":metrics}));
+}

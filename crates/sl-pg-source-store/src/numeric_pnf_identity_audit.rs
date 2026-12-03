@@ -6087,10 +6087,13 @@ fn query_native_source_report_transaction(
     build:impl FnOnce(&serde_json::Value,&serde_json::Value,&serde_json::Value)
         ->Result<Option<serde_json::Value>,String>,
 )->Result<(serde_json::Value,serde_json::Value,serde_json::Value,Option<serde_json::Value>),NativeNumericAuditError>{
+    let started=std::time::Instant::now();
     let bad=||NativeNumericAuditError::ForeignSource;
     let mut db=Client::connect(config.database_url(),NoTls)?;
     let mut tx=db.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='10000ms'")?;
+    let connected_ns=started.elapsed().as_nanos();
+    let read_started=std::time::Instant::now();
     let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,revision)
         .map_err(|_|bad())?;
     let snapshot=crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot::load(
@@ -6105,6 +6108,8 @@ fn query_native_source_report_transaction(
         revision,parser_run,consumer,true)?;
     if names["full_document_parser_coverage"]!=true||native["full_document_parser_coverage"]!=true
         ||native["complete_recorded_parser_region_batch_coverage"]!=true{return Err(bad());}
+    let source_projection_ns=read_started.elapsed().as_nanos();
+    let mp_started=std::time::Instant::now();
     let moments=match mp{
         Some((feature,Some(diagnostic),verify_full))=>crate::native_batch_moments::apply_checked_batch_moments_tx(
             &mut tx,consumer,&native,feature,diagnostic,verify_full,false)?,
@@ -6113,6 +6118,8 @@ fn query_native_source_report_transaction(
         None=>serde_json::json!({"schema":"slr.source-report-mp-deferred.v1",
             "global_mp_paid":false,"moment_checkpoint_advanced":false,"reason":"explicit discovery-only publication"}),
     };
+    let mp_ns=mp_started.elapsed().as_nanos();
+    let graph_started=std::time::Instant::now();
     let graph_receipt=match build(&names,&native,&moments).map_err(NativeNumericAuditError::CandidateGraphDelta)?{
         None=>None,
         Some(delta)=>Some(crate::source_report_candidate_delta::publish_on_tx(
@@ -6120,7 +6127,19 @@ fn query_native_source_report_transaction(
             native["recorded_inventory_sha256"].as_str().ok_or_else(bad)?,&delta)
             .map_err(NativeNumericAuditError::CandidateGraphDelta)?),
     };
-    tx.commit()?;
+    let graph_ns=graph_started.elapsed().as_nanos();
+    let sample=crate::native_lexical_storage_audit::observe_transaction_economy(&mut tx);
+    let commit_started=std::time::Instant::now();
+    let committed=tx.commit();
+    crate::native_lexical_storage_audit::emit_transaction_economy("source-report-transaction",
+        &serde_json::json!({"runtime_head_claim":std::env::var("SENSIBLAW_RUNTIME_HEAD").ok(),
+            "commit_ok":committed.is_ok(),"connect_and_begin_ns":connected_ns,
+            "source_projection_ns":source_projection_ns,"mp_ns":mp_ns,
+            "graph_stage_and_publish_ns":graph_ns,"commit_ns":commit_started.elapsed().as_nanos(),
+            "elapsed_ns_including_sample":started.elapsed().as_nanos(),
+            "source_utf8_bytes":text.len(),"mp_requested":mp.is_some(),
+            "transaction_stats":sample,"proof_or_economy_acceptance":false}));
+    committed?;
     Ok((names,native,moments,graph_receipt))
 }
 

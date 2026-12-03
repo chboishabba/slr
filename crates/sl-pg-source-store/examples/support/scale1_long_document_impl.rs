@@ -1760,6 +1760,13 @@ fn usage() {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let operation=std::env::args().nth(1).unwrap_or_default();
+    let mut timer=sensiblaw_core::runtime_metrics::OperationTimer::new(&operation);
+    let result=run_command();
+    timer.finish(result.is_ok());
+    result
+}
+fn run_command() -> Result<(), Box<dyn Error>> {
     let args = std::env::args().collect::<Vec<_>>();
     let Some(command) = args.get(1).map(String::as_str) else {
         usage();

@@ -142,3 +142,38 @@ mod tests {
         assert_eq!(timing.performance_projection(), Err(ProjectionError::ZeroParserTime));
     }
 }
+
+
+/// Default observational operation timer. Never alters the authoritative
+/// stdout receipt, and never attributes checkout identity to a binary.
+pub struct OperationTimer {
+    operation:String,
+    start:std::time::Instant,
+    finished:bool,
+    enabled:bool,
+}
+impl OperationTimer {
+    pub fn new(operation:&str)->Self{
+        let operation=if operation.len()<=80&&operation.bytes().all(|b|
+            b.is_ascii_alphanumeric()||b==b'-'||b==b'_'){
+            operation.to_owned()
+        }else{"unknown".into()};
+        Self{operation,start:std::time::Instant::now(),finished:false,
+            enabled:std::env::var("SLR_METRICS").as_deref()!=Ok("0")}
+    }
+    pub fn finish(&mut self,success:bool){
+        self.emit(if success{"returned_ok"}else{"returned_error"});
+    }
+    fn emit(&mut self,status:&str){
+        if self.finished{return;}
+        self.finished=true;
+        if !self.enabled{return;}
+        use std::io::Write;
+        let _=writeln!(std::io::stderr().lock(),
+            "[slr-metrics] operation={} status={} elapsed_ns={} scope=process_operation semantic_acceptance=false",
+            self.operation,status,self.start.elapsed().as_nanos());
+    }
+}
+impl Drop for OperationTimer{
+    fn drop(&mut self){self.emit("interrupted");}
+}
