@@ -1,0 +1,52 @@
+@startuml
+title SLR — shared source carrier and consumer-specific derivations
+skinparam componentStyle rectangle
+skinparam shadowing false
+actor Operator
+component "ITIR / CLI\nthin orchestration" as Glue
+cloud "Wikimedia / other source\nproviders" as Provider
+rectangle "SLR native Rust" {
+ component "Original acquisition\nrevision + canonical bytes" as Intake
+ component "Parser observation worker\nmodel adapter only" as Parser
+ component "Original candidate PNF\nexact spans + factors" as PNF
+ component "Native source report\nprepared snapshot + inverse" as Report
+ component "Recursive discovery\nname / event / route incidence" as Discover
+ component "L2 / review / event candidates" as Review
+ component "Persistent MP geometry\nchecked signed updates" as MP
+ component "Original numeric demand lane\nregistration / composition / H3-H9" as Numeric
+ component "Proof / licence / withdrawal\noriginal guarded consumer" as Proof
+}
+database "PostgreSQL\nsource / parser / PNF / receipts /\nreview / numeric work / current projections" as DB
+rectangle "Independent Agda / Lean\nreferee evidence" as Golden
+Operator --> Glue
+Glue --> Intake : authorize source and bounds
+Intake --> Provider : pinned acquisition
+Intake --> Parser : original regions
+Parser --> PNF : original observations
+PNF --> Review : candidate projection
+PNF --> Report : recorded factors
+Parser --> Report : same snapshot observations
+Report --> Discover : exact span and role inverse
+Report --> MP : checked batch features
+Discover --> Intake : nominated article
+Proof --> Numeric : actual bounded demand
+Parser --> Numeric : only required fibres
+Numeric --> Proof : exact numeric carrier
+Golden --> Proof : independently checked evidence
+Discover ..> Proof : open gap / candidate witness only
+PNF --> DB
+Parser --> DB
+Review --> DB
+MP --> DB
+Numeric --> DB
+Proof --> DB
+Report ..> DB : original checked read
+note right of Numeric
+Not a prerequisite for candidate discovery.
+Retain historical packet and proof obligations.
+end note
+note bottom of Report
+One shared source carrier.
+No semantic authority from discovery or MP.
+end note
+@enduml
