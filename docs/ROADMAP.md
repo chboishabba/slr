@@ -43,6 +43,15 @@ SLR owns production source, semantic admission, proof-demand routing, candidate 
 - #35 closed as net-empty: full non-truncated tree of c58d006b equals its merge base b0608008 (375 path/mode/blob entries). No branch deletion or loss of historical receipt. #38/#39/#50 remain open.
 - No runtime merge to main, no CI, native Rust/PG/kernel acceptance not executed here. Continue G0–G5 and exact donor reconciliation; avoid concurrent uncoordinated ref writers.
 
+### 2026-12-03 — historical donor-tail reconciliation
+
+- #16 closed as superseded by main's `crates/sl-evidence-payment/tests/mabo_proposition_payment.rs` (both original positive/negative tests) and stronger actual PG-to-reader opt-in `crates/sl-pg-source-store/tests/mabo_proposition_weld.rs`; no restoration of obsolete API.
+- #5: [b74d136f](https://github.com/chboishabba/slr/commit/b74d136fc9ea819a9a5bb2117844a09812c1155e) in #80, exact historical exporter and roadmap blobs plus CLI regression. Existing expanded-cert only; opt-in historical parity referee, not ordinary source arrival.
+- #1: [93a4acc9](https://github.com/chboishabba/slr/commit/93a4acc9f675bade4162d7df0a017e8923a96de5) in #80, exact timing module blob and original three tests in existing sl-core; no duplicate workspace crate or stale lockfile. Historical source-script marker checks not copied; native tests retain typed projection conditions. Historical tiers never replace original G5 tail/economy gates.
+- #12: [926bb9b4](https://github.com/chboishabba/slr/commit/926bb9b41786cc7e8c0d911eabd0fd53fed15e93) in #80, restore resolution-operation projection over nine current stages. Preserve current local/OALC/official-first policy, no legacy live defaults/CI/Python verifier. Historical example/source-specific fixtures remain reference; audit exact lineage coverage before release.
+- #20: [fb19616a](https://github.com/chboishabba/slr/commit/fb19616a0164427e4538d590006cfb269c01743d) in #80, source-context candidate review using existing INGEST-1 exact canonical source readback and existing context-edge constructor. Match source/revision/digest/acquisition/provider/family/role and explicit review, no duplicate content column or writes. Provider strings oalc/wikipedia are strict source-written fixture values, actual host producer binding and historical materialisation/live tests remain open. R08/R14–R16 transaction/graph owner still governs final persistence. Concurrent G1 commits preserved, not overwritten.
+- #1/#5/#12 exact donor heads now ancestors of #80, but source integration is not runtime acceptance or main integration. Keep open until verified main merge; #20 remains partially reconciled. Rust/Cargo and live PG unavailable in this author environment; tests are source-written, no CI. No new PRs, no force pushes.
+
 ### Merge acceptance sequence
 
 1. Preserve main as authority, compare current pinned heads and per-file deltas; no stale-base wholesale merge, no speculative replacement.
