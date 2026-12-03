@@ -296,12 +296,18 @@ fn main()->Res<()>{
             if sha(&bytes)!=selection_ref{return Err("original selection changed".into());}
             let v:Value=serde_json::from_slice(&bytes)?;
             let selection:Selection=serde_json::from_value(v["selection"].clone())?;
-            if v["consumer_ref"]!=s.consumer||v["bounds"]!=serde_json::to_value(s.bounds)?
-                ||v["origin_witnesses"]!=serde_json::to_value(s.origins.get(&selection.route))?{
-                return Err("foreign or changed local selection context".into());}
-            if s.active.as_ref().is_some_and(|r|r!=&selection.route){return Err("different active acquisition".into());}
+            if v["consumer_ref"]!=s.consumer{return Err("foreign original selection".into());}
+            let already=s.outcomes.contains_key(&selection.route);
+            if !already&&(v["bounds"]!=serde_json::to_value(s.bounds)?
+                ||v["origin_witnesses"]!=serde_json::to_value(s.origins.get(&selection.route))?
+                ||s.active.is_some()){
+                return Err("changed local selection context or active acquisition".into());}
             let c=s.campaign();let db=load_database_config(None)?;
-            let reservation=sensiblaw_pg_source_store::reserve_native_candidate_acquisition(&db,&s.consumer,campaign,sequence,head,&bytes,90)?;
+            let reservation=if already{
+                sensiblaw_pg_source_store::reopen_native_candidate_acquisition(&db,&s.consumer,campaign,sequence,head,&bytes)?
+            }else{
+                sensiblaw_pg_source_store::reserve_native_candidate_acquisition(&db,&s.consumer,campaign,sequence,head,&bytes,90)?
+            };
             let operation=required(&reservation,"operation_ref")?;
             let fence=reservation["fence"].as_i64().ok_or("missing fence")?;
             let result:Result<ArticlePacket,String>=if reservation["provider_call_required"]==true{

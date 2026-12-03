@@ -12,10 +12,14 @@ CREATE TABLE IF NOT EXISTS ingest.source_report_acquisition(
  expected_sequence bigint NOT NULL CHECK(expected_sequence>=0),expected_head_ref text NOT NULL,
  route text NOT NULL,selection_ref text NOT NULL,selection_bytes bytea NOT NULL,
  fence bigint NOT NULL CHECK(fence>0),lease_until timestamptz NOT NULL,
- outcome jsonb,outcome_ref text,
+ outcome jsonb,outcome_ref text,published_step_ref text,
  PRIMARY KEY(consumer_ref,campaign_ref,operation_ref),
  FOREIGN KEY(consumer_ref,campaign_ref) REFERENCES ingest.source_report_campaign_head(consumer_ref,campaign_ref),
  CHECK((outcome IS NULL)=(outcome_ref IS NULL)));
+ALTER TABLE ingest.source_report_acquisition ADD COLUMN IF NOT EXISTS published_step_ref text;
+CREATE UNIQUE INDEX IF NOT EXISTS source_report_acquisition_one_unfinished
+ ON ingest.source_report_acquisition(consumer_ref,campaign_ref)
+ WHERE outcome IS NULL OR (outcome->'result' ? 'Ok' AND published_step_ref IS NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS source_report_acquisition_one_pending
  ON ingest.source_report_acquisition(consumer_ref,campaign_ref) WHERE outcome IS NULL;
 CREATE INDEX IF NOT EXISTS source_report_acquisition_route_idx
@@ -23,6 +27,15 @@ CREATE INDEX IF NOT EXISTS source_report_acquisition_route_idx
 CREATE OR REPLACE FUNCTION ingest.guard_source_report_acquisition() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='UPDATE' THEN
+  IF OLD.outcome IS NOT NULL AND OLD.outcome->'result' ? 'Ok'
+     AND OLD.published_step_ref IS NULL AND NEW.published_step_ref IS NOT NULL
+     AND (to_jsonb(OLD)-'published_step_ref')=(to_jsonb(NEW)-'published_step_ref')
+     AND EXISTS(SELECT 1 FROM ingest.source_report_campaign_step s
+       WHERE s.consumer_ref=OLD.consumer_ref AND s.campaign_ref=OLD.campaign_ref
+       AND s.operation_ref=OLD.operation_ref AND s.step_ref=NEW.published_step_ref
+       AND s.active_route=OLD.route AND s.selection_ref=OLD.selection_ref
+       AND s.sequence=OLD.expected_sequence+1 AND s.prior_ref=OLD.expected_head_ref)
+  THEN RETURN NEW; END IF;
   IF OLD.outcome IS NULL AND
     (to_jsonb(OLD)-ARRAY['fence','lease_until','outcome','outcome_ref'])=
     (to_jsonb(NEW)-ARRAY['fence','lease_until','outcome','outcome_ref']) AND
@@ -140,7 +153,65 @@ pub(crate) fn verify_acquisition_on_tx(tx:&mut Transaction<'_>,consumer:&str,rev
     Ok(())
 }
 
- /// Outcome is a candidate-only typed Result<ArticlePacket,String> encoded by
+pub(crate) fn mark_acquisition_published_on_tx(tx:&mut Transaction<'_>,consumer:&str,request:&Value,step:&Value)
+    ->Result<(),String>{
+    let campaign=field(request,"campaign_ref")?;
+    let op=field(request,"acquisition_operation_ref")?;
+    let step_ref=field(step,"step_ref")?;
+    let row=tx.query_one("SELECT published_step_ref FROM ingest.source_report_acquisition
+      WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 FOR UPDATE",&[&consumer,&campaign,&op]).map_err(pg)?;
+    if let Some(old)=row.get::<_,Option<String>>(0){
+        if old!=step_ref{return Err("changed acquisition publication receipt".into());}
+    }else if tx.execute("UPDATE ingest.source_report_acquisition SET published_step_ref=$4
+        WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND published_step_ref IS NULL",
+        &[&consumer,&campaign,&op,&step_ref]).map_err(pg)?!=1{
+        return Err("lost acquisition publication slot".into());
+    }
+    Ok(())
+}
+
+/// A compatibility step cannot skip an outstanding native reservation or
+/// acquired-but-unpublished packet.
+pub(crate) fn guard_legacy_campaign_step(tx:&mut Transaction<'_>,consumer:&str,request:&Value)->Result<(),String>{
+    let campaign=field(request,"campaign_ref")?;
+    // Same lock order as reservation, and same head lock as source CAS.
+    lock_head(tx,consumer,campaign)?;
+    if tx.query_opt("SELECT operation_ref FROM ingest.source_report_acquisition
+        WHERE consumer_ref=$1 AND campaign_ref=$2
+        AND (outcome IS NULL OR (outcome->'result' ? 'Ok' AND published_step_ref IS NULL)) LIMIT 1",
+        &[&consumer,&campaign]).map_err(pg)?.is_some(){
+        return Err("native acquisition must be bound to source publication".into());
+    }
+    Ok(())
+}
+
+/// Exact read-only recovery, including historical local outcomes. No lease
+/// creation or provider call when an already-attempted local route is inspected.
+pub fn reopen_native_candidate_acquisition(config:&DatabaseConfig,consumer:&str,campaign:&str,
+    sequence:i64,head:&str,selection_bytes:&[u8])->Result<Value,String>{
+    let (route,selection)=check_selection(consumer,selection_bytes)?;
+    let op=digest(&json!(["slr.candidate-acquisition.v1",consumer,campaign,sequence,head,selection]))?;
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let r=tx.query_opt("SELECT expected_sequence,expected_head_ref,route,selection_ref,selection_bytes,fence,
+        outcome,outcome_ref,published_step_ref FROM ingest.source_report_acquisition
+        WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3",&[&consumer,&campaign,&op]).map_err(pg)?
+        .ok_or("unknown original acquisition operation")?;
+    if r.get::<_,i64>(0)!=sequence||r.get::<_,String>(1)!=head||r.get::<_,String>(2)!=route
+        ||r.get::<_,String>(3)!=selection||r.get::<_,Vec<u8>>(4)!=selection_bytes{
+        return Err("changed original acquisition operation".into());
+    }
+    let outcome:Value=r.get::<_,Option<Value>>(6).ok_or("acquisition outcome not committed")?;
+    if r.get::<_,Option<String>>(7).as_deref()!=Some(digest(&outcome)?.as_str()){
+        return Err("acquisition outcome digest mismatch".into());
+    }
+    let result=json!({"operation_ref":op,"fence":r.get::<_,i64>(5),"committed_outcome":outcome,
+        "provider_call_required":false,"published_step_ref":r.get::<_,Option<String>>(8),"candidate_only":true});
+    tx.rollback().map_err(pg)?;Ok(result)
+}
+
+/// Outcome is a candidate-only typed Result<ArticlePacket,String> encoded by
 /// the existing Rust campaign caller, after ArticlePacket::reopen + stage.
 /// This store checks envelope/route/digest, not the original provider parser.
 pub fn record_native_candidate_acquisition(config:&DatabaseConfig,consumer:&str,campaign:&str,operation:&str,
