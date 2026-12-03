@@ -1,24 +1,20 @@
 #!/usr/bin/env bash
-# Finish one acquired article through existing native workers and numeric owners.
+# Finish one acquired article through original native parser/PNF and source report.
 # Local only, bounded checkpoints; the existing model adapter is not new semantics.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${SLR_WORLD_ROOT:?initialized recursive campaign directory}"
 : "${SLR_PARSER_VERSION:?exact existing parser version}"
 : "${SLR_PARSER_MODEL:?exact existing parser model}"
-: "${SLR_PARSER_SCRIPT:?existing parser model adapter}"
 : "${SLR_PARSER_CONFIG_JSON:?exact existing parser config JSON}"
 DRIVER="${SLR_WORLD_DRIVER:-$PWD/target/debug/examples/recursive_world_campaign}"
 WORKER="${SLR_NATIVE_WORKER:-$PWD/target/debug/examples/scale1_long_document}"
-BIN="${SLR_NATIVE_EXECUTABLE:-$PWD/target/debug/sensiblaw}"
 LIMIT="${SLR_TIMEOUT_SECONDS:-90}"
 [[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] && ((LIMIT<=90))
 BATCH_SIZE="${SLR_PARSER_BATCH_SIZE:-16}"
 [[ "$BATCH_SIZE" =~ ^[1-9][0-9]*$ ]] && ((BATCH_SIZE<=256))
-NUMERIC_SENTENCE_BUDGET="${SLR_NUMERIC_SENTENCE_BUDGET:-16}"
-[[ "$NUMERIC_SENTENCE_BUDGET" =~ ^[1-9][0-9]*$ ]] && ((NUMERIC_SENTENCE_BUDGET<=64))
 [[ "${1:-}" == --commit ]] || exit 2
-[[ -x "$DRIVER" && -x "$WORKER" && -x "$BIN" ]]
+[[ -x "$DRIVER" && -x "$WORKER" ]]
 SLR_WORLD_ROOT="$(realpath "$SLR_WORLD_ROOT")"
 exec 9>"$SLR_WORLD_ROOT/runner.lock"
 flock -n 9 || { echo "campaign runner already active" >&2; exit 2; }
@@ -72,6 +68,7 @@ if [[ ! -s "$dir/final.json" ]];then
   call "$WORKER" status "$parser" >"$dir/worker-status.json.tmp"
   mv "$dir/worker-status.json.tmp" "$dir/worker-status.json"
   if ! jq -e --arg p "$parser" '.parser_run_ref==$p and .queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$dir/worker-status.json" >/dev/null;then
+    : "${SLR_PARSER_SCRIPT:?existing model observation adapter required only for missing parser jobs}"
     status=0
     call "$WORKER" worker "$parser" "worker:recursive-local" "$BATCH_SIZE" "$SLR_PARSER_SCRIPT" >"$dir/worker.json.tmp" || status=$?
     if [[ "$status" != 0 ]];then
@@ -88,25 +85,9 @@ if [[ ! -s "$dir/final.json" ]];then
   jq -e --arg p "$parser" --arg r "$rev" '.parser_run_ref==$p and .source_revision_ref==$r and .canonical_bytes_reload_identically and .every_region_reloaded and .candidate_pnf_reopen_complete and .candidate_only==true and .creates_semantic_authority==false' "$dir/final.json.tmp" >/dev/null
   mv "$dir/final.json.tmp" "$dir/final.json"
 fi
-if [[ ! -s "$dir/publication.json" ]];then
-call "$BIN" numeric-pnf-native last-source-token "$rev" "$parser" >"$dir/terminal.json.tmp"
-mv "$dir/terminal.json.tmp" "$dir/terminal.json"
-start="$(jq -er .start "$dir/terminal.json")";end="$(jq -er .end "$dir/terminal.json")";literal="$(jq -er .literal "$dir/terminal.json")"
-source scripts/lib/slr_checkpoint_progress.sh
-slr_checkpoint_begin
-ready=0
-for ((i=0;i<${SLR_NUMERIC_MAX_STEPS:-32};i++));do
-  call "$BIN" numeric-pnf-native compile-prefix "$rev" "$parser" "$start" "$NUMERIC_SENTENCE_BUDGET" --commit >"$dir/compile.json.tmp"
-  mv "$dir/compile.json.tmp" "$dir/compile.json"
-  slr_checkpoint_observe "$dir/compile.json" || true
-  if jq -e '.sentence_jobs_remaining==0 and .exact_parser_sentence_receipts' "$dir/compile.json" >/dev/null;then ready=1;break;fi
-  if jq -e '.sentence_jobs_remaining==0' "$dir/compile.json" >/dev/null;then exit 3;fi
-done
-((ready==1)) || exit 3
-call "$BIN" numeric-pnf-native publish-relation-prefix "$rev" "$parser" "$start" "$end" "$literal" --commit >"$dir/publication.json.tmp"
-mv "$dir/publication.json.tmp" "$dir/publication.json"
-fi
-jq -e --arg rev "$rev" --arg parser "$parser" '.source_revision_ref==$rev and .parser_run_ref==$parser and .world_truth_paid==false' "$dir/publication.json" >/dev/null
+# Ordinary candidate acquisition has no numeric-prefix prerequisite.
+# Preserve existing partial numeric work, historical packet and receipts.
+# Numeric proof consumers still use their existing exact publication path.
 language="$(jq -er '.projection.site | sub("\\.wikipedia\\.org$";"")' "$dir/prepared.json")"
 # One bounded search/entity/input attempt per 90s phase by default; resume
 # until the currently recorded candidate frontier is exhausted.
@@ -115,9 +96,5 @@ for mode in search entity jmd-input;do
   call "$DRIVER" "$SLR_WORLD_ROOT" "$mode" "${extra[@]}" "${SLR_RETRIEVAL_BATCH_SIZE:-2}" --acquire >"$tmp"
   if ! jq -e '.remaining==0' "$tmp" >/dev/null;then cat "$tmp";exit 3;fi
 done
-# Reopen original numeric packet at the reentry boundary, not on every provider page.
-call "$BIN" numeric-pnf-native relation-reopen "$(jq -er .numeric_run_ref "$dir/publication.json")" "$(jq -er .document_ref "$dir/publication.json")" "$(jq -er .snapshot_ref "$dir/publication.json")" "$(jq -er .packet_sha256 "$dir/publication.json")" >"$dir/reopened.json.tmp"
-jq -e '.exact_persisted_packet_readback' "$dir/reopened.json.tmp" >/dev/null
-mv "$dir/reopened.json.tmp" "$dir/reopened.json"
-call "$DRIVER" "$SLR_WORLD_ROOT" reenter "$dir/publication.json" --commit
+call "$DRIVER" "$SLR_WORLD_ROOT" reenter --commit
 # Pending original JMD input is replayed before the next acquisition invocation.
