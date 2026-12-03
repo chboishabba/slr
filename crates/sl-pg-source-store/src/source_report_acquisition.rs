@@ -118,6 +118,8 @@ pub fn reserve_native_candidate_acquisition(config:&DatabaseConfig,consumer:&str
         }
     }else{
         if current!=(sequence,head.to_owned()){return Err("stale acquisition checkpoint".into());}
+        let selection_value:Value=serde_json::from_slice(selection_bytes).map_err(|e|e.to_string())?;
+        crate::source_report_route_index::verify_route_reservation_on_tx(&mut tx,consumer,campaign,&route,&selection_value)?;
         // Unique pending slot also prevents a different selection from
         // bypassing the original operation after timeout.
         tx.execute("INSERT INTO ingest.source_report_acquisition
@@ -243,6 +245,7 @@ pub fn record_native_candidate_acquisition(config:&DatabaseConfig,consumer:&str,
     }else{
         if current!=(r.get::<_,i64>(0),r.get::<_,String>(1))||r.get::<_,i64>(4)!=fence||!r.get::<_,bool>(5){
             return Err("stale acquisition fence or head".into());}
+        crate::source_report_route_index::record_route_outcome_on_tx(&mut tx,consumer,campaign,&route,outcome)?;
         if tx.execute("UPDATE ingest.source_report_acquisition SET outcome=$4,outcome_ref=$5
           WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND fence=$6 AND outcome IS NULL",
           &[&consumer,&campaign,&operation,outcome,&sha,&fence]).map_err(pg)?!=1{return Err("lost acquisition result fence".into());}

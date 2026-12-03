@@ -145,7 +145,7 @@ fn coordinate(v:&Value)->Result<String,String>{
     if !matches!(kind,"Event"|"Mention"|"Entity"|"Article"|"Other"){return Err("unknown node kind".into());}
     Ok(format!("{}:{}",kind,field(v,"reference")?))
 }
-fn checked_rows(delta:&Value)->Result<BTreeMap<String,Value>,String>{
+pub(crate) fn checked_rows(delta:&Value)->Result<BTreeMap<String,Value>,String>{
     if delta["schema"]!="slr.source-candidate-delta.v1"||delta["candidate_only"]!=true
         ||delta["proof_payment_created"]!=false||delta["world_truth_paid"]!=false{
         return Err("foreign candidate delta contract".into());
@@ -188,6 +188,7 @@ pub fn install_native_source_candidate_delta(config:&DatabaseConfig)->Result<(),
     tx.batch_execute(DDL).map_err(pg)?;
     tx.batch_execute(crate::source_report_acquisition::DDL).map_err(pg)?;
     tx.batch_execute(crate::source_report_campaign_import::DDL).map_err(pg)?;
+    tx.batch_execute(crate::source_report_route_index::DDL).map_err(pg)?;
     tx.commit().map_err(pg)
 }
 
@@ -351,6 +352,7 @@ pub(crate) fn publish_on_tx(tx:&mut Transaction<'_>,consumer:&str,revision:&str,
                 crate::source_report_acquisition::guard_legacy_campaign_step(tx,consumer,request)?;
             }
             let step=advance_campaign_on_tx(tx,consumer,&delta_ref,request,nominations)?;
+            crate::source_report_route_index::publish_route_nominations_on_tx(tx,consumer,request,nominations,&step)?;
             if strict{crate::source_report_acquisition::mark_acquisition_published_on_tx(tx,consumer,request,&step)?;}
             Some(step)
         },
@@ -465,12 +467,14 @@ pub fn read_native_candidate_campaign_neighbourhood(config:&DatabaseConfig,consu
             SELECT request_ref FROM ingest.source_report_candidate_incidence WHERE consumer_ref=$1 AND left_coordinate=ANY($2::text[])
             UNION SELECT request_ref FROM ingest.source_report_candidate_incidence WHERE consumer_ref=$1 AND right_coordinate=ANY($2::text[])
           ) hit USING(request_ref)
-          WHERE i.consumer_ref=$1 AND NOT(i.request_ref=ANY($3::text[])) AND EXISTS(
+          WHERE i.consumer_ref=$1 AND NOT(i.request_ref=ANY($3::text[])) AND (EXISTS(
             SELECT 1 FROM ingest.source_report_candidate_delta_member m
             JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
             JOIN ingest.source_report_campaign_step s USING(consumer_ref,delta_ref)
             WHERE m.consumer_ref=i.consumer_ref AND m.request_ref=i.request_ref AND d.sealed
-              AND s.campaign_ref=$4 AND s.sequence<=$5)
+              AND s.campaign_ref=$4 AND s.sequence<=$5) OR EXISTS(
+            SELECT 1 FROM ingest.source_report_campaign_baseline_edge b WHERE b.consumer_ref=i.consumer_ref
+              AND b.campaign_ref=$4 AND b.request_ref=i.request_ref))
           ORDER BY i.request_ref COLLATE \"C\" LIMIT $6",
           &[&consumer,&coords,&seen,&campaign,&sequence,&cap]).map_err(pg)?;
         waves+=1;
