@@ -5986,6 +5986,54 @@ pub fn inspect_native_source_report_inputs(config:&crate::DatabaseConfig,revisio
     Ok(report)
 }
 
+/// Explicit cold comparator, never called by ordinary recursive acquisition.
+/// The historical anchor must already exist and pass the original exact
+/// reopen. Both projections are read within one original source snapshot.
+pub fn compare_native_source_report_discovery(
+    config:&crate::DatabaseConfig,revision:&str,parser_run:&str,consumer:&str,
+    numeric_run:&str,doc:&str,historical_snapshot:&str,packet_digest:&str,source_sha:&str,
+    compare_incidence:&dyn Fn(&serde_json::Value,&serde_json::Value,&serde_json::Value)->Result<usize,String>,
+)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let bad=||NativeNumericAuditError::ForeignSource;
+    let mut db=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let anchored=query_complete_persisted_pnf_relations_on_tx(&mut tx,numeric_run,parser_run,doc,
+        historical_snapshot,packet_digest,revision,source_sha)?;
+    let snapshot=crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot::load(
+        &mut tx,revision,parser_run,"slr-strict-numeric-pnf-v1").map_err(|_|bad())?;
+    if snapshot.manifest.document_ref!=doc||snapshot.manifest.canonical_content_sha256!=source_sha{return Err(bad());}
+    let evidence=snapshot.restrict(&mut tx,None,None).map_err(|_|bad())?;
+    let direct=project_recorded_source_predicates_indexed_on_tx(&mut tx,revision,parser_run,doc,source_sha,
+        &snapshot.text,&snapshot.bounds,None,&evidence,false)?;
+    let names=project_original_source_name_demands_with_policy(&evidence,&snapshot.text,&snapshot.bounds,
+        revision,parser_run,consumer,true)?;
+    if direct["full_document_parser_coverage"]!=true||direct["complete_recorded_parser_region_batch_coverage"]!=true
+        ||names["full_document_parser_coverage"]!=true
+        ||anchored["exact_persisted_packet_readback"]!=true||direct["exact_persisted_packet_readback"]!=false{
+        return Err(bad());
+    }
+    // Only historical transport metadata can differ. Keep exact order,
+    // relation IDs, original atom/role/factor inverse and residuals.
+    let mut a=anchored.clone();let mut d=direct.clone();
+    for field in ["numeric_run_ref","snapshot_ref","packet_sha256","historical_packet_anchor_reopened","exact_persisted_packet_readback"]{
+        a.as_object_mut().ok_or_else(bad)?.remove(field);
+        d.as_object_mut().ok_or_else(bad)?.remove(field);
+    }
+    if a!=d{return Err(bad());}
+    let incidence_count=compare_incidence(&anchored,&direct,&names).map_err(|_|bad())?;
+    tx.commit()?;
+    Ok(json!({"schema":"slr.native-source-report-discovery-parity.v1","source_revision_ref":revision,
+        "parser_run_ref":parser_run,"consumer_ref":consumer,"source_sha256":source_sha,
+        "historical_packet_sha256":packet_digest,"recorded_inventory_sha256":direct["recorded_inventory_sha256"],
+        "original_factor_count":direct["original_factor_count"],"recorded_relation_count":direct["recorded_relation_count"],
+        "incidence_count":incidence_count,"same_snapshot_exact_report_parity":true,
+        "source_local_incidence_parity":true,"historical_transport_ids_preserved_separately":true,
+        "writes_database":false,"candidate_only":true,"semantic_payment_created":false,
+        "all_numeric_proof_obligations_verified":false}))
+}
+
 /// Candidate-only recursive report and MP projection from the original
 /// persisted parser and PNF owners, without a numeric publication prerequisite.
 /// The legacy historical-packet consumer remains separate and unchanged.
