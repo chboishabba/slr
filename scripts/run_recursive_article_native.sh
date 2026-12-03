@@ -89,7 +89,7 @@ fi
 # Never promote a locally cached finalizer receipt. Recheck exact coordinates.
 jq -e --arg p "$parser" --arg r "$rev" '.parser_run_ref==$p and .source_revision_ref==$r and .canonical_bytes_reload_identically and .every_region_reloaded and .candidate_pnf_reopen_complete and .candidate_only==true and .creates_semantic_authority==false' "$dir/final.json" >/dev/null
 if [[ "${SLR_NATIVE_INDEXED_RUNNER:-0}" == 1 ]];then
-  language="$(jq -er '.projection.site | sub("\\\\.wikipedia\\\\.org$";"")' "$dir/prepared.json")"
+  language="$(jq -er '.projection.site | sub("\\.wikipedia\\.org$";"")' "$dir/prepared.json")"
   # Each invocation performs at most one provider retrieval. The durable
   # readset/continuation owner controls exhaustion; no local progress guess.
   call "$DRIVER" "$SLR_WORLD_ROOT" retrieve-indexed "$pin" "$dir/prepared.json" "$dir/render.html" "$language" --acquire >"$dir/retrieval.json.tmp"
