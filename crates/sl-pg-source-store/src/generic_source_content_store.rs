@@ -938,7 +938,7 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
     // predecessors. Every token must belong to that exact source run/doc.
     let rows=tx.query("SELECT DISTINCT i.demand_id,i.run_ref,i.document_ref,i.parser_run_ref,
         d.residual_type_symbol_id,d.expected_target_kind,d.recency_class,
-        i.start_char,i.end_char,d.role_symbol_id
+        i.start_char,i.end_char,d.role_symbol_id,r.end_char
         FROM execution.slr_native_consumer_source_interval i
         JOIN execution.semantic_pnf_demand d USING(demand_id)
         JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
@@ -987,7 +987,7 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
             "before_parser_run_ref":row.get::<_,String>(3),"before_spans":spans,
             "after_spans":targets,"residual_type_symbol_id":row.get::<_,i64>(4),
             "expected_target_kind":row.get::<_,i16>(5),"recency_class":row.get::<_,i16>(6),
-            "before_interval":[row.get::<_,i64>(7),row.get::<_,i64>(8)],"role_symbol_id":row.get::<_,Option<i64>>(9)}));
+            "before_interval":[row.get::<_,i64>(7),row.get::<_,i64>(8)],"role_symbol_id":row.get::<_,Option<i64>>(9),"before_region_end":row.get::<_,i64>(10)}));
     }
     tx.commit().map_err(selection_pg)?;
     let Some(focus)=focus else{return Ok(json!({"status":"held_no_transportable_original_anchor",
@@ -1000,13 +1000,17 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
         ||format!("sha256:{}",publication.original_source_sha256)!=new.content_digest_ref{
         return Err("foreign successor producer receipt".into());
     }
-    // Compilation publishes immutable source facts, not query authority.
-    // Recheck the selection after the independently checkpointed pass.
-    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
-        .read_only(true).start().map_err(selection_pg)?;
+    // Original PNF publication is already independently checkpointed.
+    // Reopen the current selection in a serializable registration snapshot.
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable)
+        .start().map_err(selection_pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(selection_pg)?;
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-scoped-source-selection-v1'),hashtext($1))",&[&scope]).map_err(selection_pg)?;
     require_selection_head_tx(&mut tx,request)?;
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))",
+        &[&publication.numeric_run_ref,&new.document_ref]).map_err(selection_pg)?;
     let mut nominations=Vec::new();
+    let mut inserted_intervals=0u64;let mut inserted_work=0u64;let mut inserted_dependencies=0u64;
     if publication.sentence_jobs_remaining==0&&publication.exact_parser_sentence_receipts{
         for anchor in &anchors{
             let spans:Vec<(i64,i64)>=serde_json::from_value(anchor["after_spans"].clone()).map_err(|e|e.to_string())?;
@@ -1018,14 +1022,14 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
             let recency=i16::try_from(anchor["recency_class"].as_i64().ok_or("missing recency class")?).map_err(|_|"recency class overflow")?;
             // Exact ordered token-support inverse on independently produced
             // demands. Same shape is not a proof of semantic equivalence.
-            let candidates=tx.query("SELECT d.demand_id
+            let candidates=tx.query("SELECT d.demand_id,r.end_char
                 FROM execution.semantic_pnf_demand d
                 JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
                 JOIN execution.semantic_pnf_object_token_support s ON s.object_id=d.source_object_id
                 JOIN execution.semantic_parser_token t USING(token_id)
                 WHERE r.run_ref=$1 AND r.document_ref=$2 AND d.residual_type_symbol_id=$3
                   AND d.expected_target_kind=$4 AND d.recency_class=$5 AND d.role_symbol_id IS NOT DISTINCT FROM $8::bigint
-                GROUP BY d.demand_id
+                GROUP BY d.demand_id,r.end_char
                 HAVING bool_and(t.run_ref=$1 AND t.document_ref=$2 AND t.representation_version=2)
                   AND array_agg(t.start_char ORDER BY t.start_char,t.end_char,t.token_id)=$6::bigint[]
                   AND array_agg(t.end_char ORDER BY t.start_char,t.end_char,t.token_id)=$7::bigint[]
@@ -1038,6 +1042,42 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
                 continue;
             }
             let id:i64=candidates[0].get(0);
+            let end:i64=candidates[0].get(1);
+            let original_prefix=anchor["before_interval"][0]==0
+                &&anchor["before_interval"][1]==anchor["before_region_end"];
+            // Candidate registration only: original source-relative prefix
+            // policies for local/preceding recency. Unbounded/global or
+            // custom intervals require the original query constructor.
+            // No old evidence, constraints, sufficiency or proofs copied.
+            let eligible=original_prefix&&matches!(recency,1|2|3)&&end>0
+                &&spans.iter().all(|&(a,b)|a>=0&&b<=end);
+            if eligible{
+                inserted_intervals+=tx.execute("INSERT INTO execution.slr_native_consumer_source_interval
+                    (run_ref,document_ref,source_revision_ref,source_sha256,parser_run_ref,demand_id,
+                     consumer_ref,query_ref,policy_ref,start_char,end_char)
+                    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,0,$10) ON CONFLICT DO NOTHING",
+                    &[&publication.numeric_run_ref,&new.document_ref,&request.next_revision_ref,
+                      &publication.original_source_sha256,&successor_parser_run,&id,
+                      &request.consumer_ref,&request.query_ref,&request.policy_ref,&end]).map_err(selection_pg)?;
+                let exact:bool=tx.query_one("SELECT EXISTS(
+                    SELECT 1 FROM execution.slr_native_consumer_source_interval
+                    WHERE run_ref=$1 AND document_ref=$2 AND source_revision_ref=$3 AND source_sha256=$4
+                      AND parser_run_ref=$5 AND demand_id=$6 AND consumer_ref=$7 AND query_ref=$8
+                      AND policy_ref=$9 AND start_char=0 AND end_char=$10)",
+                    &[&publication.numeric_run_ref,&new.document_ref,&request.next_revision_ref,
+                      &publication.original_source_sha256,&successor_parser_run,&id,
+                      &request.consumer_ref,&request.query_ref,&request.policy_ref,&end]).map_err(selection_pg)?.get(0);
+                if !exact{return Err("foreign successor interval registration".into());}
+                inserted_work+=tx.execute("INSERT INTO execution.semantic_pnf_consumer_horizon_work_queue
+                    (demand_id,consumer_ref,query_ref,policy_ref,horizon)
+                    VALUES($1,$2,$3,$4,3) ON CONFLICT DO NOTHING",
+                    &[&id,&request.consumer_ref,&request.query_ref,&request.policy_ref]).map_err(selection_pg)?;
+                inserted_dependencies+=crate::numeric_pnf_identity_audit::register_native_h3_dependencies(
+                    &mut tx,id,&request.consumer_ref,&request.query_ref,&request.policy_ref).map_err(|e|e.to_string())?;
+            }else{
+                residuals.push(json!({"before_demand_id":anchor["before_demand_id"],
+                    "reason":"successor_interval_requires_original_query_constructor"}));
+            }
             let registered:bool=tx.query_one("SELECT EXISTS(
                 SELECT 1 FROM execution.slr_native_consumer_source_interval i
                 JOIN execution.semantic_pnf_consumer_horizon_work_queue w
@@ -1050,7 +1090,8 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
                   &publication.original_source_sha256,&successor_parser_run,&request.consumer_ref,&request.query_ref,&request.policy_ref])
                 .map_err(selection_pg)?.get(0);
             nominations.push(json!({"anchor":anchor,"after_demand_id":id,
-                "original_successor_query_registration_present":registered,
+                "successor_candidate_query_registration_present":registered,
+                "prefix_registration_eligible":eligible,
                 "after_numeric_run_ref":publication.numeric_run_ref,
                 "after_document_ref":new.document_ref,"after_parser_run_ref":successor_parser_run,
                 "exact_coordinate_shape_candidate":true,"semantic_equivalence_paid":false}));
@@ -1060,6 +1101,8 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
     Ok(json!({"schema":"slr.scoped-selection-successor-pnf.v1","scope_ref":scope,"transition_ref":transition,
         "status":if publication.sentence_jobs_remaining!=0{"continue_original_numeric_producer"}else if !publication.exact_parser_sentence_receipts{"held_successor_parser_receipts"}else if nominations.is_empty(){"held_successor_query_reconstruction"}else{"successor_demand_candidates"},
         "publication":publication,"nominations":nominations,"residuals":residuals,
+        "candidate_intervals_inserted":inserted_intervals,"candidate_work_rows_inserted":inserted_work,
+        "positive_dependency_rows_inserted":inserted_dependencies,
         "candidate_only":true,"query_registration_paid":false,"successor_execution_paid":false,
         "independent_support_transport_paid":false,"formal_payment_paid":false}))
 }

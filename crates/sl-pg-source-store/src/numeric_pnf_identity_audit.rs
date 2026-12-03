@@ -1972,6 +1972,31 @@ pub struct NativeConsumerHorizonWorkReceipt {
     pub external_execution_performed:bool,
 }
 
+/// Register only original positive coordinates, independently of the
+/// named-topic producer. Source intervals separately cover discovery.
+pub(crate) fn register_native_h3_dependencies(tx:&mut postgres::Transaction<'_>,
+    demand:i64,consumer:&str,query:&str,policy:&str)->Result<u64,NativeNumericAuditError>{
+    // Register exact positive source-coordinate dependencies for existing
+    // evidence and typed candidate objects. The original m139/163 triggers
+    // own subsequent evidence wakeups. The separate interval registration
+    // covers previously absent source/family observations.
+    let written=tx.execute("INSERT INTO execution.semantic_pnf_consumer_reverse_dependency
+        (source_kind,source_id,demand_id,consumer_ref,query_ref,policy_ref,minimum_horizon,dependency_kind)
+        SELECT c.kind,c.id,$1,$2,$3,$4,3,1 FROM (
+          SELECT 2::smallint AS kind,d.source_object_id AS id FROM execution.semantic_pnf_demand d WHERE d.demand_id=$1
+          UNION SELECT 5::smallint,d.source_interface_id FROM execution.semantic_pnf_demand d WHERE d.demand_id=$1
+          UNION SELECT 4::smallint,d.source_region_id FROM execution.semantic_pnf_demand d WHERE d.demand_id=$1
+          UNION SELECT 2::smallint,u.target_id FROM execution.semantic_pnf_candidate_universe u WHERE u.demand_id=$1 AND u.target_kind=1
+          UNION SELECT 1::smallint,s.token_id FROM execution.semantic_pnf_candidate_universe u
+            JOIN execution.semantic_pnf_object_token_support s ON s.object_id=u.target_id
+            WHERE u.demand_id=$1 AND u.target_kind=1
+          UNION SELECT 6::smallint,e.evidence_id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=3
+          UNION SELECT 4::smallint,e.source_region_id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=3
+          UNION SELECT 5::smallint,e.source_interface_id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=3
+        ) c WHERE c.id IS NOT NULL ON CONFLICT DO NOTHING",&[&demand,&consumer,&query,&policy])?;
+    Ok(written)
+}
+
 fn process_original_native_consumer_horizons(
     tx:&mut postgres::Transaction<'_>,demand:i64,run_ref:&str,answer:&NativeSourceLocalAnswer,
     represented_slice_drained:bool,inputs_changed:bool,nonmonotone:bool,
@@ -2004,24 +2029,7 @@ fn process_original_native_consumer_horizons(
             AND query_ref=$3 AND policy_ref=$4 AND horizon=3 AND work_state<>1",
             &[&demand,&consumer,query,policy])?;
     }
-    // Register exact positive source-coordinate dependencies for existing
-    // evidence and typed candidate objects. The original m139/163 triggers
-    // own subsequent evidence wakeups. The separate interval registration
-    // covers previously absent source/family observations.
-    tx.execute("INSERT INTO execution.semantic_pnf_consumer_reverse_dependency
-        (source_kind,source_id,demand_id,consumer_ref,query_ref,policy_ref,minimum_horizon,dependency_kind)
-        SELECT c.kind,c.id,$1,$2,$3,$4,3,1 FROM (
-          SELECT 2::smallint AS kind,d.source_object_id AS id FROM execution.semantic_pnf_demand d WHERE d.demand_id=$1
-          UNION SELECT 5::smallint,d.source_interface_id FROM execution.semantic_pnf_demand d WHERE d.demand_id=$1
-          UNION SELECT 4::smallint,d.source_region_id FROM execution.semantic_pnf_demand d WHERE d.demand_id=$1
-          UNION SELECT 2::smallint,u.target_id FROM execution.semantic_pnf_candidate_universe u WHERE u.demand_id=$1 AND u.target_kind=1
-          UNION SELECT 1::smallint,s.token_id FROM execution.semantic_pnf_candidate_universe u
-            JOIN execution.semantic_pnf_object_token_support s ON s.object_id=u.target_id
-            WHERE u.demand_id=$1 AND u.target_kind=1
-          UNION SELECT 6::smallint,e.evidence_id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=3
-          UNION SELECT 4::smallint,e.source_region_id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=3
-          UNION SELECT 5::smallint,e.source_interface_id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=3
-        ) c WHERE c.id IS NOT NULL ON CONFLICT DO NOTHING",&[&demand,&consumer,query,policy])?;
+    register_native_h3_dependencies(tx,demand,consumer,query,policy)?;
     let ready=|db:&mut postgres::Transaction<'_>,horizon:i16|->Result<bool,NativeNumericAuditError>{
         Ok(db.query_one("SELECT EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue
           WHERE demand_id=$1 AND consumer_ref=$2 AND query_ref=$3 AND policy_ref=$4
