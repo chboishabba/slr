@@ -685,6 +685,57 @@ impl AuthenticatedFormalEvidencePayment {
     pub fn locator(&self) -> &RefereeReceiptLocator { &self.locator }
 }
 
+/// Discover the independent receipt from the original read-only referee
+/// inventory, not from caller JSON or an existing unauthenticated payment.
+/// Refuse ambiguous locators: the producer must disambiguate its result.
+pub fn discover_authenticated_formal_evidence_tx(
+    tx:&mut Transaction<'_>,demand_ref:&str,
+)->Result<Option<(FormalEvidenceReceiptInput,RefereeReceiptLocator)>,FormalProofBridgeError>{
+    let isolation:String=tx.query_one("SHOW transaction_isolation",&[])?.get(0);
+    if isolation!="serializable"{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    let demand=load_open_demand_tx(tx,demand_ref)?;
+    require_read_only_referee_store(tx)?;
+    let rows=tx.query("SELECT r.repo,r.sha,r.path,r.canonical_thread_id,
+        b.p->>'evidence_ref',b.p->>'producer',b.p->>'artifact_ref',b.p->>'artifact_digest',
+        b.p->>'checker',b.p->>'checker_revision',b.p->>'source_revision',
+        ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(b.p->'dependencies')='array'
+             THEN b.p->'dependencies' ELSE '[]'::jsonb END))
+        FROM formal.referee_receipt r
+        CROSS JOIN LATERAL (SELECT r.receipt_json->'slr_premise_binding' AS p) b
+        WHERE b.p @> jsonb_build_object('demand_ref',$1::text,'obligation_ref',$2::text,
+            'consumer_ref',$3::text,'pnf_revision_ref',$4::text,'statement_digest',$5::text,
+            'result_kind',$6::text,'source_revisions',$7::text[],
+            'residual_ref',$8::text,'proposition_ref',$9::text,'da51_address',$10::text,
+            'statement_language',$11::text,'target_prover',$12::text,'dependent_refs',$13::text[])
+          AND r.receipt_json @> '{\"status\":\"verified\",\"kernel_handoff_eligible\":true,
+              \"authority_kind\":\"isolated_kernel_check\",\"candidate_only\":false,\"establishes_proof\":true}'::jsonb
+        ORDER BY r.repo,r.sha,r.path,r.canonical_thread_id LIMIT 2",
+        &[&demand.demand_ref,&demand.obligation_ref,&demand.consumer_ref,&demand.pnf_revision_ref,
+          &demand.statement_digest,&demand.requested_result_kind,&demand.source_revision_refs,
+          &demand.residual_ref,&demand.proposition_ref,&demand.da51_address,
+          &demand.statement_language,&demand.target_prover,&demand.dependent_refs])?;
+    if rows.is_empty(){return Ok(None);}
+    if rows.len()!=1{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    let row=&rows[0];
+    let value=|i:usize|row.get::<_,Option<String>>(i)
+        .filter(|s|!s.trim().is_empty()).ok_or(FormalProofBridgeError::UnauthenticatedRefereeReceipt);
+    let locator=RefereeReceiptLocator{repo:row.get(0),sha:row.get(1),path:row.get(2),canonical_thread_id:row.get(3)};
+    let evidence=FormalEvidenceReceiptInput{
+        evidence_ref:value(4)?,demand_ref:demand.demand_ref.clone(),obligation_ref:demand.obligation_ref.clone(),
+        da51_address:demand.da51_address.clone(),producer:value(5)?,artifact_ref:value(6)?,
+        artifact_digest:value(7)?,statement_digest:demand.statement_digest.clone(),checker:value(8)?,
+        checker_revision:value(9)?,source_revision:value(10)?,result_kind:demand.requested_result_kind.clone(),
+        certification_state:"kernel-certified".into(),dependencies:row.get(11),
+        establishes_formal_premise:true,creates_legal_authority:false,applicability_promoted:false,claim_truth_promoted:false,
+    };
+    validate_formal_evidence_payment(&demand,&evidence)?;
+    // Contains is merely the indexed nomination. Exact full binding,
+    // immutable source and checker handoff, and privilege checks remain
+    // the original authority. No weaker discovery-only payment exists.
+    require_authenticated_referee_receipt(tx,&locator,&demand,&evidence)?;
+    Ok(Some((evidence,locator)))
+}
+
 /// Strict production entrypoint. An independently issued exact demand
 /// binding must already exist in the original referee store. This pays
 /// only the formal premise; it does not close a numeric identity demand.
