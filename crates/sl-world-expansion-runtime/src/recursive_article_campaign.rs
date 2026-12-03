@@ -147,13 +147,21 @@ impl Campaign{
         if self.outcomes.len()>=bounds.max_attempts{return Ok(None);}
         let read=self.outcomes.iter().filter_map(|(r,o)|if matches!(o,Outcome::Acquired(_)){
             Some(Node{kind:NodeKind::Article,reference:r.clone()})}else{None}).collect();
-        let plan=graph.plan_selection(&[],&frontier.residuals,&read,bounds.graph_hops).map_err(|e|format!("{e:?}"))?;
+        let candidates=self.origins.keys().filter(|route|!self.outcomes.contains_key(*route))
+            .map(|route|Ok((route.clone(),self.route_depth(route).ok_or("empty lineage")?)))
+            .collect::<Result<Vec<_>,String>>()?.into_iter().filter(|(_,d)|*d<=bounds.article_depth);
+        Self::rank_candidates(bounds,frontier,graph,&read,candidates)
+    }
+    /// Same original rank/verify rule for a complete minimum-depth indexed
+    /// workset. All candidate routes must be unattempted; bounded graph
+    /// completeness is the caller's explicit receiver obligation.
+    pub fn rank_candidates(bounds:Bounds,frontier:&ProofFrontier,graph:&GapWorldGraph,
+        read:&BTreeSet<Node>,candidates:impl IntoIterator<Item=(String,usize)>)->Result<Option<Selection>,String>{
+        let plan=graph.plan_selection(&[],&frontier.residuals,read,bounds.graph_hops).map_err(|e|format!("{e:?}"))?;
         let indexed=plan.targets.iter().map(|t|(&t.target,t)).collect::<BTreeMap<_,_>>();
         let mut ranked=Vec::new();
-        for (route,_) in &self.origins{
-            if self.outcomes.contains_key(route){continue;}
-            let depth=self.route_depth(route).ok_or("empty lineage")?;
-            if depth>bounds.article_depth{continue;}
+        for (route,depth) in candidates{
+            if depth>bounds.article_depth{return Err("foreign candidate depth".into());}
             let target=Node{kind:NodeKind::Article,reference:route.clone()};
             let mut gaps=BTreeSet::new();let mut witnesses=Vec::new();
             if let Some(t)=indexed.get(&target){

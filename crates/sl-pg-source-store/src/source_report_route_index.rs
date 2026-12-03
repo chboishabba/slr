@@ -182,6 +182,7 @@ pub fn adopt_native_candidate_campaign(config:&DatabaseConfig,c:&str,g:&str,mani
     let b=compile_baseline(records)?;
     let delta=json!({"schema":"slr.source-candidate-delta.v1","article_route":"historical-adoption",
         "associations":b.edges,"nominations":[],"candidate_only":true,"proof_payment_created":false,"world_truth_paid":false});
+    validate_event_coordinates(&delta)?;
     let edges=crate::source_report_candidate_delta::checked_rows(&delta)?;
     tx.execute("INSERT INTO ingest.source_report_campaign_adoption(consumer_ref,campaign_ref,manifest_ref,bounds,attempted)
       VALUES($1,$2,$3,$4,$5)",&[&c,&g,&manifest,&b.bounds,&b.attempted]).map_err(pg)?;
@@ -222,16 +223,39 @@ pub fn adopt_native_candidate_campaign(config:&DatabaseConfig,c:&str,g:&str,mani
         "legacy_runtime_retired":false,"registered_dependency_dispatch_paid":false}))
 }
 
-fn adopted(tx:&mut Transaction<'_>,c:&str,g:&str)->Result<bool,String>{
+/// The reference binder fails closed on malformed event nodes anywhere.
+//// Adopted graphs therefore refuse malformed event coordinates on every
+/// baseline/new append; a local neighbourhood cannot conceal one.
+pub(crate) fn validate_event_coordinates(delta:&Value)->Result<(),String>{
+    for a in delta["associations"].as_array().ok_or("invalid incidence inventory")?{
+        for side in ["left","right"]{
+            let n=&a[side];
+            if n["kind"]=="Event"{
+                let pair:Vec<String>=serde_json::from_str(field(n,"reference")?).map_err(|_|"malformed event coordinate")?;
+                if pair.len()!=2{return Err("malformed event coordinate".into());}
+            }
+        }
+    }
+    Ok(())
+}
+pub(crate) fn adopted(tx:&mut Transaction<'_>,c:&str,g:&str)->Result<bool,String>{
     Ok(tx.query_opt("SELECT 1 FROM ingest.source_report_campaign_adoption WHERE consumer_ref=$1 AND campaign_ref=$2",&[&c,&g]).map_err(pg)?.is_some())
 }
 /// Check the live indexed breadth and original attempt budget at reservation.
 pub(crate) fn verify_route_reservation_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,route:&str,selection:&Value)->Result<(),String>{
     if !adopted(tx,c,g)?{return Ok(());}
-    let row=tx.query_one("SELECT bounds,attempted FROM ingest.source_report_campaign_adoption WHERE consumer_ref=$1 AND campaign_ref=$2",
+    let row=tx.query_one("SELECT bounds,attempted,route_epoch FROM ingest.source_report_campaign_adoption WHERE consumer_ref=$1 AND campaign_ref=$2",
         &[&c,&g]).map_err(pg)?;
     let bounds:Value=row.get(0);let (limit,budget)=checked_bounds(&bounds)?;
-    if selection["bounds"]!=bounds||row.get::<_,i64>(1)>=budget{return Err("stale indexed route bounds/budget".into());}
+    if selection["bounds"]!=bounds||row.get::<_,i64>(1)>=budget
+        ||selection["native_route_epoch"]!=row.get::<_,i64>(2){return Err("stale indexed route bounds/budget/epoch".into());}
+    let original=read_origins_on_tx(tx,c,g,route)?;
+    // Origin is a sorted set; compare canonical JSON rows independent of
+    // transport field order, retaining every original witness.
+    let mut supplied=selection["origin_witnesses"].as_array().ok_or("missing exact origin witnesses")?.clone();
+    supplied.sort_by_key(|v|v.to_string());
+    let mut actual=original;actual.sort_by_key(|v|v.to_string());
+    if supplied!=actual{return Err("changed indexed route witnesses".into());}
     let depth=nat(&selection["selection"]["depth"])?;
     let min=tx.query_opt("SELECT depth FROM ingest.source_report_campaign_route WHERE consumer_ref=$1 AND campaign_ref=$2
         AND outcome IS NULL AND depth<=$3 ORDER BY depth,route LIMIT 1",&[&c,&g,&limit]).map_err(pg)?.ok_or("no indexed pending route")?;
@@ -301,6 +325,44 @@ pub(crate) fn publish_route_nominations_on_tx(tx:&mut Transaction<'_>,c:&str,req
     tx.execute("UPDATE ingest.source_report_campaign_adoption SET route_epoch=route_epoch+1 WHERE consumer_ref=$1 AND campaign_ref=$2",
        &[&c,&g]).map_err(pg)?;
     Ok(())
+}
+
+
+fn read_origins_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,route:&str)->Result<Vec<Value>,String>{
+    let rows=tx.query("SELECT o.parent_key,o.witness_ref,d.depth FROM ingest.source_report_campaign_origin o
+        LEFT JOIN ingest.source_report_campaign_article_depth d ON d.consumer_ref=o.consumer_ref
+          AND d.campaign_ref=o.campaign_ref AND d.article_key=o.parent_key
+        WHERE o.consumer_ref=$1 AND o.campaign_ref=$2 AND o.route=$3
+        ORDER BY o.parent_key COLLATE \"C\",o.witness_ref COLLATE \"C\"",&[&c,&g,&route]).map_err(pg)?;
+    // Direct parent-key join (including a single NULL seed row).
+    let mut result=Vec::new();let mut seen=BTreeSet::new();
+    for row in rows{
+        let key:String=row.get(0);let witness:String=row.get(1);
+        if !seen.insert((key.clone(),witness.clone())){continue;}
+        let (parent,depth)=if key.is_empty(){(Value::Null,0)}else{
+            let k:Vec<Value>=serde_json::from_str(&key).map_err(|e|e.to_string())?;
+            if k.len()!=3{return Err("invalid typed article key".into());}
+            let depth=row.get::<_,Option<i64>>(2).ok_or("missing parent depth")?.checked_add(1).ok_or("depth overflow")?;
+            (json!({"site":k[0],"page":k[1],"revision":k[2]}),depth)
+        };
+        result.push(json!({"parent":parent,"depth":depth,"witness_ref":witness}));
+    }
+    if result.is_empty(){return Err("missing route origins".into());}
+    Ok(result)
+}
+
+/// Selectively reopen exact origins against the same route epoch and head.
+pub fn read_native_candidate_route_origins(config:&DatabaseConfig,c:&str,g:&str,route:&str,
+    epoch:i64,sequence:i64,head:&str)->Result<Vec<Value>,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let r=tx.query_opt("SELECT a.route_epoch,h.sequence,h.head_ref FROM ingest.source_report_campaign_adoption a
+        JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+        WHERE a.consumer_ref=$1 AND a.campaign_ref=$2",&[&c,&g]).map_err(pg)?.ok_or("unknown adopted scope")?;
+    if r.get::<_,i64>(0)!=epoch||r.get::<_,i64>(1)!=sequence||r.get::<_,String>(2)!=head{return Err("stale route snapshot".into());}
+    let result=read_origins_on_tx(&mut tx,c,g,route)?;
+    tx.rollback().map_err(pg)?;Ok(result)
 }
 
 /// Bounded minimum-depth workset, not a full campaign rank/export. All

@@ -16,6 +16,8 @@ use sha2::{Digest,Sha256};
 type Res<T> = Result<T,Box<dyn std::error::Error>>;
 #[path="recursive_world_campaign/legacy_import.rs"]
 mod legacy_import;
+#[path="recursive_world_campaign/indexed_select.rs"]
+mod indexed_select;
 // Keep transport serialization here; no new provider dependency or lockfile edit.
 #[derive(Clone,Serialize,Deserialize)]
 struct EntityCheckpoint{
@@ -235,6 +237,7 @@ fn main()->Res<()>{
     if matches!(op,"pg-import-plan"|"pg-import-batch"|"pg-import-seal"){
         return legacy_import::run(root,&a);
     }
+    if matches!(op,"pg-adopt"|"plan-indexed"){return indexed_select::run(root,&a);}
     let mut s=load_state(root)?;
     match op{
         "extend-bounds"=>{
