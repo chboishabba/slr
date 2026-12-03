@@ -559,3 +559,231 @@ mod tests {
         assert_eq!(digest_ref.len(), "sha256:".len() + 64);
     }
 }
+
+
+// A selected source is a consumer/query/policy coordinate, not a globally
+// latest revision. Immutable acquisitions remain available for historical work.
+const SCOPED_SOURCE_SELECTION_SQL:&str=r#"
+CREATE TABLE IF NOT EXISTS ingest.generic_source_selection_transition(
+    transition_ref text PRIMARY KEY, scope_ref text NOT NULL,
+    sequence bigint NOT NULL CHECK(sequence>0),
+    previous_transition_ref text UNIQUE REFERENCES ingest.generic_source_selection_transition(transition_ref),
+    before_revision_ref text REFERENCES ingest.generic_source_revision(source_revision_ref),
+    after_revision_ref text NOT NULL REFERENCES ingest.generic_source_revision(source_revision_ref),
+    review_command_ref text NOT NULL UNIQUE REFERENCES semantic.review_receipt(command_ref),
+    receipt jsonb NOT NULL,
+    UNIQUE(scope_ref,sequence),
+    CHECK((sequence=1)=(previous_transition_ref IS NULL)),
+    CHECK((before_revision_ref IS NULL)=(previous_transition_ref IS NULL)),
+    CHECK(before_revision_ref IS DISTINCT FROM after_revision_ref)
+);
+"#;
+
+#[derive(Debug,Clone,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
+pub struct ScopedSourceSelection {
+    pub source_ref:String,
+    pub provider_ref:String,
+    pub consumer_ref:String,
+    pub query_ref:String,
+    pub policy_ref:String,
+    pub expected_transition_ref:Option<String>,
+    pub next_revision_ref:String,
+}
+
+fn selection_hash(domain:&str,parts:&[&str])->String{
+    let mut h=Sha256::new();
+    for part in std::iter::once(domain).chain(parts.iter().copied()){
+        h.update((part.len() as u64).to_be_bytes());h.update(part.as_bytes());
+    }
+    format!("sha256:{:x}",h.finalize())
+}
+
+impl ScopedSourceSelection{
+    fn coordinates(&self)->Result<(String,String),String>{
+        if [&self.source_ref,&self.provider_ref,&self.consumer_ref,&self.query_ref,&self.next_revision_ref]
+            .iter().any(|v|v.trim().is_empty()) ||
+            self.expected_transition_ref.as_ref().is_some_and(|r|r.trim().is_empty()){
+            return Err("missing source selection coordinate".into());
+        }
+        let scope=selection_hash("generic-source-selection-scope:v1",
+            &[&self.source_ref,&self.provider_ref,&self.consumer_ref,&self.query_ref,&self.policy_ref]);
+        let transition=selection_hash("generic-source-selection-transition:v1",
+            &[&scope,self.expected_transition_ref.as_deref().unwrap_or(""),&self.next_revision_ref]);
+        Ok((scope,transition))
+    }
+}
+
+fn selection_pg(e:postgres::Error)->String{format!("{e:?}")}
+
+fn selection_head(tx:&mut postgres::Transaction<'_>,scope:&str)
+    ->Result<Option<(String,i64,String)>,String>{
+    Ok(tx.query_opt("SELECT transition_ref,sequence,after_revision_ref
+        FROM ingest.generic_source_selection_transition WHERE scope_ref=$1
+        ORDER BY sequence DESC LIMIT 1",&[&scope]).map_err(selection_pg)?
+        .map(|r|(r.get(0),r.get(1),r.get(2))))
+}
+
+fn selection_review_item(tx:&mut postgres::Transaction<'_>,request:&ScopedSourceSelection,
+    scope:&str,transition:&str)
+    ->Result<(sensiblaw_core::review_workstation::ReviewItem,Option<String>,i64),String>{
+    use sensiblaw_core::review_workstation::{ReviewItem,ReviewItemKind,ReviewAction,ReviewStatus};
+    let head=selection_head(tx,scope)?;
+    if head.as_ref().map(|h|h.0.as_str())!=request.expected_transition_ref.as_deref(){
+        return Err("stale scoped source selection predecessor".into());
+    }
+    let before=head.as_ref().map(|h|h.2.clone());
+    if before.as_deref()==Some(request.next_revision_ref.as_str()){return Err("source selection unchanged".into());}
+    let sequence=head.as_ref().map_or(Ok(1),|h|h.1.checked_add(1).ok_or("selection sequence overflow"))?;
+    let mut revisions=vec![request.next_revision_ref.clone()];
+    revisions.extend(before.iter().cloned());
+    let mut provenance=Vec::new();
+    for revision in &revisions{
+        let (original,_)=load_generic_text_source_on_client(tx,revision).map_err(|e|e.to_string())?;
+        if original.source_ref!=request.source_ref||original.provider_ref!=request.provider_ref{
+            return Err("foreign source/provider revision".into());
+        }
+        provenance.push(original.acquisition_receipt_ref);
+    }
+    let item=ReviewItem{
+        review_item_ref:format!("review-item:source-selection:{transition}"),
+        semantic_ref:transition.into(),item_kind:ReviewItemKind::ScopeHandoff,
+        reason:"Select exact source revision for a registered consumer query scope; no global supersession or truth".into(),
+        provenance_refs:provenance,source_refs:revisions,current_status:ReviewStatus::Pending,
+        available_actions:vec![ReviewAction::Accept,ReviewAction::Reject,ReviewAction::Abstain,
+            ReviewAction::Supersede,ReviewAction::OpenSource],
+        affected_consumer_refs:vec![request.consumer_ref.clone()],
+        candidate_only:true,creates_semantic_authority:false,applicability_promoted:false,claim_truth_promoted:false,
+    };
+    Ok((crate::review_workstation_store::canonical_review_item_for_persistence(item),before,sequence))
+}
+
+/// Explicit installation only; ordinary source acquisition does not create
+/// a selection or mutate its history.
+pub fn install_scoped_source_selection_schema(config:&DatabaseConfig)->Result<(),String>{
+    install_generic_source_revision_schema(config).map_err(|e|e.to_string())?;
+    crate::install_review_workstation_schema(config).map_err(|e|e.to_string())?;
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(selection_pg)?;
+    db.batch_execute(SCOPED_SOURCE_SELECTION_SQL).map_err(selection_pg)?;
+    Ok(())
+}
+
+/// Prepare the exact source-scope proposal through the original S29 owner.
+/// The caller must use its existing authenticated operator/review interface.
+pub fn prepare_scoped_source_selection(config:&DatabaseConfig,request:&ScopedSourceSelection)
+    ->Result<sensiblaw_core::review_workstation::ReviewItem,String>{
+    let (scope,transition)=request.coordinates()?;
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(selection_pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(selection_pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(selection_pg)?;
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-scoped-source-selection-v1'),hashtext($1))",&[&scope]).map_err(selection_pg)?;
+    let (item,_,_)=selection_review_item(&mut tx,request,&scope,&transition)?;
+    let saved=crate::review_workstation_store::persist_review_projection_on_tx(&mut tx,&item).map_err(|e|e.to_string())?;
+    tx.commit().map_err(selection_pg)?;
+    Ok(saved)
+}
+
+/// Commit an explicitly reviewed selection under the original scope CAS.
+/// Original bytes and review are reopened. No acquisition order, graph
+/// adjacency or global latest-source assumption authorizes a transition.
+pub fn commit_scoped_source_selection(config:&DatabaseConfig,request:&ScopedSourceSelection,review_command_ref:&str)
+    ->Result<serde_json::Value,String>{
+    use serde_json::{json,Value};
+    use sensiblaw_core::review_workstation::ReviewStatus;
+    let (scope,transition)=request.coordinates()?;
+    if review_command_ref.trim().is_empty(){return Err("missing selection review command".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(selection_pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(selection_pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(selection_pg)?;
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-scoped-source-selection-v1'),hashtext($1))",&[&scope]).map_err(selection_pg)?;
+    if let Some(r)=tx.query_opt("SELECT scope_ref,previous_transition_ref,after_revision_ref,review_command_ref,receipt
+        FROM ingest.generic_source_selection_transition WHERE transition_ref=$1",&[&transition]).map_err(selection_pg)?{
+        let stored:Value=r.get(4);
+        if r.get::<_,String>(0)!=scope||r.get::<_,Option<String>>(1)!=request.expected_transition_ref
+            ||r.get::<_,String>(2)!=request.next_revision_ref||r.get::<_,String>(3)!=review_command_ref
+            ||stored["request"]!=serde_json::to_value(request).map_err(|e|e.to_string())?
+            ||stored["transition_ref"]!=transition{return Err("foreign selection replay".into());}
+        let current=selection_head(&mut tx,&scope)?.is_some_and(|h|h.0==transition);
+        tx.commit().map_err(selection_pg)?;
+        return Ok(json!({"historical_replay":true,"selection_is_current_head":current,"receipt":stored}));
+    }
+    let (item,before,sequence)=selection_review_item(&mut tx,request,&scope,&transition)?;
+    tx.query_opt("SELECT review_item_ref FROM semantic.review_item WHERE review_item_ref=$1 FOR UPDATE",
+        &[&item.review_item_ref]).map_err(selection_pg)?.ok_or("selection not reviewed")?;
+    let reviewed=crate::review_workstation_store::load_review_item_with_client(&mut tx,&item.review_item_ref)
+        .map_err(|e|e.to_string())?.ok_or("selection not reviewed")?;
+    if !crate::review_workstation_store::same_review_projection_shape(&item,&reviewed)
+        ||reviewed.current_status!=ReviewStatus::Accepted{return Err("selection review not currently accepted".into());}
+    let accepted:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM semantic.review_receipt
+        WHERE command_ref=$1 AND review_item_ref=$2 AND semantic_ref=$3
+          AND action_ref='accept' AND effect_ref='status_changed' AND effect_value_ref='accepted'
+          AND previous_status_ref IS NOT NULL AND successor_status_ref='accepted'
+          AND candidate_only AND NOT creates_semantic_authority AND NOT applicability_promoted AND NOT claim_truth_promoted)",
+        &[&review_command_ref,&item.review_item_ref,&transition]).map_err(selection_pg)?.get(0);
+    if !accepted{return Err("unbound or historical-format selection review receipt".into());}
+    let revisions=item.source_refs;
+    // Direct formal incidence is a nomination only; formal demand identity
+    // does not contain query/policy coordinates, so don't claim dispatch.
+    let schemas=tx.query_one("SELECT to_regclass('formal_bridge.demand') IS NOT NULL,
+        to_regclass('legal_controversy.proof_obligation') IS NOT NULL,
+        to_regclass('execution.slr_native_consumer_source_interval') IS NOT NULL,
+        to_regclass('execution.semantic_pnf_consumer_horizon_work_queue') IS NOT NULL",&[]).map_err(selection_pg)?;
+    let formal=if schemas.get::<_,bool>(0){
+        if !schemas.get::<_,bool>(1){return Err("partial formal owner".into());}
+        let ds=sensiblaw_formal_proof_bridge::load_open_source_demands_tx(&mut tx,&request.consumer_ref,&revisions)
+            .map_err(|e|e.to_string())?;
+        json!({"status":"direct_open_demand_candidates","demand_refs":ds.into_iter().map(|d|d.demand_ref).collect::<Vec<_>>()})
+    }else{json!({"status":"held_formal_owner_absent","demand_refs":null})};
+    let intervals:bool=schemas.get(2);let queue:bool=schemas.get(3);
+    if intervals&&!queue{return Err("partial numeric consumer owner".into());}
+    let (matched,written)=if intervals&&queue{
+        let rows=tx.query("SELECT w.demand_id,w.horizon FROM execution.semantic_pnf_consumer_horizon_work_queue w
+            WHERE w.consumer_ref=$1 AND w.query_ref=$2 AND w.policy_ref=$3
+              AND EXISTS(SELECT 1 FROM execution.slr_native_consumer_source_interval i
+                WHERE i.demand_id=w.demand_id AND i.consumer_ref=w.consumer_ref
+                  AND i.query_ref=w.query_ref AND i.policy_ref=w.policy_ref AND i.source_revision_ref=ANY($4::text[]))
+            ORDER BY w.demand_id,w.horizon LIMIT 4097 FOR UPDATE OF w",
+            &[&request.consumer_ref,&request.query_ref,&request.policy_ref,&revisions]).map_err(selection_pg)?;
+        if rows.len()>4096{return Err("source selection work bound exceeded".into());}
+        let ids=rows.iter().map(|r|r.get::<_,i64>(0)).collect::<Vec<_>>();
+        let horizons=rows.iter().map(|r|r.get::<_,i16>(1)).collect::<Vec<_>>();
+        let written=tx.execute("UPDATE execution.semantic_pnf_consumer_horizon_work_queue w
+            SET work_state=1,completed_at=NULL FROM unnest($4::bigint[],$5::smallint[]) AS k(demand_id,horizon)
+            WHERE w.consumer_ref=$1 AND w.query_ref=$2 AND w.policy_ref=$3
+              AND w.demand_id=k.demand_id AND w.horizon=k.horizon
+              AND (w.work_state<>1 OR w.completed_at IS NOT NULL)",
+            &[&request.consumer_ref,&request.query_ref,&request.policy_ref,&ids,&horizons]).map_err(selection_pg)?;
+        (Some(rows.len()),Some(written))
+    }else{(None,None)};
+    let receipt=json!({"schema":"slr.scoped-source-selection.v1","scope_ref":scope,"transition_ref":transition,
+        "sequence":sequence,"request":request,"before_revision_ref":before,"after_revision_ref":request.next_revision_ref,
+        "review_command_ref":review_command_ref,"direct_formal_incidence":formal,
+        "registered_numeric_work_keys":matched,"queue_rows_written":written,
+        "candidate_only":true,"global_supersession_authorized":false,
+        "successor_consumer_execution_paid":false,"guarded_licence_currentness_paid":false,
+        "late_registration_catchup_paid":false});
+    tx.execute("INSERT INTO ingest.generic_source_selection_transition
+        (transition_ref,scope_ref,sequence,previous_transition_ref,before_revision_ref,after_revision_ref,review_command_ref,receipt)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+        &[&transition,&scope,&sequence,&request.expected_transition_ref,&before,&request.next_revision_ref,&review_command_ref,&receipt])
+        .map_err(selection_pg)?;
+    tx.commit().map_err(selection_pg)?;
+    Ok(json!({"historical_replay":false,"selection_is_current_head":true,"receipt":receipt}))
+}
+
+#[cfg(test)]
+mod scoped_selection_tests{
+    use super::*;
+    #[test]
+    fn predecessor_and_query_are_part_of_selection_identity(){
+        let mut a=ScopedSourceSelection{source_ref:"s".into(),provider_ref:"p".into(),
+            consumer_ref:"c".into(),query_ref:"q".into(),policy_ref:"".into(),
+            expected_transition_ref:None,next_revision_ref:"r1".into()};
+        let (scope,first)=a.coordinates().unwrap();
+        a.expected_transition_ref=Some(first.clone());a.next_revision_ref="r2".into();
+        let (_,second)=a.coordinates().unwrap();
+        a.expected_transition_ref=Some(second);a.next_revision_ref="r1".into();
+        let (same_scope,return_to_r1)=a.coordinates().unwrap();
+        assert_eq!(scope,same_scope);assert_ne!(first,return_to_r1);
+        a.query_ref="other".into();assert_ne!(scope,a.coordinates().unwrap().0);
+    }
+}
