@@ -299,7 +299,7 @@ pub fn compile_query_revision_impact(
     let query_relevant_changed_revision_refs = invalidation
         .changes
         .iter()
-        .filter_map(|change| change.old_revision_ref.as_ref())
+        .flat_map(|change| change.old_revision_ref.iter().chain(change.new_revision_ref.iter()))
         .filter(|revision| slice.source_revision_refs.contains(*revision))
         .cloned()
         .collect::<BTreeSet<_>>();
@@ -351,7 +351,33 @@ pub fn compile_query_revision_impact(
             }
         }
     }
-    let new_projection = compile_query_scoped_projection(&new_graph, slice)?;
+    let mut new_projection = compile_query_scoped_projection(&new_graph, slice)?;
+    // A discovery/absence or transitive dependency can change the query
+    // without changing any visible old node. The invalidated candidate chart
+    // must not keep the old proof identity in that case.
+    if consumer_relevant {
+        let mut relevant = Vec::new();
+        for change in &invalidation.changes {
+            let direct = dependencies.source_to_propositions.get(&change.source_ref)
+                .cloned().unwrap_or_default();
+            let reached = sensiblaw_core::shared_incidence::try_affected_closure(
+                direct, usize::MAX, usize::MAX, |r, _| Ok(
+                    dependencies.proposition_dependents.get(r).into_iter()
+                        .flatten().cloned().map(|p| (p, ())).collect()))?.reached;
+            if slice.source_refs.contains(&change.source_ref)
+                || change.old_revision_ref.iter().chain(change.new_revision_ref.iter())
+                    .any(|r| slice.source_revision_refs.contains(r))
+                || !reached.is_disjoint(&query_refs) {
+                relevant.push(change);
+            }
+        }
+        let signed = serde_json::to_string(&relevant).map_err(|e| e.to_string())?;
+        new_projection.graph.deterministic_digest = digest_parts(&[
+            "query-revision-held:v2".into(),
+            new_projection.graph.deterministic_digest.clone(),
+            signed,
+        ]);
+    }
     let digest_changed =
         old_projection.graph.deterministic_digest != new_projection.graph.deterministic_digest;
 
@@ -436,13 +462,16 @@ pub fn compile_query_revision_research(
     let impact =
         compile_query_revision_impact(old_world, new_world, dependencies, slice, graph)?;
 
+    let current_coverage = invalidate_revision_coverage(coverage, &impact);
+    let digest = &impact.new_projection.graph.deterministic_digest;
+    let positive = formal_adequacy.filter(|w| w.metadata().query_ref == demand.query_ref
+        && &w.metadata().projection_digest == digest);
+    let negative = nonfactorability_witnesses.iter().filter(|w|
+        w.metadata().query_ref == demand.query_ref && &w.metadata().projection_digest == digest)
+        .cloned().collect::<Vec<_>>();
     let adequacy = compile_consumer_adequacy(
-        demand,
-        &impact.new_projection.graph,
-        coverage,
-        operational_state,
-        formal_adequacy,
-        nonfactorability_witnesses,
+        demand, &impact.new_projection.graph, &current_coverage,
+        operational_state, positive, &negative,
     )?;
 
     match impact.kind {
@@ -636,32 +665,34 @@ pub fn compile_query_world_impact(
 }
 
 
+/// The legacy coverage record has no per-axis receipt ownership. On a
+/// relevant revision, fail closed rather than transport unrelated historical
+/// payments or closure-of-absence assertions by label. A successor evaluator
+/// may re-establish them; fine-grained transport needs registered axis owners.
+fn invalidate_revision_coverage(coverage:&ConsumerCoverage, impact:&QueryRevisionImpact)
+    -> ConsumerCoverage {
+    if impact.reopens_consumer_research {
+        ConsumerCoverage::default()
+    } else {
+        coverage.clone()
+    }
+}
+
 pub fn invalidate_consumer_coverage_for_world_impact(
     coverage: &ConsumerCoverage,
     impact: &QueryWorldImpact,
 ) -> ConsumerCoverage {
-    let mut next = coverage.clone();
-
-    if !impact
-        .revision_impact
-        .query_relevant_changed_source_refs
-        .is_empty()
-        || !impact
-            .revision_impact
-            .query_relevant_changed_revision_refs
-            .is_empty()
-    {
-        next.paid_axes.remove(&ConsumerAxis::SourceRevision);
-        next.paid_axes.remove(&ConsumerAxis::SourceSpan);
-        next.paid_axes.remove(&ConsumerAxis::Provenance);
-    }
+    let mut next = invalidate_revision_coverage(coverage, &impact.revision_impact);
     if impact.temporal_relevant {
         next.paid_axes.remove(&ConsumerAxis::Temporal);
+        next.closed_unresolved_axes.remove(&ConsumerAxis::Temporal);
+        next.unresolved_refs.clear();
     }
     if impact.jurisdiction_relevant {
         next.paid_axes.remove(&ConsumerAxis::Jurisdiction);
+        next.closed_unresolved_axes.remove(&ConsumerAxis::Jurisdiction);
+        next.unresolved_refs.clear();
     }
-
     next
 }
 
@@ -1556,6 +1587,30 @@ mod tests {
         };
         assert!(formal_witnesses.positive_witness_stale);
         assert!(!formal_witnesses.positive_witness_usable);
+    }
+
+    #[test]
+    fn arrival_of_declared_revision_reopens_even_without_old_projection_change() {
+        let old = world("world:old", "rev:a:1", "rev:b:1");
+        let mut new = old.clone();
+        new.world_ref = "world:new".into();
+        new.source_revisions.insert("source:discovered".into(), "rev:new".into());
+        let mut q = slice();
+        q.source_revision_refs.insert("rev:new".into());
+        let impact = compile_query_revision_impact(&old, &new, &dependencies(), &q, &graph()).unwrap();
+        assert!(impact.reopens_consumer_research);
+        assert!(impact.query_projection_digest_changed);
+        assert!(impact.query_relevant_changed_revision_refs.contains("rev:new"));
+        let coverage = ConsumerCoverage {
+            paid_axes: BTreeSet::from([ConsumerAxis::Treatment]),
+            closed_unresolved_axes: BTreeSet::from([ConsumerAxis::FactualPredicate]),
+            unresolved_refs: BTreeSet::from(["absence:old".into()]),
+        };
+        assert_eq!(invalidate_revision_coverage(&coverage, &impact), ConsumerCoverage::default());
+        let mut unrelated = new.clone();
+        unrelated.source_revisions.insert("source:elsewhere".into(),"rev:elsewhere".into());
+        let other = compile_query_revision_impact(&old,&unrelated,&dependencies(),&q,&graph()).unwrap();
+        assert_eq!(other.new_projection.graph.deterministic_digest,impact.new_projection.graph.deterministic_digest);
     }
 
 }

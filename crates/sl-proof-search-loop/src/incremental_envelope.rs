@@ -133,6 +133,49 @@ impl<C:Ord+Clone,A:Ord+Clone> ProjectedEnvelope<C,A> {
         }).collect()
     }
 
+    /// Strict signed topology receiver. Each changed owner supplies its old
+    /// and new dependency row (None means absent, Some(empty) means present).
+    /// Any owner whose definition changes is a root. Old-topology reachability
+    /// then covers the union-topology cone: every new edge enters an already
+    /// seeded changed owner. Unchanged rows keep the original receipt.
+    /// Producer completeness and successor input authority are external.
+    pub fn update_registered(&mut self,scope:&ConsumerFibreKey,prior:&str,next:String,
+        changed:&BTreeSet<EnvelopeDependency<C>>,
+        topology:&CheckedRowDelta<C,EnvelopeDependency<C>>,
+        mut evaluate:impl FnMut(&C)->Result<ProjectedRow<C,A>,String>)
+        ->Result<EnvelopeUpdate<C,A>,String>{
+        if scope!=&self.scope || prior!=self.snapshot || next.trim().is_empty() || next==prior {
+            return Err("foreign consumer or stale/invalid snapshot".into());
+        }
+        let mut roots=changed.clone();
+        let mut added=BTreeSet::new();let mut removed=BTreeSet::new();
+        for (c,(before,after)) in topology{
+            if before==after||self.dependency.row(c).as_ref()!=before.as_ref(){
+                return Err("invalid signed dependency definition inverse".into());
+            }
+            roots.insert(EnvelopeDependency::Projected(c.clone()));
+            if before.is_none(){added.insert(c.clone());}
+            if after.is_none(){removed.insert(c.clone());}
+        }
+        // Only local expected dependency rows, never the whole envelope.
+        let affected=self.affected(&roots,&added,&removed);
+        let mut expected=BTreeMap::new();
+        for c in affected.difference(&removed){
+            let deps=match topology.get(c){
+                Some((_,after))=>after.clone(),
+                None=>self.dependency.row(c),
+            }.ok_or("missing successor dependency row")?;
+            expected.insert(c.clone(),deps);
+        }
+        self.update(scope,prior,next,&roots,&added,&removed,|c|{
+            let row=evaluate(c)?;
+            if expected.get(c)!=Some(&row.dependencies){
+                return Err("successor evaluator changed undeclared dependency definition".into());
+            }
+            Ok(row)
+        })
+    }
+
     /// Pure in-memory transaction: stage every affected successor row before
     /// changing anything; retained rows are neither read nor evaluated.
     /// A failed callback, stale snapshot or invalid membership delta is a hold.
@@ -272,15 +315,22 @@ pub fn recompose_native_identity_projection(input:&serde_json::Value)->Result<se
         E::new(scope.clone(),format!("{pin}:{rev}"),rs)
     };
     let mut envelope=make(&old,before_context,prior)?;
-    let added=new.keys().filter(|k|!old.contains_key(*k)).copied().collect::<BTreeSet<_>>();
-    let removed=old.keys().filter(|k|!new.contains_key(*k)).copied().collect::<BTreeSet<_>>();
+    let added=new.keys().filter(|k|!old.contains_key(*k)).copied().collect::<BTreeSet<K>>();
+    let removed=old.keys().filter(|k|!new.contains_key(*k)).copied().collect::<BTreeSet<K>>();
     let mut evaluated=0;
     let mut held_rechecked=0;
     if changed_revision{
         let mut deps=expected.iter().copied().map(D::Projected).collect::<BTreeSet<_>>();
         if common_changed{deps.insert(D::DiscoveryScope(common.clone()));}
-        let update=envelope.update(&scope,&format!("{pin}:{prior}"),format!("{pin}:{next}"),
-            &deps,&added,&removed,|k|{
+        let mut topology=CheckedRowDelta::new();
+        for k in &added{
+            topology.insert(*k,(None,Some(project(*k,&new[k],after_context,&common)?.dependencies)));
+        }
+        for k in &removed{
+            topology.insert(*k,(Some(envelope.row(k).ok_or("missing prior member")?.dependencies),None));
+        }
+        let update=envelope.update_registered(&scope,&format!("{pin}:{prior}"),format!("{pin}:{next}"),
+            &deps,&topology,|k|{
                 if *k==(0,0){held_rechecked+=1;return project(*k,&sentinel,after_context,&common);}
                 evaluated+=1;
                 project(*k,new.get(k).ok_or("missing successor candidate")?,after_context,&common)
@@ -454,6 +504,30 @@ mod tests {
                 assert!(!report.summary.source_correspondence_paid);
             }
         }
+    }
+
+    #[test]
+    fn registered_topology_change_wakes_new_dependents_and_retains_other_receipts(){
+        let mut e=original();
+        let untouched=e.row(&3).unwrap();
+        let before=e.clone();
+        let mut delta=CheckedRowDelta::new();
+        delta.insert(1,(Some(e.row(&1).unwrap().dependencies),Some(BTreeSet::from([source("new")]))));
+        let roots=BTreeSet::from([source("new")]);
+        assert!(e.update_registered(&scope(),"s0","s1".into(),&roots,&delta,|c|
+            Ok(row(Some(8),[],&format!("bad:{c}")))).is_err());
+        assert_eq!(e,before);
+        let update=e.update_registered(&scope(),"s0","s1".into(),&roots,&delta,|c|
+            Ok(match *c{
+                1=>row(Some(8),[source("new")],"n1"),
+                2=>row(Some(8),[D::Projected(1)],"n2"),
+                4=>row(Some(8),[D::Projected(2)],"n4"),
+                _=>panic!("retained row evaluated"),
+            })).unwrap();
+        assert_eq!(update.affected,BTreeSet::from([1,2,4]));
+        assert_eq!(e.row(&3),Some(untouched));
+        assert_eq!(update.retained,1);
+        assert!(e.update_registered(&scope(),"s1","s2".into(),&roots,&delta,|_|panic!("stale inverse")).is_err());
     }
 
 }
