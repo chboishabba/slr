@@ -61,9 +61,27 @@ pub(crate) fn apply_native_batch_moments_tx(
     diagnostic:&dyn Fn(&NativeBatchMomentIndex)->Value,
     verify_full:bool,
 )->Result<Value,Error>{
+    apply_checked_batch_moments_tx(tx,consumer,packet,feature,diagnostic,verify_full,true)
+}
+
+/// Only original PG source-report producer may call the unanchored branch.
+/// Historical packet readback remains mandatory for the legacy entrypoint.
+pub(crate) fn apply_checked_batch_moments_tx(
+    tx:&mut Transaction<'_>,consumer:&str,packet:&Value,
+    feature:&dyn Fn(&Value)->Option<BTreeSet<String>>,
+    diagnostic:&dyn Fn(&NativeBatchMomentIndex)->Value,
+    verify_full:bool,require_historical_anchor:bool,
+)->Result<Value,Error>{
     if consumer.trim().is_empty()||packet["schema"]!="slr.original-relation-query.v1"
         ||packet["scope"]!="complete_recorded_checked_pnf_batches"
-        ||packet["complete_recorded_query"]!=true||packet["exact_persisted_packet_readback"]!=true
+        ||packet["complete_recorded_query"]!=true
+        ||(require_historical_anchor && packet["exact_persisted_packet_readback"]!=true)
+        ||(!require_historical_anchor && (packet["historical_packet_anchor_reopened"]!=false
+            ||packet["exact_persisted_packet_readback"]!=false
+            ||!packet["numeric_run_ref"].is_null()||!packet["snapshot_ref"].is_null()
+            ||!packet["packet_sha256"].is_null()
+            ||packet["full_document_parser_coverage"]!=true
+            ||packet["complete_recorded_parser_region_batch_coverage"]!=true))
         ||packet["world_truth_paid"]!=false||packet["governed_identity_paid"]!=false{
         return Err(Error::ForeignSource);
     }
