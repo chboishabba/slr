@@ -207,6 +207,9 @@ pub(crate) fn install_review_workstation_on_client(
           applicability_promoted BOOLEAN NOT NULL CHECK (NOT applicability_promoted),
           claim_truth_promoted BOOLEAN NOT NULL CHECK (NOT claim_truth_promoted)
         );
+        -- Historical receipts retain NULL, never fabricated predecessors.
+        ALTER TABLE semantic.review_receipt ADD COLUMN IF NOT EXISTS previous_status_ref TEXT;
+        ALTER TABLE semantic.review_receipt ADD COLUMN IF NOT EXISTS successor_status_ref TEXT;
         "#,
     )?;
     Ok(())
@@ -465,6 +468,7 @@ pub fn persist_review_receipt(
     receipt: &ReviewReceipt,
 ) -> Result<(), ReviewWorkstationStoreError> {
     validate_review_receipt(receipt)?;
+    install_review_workstation_schema(config)?;
     let mut client = Client::connect(config.database_url(), NoTls)?;
     let mut tx = client.transaction()?;
     persist_review_receipt_with_client(&mut tx, receipt)?;
@@ -531,47 +535,64 @@ fn persist_review_receipt_with_client(
     receipt: &ReviewReceipt,
 ) -> Result<(), ReviewWorkstationStoreError> {
     validate_review_receipt(receipt)?;
-    let (effect_ref, effect_value_ref) = effect_row(&receipt.effect);
+    // Serialize all receipt writers on the original review item.
+    let item=client.query_opt("SELECT semantic_ref,current_status_ref FROM semantic.review_item
+        WHERE review_item_ref=$1 FOR UPDATE",&[&receipt.review_item_ref])?
+        .ok_or(ReviewWorkstationStoreError::ExistingRowConflict)?;
+    if item.get::<_,String>(0)!=receipt.semantic_ref{
+        return Err(ReviewWorkstationStoreError::ExistingRowConflict);
+    }
+    let before=status_from_db(&item.get::<_,String>(1))?;
+    let (effect_ref,effect_value_ref)=effect_row(&receipt.effect);
+    let existing=client.query_opt(
+        "SELECT review_item_ref,semantic_ref,reviewer_ref,action_ref,effect_ref,effect_value_ref,
+                candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted,
+                previous_status_ref,successor_status_ref
+         FROM semantic.review_receipt WHERE command_ref=$1",&[&receipt.command_ref])?;
+    if let Some(row)=existing{
+        if row.get::<_,String>(0)!=receipt.review_item_ref
+            ||row.get::<_,String>(1)!=receipt.semantic_ref
+            ||row.get::<_,String>(2)!=receipt.reviewer_ref
+            ||row.get::<_,String>(3)!=action_db(receipt.action)
+            ||row.get::<_,String>(4)!=effect_ref
+            ||row.get::<_,Option<String>>(5)!=effect_value_ref
+            ||!row.get::<_,bool>(6)||row.get::<_,bool>(7)||row.get::<_,bool>(8)||row.get::<_,bool>(9){
+            return Err(ReviewWorkstationStoreError::ExistingRowConflict);
+        }
+        let prior:Option<String>=row.get(10);let successor:Option<String>=row.get(11);
+        match (prior.as_deref(),successor.as_deref()){
+            (None,None)=>{}, // historical receipt: no new state or backfill
+            (Some(p),Some(n))=>{
+                let expected=checked_review_successor(status_from_db(p)?,receipt)?;
+                if status_db(expected)!=n{return Err(ReviewWorkstationStoreError::ExistingRowConflict);}
+            },
+            _=>return Err(ReviewWorkstationStoreError::ExistingRowConflict),
+        }
+        return Ok(());
+    }
+    let after=checked_review_successor(before,receipt)?;
+    let offered:bool=client.query_one("SELECT EXISTS(SELECT 1 FROM semantic.review_item_action
+        WHERE review_item_ref=$1 AND action_ref=$2)",&[&receipt.review_item_ref,&action_db(receipt.action)])?.get(0);
+    if !offered{return Err(ReviewWorkstationStoreError::InvalidDomainObject);}
     let inserted=client.execute(
         r#"
         INSERT INTO semantic.review_receipt
           (command_ref, review_item_ref, semantic_ref, reviewer_ref, action_ref,
            effect_ref, effect_value_ref, candidate_only, creates_semantic_authority,
-           applicability_promoted, claim_truth_promoted)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,true,false,false,false)
+           applicability_promoted, claim_truth_promoted, previous_status_ref, successor_status_ref)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,true,false,false,false,$8,$9)
         ON CONFLICT (command_ref) DO NOTHING
         "#,
-        &[
-            &receipt.command_ref,
-            &receipt.review_item_ref,
-            &receipt.semantic_ref,
-            &receipt.reviewer_ref,
-            &action_db(receipt.action),
-            &effect_ref,
-            &effect_value_ref,
-        ],
+        &[&receipt.command_ref,&receipt.review_item_ref,&receipt.semantic_ref,&receipt.reviewer_ref,
+            &action_db(receipt.action),&effect_ref,&effect_value_ref,&status_db(before),&status_db(after)],
     )?;
-    let row=client.query_one(
-        "SELECT review_item_ref,semantic_ref,reviewer_ref,action_ref,effect_ref,effect_value_ref,
-                candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted
-         FROM semantic.review_receipt WHERE command_ref=$1",&[&receipt.command_ref])?;
-    if row.get::<_,String>(0)!=receipt.review_item_ref
-        ||row.get::<_,String>(1)!=receipt.semantic_ref
-        ||row.get::<_,String>(2)!=receipt.reviewer_ref
-        ||row.get::<_,String>(3)!=action_db(receipt.action)
-        ||row.get::<_,String>(4)!=effect_ref
-        ||row.get::<_,Option<String>>(5)!=effect_value_ref
-        ||!row.get::<_,bool>(6)||row.get::<_,bool>(7)||row.get::<_,bool>(8)||row.get::<_,bool>(9){
-        return Err(ReviewWorkstationStoreError::ExistingRowConflict);
-    }
-    // An immutable old command must not overwrite a later review state.
-    if inserted==1 {
-        if let Some(status) = receipt_status_after_effect(&receipt.effect) {
-            client.execute(
-                "UPDATE semantic.review_item SET current_status_ref=$2 WHERE review_item_ref=$1",
-                &[&receipt.review_item_ref, &status],
-            )?;
-        }
+    if inserted!=1{return Err(ReviewWorkstationStoreError::ExistingRowConflict);}
+    if before!=after{
+        let updated=client.execute(
+            "UPDATE semantic.review_item SET current_status_ref=$2
+             WHERE review_item_ref=$1 AND current_status_ref=$3",
+            &[&receipt.review_item_ref,&status_db(after),&status_db(before)])?;
+        if updated!=1{return Err(ReviewWorkstationStoreError::ExistingRowConflict);}
     }
     Ok(())
 }
@@ -631,7 +652,8 @@ pub(crate) fn inspect_source_report_review_frontier_on_tx(tx:&mut postgres::Tran
             let item=load_review_item_with_client(tx,&id)?.ok_or(ReviewWorkstationStoreError::ExistingRowConflict)?;
             item.validate().map_err(|_|ReviewWorkstationStoreError::InvalidDomainObject)?;
             let receipts=tx.query("SELECT command_ref,semantic_ref,reviewer_ref,action_ref,effect_ref,effect_value_ref,
-                candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted
+                candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted,
+                to_jsonb(semantic.review_receipt)->>'previous_status_ref',to_jsonb(semantic.review_receipt)->>'successor_status_ref'
                 FROM semantic.review_receipt WHERE review_item_ref=$1 ORDER BY command_ref",&[&id])?;
             let mut history=Vec::new();
             for r in receipts{
@@ -640,7 +662,9 @@ pub(crate) fn inspect_source_report_review_frontier_on_tx(tx:&mut postgres::Tran
                 let action:String=r.get(3);action_from_db(&action)?;
                 history.push(json!({"command_ref":r.get::<_,String>(0),"semantic_ref":r.get::<_,String>(1),
                     "reviewer_ref":r.get::<_,String>(2),"action_ref":action,"effect_ref":r.get::<_,String>(4),
-                    "effect_value_ref":r.get::<_,Option<String>>(5)}));
+                    "effect_value_ref":r.get::<_,Option<String>>(5),
+                    "previous_status_ref":r.get::<_,Option<String>>(10),
+                    "successor_status_ref":r.get::<_,Option<String>>(11)}));
             }
             rows.push(json!({"review_item_ref":id,"semantic_ref":item.semantic_ref,
                 "item_kind":kind_db(item.item_kind),"current_status":status_db(item.current_status),
@@ -740,6 +764,31 @@ pub(crate) fn load_review_item_with_client(
     }))
 }
 
+/// Validate exact predecessor and action/effect pairing.
+fn checked_review_successor(before:ReviewStatus,receipt:&ReviewReceipt)
+    ->Result<ReviewStatus,ReviewWorkstationStoreError>{
+    use ReviewAction as A;
+    use ReviewStatus as S;
+    let invalid=ReviewWorkstationStoreError::InvalidDomainObject;
+    if matches!(before,S::Rejected|S::Superseded)
+        &&!matches!(receipt.action,A::OpenSource|A::FollowAuthority){return Err(invalid);}
+    match (&receipt.action,&receipt.effect){
+        (A::OpenSource,ReviewEffect::SourceOpenRequested)
+        |(A::FollowAuthority,ReviewEffect::AuthorityFollowRequested)=>Ok(before),
+        (A::RequestEvidence,ReviewEffect::EvidenceRequested{evidence_request_ref})
+            if !evidence_request_ref.trim().is_empty()=>Ok(S::NeedsEvidence),
+        (a,ReviewEffect::StatusChanged{previous,current}) if *previous==before=>{
+            let expected=match a{
+                A::Accept=>S::Accepted,A::Reject=>S::Rejected,A::Abstain=>S::Abstained,
+                A::Qualify=>S::Qualified,A::Supersede=>S::Superseded,
+                _=>return Err(invalid),
+            };
+            if *current==expected{Ok(expected)}else{Err(invalid)}
+        },
+        _=>Err(invalid),
+    }
+}
+
 fn effect_row(effect: &ReviewEffect) -> (&'static str, Option<String>) {
     match effect {
         ReviewEffect::StatusChanged { current, .. } => {
@@ -813,4 +862,23 @@ mod tests {
             assert_eq!(action_from_db(action_db(action)).unwrap(), action);
         }
     }
+    #[test]
+    fn status_transition_rejects_stale_predecessor_and_wrong_action(){
+        let mut receipt=ReviewReceipt{
+            command_ref:"command:1".into(),review_item_ref:"review:1".into(),
+            semantic_ref:"object:1".into(),reviewer_ref:"reviewer:1".into(),
+            action:ReviewAction::Supersede,
+            effect:ReviewEffect::StatusChanged{previous:ReviewStatus::Accepted,current:ReviewStatus::Superseded},
+            candidate_only:true,creates_semantic_authority:false,applicability_promoted:false,claim_truth_promoted:false,
+        };
+        assert_eq!(checked_review_successor(ReviewStatus::Accepted,&receipt).unwrap(),ReviewStatus::Superseded);
+        assert!(checked_review_successor(ReviewStatus::Pending,&receipt).is_err());
+        assert!(checked_review_successor(ReviewStatus::Superseded,&receipt).is_err());
+        receipt.action=ReviewAction::Accept;
+        assert!(checked_review_successor(ReviewStatus::Accepted,&receipt).is_err());
+        receipt.action=ReviewAction::OpenSource;
+        receipt.effect=ReviewEffect::SourceOpenRequested;
+        assert_eq!(checked_review_successor(ReviewStatus::Superseded,&receipt).unwrap(),ReviewStatus::Superseded);
+    }
+
 }
