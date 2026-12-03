@@ -557,6 +557,13 @@ pub fn retract_original_numeric_identity_for_source_answer(
         SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='5000ms'")?;
     tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))",
         &[&numeric_run_ref,&answer.source_document_ref])?;
+    // Existing same-spine selected consumer scopes cannot keep executing a
+    // retired source revision as though it were current. Historical content
+    // remains readable; absent selection schema retains original behaviour.
+    crate::generic_source_content_store::check_scoped_source_selection_tx(
+        &mut tx,answer.consumer_scope_ref,&answer.original_review_item_ref,
+        &answer.original_policy_ref,&answer.source_revision_ref)
+        .map_err(NativeNumericAuditError::Database)?;
     let rows=tx.query(
         "SELECT r.run_id,r.document_id,a.revision,w.source_object_id
          FROM execution.semantic_pnf_identity_witness w

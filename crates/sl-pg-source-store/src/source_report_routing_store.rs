@@ -1757,6 +1757,20 @@ mod weighted_delta_tests{
             "supports":codec.supports,"axes":codec.axes,"mention_multiplicities":[[weights]]})
     }
     #[test]
+    fn original_demand_anchor_chart_uses_codepoints_and_holds_changed_tokens(){
+        let (chart,old_len)=checked_source_splice("α cat β","α dogs β",[2,5,6]).unwrap();
+        assert_eq!(old_len,7);
+        assert_eq!(chart.transport((0,1)),Some((0,1)));
+        assert_eq!(chart.transport((2,5)),None);
+        assert_eq!(chart.transport((6,7)),Some((7,8)));
+        assert!(checked_source_splice("α cat β","α dogs γ",[2,5,6]).is_err());
+        let (insert,_)=checked_source_splice("ab","aXXb",[1,1,3]).unwrap();
+        assert_eq!(insert.transport((0,1)),Some((0,1)));
+        assert_eq!(insert.transport((1,2)),Some((3,4)));
+        assert_eq!(insert.transport((0,2)),None);
+    }
+
+    #[test]
     fn source_splice_and_partition_transport_retains_unmatched_coordinates(){
         use crate::numeric_pnf_source_bridge::byte_boundaries;
         let old="é abc xyz";let new="é LONG abc xyz";

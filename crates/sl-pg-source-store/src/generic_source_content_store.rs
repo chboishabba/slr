@@ -752,32 +752,48 @@ pub fn commit_scoped_source_selection(config:&DatabaseConfig,request:&ScopedSour
     }else{json!({"status":"held_formal_owner_absent","demand_refs":null})};
     let intervals:bool=schemas.get(2);let queue:bool=schemas.get(3);
     if intervals&&!queue{return Err("partial numeric consumer owner".into());}
-    let (matched,written)=if intervals&&queue{
-        let rows=tx.query("SELECT w.demand_id,w.horizon FROM execution.semantic_pnf_consumer_horizon_work_queue w
+    let (matched,written,workset)=if intervals&&queue{
+        let rows=tx.query("SELECT w.demand_id,w.horizon,
+            EXISTS(SELECT 1 FROM execution.slr_native_consumer_source_interval i
+                WHERE i.demand_id=w.demand_id AND i.consumer_ref=w.consumer_ref
+                  AND i.query_ref=w.query_ref AND i.policy_ref=w.policy_ref AND i.source_revision_ref=$5),
+            EXISTS(SELECT 1 FROM execution.slr_native_consumer_source_interval i
+                WHERE i.demand_id=w.demand_id AND i.consumer_ref=w.consumer_ref
+                  AND i.query_ref=w.query_ref AND i.policy_ref=w.policy_ref AND i.source_revision_ref=$6)
+            FROM execution.semantic_pnf_consumer_horizon_work_queue w
             WHERE w.consumer_ref=$1 AND w.query_ref=$2 AND w.policy_ref=$3
               AND EXISTS(SELECT 1 FROM execution.slr_native_consumer_source_interval i
                 WHERE i.demand_id=w.demand_id AND i.consumer_ref=w.consumer_ref
                   AND i.query_ref=w.query_ref AND i.policy_ref=w.policy_ref AND i.source_revision_ref=ANY($4::text[]))
             ORDER BY w.demand_id,w.horizon LIMIT 4097 FOR UPDATE OF w",
-            &[&request.consumer_ref,&request.query_ref,&request.policy_ref,&revisions]).map_err(selection_pg)?;
+            &[&request.consumer_ref,&request.query_ref,&request.policy_ref,&revisions,&before,&request.next_revision_ref]).map_err(selection_pg)?;
         if rows.len()>4096{return Err("source selection work bound exceeded".into());}
-        let ids=rows.iter().map(|r|r.get::<_,i64>(0)).collect::<Vec<_>>();
-        let horizons=rows.iter().map(|r|r.get::<_,i16>(1)).collect::<Vec<_>>();
+        let mut ids=Vec::new();let mut horizons=Vec::new();let mut keys=Vec::new();
+        for row in &rows{
+            let id:i64=row.get(0);let horizon:i16=row.get(1);
+            let old:bool=row.get(2);let new:bool=row.get(3);
+            if !old&&!new{return Err("foreign source selection work key".into());}
+            if new{ids.push(id);horizons.push(horizon);}
+            keys.push(json!({"demand_id":id,"horizon":horizon,"before_member":old,"after_member":new,
+                "successor_reentry_nominated":new}));
+        }
+        // Old-only coordinates are historical, not a successor execution
+        // target. Preserve their work/receipts for independent historical use.
         let written=tx.execute("UPDATE execution.semantic_pnf_consumer_horizon_work_queue w
             SET work_state=1,completed_at=NULL FROM unnest($4::bigint[],$5::smallint[]) AS k(demand_id,horizon)
             WHERE w.consumer_ref=$1 AND w.query_ref=$2 AND w.policy_ref=$3
               AND w.demand_id=k.demand_id AND w.horizon=k.horizon
               AND (w.work_state<>1 OR w.completed_at IS NOT NULL)",
             &[&request.consumer_ref,&request.query_ref,&request.policy_ref,&ids,&horizons]).map_err(selection_pg)?;
-        (Some(rows.len()),Some(written))
-    }else{(None,None)};
+        (Some(rows.len()),Some(written),json!(keys))
+    }else{(None,None,Value::Null)};
     let retired=crate::source_report_routing_store::withdraw_nonselected_source_licences_tx(
         &mut tx,&request.consumer_ref,&request.query_ref,&request.policy_ref,
         &request.source_ref,&request.provider_ref,&request.next_revision_ref)?;
     let receipt=json!({"schema":"slr.scoped-source-selection.v1","scope_ref":scope,"transition_ref":transition,
         "sequence":sequence,"request":request,"before_revision_ref":before,"after_revision_ref":request.next_revision_ref,
         "review_command_ref":review_command_ref,"direct_formal_incidence":formal,
-        "registered_numeric_work_keys":matched,"queue_rows_written":written,
+        "registered_numeric_work_keys":matched,"queue_rows_written":written,"registered_numeric_workset":workset,
         "guarded_licences_withdrawn":retired,
         "candidate_only":true,"global_supersession_authorized":false,
         "successor_consumer_execution_paid":false,"guarded_licence_currentness_paid":false,
@@ -894,7 +910,7 @@ fn require_selection_head_tx(tx:&mut postgres::Transaction<'_>,request:&ScopedSo
 pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
     request:&ScopedSourceSelection,successor_parser_run:&str,source_root:&std::path::Path,
     edit:[usize;3],max_sentences:usize)->Result<serde_json::Value,String>{
-    use serde_json::{json,Value};
+    use serde_json::json;
     if !(1..=64).contains(&max_sentences)||successor_parser_run.trim().is_empty(){
         return Err("invalid successor PNF budget or parser coordinate".into());
     }
@@ -926,7 +942,8 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
         FROM execution.slr_native_consumer_source_interval i
         JOIN execution.semantic_pnf_demand d USING(demand_id)
         JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
-        WHERE i.consumer_ref=$1 AND i.query_ref=$2 AND i.policy_ref=$3
+        JOIN execution.semantic_parser_source src ON src.run_ref=i.run_ref AND src.document_ref=i.document_ref
+        WHERE encode(src.content_sha256,'hex')=i.source_sha256 AND i.consumer_ref=$1 AND i.query_ref=$2 AND i.policy_ref=$3
           AND i.source_revision_ref=$4 AND i.source_sha256=$5
           AND i.document_ref=$6 AND r.run_ref=i.run_ref AND r.document_ref=i.document_ref
           AND EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue w
@@ -1041,7 +1058,7 @@ pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
     }
     tx.commit().map_err(selection_pg)?;
     Ok(json!({"schema":"slr.scoped-selection-successor-pnf.v1","scope_ref":scope,"transition_ref":transition,
-        "status":if publication.sentence_jobs_remaining!=0{"continue_original_numeric_producer"}else if nominations.is_empty(){"held_successor_query_reconstruction"}else{"successor_demand_candidates"},
+        "status":if publication.sentence_jobs_remaining!=0{"continue_original_numeric_producer"}else if !publication.exact_parser_sentence_receipts{"held_successor_parser_receipts"}else if nominations.is_empty(){"held_successor_query_reconstruction"}else{"successor_demand_candidates"},
         "publication":publication,"nominations":nominations,"residuals":residuals,
         "candidate_only":true,"query_registration_paid":false,"successor_execution_paid":false,
         "independent_support_transport_paid":false,"formal_payment_paid":false}))
