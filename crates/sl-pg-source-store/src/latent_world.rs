@@ -506,6 +506,11 @@ pub fn audit_latent_world_graph(config:&DatabaseConfig,seed_refs:&[String],
         "semantic.investigation_acquisition_obligation","semantic.investigation_acquisition_route",
         "semantic.investigation_acquisition_update","semantic.investigation_selective_reopening",
         "semantic.investigation_graph_binding","ingest.source_report_route_scope",
+        "ingest.source_report_candidate_incidence","ingest.source_report_candidate_delta",
+        "ingest.source_report_candidate_delta_member","ingest.source_report_campaign_head",
+        "ingest.source_report_campaign_step","ingest.source_report_campaign_nomination",
+        "ingest.source_report_acquisition","ingest.source_report_campaign_import",
+        "ingest.source_report_campaign_import_bytes","ingest.source_report_campaign_import_record",
         "ingest.source_report_route_support","execution.slr_recursive_formal_wake",
         "execution.slr_recursive_query_licence","formal.proof_gap"
     ].iter().map(|s|s.to_string()).collect();

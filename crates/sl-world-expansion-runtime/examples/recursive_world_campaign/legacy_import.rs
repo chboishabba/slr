@@ -208,3 +208,46 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
         _=>Err("unknown legacy import operation".into()),
     }
 }
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    struct Scratch(PathBuf);
+    impl Drop for Scratch{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    fn scratch()->Scratch{
+        let p=std::env::temp_dir().join(format!("slr-pg-import-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&p).unwrap();Scratch(p)
+    }
+    fn head()->Value{json!({"consumer_ref":"c","campaign_ref":"g","sequence":0,"head_ref":"h0","genesis_ref":"genesis"})}
+    fn v1()->Value{json!({"schema":"slr.recursive-world-checkpoint.v1","consumer":"c",
+        "bounds":{"article_depth":1,"max_attempts":2,"graph_hops":3},"origins":{},"outcomes":{},"packets":[],
+        "associations":[],"residuals":[],"active":null,"completed":[],
+        "searches":[[{"literal":"x","language":"en"},{"Err":"held"}]],"entities":[],"entity_json":{},"jmd_replays":{}})}
+    #[test] fn original_v1_and_v2_keyed_bytes_are_retained(){
+        let tmp=scratch();let root=tmp.0.join("root");fs::create_dir(&root).unwrap();
+        let bytes=serde_json::to_vec(&v1()).unwrap();fs::write(root.join("state.json"),&bytes).unwrap();
+        fs::write(root.join("original.bin"),[0,1,255]).unwrap();
+        let spool=tmp.0.join("spool1");let first=build_plan(&root,&spool,&head()).unwrap();
+        assert_eq!(first,build_plan(&root,&spool,&head()).unwrap());
+        assert_eq!(fs::read(root.join("state.json")).unwrap(),bytes);
+        let archive=first.entries.iter().find(|e|e.kind=="artifact"&&e.key=="[\"original.bin\",\"chunk\",0]").unwrap();
+        assert_eq!(fs::read(spool.join("payloads").join(&archive.sha256)).unwrap(),vec![0,1,255]);
+        load_state(&root).unwrap();
+        let key=SearchKey{literal:"x".into(),language:"en".into()};
+        let original=fs::read(ledger_path(&root,"search",&key).unwrap()).unwrap();
+        let spool=tmp.0.join("spool2");let second=build_plan(&root,&spool,&head()).unwrap();
+        let entry=second.entries.iter().find(|e|e.kind=="search").unwrap();
+        assert_eq!(fs::read(spool.join("payloads").join(&entry.sha256)).unwrap(),original);
+        assert_ne!(first.identity().unwrap(),second.identity().unwrap());
+    }
+    #[test] fn partial_v1_conflict_is_refused_without_changing_checkpoint(){
+        let tmp=scratch();let root=tmp.0.join("root");fs::create_dir(&root).unwrap();
+        let bytes=serde_json::to_vec(&v1()).unwrap();fs::write(root.join("state.json"),&bytes).unwrap();
+        create_ledger_dirs(&root).unwrap();
+        let key=SearchKey{literal:"x".into(),language:"en".into()};
+        let wrong:Result<MentionSearch,String>=Err("foreign".into());put_record(&root,"search",&key,&wrong,true).unwrap();
+        assert!(build_plan(&root,&tmp.0.join("spool"),&head()).is_err());
+        assert_eq!(fs::read(root.join("state.json")).unwrap(),bytes);
+    }
+}

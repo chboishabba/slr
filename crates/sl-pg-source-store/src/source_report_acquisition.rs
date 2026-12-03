@@ -265,4 +265,61 @@ mod tests{
         let mut bad=v;bad["selection"]["depth"]=json!(2);
         assert!(check_selection("c",&serde_json::to_vec(&bad).unwrap()).is_err());
     }
+
+    #[test]
+    #[ignore = "requires installed source-report schema and SLR_GRAPH_TEST_SOURCE_REVISION"]
+    fn pg_unfinished_slot_fence_and_source_cas_rollback(){
+        let config=crate::load_database_config(None).unwrap();
+        let revision=std::env::var("SLR_GRAPH_TEST_SOURCE_REVISION").unwrap();
+        let mut db=Client::connect(config.database_url(),NoTls).unwrap();
+        let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().unwrap();
+        tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").unwrap();
+        let (source,_)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,&revision).unwrap();
+        let c=format!("test:acquisition-slot:{}:{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        tx.execute("INSERT INTO ingest.source_report_campaign_head(consumer_ref,campaign_ref,genesis_ref,head_ref)
+            VALUES($1,'g','genesis','h0')",&[&c]).unwrap();
+        let selection=json!({"schema":"slr.recursive-route-selection.v2","consumer_ref":c,"candidate_only":true,
+            "proof_payment_created":false,"selection":{"route":"r","depth":1},"bounds":{"article_depth":1},
+            "origin_witnesses":[{"depth":1}]});
+        let bytes=serde_json::to_vec(&selection).unwrap();let sel=hash(&bytes);
+        let op=digest(&json!(["slr.candidate-acquisition.v1",c,"g",0,"h0",sel])).unwrap();
+        tx.execute("INSERT INTO ingest.source_report_acquisition
+            (consumer_ref,campaign_ref,operation_ref,expected_sequence,expected_head_ref,route,selection_ref,selection_bytes,fence,lease_until)
+            VALUES($1,'g',$2,0,'h0','r',$3,$4,1,clock_timestamp()-interval '1 second')",&[&c,&op,&sel,&bytes]).unwrap();
+        tx.execute("UPDATE ingest.source_report_acquisition SET fence=2,lease_until=clock_timestamp()+interval '90 seconds'
+            WHERE consumer_ref=$1 AND campaign_ref='g' AND operation_ref=$2",&[&c,&op]).unwrap();
+        let outcome=json!({"schema":"slr.native-candidate-acquisition-outcome.v1","route":"r","selection_ref":sel,
+            "result":{"Ok":{"receipt":{"candidate_route":"r","original_revision_ref":source.source_ref}}},
+            "candidate_only":true,"proof_payment_created":false});
+        let outcome_ref=digest(&outcome).unwrap();
+        assert_eq!(tx.execute("UPDATE ingest.source_report_acquisition SET outcome=$3,outcome_ref=$4
+            WHERE consumer_ref=$1 AND campaign_ref='g' AND operation_ref=$2 AND fence=1",&[&c,&op,&outcome,&outcome_ref]).unwrap(),0);
+        assert_eq!(tx.execute("UPDATE ingest.source_report_acquisition SET outcome=$3,outcome_ref=$4
+            WHERE consumer_ref=$1 AND campaign_ref='g' AND operation_ref=$2 AND fence=2",&[&c,&op,&outcome,&outcome_ref]).unwrap(),1);
+        let other="INSERT INTO ingest.source_report_acquisition
+            (consumer_ref,campaign_ref,operation_ref,expected_sequence,expected_head_ref,route,selection_ref,selection_bytes,fence,lease_until)
+            VALUES($1,'g','other',0,'h0','other','other',$2,1,clock_timestamp()+interval '90 seconds')";
+        tx.batch_execute("SAVEPOINT blocked").unwrap();
+        assert!(tx.execute(other,&[&c,&bytes]).is_err());
+        tx.batch_execute("ROLLBACK TO SAVEPOINT blocked").unwrap();
+        let d=json!({"schema":"slr.source-candidate-delta.v1","article_route":"r","associations":[],"nominations":[],
+            "candidate_only":true,"proof_payment_created":false,"world_truth_paid":false,
+            "campaign_step":{"schema":"slr.candidate-campaign-step.v1","consumer_ref":c,"campaign_ref":"g",
+                "source_revision_ref":revision,"parser_run_ref":"test:parser","operation_ref":op,
+                "acquisition_operation_ref":op,"expected_sequence":0,"expected_head_ref":"h0",
+                "active_route":"r","selection_ref":sel}});
+        let result=crate::source_report_candidate_delta::publish_on_tx(&mut tx,&c,&revision,"test:parser",
+            &source.content_digest_ref,"test:inventory",&d).unwrap();
+        assert_eq!(result["campaign_checkpoint_advanced"],true);
+        let released:String=tx.query_one("SELECT published_step_ref FROM ingest.source_report_acquisition
+            WHERE consumer_ref=$1 AND campaign_ref='g' AND operation_ref=$2",&[&c,&op]).unwrap().get(0);
+        assert_eq!(result["candidate_campaign_step"]["step_ref"],released);
+        let replay=crate::source_report_candidate_delta::publish_on_tx(&mut tx,&c,&revision,"test:parser",
+            &source.content_digest_ref,"test:inventory",&d).unwrap();
+        assert_eq!(replay["campaign_checkpoint_advanced"],false);
+        tx.rollback().unwrap();
+        let count:i64=db.query_one("SELECT count(*) FROM ingest.source_report_acquisition WHERE consumer_ref=$1",&[&c]).unwrap().get(0);
+        assert_eq!(count,0);
+    }
 }
