@@ -387,6 +387,61 @@ pub fn load_open_demands_tx(tx:&mut Transaction<'_>,ids:&[String])
     Ok(result)
 }
 
+/// Direct registered-source incidence over the existing GIN-backed demand
+/// inventory. Call with the union of withdrawn and arriving revision refs
+/// from an authoritative transition; acquisition alone is not a transition.
+/// This selects open demand candidates only: no absence/discovery dependencies,
+/// transitive closure, licence withdrawal, proof authentication or payment.
+/// Caller must own the transaction/snapshot and any resulting durable dispatch.
+pub fn load_open_source_demands_tx(
+    tx: &mut Transaction<'_>, consumer: &str, revision_refs: &[String],
+) -> Result<Vec<FormalProofDemand>, FormalProofBridgeError> {
+    let revisions = checked_source_demand_scope(consumer, revision_refs)?;
+    if revisions.is_empty() { return Ok(Vec::new()); }
+    let rows = tx.query(
+        "SELECT d.demand_ref FROM formal_bridge.demand d
+         JOIN legal_controversy.proof_obligation o USING(obligation_ref)
+         WHERE d.consumer_ref=$1 AND d.source_revision_refs && $2::text[] AND o.is_open
+         ORDER BY d.demand_ref COLLATE \"C\" LIMIT 4097",
+        &[&consumer, &revisions],
+    )?;
+    if rows.len()>4096 { return Err(FormalProofBridgeError::DemandMismatch); }
+    let ids = rows.iter().map(|r| r.get::<_,String>(0)).collect::<Vec<_>>();
+    let demands = load_open_demands_tx(tx, &ids)?;
+    // Check the exact inverse, not merely the selected demand IDs.
+    if demands.iter().any(|d| d.consumer_ref != consumer ||
+        !d.source_revision_refs.iter().any(|r| revisions.binary_search(r).is_ok())) {
+        return Err(FormalProofBridgeError::DemandMismatch);
+    }
+    Ok(demands)
+}
+
+fn checked_source_demand_scope(consumer: &str, revisions: &[String])
+    -> Result<Vec<String>, FormalProofBridgeError> {
+    require_non_empty("consumer_ref", consumer)?;
+    if revisions.len()>4096 { return Err(FormalProofBridgeError::DemandMismatch); }
+    require_non_empty_values("source_revision_refs", revisions)?;
+    let mut keys = revisions.to_vec();
+    keys.sort();
+    keys.dedup();
+    Ok(keys)
+}
+
+#[cfg(test)]
+mod source_demand_scope_tests {
+    use super::*;
+    #[test]
+    fn source_revision_union_is_exact_and_consumer_scoped() {
+        let revisions=vec!["old".into(),"new".into(),"old".into()];
+        assert_eq!(checked_source_demand_scope("consumer",&revisions).unwrap(),
+            vec!["new".to_owned(),"old".to_owned()]);
+        assert!(checked_source_demand_scope("",&revisions).is_err());
+        assert!(checked_source_demand_scope("consumer",&[" ".into()]).is_err());
+        assert!(checked_source_demand_scope("consumer",&vec!["old".into();4097]).is_err());
+        assert!(checked_source_demand_scope("consumer",&[]).unwrap().is_empty());
+    }
+}
+
 fn load_route_tx(tx: &mut Transaction<'_>, route_ref: &str) -> Result<FormalProofRouteReceiptInput, FormalProofBridgeError> {
     let row = tx.query_one(
         "SELECT demand_ref,obligation_ref,statement_digest,establishes_proof FROM formal_bridge.route_receipt WHERE route_ref=$1",

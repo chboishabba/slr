@@ -78,18 +78,13 @@ pub(crate) fn nominate_registered_source_work_on_tx(tx:&mut Transaction<'_>,cons
         return Ok(json!({"status":"held_formal_owner_absent","registered_source_work_paid":false,"candidate_only":true}));
     }
     if !present.get::<_,bool>(1){return Err("partial formal owner schema".into());}
-    let rows=tx.query("SELECT d.demand_ref FROM formal_bridge.demand d
-        JOIN legal_controversy.proof_obligation o USING(obligation_ref)
-        WHERE d.consumer_ref=$1 AND d.source_revision_refs @> ARRAY[$2::text] AND o.is_open
-        ORDER BY d.demand_ref COLLATE \"C\" LIMIT 4097",&[&consumer,&revision]).map_err(pg)?;
-    if rows.len()>4096{return Err("registered source work exceeds bound; publication held".into());}
-    let ids=rows.iter().map(|r|r.get::<_,String>(0)).collect::<Vec<_>>();
-    let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(tx,&ids).map_err(|e|e.to_string())?;
+    // Single positive publication is a special case of the formal owner's
+    // direct registered-source incidence. No replacement is inferred here.
+    let demands=sensiblaw_formal_proof_bridge::load_open_source_demands_tx(
+        tx,consumer,&[revision.to_owned()]).map_err(|e|e.to_string())?;
     let mut payload=Vec::new();
-    for (id,d) in ids.into_iter().zip(demands){
-        if d.consumer_ref!=consumer||!d.source_revision_refs.iter().any(|s|s==revision){
-            return Err("foreign registered source dependency".into());
-        }
+    for d in demands{
+        let id=d.demand_ref.clone();
         let v=json!({"schema":"slr.registered-source-publication-work.v1","consumer_ref":consumer,
             "campaign_ref":g,"operation_ref":op,"step_ref":step["step_ref"],"source_revision_ref":revision,
             "demand_ref":d.demand_ref,"obligation_ref":d.obligation_ref,"pnf_revision_ref":d.pnf_revision_ref,
