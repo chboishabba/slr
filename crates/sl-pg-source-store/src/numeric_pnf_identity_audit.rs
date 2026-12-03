@@ -5888,13 +5888,7 @@ pub fn inspect_native_corpus_storage_budget(config:&crate::DatabaseConfig)
     let mut client=Client::connect(config.database_url(),NoTls)?;
     let mut tx=client.transaction()?;
     tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
-    let rows=tx.query("SELECT n.nspname,c.relname,pg_relation_size(c.oid),
-        pg_indexes_size(c.oid),pg_total_relation_size(c.oid)
-        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-        WHERE c.relkind IN ('r','m') AND c.relpersistence<>'t'
-          AND n.nspname NOT IN ('pg_catalog','information_schema')
-          AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
-        ORDER BY n.nspname,c.relname",&[])?;
+    let rows=crate::native_lexical_storage_audit::read_pg_allocation_rows(&mut tx,false)?;
     let mut tables=Vec::new();
     let mut schema_totals=BTreeMap::<String,i64>::new();
     let mut total=0i64;

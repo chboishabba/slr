@@ -35,7 +35,7 @@ call(){
   timeout --kill-after=5s "$LIMIT" "$@" 2> >(while IFS= read -r line || [[ -n "$line" ]];do
     printf '%s\n' "$line" >&2 || :
     case "$line" in
-      '[slr-metrics]'*|'[slr-pg-metrics]'*) printf '%s\n' "$line" >>"$metrics" || :;;
+      '[slr-metrics]'*|'[slr-pg-metrics]'*|'[slr-stage-metrics]'*) printf '%s\n' "$line" >>"$metrics" || :;;
     esac
   done) || status=$?
   elapsed=$((SECONDS-start))

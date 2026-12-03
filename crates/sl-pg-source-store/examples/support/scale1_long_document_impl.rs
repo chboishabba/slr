@@ -928,6 +928,10 @@ fn worker(args: &[String]) -> Result<(), Box<dyn Error>> {
         parser_script,
     )?;
     let state = parser_run_state(&config, parser_run_ref)?;
+    stage_metrics("parser-worker",&json!({"parser_run_ref":parser_run_ref,
+        "parser_process_ns":worker.parser_process_ns,"parser_persist_ns":worker.parser_persist_ns,
+        "new_succeeded":worker.succeeded,"residual":worker.residual,
+        "token_count":worker.token_count,"queued":state.queued,"leased":state.leased}));
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
@@ -1449,6 +1453,23 @@ fn finalize(args: &[String]) -> Result<(), Box<dyn Error>> {
         &args[2],
         candidate_commit_batch_size,
     )?;
+    stage_metrics("finalizer",&json!({"parser_run_ref":receipt.parser_run_ref,
+        "source_revision_ref":receipt.source.source_revision_ref,
+        "load_and_validate_ns":receipt.timings.load_and_validate_ns,
+        "m12_compile_ns":receipt.timings.m12_compile_ns,
+        "candidate_persist_ns":receipt.timings.candidate_persist_ns,
+        "candidate_precommit_write_ns":receipt.timings.candidate_precommit_write_ns,
+        "candidate_commit_wait_ns":receipt.timings.candidate_commit_wait_ns,
+        "candidate_postcommit_reopen_ns":receipt.timings.candidate_postcommit_reopen_ns,
+        "l2_reconciliation_ns":receipt.timings.reconciliation_ns,
+        "review_projection_ns":receipt.timings.review_projection_ns,
+        "auto_event_ns":receipt.timings.auto_event_ns,
+        "finalize_total_ns":receipt.timings.finalize_total_ns,
+        "new_candidate_factors":receipt.candidate_product_factor_rows_inserted_this_run,
+        "candidate_reuse_hits":receipt.candidate_product_reuse_hits_this_run,
+        "l2_factor_rows_scanned":receipt.reconciliation.work.factor_rows_scanned,
+        "candidate_commits":receipt.candidate_commit_count,
+        "candidate_reopen_queries":receipt.candidate_postcommit_reopen_query_count}));
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
@@ -1762,7 +1783,12 @@ fn usage() {
 fn main() -> Result<(), Box<dyn Error>> {
     let operation=std::env::args().nth(1).unwrap_or_default();
     let mut timer=sensiblaw_core::runtime_metrics::OperationTimer::new(&operation);
+    let allocation=if matches!(operation.as_str(),"worker"|"finalize"|"compile-source"|"compile-source-stdin"|"prepare-stdin"|"prepare-stdin-family"|"prepare-spacy"|"prepare-gwb"){
+        let config=load_database_config(None).ok();
+        Some(sensiblaw_pg_source_store::PgAllocationObserver::begin(config.as_ref()))
+    }else{None};
     let result=run_command();
+    if let Some(observer)=allocation{observer.finish(&operation,result.is_ok());}
     timer.finish(result.is_ok());
     result
 }
@@ -1794,4 +1820,11 @@ fn run_command() -> Result<(), Box<dyn Error>> {
             Err(format!("unknown command: {command}").into())
         }
     }
+}
+
+fn stage_metrics(operation:&str,observation:&Value){
+    if std::env::var("SLR_METRICS").as_deref()==Ok("0"){return;}
+    let _=writeln!(std::io::stderr().lock(),"[slr-stage-metrics] {}",
+        json!({"operation":operation,"runtime_head_claim":std::env::var("SENSIBLAW_RUNTIME_HEAD").ok(),
+            "observation":observation,"same_run_economy_acceptance":false}));
 }

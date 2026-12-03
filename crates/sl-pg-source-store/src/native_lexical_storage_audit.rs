@@ -351,3 +351,130 @@ pub(crate) fn emit_transaction_economy(operation:&str,metrics:&serde_json::Value
     let _=writeln!(std::io::stderr().lock(),"[slr-pg-metrics] {}",
         serde_json::json!({"operation":operation,"observation":metrics}));
 }
+
+
+/// Common physical-allocation receiver, used by the whole-corpus audit and
+/// by bounded operation checkpoints. No payload/dictionary/tuple scans.
+/// Partition children are ordinary relations and counted once by OID;
+/// TOAST is included in the parent total, not counted a second time.
+pub(crate) fn read_pg_allocation_rows(db:&mut impl postgres::GenericClient,native_only:bool)
+    ->Result<Vec<postgres::Row>,postgres::Error>{
+    db.query("WITH selected AS (
+      SELECT c.oid,n.nspname,c.relname,c.reltoastrelid
+      FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE c.relkind IN ('r','m') AND c.relpersistence<>'t'
+        AND n.nspname NOT IN ('pg_catalog','information_schema')
+        AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
+        AND (NOT $1::boolean OR n.nspname IN ('corpus','ingest','pnf','execution',
+             'algebra','legal_ir','legal_controversy','formal_bridge','semantic'))
+      ORDER BY n.nspname,c.relname LIMIT CASE WHEN $1 THEN 2049 ELSE NULL END
+    )
+    SELECT nspname,relname,pg_relation_size(oid),pg_indexes_size(oid),
+        pg_total_relation_size(oid),oid,pg_table_size(oid),
+        CASE WHEN reltoastrelid=0 THEN 0::bigint ELSE pg_total_relation_size(reltoastrelid) END
+    FROM selected ORDER BY nspname,relname",&[&native_only])
+}
+#[derive(Debug,Clone,PartialEq,Eq)]
+struct Allocation {
+    schema:String,relation:String,heap:i64,index:i64,total:i64,table:i64,toast:i64,
+}
+fn allocation_checkpoint(client:&mut Client)->Option<BTreeMap<u32,Allocation>>{
+    let rows=read_pg_allocation_rows(client,true).ok()?;
+    if rows.len()>2048{return None;}
+    let mut result=BTreeMap::new();
+    for row in rows{
+        // A dropped/recreated relation may be unobservable during sampling.
+        let a=Allocation{schema:row.try_get(0).ok()?,relation:row.try_get(1).ok()?,
+            heap:row.try_get::<_,Option<i64>>(2).ok()??,index:row.try_get::<_,Option<i64>>(3).ok()??,
+            total:row.try_get::<_,Option<i64>>(4).ok()??,table:row.try_get::<_,Option<i64>>(6).ok()??,
+            toast:row.try_get::<_,Option<i64>>(7).ok()??};
+        let oid:u32=row.try_get(5).ok()?;
+        if [a.heap,a.index,a.total,a.table,a.toast].iter().any(|v|*v<0)
+            ||result.insert(oid,a).is_some(){return None;}
+    }
+    Some(result)
+}
+fn allocation_delta(before:&BTreeMap<u32,Allocation>,after:&BTreeMap<u32,Allocation>)->Value{
+    let totals=|m:&BTreeMap<u32,Allocation>|{
+        m.values().fold([0i128;5],|mut t,a|{
+            for (i,v) in [a.total,a.heap,a.index,a.table,a.toast].iter().enumerate(){t[i]+=i128::from(*v);}
+            t
+        })
+    };
+    let b=totals(before);let a=totals(after);
+    let ids=before.keys().chain(after.keys()).copied().collect::<BTreeSet<_>>();
+    let changes=ids.into_iter().filter_map(|oid|{
+        let old=before.get(&oid);let new=after.get(&oid);
+        if old==new{return None;}
+        let bytes=|x:Option<&Allocation>|x.map(|v|v.total);
+        let name=new.or(old)?;
+        Some(json!({"oid":oid,"schema":name.schema,"relation":name.relation,
+            "before_total_bytes":bytes(old),"after_total_bytes":bytes(new),
+            "delta_total_bytes":i128::from(bytes(new).unwrap_or(0))-i128::from(bytes(old).unwrap_or(0)),
+            "before_index_bytes":old.map(|v|v.index),"after_index_bytes":new.map(|v|v.index),
+            "before_toast_bytes_subset":old.map(|v|v.toast),"after_toast_bytes_subset":new.map(|v|v.toast)}))
+    }).collect::<Vec<_>>();
+    json!({"status":"observed","before_total_bytes":b[0],"after_total_bytes":a[0],
+        "delta_total_bytes":a[0]-b[0],"delta_heap_main_bytes":a[1]-b[1],
+        "delta_index_bytes":a[2]-b[2],"delta_table_including_toast_bytes":a[3]-b[3],
+        "delta_toast_subset_bytes":a[4]-b[4],"before_relations":before.len(),"after_relations":after.len(),
+        "changed_relations":changes,"scope":"selected native schemas, relation allocation; concurrent database activity may contribute",
+        "operation_exclusive_attribution":false,"wal_bytes":null,"logical_bytes_written":null,
+        "physical_budget_paid":false})
+}
+/// Default metadata-only allocation checkpoint for a bounded write-stage
+/// invocation. A separate short-lived observation connection cannot alter
+/// the operation's transaction. Missing/timeout statistics stay unknown.
+/// Does not run the expensive whole-corpus logical budget audit.
+pub struct PgAllocationObserver{
+    client:Option<Client>,
+    before:Option<BTreeMap<u32,Allocation>>,
+    before_ns:u128,
+    enabled:bool,
+}
+impl PgAllocationObserver{
+    pub fn begin(config:Option<&DatabaseConfig>)->Self{
+        let started=std::time::Instant::now();
+        let enabled=std::env::var("SLR_METRICS").as_deref()!=Ok("0");
+        let mut client=if enabled{config.and_then(|c|{
+            let mut pg=c.database_url().parse::<postgres::Config>().ok()?;
+            pg.connect_timeout(std::time::Duration::from_secs(1));
+            let mut db=pg.connect(NoTls).ok()?;
+            db.batch_execute("SET statement_timeout='1500ms'; SET lock_timeout='250ms'; SET default_transaction_read_only=on").ok()?;
+            Some(db)
+        })}else{None};
+        let before=client.as_mut().and_then(allocation_checkpoint);
+        Self{client,before,before_ns:started.elapsed().as_nanos(),enabled}
+    }
+    pub fn finish(mut self,operation:&str,success:bool){
+        if !self.enabled{return;}
+        let started=std::time::Instant::now();
+        let after=self.client.as_mut().and_then(allocation_checkpoint);
+        let observation=match (self.before.as_ref(),after.as_ref()){
+            (Some(b),Some(a))=>allocation_delta(b,a),
+            _=>json!({"status":"unavailable","physical_budget_paid":false}),
+        };
+        emit_transaction_economy(operation,&json!({"kind":"physical-allocation-checkpoint",
+            "returned_ok":success,"before_sample_elapsed_ns":self.before_ns,
+            "after_sample_elapsed_ns":started.elapsed().as_nanos(),"allocation":observation}));
+    }
+}
+#[cfg(test)]
+mod allocation_tests{
+    use super::*;
+    fn row(total:i64,index:i64,toast:i64)->Allocation{
+        Allocation{schema:"ingest".into(),relation:"product".into(),heap:total-index-toast,
+            index,total,table:total-index,toast}
+    }
+    #[test]
+    fn allocated_bytes_include_toast_once_and_keep_signed_changes(){
+        let before=BTreeMap::from([(1,row(100,20,10)),(2,row(30,5,0))]);
+        let after=BTreeMap::from([(1,row(90,20,5)),(3,row(50,10,20))]);
+        let v=allocation_delta(&before,&after);
+        assert_eq!(v["before_total_bytes"],130);assert_eq!(v["after_total_bytes"],140);
+        assert_eq!(v["delta_total_bytes"],10);assert_eq!(v["delta_index_bytes"],5);
+        assert_eq!(v["delta_toast_subset_bytes"],15);
+        assert_eq!(v["changed_relations"].as_array().unwrap().len(),3);
+        assert_eq!(v["operation_exclusive_attribution"],false);
+    }
+}
