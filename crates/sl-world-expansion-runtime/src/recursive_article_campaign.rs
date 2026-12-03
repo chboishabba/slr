@@ -317,3 +317,79 @@ mod tests{
         assert!(result.is_err());assert!(c.outcomes.is_empty());
     }
 }
+
+
+/// Result of the existing indexed source-route selection. Exhausted is not
+/// proof closure; held is not source absence. The caller owns I/O and consent.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub enum IndexedArticlePlan {
+    Held,
+    Exhausted,
+    Selected { receipt:Value, sequence:i64, head_ref:String },
+}
+
+fn required_route_field<'a>(value:&'a Value,key:&str)->Result<&'a str,Box<dyn std::error::Error>>{
+    value[key].as_str().filter(|s|!s.is_empty())
+        .ok_or_else(||format!("missing {key}").into())
+}
+
+/// Provider-specific article chart over the existing generic gap-route and PG
+/// owners. Consumer, campaign and live residuals are caller data, not a named
+/// case or corpus. No filesystem, argument parsing, network or payment here.
+/// Scope completeness remains unpaid; the existing reservation checks the
+/// predecessor and route epoch before executing any provider call.
+pub fn select_indexed_article_route(
+    db:&sensiblaw_pg_source_store::DatabaseConfig,consumer:&str,campaign:&str,
+    residuals:Vec<sensiblaw_proof_search_loop::frontier::ProofResidual>,
+)->Result<IndexedArticlePlan,Box<dyn std::error::Error>>{
+    use sensiblaw_pg_source_store::{read_native_candidate_route_workset,
+        read_native_candidate_campaign_neighbourhood,read_native_candidate_route_origins,
+        read_native_candidate_adopted_residuals,inspect_consumer_formal_route_demands};
+    use sensiblaw_proof_search_loop::frontier::ProofResidual;
+    use sensiblaw_proof_search_loop::gap_world_routes::{Association,bind_original_event_dependencies};
+    if residuals.iter().any(|r|r.status!=sensiblaw_proof_search_loop::frontier::ResidualStatus::Open){
+        return Err("only original open residual inputs admitted".into());}
+    let mut frontier=ProofFrontier{consumer_ref:consumer.into(),frontier_ref:"recursive:recorded-frontier".into(),
+        residuals,satisfied_payment_refs:vec![],contested_coordinate_refs:vec![],authority_blocked_refs:vec![],
+        authority:"experimental_candidate_only"};
+    let mut archived:Vec<ProofResidual>=read_native_candidate_adopted_residuals((db,consumer,campaign))?
+        .into_iter().map(serde_json::from_value).collect::<Result<_,_>>()?;
+    archived.sort_by(|a,b|a.residual_ref.cmp(&b.residual_ref));
+    frontier.residuals.sort_by(|a,b|a.residual_ref.cmp(&b.residual_ref));
+    if archived!=frontier.residuals{return Err("original residual inventory changed; native registered frontier update not yet admitted".into());}
+    let w=read_native_candidate_route_workset((db,consumer,campaign),10000)?;
+    if w["unfinished_acquisition"]==true{return Ok(IndexedArticlePlan::Held);}
+    if w["truncated"]==true{return Err("minimum-depth workset truncated; selection held".into());}
+    let bounds:Bounds=serde_json::from_value(w["bounds"].clone())?;
+    let candidates=w["routes"].as_array().ok_or("invalid native workset")?.iter().map(|r|
+        Ok((required_route_field(r,"route")?.to_owned(),usize::try_from(r["depth"].as_u64().ok_or("invalid depth")?)?)))
+        .collect::<Result<Vec<_>,Box<dyn std::error::Error>>>()?;
+    if candidates.is_empty(){return Ok(IndexedArticlePlan::Exhausted);}
+    let seq=w["sequence"].as_i64().ok_or("missing checkpoint sequence")?;
+    let epoch=w["route_epoch"].as_i64().ok_or("missing route epoch")?;
+    let head=required_route_field(&w,"head_ref")?;
+    let seeds=candidates.iter().map(|(r,_)|Node{kind:NodeKind::Article,reference:r.clone()}.coordinate()).collect::<Vec<_>>();
+    // For each candidate target, every <=h anchor path is contained in its
+    // undirected h-neighbourhood. Union over all minimum-depth targets.
+    // At h=0 a target may itself be an existing anchor; fetch incident
+    // edges with h=1 solely to recover exact existence, then rank at h=0.
+    let neighbourhood=read_native_candidate_campaign_neighbourhood((db,consumer,campaign),seq,head,
+        &seeds,bounds.graph_hops.max(1),10000,10000)?;
+    if neighbourhood["truncated"]==true{return Err("candidate neighbourhood truncated; selection held".into());}
+    let associations:Vec<Association>=serde_json::from_value(neighbourhood["associations"].clone())?;
+    let graph=GapWorldGraph::from_associations(associations).map_err(|e|format!("{e:?}"))?;
+    let pairs=frontier.residuals.iter().map(|r|(r.residual_ref.clone(),r.proposition_ref.clone())).collect::<Vec<_>>();
+    let formal=inspect_consumer_formal_route_demands(db,consumer,&pairs)?;
+    let (residuals,_)=bind_original_event_dependencies(&frontier.residuals,&graph,consumer,&formal).map_err(|e|format!("{e:?}"))?;
+    frontier.residuals=residuals;
+    // All supplied candidates are unattempted. Original already-read set
+    // only excludes targets, not intermediate BFS nodes.
+    let selection=Campaign::rank_candidates(bounds,&frontier,&graph,&BTreeSet::new(),candidates)?
+        .ok_or("missing minimum-depth selection")?;
+    let raw=read_native_candidate_route_origins((db,consumer,campaign),&selection.route,epoch,seq,head)?;
+    let origins:BTreeSet<Origin>=raw.into_iter().map(serde_json::from_value).collect::<Result<_,_>>()?;
+    let receipt=json!({"schema":"slr.recursive-route-selection.v2","consumer_ref":consumer,
+        "bounds":bounds,"selection":selection,"origin_witnesses":origins,"native_route_epoch":epoch,
+        "candidate_only":true,"proof_payment_created":false});
+    Ok(IndexedArticlePlan::Selected{receipt,sequence:seq,head_ref:head.to_owned()})
+}
