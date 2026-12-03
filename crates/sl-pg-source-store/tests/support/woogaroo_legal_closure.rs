@@ -623,14 +623,7 @@ pub fn woogaroo_unpaid_trialectic_synthesis() -> Vec<WoogarooSynthesisPacket> {
 // false Boolean in the older hypothetical-gate reference model.
 // -------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WoogarooEvidenceStatus {
-    Neither,
-    PositiveOnly,
-    NegativeOnly,
-    Both,
-}
+pub use sensiblaw_core::canonical_evidence::SignedEvidenceStatus as WoogarooEvidenceStatus;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WoogarooSignedEvidence {
@@ -650,20 +643,11 @@ impl WoogarooSignedEvidence {
     }
 
     pub fn status(&self) -> WoogarooEvidenceStatus {
-        match (self.positive_supported, self.negative_supported) {
-            (false, false) => WoogarooEvidenceStatus::Neither,
-            (true, false) => WoogarooEvidenceStatus::PositiveOnly,
-            (false, true) => WoogarooEvidenceStatus::NegativeOnly,
-            (true, true) => WoogarooEvidenceStatus::Both,
-        }
+        WoogarooEvidenceStatus::from_support(self.positive_supported, self.negative_supported)
     }
 
     pub fn coarse_signed_trit(&self) -> i8 {
-        match self.status() {
-            WoogarooEvidenceStatus::PositiveOnly => 1,
-            WoogarooEvidenceStatus::NegativeOnly => -1,
-            WoogarooEvidenceStatus::Neither | WoogarooEvidenceStatus::Both => 0,
-        }
+        self.status().coarse_trit().value()
     }
 
     /// Merge only *after* the caller has supplied a same-proposition,

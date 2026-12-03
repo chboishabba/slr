@@ -396,3 +396,174 @@ include!("consumer_parity.rs");
 // This remains a pure receipt layer: it does not persist or manufacture the
 // factorisation/admission evidence referenced by the supplied receipts.
 include!("matter_consumer_projection.rs");
+
+    
+/// Four-state candidate evidence. The ternary projection is deliberately
+/// noninjective: a conflict and a lack of support both map to geometric zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignedEvidenceStatus { Neither, PositiveOnly, NegativeOnly, Both }
+
+impl SignedEvidenceStatus {
+    pub const fn from_support(positive: bool, negative: bool) -> Self {
+        match (positive, negative) {
+            (false, false) => Self::Neither, (true, false) => Self::PositiveOnly,
+            (false, true) => Self::NegativeOnly, (true, true) => Self::Both,
+        }
+    }
+    pub const fn coarse_trit(self) -> crate::balanced_ternary::Trit {
+        use crate::balanced_ternary::Trit;
+        match self { Self::PositiveOnly => Trit::Pos, Self::NegativeOnly => Trit::Neg,
+                     Self::Neither | Self::Both => Trit::Zero }
+    }
+}
+
+/// One declared consumer coordinate, with explicit proposition and predicate.
+/// No case labels, fixed axis count, or automatic cross-scope identification.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SignedEvidenceAxis {
+    pub consumer_scope_ref: String,
+    pub proposition_ref: String,
+    pub predicate_ref: String,
+}
+impl SignedEvidenceAxis {
+    fn valid(&self) -> bool {
+        [&self.consumer_scope_ref, &self.proposition_ref, &self.predicate_ref]
+            .iter().all(|s| !s.trim().is_empty())
+    }
+}
+
+/// Reference-only contribution to an explicitly selected candidate alignment.
+/// The original observation keeps its existing owner; this is not proof payment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedEvidenceContribution {
+    pub axis: SignedEvidenceAxis,
+    pub alignment_ref: String,
+    pub observation_ref: String,
+    pub source_revision_ref: String,
+    pub span_ref: String,
+    pub span_kind: EvidenceSpanKind,
+    pub value_ref: String,
+    pub sign: crate::balanced_ternary::Trit,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignedEvidenceError {
+    InvalidAxis, DuplicateAxis, ForeignAxis, InvalidAlignment,
+    InvalidObservation(EvidenceSubstrateError), PredicateMismatch, ConflictingReplay,
+}
+
+/// Bounded consumer projection, not an alternative canonical evidence store.
+/// Insertions touch one declared axis and one exact alignment; a full chart is
+/// an explicit diagnostic projection. Retain both signs and the original inverse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedEvidenceFibre {
+    ordered_axes: Vec<SignedEvidenceAxis>,
+    axis_members: std::collections::BTreeMap<SignedEvidenceAxis, std::collections::BTreeSet<String>>,
+    alignments: std::collections::BTreeMap<String, SignedEvidenceContribution>,
+}
+impl SignedEvidenceFibre {
+    pub fn new(ordered_axes: Vec<SignedEvidenceAxis>) -> Result<Self, SignedEvidenceError> {
+        let mut axis_members = std::collections::BTreeMap::new();
+        for axis in &ordered_axes {
+            if !axis.valid() { return Err(SignedEvidenceError::InvalidAxis); }
+            if axis_members.insert(axis.clone(), std::collections::BTreeSet::new()).is_some() {
+                return Err(SignedEvidenceError::DuplicateAxis);
+            }
+        }
+        Ok(Self { ordered_axes, axis_members, alignments: std::collections::BTreeMap::new() })
+    }
+
+    /// The caller supplies candidate correspondence, never an inferred review.
+    /// Zero means a present unresolved contribution, not evidence of either sign.
+    /// Return false on exact replay; changed identity or foreign axis has no effect.
+    pub fn append_candidate(&mut self, axis: &SignedEvidenceAxis, alignment_ref: &str,
+        observation: &EvidenceObservation, sign: crate::balanced_ternary::Trit)
+        -> Result<bool, SignedEvidenceError> {
+        observation.validate().map_err(SignedEvidenceError::InvalidObservation)?;
+        if alignment_ref.trim().is_empty() { return Err(SignedEvidenceError::InvalidAlignment); }
+        if !self.axis_members.contains_key(axis) { return Err(SignedEvidenceError::ForeignAxis); }
+        if axis.predicate_ref != observation.predicate_ref { return Err(SignedEvidenceError::PredicateMismatch); }
+        let contribution = SignedEvidenceContribution {
+            axis: axis.clone(), alignment_ref: alignment_ref.into(),
+            observation_ref: observation.observation_ref.clone(),
+            source_revision_ref: observation.source_revision_ref.clone(),
+            span_ref: observation.span.span_ref.clone(),
+            span_kind: observation.span.kind.clone(), value_ref: observation.value_ref.clone(), sign,
+        };
+        if let Some(old) = self.alignments.get(alignment_ref) {
+            return if old == &contribution { Ok(false) } else { Err(SignedEvidenceError::ConflictingReplay) };
+        }
+        self.axis_members.get_mut(axis).expect("checked axis").insert(alignment_ref.into());
+        self.alignments.insert(alignment_ref.into(), contribution);
+        Ok(true)
+    }
+    pub fn inverse(&self, axis: &SignedEvidenceAxis) -> Option<Vec<&SignedEvidenceContribution>> {
+        self.axis_members.get(axis).map(|members|
+            members.iter().map(|r| &self.alignments[r]).collect())
+    }
+    pub fn status(&self, axis: &SignedEvidenceAxis) -> Option<SignedEvidenceStatus> {
+        use crate::balanced_ternary::Trit;
+        let members = self.inverse(axis)?;
+        Some(SignedEvidenceStatus::from_support(
+            members.iter().any(|r| r.sign == Trit::Pos),
+            members.iter().any(|r| r.sign == Trit::Neg)))
+    }
+    /// Explicit finite chart: retain axis order and conflict/unknown distinctions
+    /// via status/inverse, never infer review or an infinite 3-adic object.
+    pub fn coarse_chart(&self) -> crate::balanced_ternary::CenteredBigintFibre {
+        let trits = self.ordered_axes.iter().map(|a|
+            self.status(a).expect("declared axis").coarse_trit()).collect::<Vec<_>>();
+        crate::balanced_ternary::CenteredBigintFibre::encode(&trits)
+    }
+    pub fn axes(&self) -> &[SignedEvidenceAxis] { &self.ordered_axes }
+}
+
+#[cfg(test)]
+mod signed_evidence_tests {
+    use super::*;
+    use crate::balanced_ternary::Trit;
+    fn axis(scope: &str, prop: &str) -> SignedEvidenceAxis {
+        SignedEvidenceAxis { consumer_scope_ref: scope.into(), proposition_ref: prop.into(), predicate_ref: "p".into() }
+    }
+    fn observation(r: &str, structured: bool) -> EvidenceObservation {
+        let revision = format!("revision:{r}");
+        let span = if structured {
+            EvidenceSpan::structured(revision.clone(), format!("span:{r}"), "structured:coordinate").unwrap()
+        } else { EvidenceSpan::text(revision.clone(), format!("span:{r}"), 0, 1).unwrap() };
+        EvidenceObservation { observation_ref: format!("observation:{r}"), source_revision_ref: revision,
+            span, predicate_ref: "p".into(), value_ref: "candidate-value".into(),
+            candidate_only: true, creates_semantic_authority: false, applicability_promoted: false, claim_truth_promoted: false }
+    }
+    #[test]
+    fn all_four_statuses_and_lossy_zero_chart() {
+        for positive in [false, true] { for negative in [false, true] {
+            let status = SignedEvidenceStatus::from_support(positive, negative);
+            assert_eq!(status.coarse_trit().value(), (positive as i8)-(negative as i8));
+        }}
+        assert_ne!(SignedEvidenceStatus::Neither, SignedEvidenceStatus::Both);
+        assert_eq!(SignedEvidenceStatus::Neither.coarse_trit(), SignedEvidenceStatus::Both.coarse_trit());
+    }
+    #[test]
+    fn same_operator_on_text_and_structured_sources_preserves_signed_inverse() {
+        for (scope, structured) in [("text-consumer", false), ("structured-consumer", true)] {
+            let a = axis(scope, "proposition-a"); let b = axis(scope, "proposition-b");
+            let mut f = SignedEvidenceFibre::new(vec![a.clone(), b.clone()]).unwrap();
+            let plus = observation("plus", structured); let minus = observation("minus", structured);
+            assert_eq!(f.status(&a), Some(SignedEvidenceStatus::Neither));
+            assert_eq!(f.append_candidate(&a, "plus-alignment", &plus, Trit::Pos), Ok(true));
+            assert_eq!(f.append_candidate(&a, "plus-alignment", &plus, Trit::Pos), Ok(false));
+            assert_eq!(f.append_candidate(&a, "minus-alignment", &minus, Trit::Neg), Ok(true));
+            assert_eq!(f.status(&a), Some(SignedEvidenceStatus::Both));
+            assert_eq!(f.status(&b), Some(SignedEvidenceStatus::Neither));
+            assert_eq!(f.coarse_chart().decode(), Some(vec![Trit::Zero, Trit::Zero]));
+            assert_eq!(f.inverse(&a).unwrap().len(), 2);
+            assert!(f.inverse(&b).unwrap().is_empty());
+            let before = f.clone();
+            assert_eq!(f.append_candidate(&b, "plus-alignment", &plus, Trit::Pos), Err(SignedEvidenceError::ConflictingReplay));
+            assert_eq!(f.append_candidate(&axis("foreign", "proposition-a"), "foreign", &plus, Trit::Pos), Err(SignedEvidenceError::ForeignAxis));
+            let mut changed = plus.clone(); changed.value_ref = "changed-value".into();
+            assert_eq!(f.append_candidate(&a, "plus-alignment", &changed, Trit::Pos), Err(SignedEvidenceError::ConflictingReplay));
+            assert_eq!(f, before);
+            assert_eq!(f.status(&axis("foreign", "proposition-a")), None);
+        }
+    }
+}
