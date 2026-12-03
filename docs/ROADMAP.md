@@ -1,5 +1,9 @@
 # SensibLaw / SLR Production Roadmap
 
+## Controlling P0 — graph-first incremental world
+
+[Graph-first P0 phases, deliverables and function-level regression ledger](roadmap/graph_first_incremental_world_p0.md) is the binding cross-sprint contract for recursive source arrival, indexed world extension and auxiliary materialisation. It preserves the original M7 and production authority boundaries, names the exact remaining regressions, and requires original measured gates plus graph-local acceptance. No canonical JSON ledger, per-article whole-world reconstruction or auxiliary store. Runtime closure remains open.
+
 **Production implementation:** `chboishabba/slr`  
 **Golden semantic/reference contracts:** `chboishabba/dashi_agda`
 
