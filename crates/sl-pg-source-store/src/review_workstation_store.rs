@@ -210,6 +210,7 @@ pub(crate) fn install_review_workstation_on_client(
         -- Historical receipts retain NULL, never fabricated predecessors.
         ALTER TABLE semantic.review_receipt ADD COLUMN IF NOT EXISTS previous_status_ref TEXT;
         ALTER TABLE semantic.review_receipt ADD COLUMN IF NOT EXISTS successor_status_ref TEXT;
+        ALTER TABLE semantic.review_receipt ADD COLUMN IF NOT EXISTS qualification_ref TEXT;
         "#,
     )?;
     Ok(())
@@ -498,10 +499,36 @@ pub fn apply_persisted_review_command(
 
     let mut item = load_review_item_with_client(&mut tx, &command.review_item_ref)?
         .ok_or(ReviewWorkstationStoreError::ExistingRowConflict)?;
+    // Reconstruct an exact new-format historical receipt against its own
+    // predecessor, never apply it against today's state. Legacy receipts
+    // without a predecessor cannot establish an exact command replay.
+    if let Some(row)=tx.query_opt("SELECT previous_status_ref,qualification_ref
+        FROM semantic.review_receipt WHERE command_ref=$1",&[&command.command_ref])?{
+        let prior:Option<String>=row.get(0);
+        let qualification:Option<String>=row.get(1);
+        if command.action==ReviewAction::Qualify && qualification!=command.qualification_ref{
+            return Err(ReviewWorkstationStoreError::ExistingRowConflict);
+        }
+        let mut historical=item.clone();
+        historical.current_status=status_from_db(prior.as_deref()
+            .ok_or(ReviewWorkstationStoreError::ExistingRowConflict)?)?;
+        let receipt=apply_review_command(&mut historical,command)
+            .map_err(|_|ReviewWorkstationStoreError::InvalidDomainObject)?;
+        persist_review_receipt_with_client(&mut tx,&receipt)?;
+        tx.commit()?;
+        return Ok((receipt,item));
+    }
     let receipt = apply_review_command(&mut item, command)
         .map_err(|_| ReviewWorkstationStoreError::InvalidDomainObject)?;
 
     persist_review_receipt_with_client(&mut tx, &receipt)?;
+    if command.action==ReviewAction::Qualify{
+        if tx.execute("UPDATE semantic.review_receipt SET qualification_ref=$2
+            WHERE command_ref=$1 AND qualification_ref IS NULL",
+            &[&command.command_ref,&command.qualification_ref])?!=1{
+            return Err(ReviewWorkstationStoreError::ExistingRowConflict);
+        }
+    }
 
     let persisted = load_review_item_with_client(&mut tx, &command.review_item_ref)?
         .ok_or(ReviewWorkstationStoreError::ExistingRowConflict)?;
@@ -653,8 +680,8 @@ pub(crate) fn inspect_source_report_review_frontier_on_tx(tx:&mut postgres::Tran
             item.validate().map_err(|_|ReviewWorkstationStoreError::InvalidDomainObject)?;
             let receipts=tx.query("SELECT command_ref,semantic_ref,reviewer_ref,action_ref,effect_ref,effect_value_ref,
                 candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted,
-                to_jsonb(semantic.review_receipt)->>'previous_status_ref',to_jsonb(semantic.review_receipt)->>'successor_status_ref'
-                FROM semantic.review_receipt WHERE review_item_ref=$1 ORDER BY command_ref",&[&id])?;
+                to_jsonb(rr)->>'previous_status_ref',to_jsonb(rr)->>'successor_status_ref',to_jsonb(rr)->>'qualification_ref'
+                FROM semantic.review_receipt rr WHERE review_item_ref=$1 ORDER BY command_ref",&[&id])?;
             let mut history=Vec::new();
             for r in receipts{
                 if r.get::<_,String>(1)!=item.semantic_ref||!r.get::<_,bool>(6)||r.get::<_,bool>(7)
@@ -664,7 +691,8 @@ pub(crate) fn inspect_source_report_review_frontier_on_tx(tx:&mut postgres::Tran
                     "reviewer_ref":r.get::<_,String>(2),"action_ref":action,"effect_ref":r.get::<_,String>(4),
                     "effect_value_ref":r.get::<_,Option<String>>(5),
                     "previous_status_ref":r.get::<_,Option<String>>(10),
-                    "successor_status_ref":r.get::<_,Option<String>>(11)}));
+                    "successor_status_ref":r.get::<_,Option<String>>(11),
+                    "qualification_ref":r.get::<_,Option<String>>(12)}));
             }
             rows.push(json!({"review_item_ref":id,"semantic_ref":item.semantic_ref,
                 "item_kind":kind_db(item.item_kind),"current_status":status_db(item.current_status),
