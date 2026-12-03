@@ -26,6 +26,46 @@ exec 8>"$OUT/acceptance.lock"; flock -n 8 || exit 2
 call(){ timeout --kill-after=5s "$LIMIT" "$@"; }
 hold(){ printf "HOLD: %s\n" "$*" >&2; printf "%s\n" "$*" >>"$OUT/holds.txt"; }
 : >"$OUT/holds.txt"
+# Release gates are separate from the single-article production runner.
+# Require the original measured workload receipts at this integrated head.
+# Do not recompile a source merely to validate a retained receipt.
+for variable in SAME_RUN_RECEIPT SMALL_EDIT_RECEIPT SAME_DOMAIN_RECEIPT SLR_P0_EXACT_REPLAY_RECEIPT SLR_P0_PARITY_PUBLICATION SLR_P0_PARITY_CONSUMER;do
+  if [[ -z "${!variable:-}" ]];then hold "missing original regression input $variable";fi
+done
+[[ ! -s "$OUT/holds.txt" ]] || exit 3
+for receipt in "$SAME_RUN_RECEIPT" "$SMALL_EDIT_RECEIPT" "$SAME_DOMAIN_RECEIPT" "$SLR_P0_EXACT_REPLAY_RECEIPT";do
+  jq -e --arg head "$SLR_EXPECTED_HEAD" '.runtime_head==$head' "$receipt" >/dev/null ||
+    hold "foreign runtime head in original performance receipt: $receipt"
+done
+[[ ! -s "$OUT/holds.txt" ]] || exit 3
+call bash scripts/check_scale1_cold_source_baseline.sh --verify-receipt "$SAME_RUN_RECEIPT" >"$OUT/cold-gate.json" ||
+  hold "original cold source gate"
+TARGET_RATIO=0.1 call bash scripts/check_scale1_same_run_parser_relative.sh --verify-receipt "$SAME_RUN_RECEIPT" >"$OUT/parser-relative-gate.json" ||
+  hold "original measured post-parser <= 10% gate"
+call bash scripts/check_scale1_source_exact_replay_economy.sh --verify-receipt "$SLR_P0_EXACT_REPLAY_RECEIPT" >"$OUT/exact-replay-gate.json" ||
+  hold "original exact replay gate"
+MIN_REUSE_HITS=1 call bash scripts/check_scale1_same_domain_new_source.sh --verify-receipt "$SAME_DOMAIN_RECEIPT" >"$OUT/same-domain-gate.json" ||
+  hold "original same-domain reuse gate"
+SAME_RUN_RECEIPT="$SAME_RUN_RECEIPT" SMALL_EDIT_RECEIPT="$SMALL_EDIT_RECEIPT" SAME_DOMAIN_RECEIPT="$SAME_DOMAIN_RECEIPT" \
+  OUTPUT="$OUT/economy-closure.json" call bash scripts/check_scale1_economy_closure.sh >"$OUT/economy-closure.log" ||
+  hold "original combined small-edit/economy gate"
+[[ ! -s "$OUT/holds.txt" ]] || exit 3
+# Reference comparison is explicit, read-only, and uses an already published
+# original historical fixture. Never create a full numeric prefix for this gate.
+jq -e '.schema=="slr.native-source-relation-prefix.v1" and .candidate_only==true
+    and .world_truth_paid==false and
+    ([.source_revision_ref,.parser_run_ref,.numeric_run_ref,.document_ref,.snapshot_ref,.packet_sha256,.source_sha256]|
+     all(type=="string" and length>0))' "$SLR_P0_PARITY_PUBLICATION" >/dev/null ||
+  { hold "foreign historical parity fixture"; exit 3; }
+mapfile -t parity_args < <(jq -r --arg c "$SLR_P0_PARITY_CONSUMER" \
+  '[.source_revision_ref,.parser_run_ref,$c,.numeric_run_ref,.document_ref,.snapshot_ref,.packet_sha256,.source_sha256][]' \
+  "$SLR_P0_PARITY_PUBLICATION")
+call "$BIN" numeric-pnf-native source-report-discovery-parity "${parity_args[@]}" >"$OUT/source-report-parity.json" ||
+  hold "historical versus direct source report comparator held"
+jq -e '.same_snapshot_exact_report_parity==true and .source_local_incidence_parity==true and .incidence_count>0
+    and .writes_database==false and .semantic_payment_created==false' "$OUT/source-report-parity.json" >/dev/null ||
+  hold "nonvacuous original discovery incidence parity not established"
+[[ ! -s "$OUT/holds.txt" ]] || exit 3
 if [[ -n "${SLR_P0_ORIGINAL_FRONTIER:-}" ]];then call "$DRIVER" "$SLR_WORLD_ROOT" frontier "$SLR_P0_ORIGINAL_FRONTIER" >"$OUT/frontier.json"; fi
 exhausted=0; start=$SECONDS
 for ((i=1;i<=STEPS;i++));do
