@@ -38,6 +38,27 @@ CREATE TABLE IF NOT EXISTS ingest.source_report_candidate_delta_member(
  FOREIGN KEY(consumer_ref,request_ref) REFERENCES ingest.source_report_candidate_incidence(consumer_ref,request_ref));
 CREATE INDEX IF NOT EXISTS source_report_candidate_delta_member_inverse_idx
  ON ingest.source_report_candidate_delta_member(consumer_ref,request_ref,delta_ref);
+
+CREATE TABLE IF NOT EXISTS ingest.source_report_campaign_head(
+ consumer_ref text NOT NULL,campaign_ref text NOT NULL,genesis_ref text NOT NULL,
+ sequence bigint NOT NULL DEFAULT 0 CHECK(sequence>=0),head_ref text NOT NULL,
+ PRIMARY KEY(consumer_ref,campaign_ref));
+CREATE TABLE IF NOT EXISTS ingest.source_report_campaign_step(
+ consumer_ref text NOT NULL,campaign_ref text NOT NULL,operation_ref text NOT NULL,
+ sequence bigint NOT NULL CHECK(sequence>0),prior_ref text NOT NULL,step_ref text NOT NULL,
+ delta_ref text NOT NULL,active_route text NOT NULL,selection_ref text NOT NULL,
+ PRIMARY KEY(consumer_ref,campaign_ref,operation_ref),
+ UNIQUE(consumer_ref,campaign_ref,sequence),UNIQUE(consumer_ref,campaign_ref,step_ref),
+ FOREIGN KEY(consumer_ref,campaign_ref) REFERENCES ingest.source_report_campaign_head(consumer_ref,campaign_ref),
+ FOREIGN KEY(consumer_ref,delta_ref) REFERENCES ingest.source_report_candidate_delta(consumer_ref,delta_ref));
+CREATE TABLE IF NOT EXISTS ingest.source_report_campaign_nomination(
+ consumer_ref text NOT NULL,campaign_ref text NOT NULL,operation_ref text NOT NULL,
+ route text NOT NULL,witness_ref text NOT NULL,
+ PRIMARY KEY(consumer_ref,campaign_ref,operation_ref,route,witness_ref),
+ FOREIGN KEY(consumer_ref,campaign_ref,operation_ref)
+ REFERENCES ingest.source_report_campaign_step(consumer_ref,campaign_ref,operation_ref));
+CREATE INDEX IF NOT EXISTS source_report_campaign_nomination_route_idx
+ ON ingest.source_report_campaign_nomination(consumer_ref,campaign_ref,route,operation_ref);
 CREATE OR REPLACE FUNCTION ingest.guard_source_candidate_delta_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_TABLE_NAME='source_report_candidate_delta' AND TG_OP='UPDATE' THEN
@@ -61,7 +82,7 @@ $$;
 DO $$
 DECLARE t TEXT;
 BEGIN
- FOREACH t IN ARRAY ARRAY['source_report_candidate_incidence','source_report_candidate_delta','source_report_candidate_delta_member'] LOOP
+ FOREACH t IN ARRAY ARRAY['source_report_candidate_incidence','source_report_candidate_delta','source_report_candidate_delta_member','source_report_campaign_step','source_report_campaign_nomination'] LOOP
  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=('ingest.'||t)::regclass AND tgname='guard_source_candidate_delta_mutation') THEN
  EXECUTE format('CREATE TRIGGER guard_source_candidate_delta_mutation BEFORE UPDATE OR DELETE ON ingest.%I FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_candidate_delta_mutation()',t);
  END IF;
@@ -130,6 +151,96 @@ pub fn install_native_source_candidate_delta(config:&DatabaseConfig)->Result<(),
     tx.commit().map_err(pg)
 }
 
+
+fn campaign_request(v:&Value)->Result<(&str,&str,i64,&str,&str,&str),String>{
+    if v["schema"]!="slr.candidate-campaign-step.v1"{return Err("foreign campaign step schema".into());}
+    let sequence=v["expected_sequence"].as_i64().filter(|n|*n>=0).ok_or("invalid expected sequence")?;
+    Ok((field(v,"campaign_ref")?,field(v,"operation_ref")?,sequence,field(v,"expected_head_ref")?,
+        field(v,"active_route")?,field(v,"selection_ref")?))
+}
+
+/// Explicit empty publication chain initialization. Genesis is an operator
+/// supplied immutable scope pin, NOT an assertion that legacy campaign state
+/// has been migrated. Existing chains cannot be reset or rebound.
+pub fn initialize_native_candidate_campaign(config:&DatabaseConfig,consumer:&str,campaign:&str,genesis:&str)
+    ->Result<Value,String>{
+    if [consumer,campaign,genesis].iter().any(|s|s.trim().is_empty()){return Err("empty campaign scope".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    let head=digest(&json!(["slr.candidate-campaign-genesis.v1",consumer,campaign,genesis]))?;
+    tx.execute("INSERT INTO ingest.source_report_campaign_head(consumer_ref,campaign_ref,genesis_ref,head_ref)
+        VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",&[&consumer,&campaign,&genesis,&head]).map_err(pg)?;
+    let row=tx.query_one("SELECT genesis_ref,sequence,head_ref FROM ingest.source_report_campaign_head
+        WHERE consumer_ref=$1 AND campaign_ref=$2 FOR UPDATE",&[&consumer,&campaign]).map_err(pg)?;
+    if row.get::<_,String>(0)!=genesis{return Err("campaign genesis changed".into());}
+    let result=json!({"schema":"slr.candidate-campaign-head.v1","consumer_ref":consumer,"campaign_ref":campaign,
+        "genesis_ref":genesis,"sequence":row.get::<_,i64>(1),"head_ref":row.get::<_,String>(2),
+        "legacy_migration_paid":false,"candidate_only":true});
+    tx.commit().map_err(pg)?;Ok(result)
+}
+
+/// Source-publication checkpoint, not the entire acquisition/lease scheduler.
+/// Replay uses immutable operation identity before CAS, including when a later
+/// head exists. Stale or changed operation rolls back the original transaction.
+fn advance_campaign_on_tx(tx:&mut Transaction<'_>,consumer:&str,delta_ref:&str,request:&Value,
+    nominations:&Value)->Result<Value,String>{
+    let (campaign,operation,expected,prior,active,selection)=campaign_request(request)?;
+    let next=expected.checked_add(1).ok_or("campaign sequence overflow")?;
+    let step=digest(&json!(["slr.candidate-campaign-step.v1",consumer,campaign,operation,next,prior,delta_ref,active,selection]))?;
+    let head=tx.query_opt("SELECT sequence,head_ref FROM ingest.source_report_campaign_head
+        WHERE consumer_ref=$1 AND campaign_ref=$2 FOR UPDATE",&[&consumer,&campaign]).map_err(pg)?
+        .ok_or("uninitialized campaign publication scope")?;
+    let current:i64=head.get(0);let current_ref:String=head.get(1);
+    let existing=tx.query_opt("SELECT sequence,prior_ref,step_ref,delta_ref,active_route,selection_ref
+        FROM ingest.source_report_campaign_step WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3",
+        &[&consumer,&campaign,&operation]).map_err(pg)?;
+    let replay=existing.is_some();
+    if let Some(r)=existing{
+        if r.get::<_,i64>(0)!=next||r.get::<_,String>(1)!=prior||r.get::<_,String>(2)!=step
+          ||r.get::<_,String>(3)!=delta_ref||r.get::<_,String>(4)!=active||r.get::<_,String>(5)!=selection
+          ||current<next||(current==next&&current_ref!=step){
+            return Err("changed campaign operation replay".into());
+        }
+    }else{
+        if current!=expected||current_ref!=prior{return Err("stale campaign checkpoint".into());}
+        tx.execute("INSERT INTO ingest.source_report_campaign_step
+          (consumer_ref,campaign_ref,operation_ref,sequence,prior_ref,step_ref,delta_ref,active_route,selection_ref)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+          &[&consumer,&campaign,&operation,&next,&prior,&step,&delta_ref,&active,&selection]).map_err(pg)?;
+        let count=tx.execute("INSERT INTO ingest.source_report_campaign_nomination
+          (consumer_ref,campaign_ref,operation_ref,route,witness_ref)
+          SELECT $1,$2,$3,x.route,x.witness_ref FROM jsonb_to_recordset($4::jsonb) AS x(route text,witness_ref text)",
+          &[&consumer,&campaign,&operation,nominations]).map_err(pg)?;
+        if count!=array(&json!({"rows":nominations}),"rows")?.len() as u64{return Err("nomination count mismatch".into());}
+        if tx.execute("UPDATE ingest.source_report_campaign_head SET sequence=$4,head_ref=$5
+          WHERE consumer_ref=$1 AND campaign_ref=$2 AND sequence=$3 AND head_ref=$6",
+          &[&consumer,&campaign,&expected,&next,&step,&prior]).map_err(pg)?!=1{return Err("campaign CAS lost".into());}
+    }
+    let rows=tx.query("SELECT route,witness_ref FROM ingest.source_report_campaign_nomination
+        WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3
+        ORDER BY route COLLATE \"C\",witness_ref COLLATE \"C\"",&[&consumer,&campaign,&operation]).map_err(pg)?;
+    let reopened=rows.iter().map(|r|json!({"route":r.get::<_,String>(0),"witness_ref":r.get::<_,String>(1)})).collect::<Vec<_>>();
+    if json!(reopened)!=*nominations{return Err("campaign nomination inverse changed".into());}
+    Ok(json!({"schema":"slr.candidate-campaign-step-receipt.v1","campaign_ref":campaign,
+        "operation_ref":operation,"sequence":next,"prior_ref":prior,"step_ref":step,"delta_ref":delta_ref,
+        "active_route":active,"selection_ref":selection,"exact_replay":replay,
+        "head_advanced":!replay,"nomination_count":reopened.len(),"candidate_only":true,
+        "registered_dependency_dispatch_paid":false,"legacy_migration_paid":false}))
+}
+
+/// Read one scope head; no campaign or world inventory.
+pub fn inspect_native_candidate_campaign(config:&DatabaseConfig,consumer:&str,campaign:&str)->Result<Value,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().read_only(true).start().map_err(pg)?;
+    let row=tx.query_opt("SELECT genesis_ref,sequence,head_ref FROM ingest.source_report_campaign_head
+        WHERE consumer_ref=$1 AND campaign_ref=$2",&[&consumer,&campaign]).map_err(pg)?.ok_or("unknown campaign")?;
+    let v=json!({"schema":"slr.candidate-campaign-head.v1","consumer_ref":consumer,"campaign_ref":campaign,
+        "genesis_ref":row.get::<_,String>(0),"sequence":row.get::<_,i64>(1),"head_ref":row.get::<_,String>(2),
+        "legacy_migration_paid":false,"candidate_only":true});
+    tx.rollback().map_err(pg)?;Ok(v)
+}
+
 /// Private to native source transaction. Caller must have checked the exact
 /// original source/parser/PNF inventory; this function cannot grant authority.
 pub(crate) fn publish_on_tx(tx:&mut Transaction<'_>,consumer:&str,revision:&str,parser:&str,
@@ -187,11 +298,17 @@ pub(crate) fn publish_on_tx(tx:&mut Transaction<'_>,consumer:&str,revision:&str,
         WHERE consumer_ref=$1 AND delta_ref=$2 AND NOT sealed",&[&consumer,&delta_ref]).map_err(pg)?!=1{
         return Err("candidate delta sealing mismatch".into());
     }
+    let campaign_step=match delta.get("campaign_step"){
+        Some(request)=>Some(advance_campaign_on_tx(tx,consumer,&delta_ref,request,nominations)?),
+        None=>None,
+    };
+    let advanced=campaign_step.as_ref().is_some_and(|r|r["head_advanced"]==true);
     Ok(json!({"schema":"slr.native-source-candidate-delta-receipt.v1","consumer_ref":consumer,
         "delta_ref":delta_ref,"source_revision_ref":revision,"parser_run_ref":parser,"source_sha256":source_sha,
         "inventory_sha256":inventory,"article_route":route,"association_count":count,"new_incidence_rows":inserted,
         "new_delta":prior.is_none(),"exact_source_delta_readback":true,"candidate_only":true,
-        "world_truth_paid":false,"proof_payment_created":false,"campaign_checkpoint_advanced":false}))
+        "world_truth_paid":false,"proof_payment_created":false,"campaign_checkpoint_advanced":advanced,
+        "candidate_campaign_step":campaign_step}))
 }
 
 /// Bounded endpoint lookup. Only sealed historical candidate observations;
