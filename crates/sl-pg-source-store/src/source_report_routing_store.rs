@@ -1416,6 +1416,20 @@ impl CheckedSplice{
     }
 }
 
+/// Reuse the sealed-edit chart for original numeric demand anchors.
+/// A changed anchor stays unresolved; matching coordinates are nominations,
+/// not transported evidence or a semantic identity theorem.
+pub(crate) fn checked_source_splice_transport(old:&str,new:&str,
+    edit:[usize;3],spans:&[(i64,i64)])->Result<Vec<Option<(i64,i64)>>,String>{
+    let bounds=|s:&str|s.char_indices().map(|(i,_)|i).chain(std::iter::once(s.len())).collect::<Vec<_>>();
+    let ob=bounds(old);let nb=bounds(new);
+    let chart=CheckedSplice::verify(old,&ob,new,&nb,edit[0],edit[1],edit[2])?;
+    if spans.iter().any(|&(a,b)|a<0||b<=a||usize::try_from(b).ok().is_none_or(|z|z>=ob.len())){
+        return Err("foreign original anchor span".into());
+    }
+    Ok(spans.iter().map(|&span|chart.transport(span)).collect())
+}
+
 /// Non-overlapping job coordinates admit at most one exact target span.
 /// If the partition changes (split/merge), preserve unmatched residuals.
 /// For a same-revision comparison require original region ref as well.

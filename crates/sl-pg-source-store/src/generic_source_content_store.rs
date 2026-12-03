@@ -862,3 +862,171 @@ pub fn inspect_scoped_source_selection(config:&DatabaseConfig,request:&ScopedSou
     tx.commit().map_err(selection_pg)?;
     Ok(result)
 }
+
+
+/// Return the exact current selected transition or refuse stale/foreign
+/// work. Historical selection replay is not a work authorisation.
+fn require_selection_head_tx(tx:&mut postgres::Transaction<'_>,request:&ScopedSourceSelection)
+    ->Result<(String,String,Option<String>),String>{
+    let (scope,transition)=request.coordinates()?;
+    let row=tx.query_opt("SELECT t.transition_ref,t.before_revision_ref,t.after_revision_ref,
+            t.receipt,i.current_status_ref
+        FROM ingest.generic_source_selection_transition t
+        JOIN semantic.review_receipt r ON r.command_ref=t.review_command_ref
+        JOIN semantic.review_item i ON i.review_item_ref=r.review_item_ref
+        WHERE t.scope_ref=$1 ORDER BY t.sequence DESC LIMIT 1",&[&scope])
+        .map_err(selection_pg)?.ok_or("selection not committed")?;
+    let receipt:serde_json::Value=row.get(3);
+    if row.get::<_,String>(0)!=transition||row.get::<_,String>(2)!=request.next_revision_ref
+        ||row.get::<_,String>(4)!="accepted"
+        ||receipt["request"]!=serde_json::to_value(request).map_err(|e|e.to_string())?{
+        return Err("source selection no longer current".into());
+    }
+    Ok((scope,transition,row.get(1)))
+}
+
+/// Reopen original registered demand anchors, transport their exact token
+/// spans through the checked canonical splice, and run the original
+/// bounded numeric prefix producer. No old candidate, evidence, witness,
+/// sufficiency, or demand ID is copied. Unmatched anchors stay residuals.
+/// Same canonical PostgreSQL spine only. One bounded pass, resumable by
+/// the original producer's durable sentence receipts.
+pub fn advance_scoped_source_selection_pnf(config:&DatabaseConfig,
+    request:&ScopedSourceSelection,successor_parser_run:&str,source_root:&std::path::Path,
+    edit:[usize;3],max_sentences:usize)->Result<serde_json::Value,String>{
+    use serde_json::{json,Value};
+    if !(1..=64).contains(&max_sentences)||successor_parser_run.trim().is_empty(){
+        return Err("invalid successor PNF budget or parser coordinate".into());
+    }
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(selection_pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start().map_err(selection_pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(selection_pg)?;
+    let (scope,transition,before)=require_selection_head_tx(&mut tx,request)?;
+    let Some(before)=before else{
+        return Ok(json!({"status":"held_initial_selection_requires_original_query_registration",
+            "transition_ref":transition,"successor_execution_paid":false}));
+    };
+    let (old,old_text)=load_generic_text_source_on_client(&mut tx,&before).map_err(|e|e.to_string())?;
+    let (new,new_text)=load_generic_text_source_on_client(&mut tx,&request.next_revision_ref).map_err(|e|e.to_string())?;
+    if old.source_ref!=request.source_ref||new.source_ref!=request.source_ref
+        ||old.provider_ref!=request.provider_ref||new.provider_ref!=request.provider_ref{
+        return Err("foreign source selection inverse".into());
+    }
+    let installed:bool=tx.query_one("SELECT to_regclass('execution.slr_native_consumer_source_interval') IS NOT NULL
+        AND to_regclass('execution.semantic_pnf_consumer_horizon_work_queue') IS NOT NULL",&[])
+        .map_err(selection_pg)?.get(0);
+    if !installed{return Ok(json!({"status":"held_original_registration_owner_absent",
+        "transition_ref":transition,"successor_execution_paid":false}));}
+    // Only original interval registrations with an existing work key are
+    // predecessors. Every token must belong to that exact source run/doc.
+    let rows=tx.query("SELECT DISTINCT i.demand_id,i.run_ref,i.document_ref,i.parser_run_ref,
+        d.residual_type_symbol_id,d.expected_target_kind,d.recency_class,
+        i.start_char,i.end_char
+        FROM execution.slr_native_consumer_source_interval i
+        JOIN execution.semantic_pnf_demand d USING(demand_id)
+        JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+        WHERE i.consumer_ref=$1 AND i.query_ref=$2 AND i.policy_ref=$3
+          AND i.source_revision_ref=$4 AND i.source_sha256=$5
+          AND i.document_ref=$6 AND r.run_ref=i.run_ref AND r.document_ref=i.document_ref
+          AND EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue w
+            WHERE w.demand_id=i.demand_id AND w.consumer_ref=i.consumer_ref
+              AND w.query_ref=i.query_ref AND w.policy_ref=i.policy_ref)
+        ORDER BY i.demand_id,i.run_ref,i.document_ref,i.parser_run_ref LIMIT 4097",
+        &[&request.consumer_ref,&request.query_ref,&request.policy_ref,&before,
+          &old.content_digest_ref.strip_prefix("sha256:").ok_or("invalid original digest")?,
+          &old.document_ref]).map_err(selection_pg)?;
+    if rows.len()>4096{return Err("successor predecessor budget exceeded".into());}
+    let mut anchors=Vec::new();let mut residuals=Vec::new();
+    let mut focus:Option<i64>=None;
+    for row in rows{
+        let id:i64=row.get(0);let run:String=row.get(1);let doc:String=row.get(2);
+        let tokens=tx.query("SELECT t.run_ref,t.document_ref,t.start_char,t.end_char,t.representation_version=2
+            FROM execution.semantic_pnf_demand d
+            JOIN execution.semantic_pnf_object_token_support s ON s.object_id=d.source_object_id
+            JOIN execution.semantic_parser_token t USING(token_id)
+            WHERE d.demand_id=$1 ORDER BY t.start_char,t.end_char,t.token_id LIMIT 4097",&[&id]).map_err(selection_pg)?;
+        if tokens.len()>4096{return Err("anchor token budget exceeded".into());}
+        let mut spans=Vec::new();
+        for t in tokens{
+            if t.get::<_,String>(0)!=run||t.get::<_,String>(1)!=doc||!t.get::<_,bool>(4){
+                return Err("foreign original demand token".into());
+            }
+            spans.push((t.get::<_,i64>(2),t.get::<_,i64>(3)));
+        }
+        if spans.is_empty(){residuals.push(json!({"before_demand_id":id,"reason":"missing_original_token_anchor"}));continue;}
+        let mapped=crate::source_report_routing_store::checked_source_splice_transport(&old_text,&new_text,edit,&spans)?;
+        let Some(targets)=mapped.into_iter().collect::<Option<Vec<_>>>() else{
+            residuals.push(json!({"before_demand_id":id,"reason":"changed_anchor_requires_query_reconstruction"}));continue;
+        };
+        // The original prefix owner includes the whole containing sentence.
+        // A multi-token anchor may span several sentences; include the last.
+        let last=targets.iter().map(|s|s.1-1).max().ok_or("empty transported anchor")?;
+        focus=Some(focus.map_or(last,|f|f.max(last)));
+        anchors.push(json!({"before_demand_id":id,"before_run_ref":run,
+            "before_parser_run_ref":row.get::<_,String>(3),"before_spans":spans,
+            "after_spans":targets,"residual_type_symbol_id":row.get::<_,i64>(4),
+            "expected_target_kind":row.get::<_,i16>(5),"recency_class":row.get::<_,i16>(6),
+            "before_interval":[row.get::<_,i64>(7),row.get::<_,i64>(8)]}));
+    }
+    tx.commit().map_err(selection_pg)?;
+    let Some(focus)=focus else{return Ok(json!({"status":"held_no_transportable_original_anchor",
+        "transition_ref":transition,"residuals":residuals,"successor_execution_paid":false}));};
+    let publication=crate::run_native_numeric_prefix_slice(config,config.database_url(),
+        &request.next_revision_ref,successor_parser_run,source_root,max_sentences,focus)
+        .map_err(|e|e.to_string())?;
+    if publication.original_source_revision_ref!=request.next_revision_ref
+        ||publication.original_parser_run_ref!=successor_parser_run
+        ||format!("sha256:{}",publication.original_source_sha256)!=new.content_digest_ref{
+        return Err("foreign successor producer receipt".into());
+    }
+    // Compilation publishes immutable source facts, not query authority.
+    // Recheck the selection after the independently checkpointed pass.
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start().map_err(selection_pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(selection_pg)?;
+    require_selection_head_tx(&mut tx,request)?;
+    let mut nominations=Vec::new();
+    if publication.sentence_jobs_remaining==0&&publication.exact_parser_sentence_receipts{
+        for anchor in &anchors{
+            let spans:Vec<(i64,i64)>=serde_json::from_value(anchor["after_spans"].clone()).map_err(|e|e.to_string())?;
+            let starts=spans.iter().map(|s|s.0).collect::<Vec<_>>();
+            let ends=spans.iter().map(|s|s.1).collect::<Vec<_>>();
+            let residual=anchor["residual_type_symbol_id"].as_i64().ok_or("missing residual kind")?;
+            let kind=i16::try_from(anchor["expected_target_kind"].as_i64().ok_or("missing target kind")?).map_err(|_|"target kind overflow")?;
+            let recency=i16::try_from(anchor["recency_class"].as_i64().ok_or("missing recency class")?).map_err(|_|"recency class overflow")?;
+            // Exact ordered token-support inverse on independently produced
+            // demands. Same shape is not a proof of semantic equivalence.
+            let candidates=tx.query("SELECT d.demand_id
+                FROM execution.semantic_pnf_demand d
+                JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+                JOIN execution.semantic_pnf_object_token_support s ON s.object_id=d.source_object_id
+                JOIN execution.semantic_parser_token t USING(token_id)
+                WHERE r.run_ref=$1 AND r.document_ref=$2 AND d.residual_type_symbol_id=$3
+                  AND d.expected_target_kind=$4 AND d.recency_class=$5
+                GROUP BY d.demand_id
+                HAVING bool_and(t.run_ref=$1 AND t.document_ref=$2 AND t.representation_version=2)
+                  AND array_agg(t.start_char ORDER BY t.start_char,t.end_char,t.token_id)=$6::bigint[]
+                  AND array_agg(t.end_char ORDER BY t.start_char,t.end_char,t.token_id)=$7::bigint[]
+                ORDER BY d.demand_id LIMIT 2",
+                &[&publication.numeric_run_ref,&new.document_ref,&residual,&kind,&recency,&starts,&ends])
+                .map_err(selection_pg)?;
+            if candidates.len()!=1{
+                residuals.push(json!({"before_demand_id":anchor["before_demand_id"],
+                    "reason":if candidates.is_empty(){"successor_demand_missing"}else{"successor_demand_ambiguous"}}));
+                continue;
+            }
+            let id:i64=candidates[0].get(0);
+            nominations.push(json!({"anchor":anchor,"after_demand_id":id,
+                "after_numeric_run_ref":publication.numeric_run_ref,
+                "after_document_ref":new.document_ref,"after_parser_run_ref":successor_parser_run,
+                "exact_coordinate_shape_candidate":true,"semantic_equivalence_paid":false}));
+        }
+    }
+    tx.commit().map_err(selection_pg)?;
+    Ok(json!({"schema":"slr.scoped-selection-successor-pnf.v1","scope_ref":scope,"transition_ref":transition,
+        "status":if publication.sentence_jobs_remaining!=0{"continue_original_numeric_producer"}else if nominations.is_empty(){"held_successor_query_reconstruction"}else{"successor_demand_candidates"},
+        "publication":publication,"nominations":nominations,"residuals":residuals,
+        "candidate_only":true,"query_registration_paid":false,"successor_execution_paid":false,
+        "independent_support_transport_paid":false,"formal_payment_paid":false}))
+}
