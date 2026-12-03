@@ -1990,6 +1990,12 @@ pub(crate) fn register_native_h3_dependencies(tx:&mut postgres::Transaction<'_>,
           UNION SELECT 1::smallint,s.token_id FROM execution.semantic_pnf_candidate_universe u
             JOIN execution.semantic_pnf_object_token_support s ON s.object_id=u.target_id
             WHERE u.demand_id=$1 AND u.target_kind=1
+          UNION SELECT 1::smallint,s.token_id FROM execution.semantic_pnf_demand d
+            JOIN execution.semantic_pnf_object_token_support s ON s.object_id=d.source_object_id
+            WHERE d.demand_id=$1
+          UNION SELECT 1::smallint,s.token_id FROM execution.semantic_pnf_candidate_universe u
+            JOIN execution.semantic_pnf_factor_token_support s ON s.factor_id=u.target_id
+            WHERE u.demand_id=$1 AND u.target_kind=2
           UNION SELECT 6::smallint,e.evidence_id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=3
           UNION SELECT 4::smallint,e.source_region_id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=3
           UNION SELECT 5::smallint,e.source_interface_id FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=3
@@ -2084,7 +2090,8 @@ pub(crate) fn advance_registered_native_h6_tx(
     // An inserted atom may wake H3. Commit the candidate evidence and
     // leave the new work pending; never use old readiness to consume it.
     let mut advanced=false;
-    if after.current_projection_exact&&after.original_consumer_authority_reconciled
+    let still_authority_free:bool=tx.query_one("SELECT execution.slr_native_candidate_only_authority_absent($1)",&[&demand])?.get(0);
+    if still_authority_free&&after.current_projection_exact&&after.original_consumer_authority_reconciled
         &&!after.durable_nonmonotone_authority_pending&&ready(tx,3,2)?&&ready(tx,6,1)?{
         tx.query_one("SELECT execution.advance_numeric_pnf_horizon_work_for_consumer($1,$2,6::smallint,$3,$4,$5)",
             &[&run,&doc,&consumer,&query,&policy])?;
