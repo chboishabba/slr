@@ -433,4 +433,5 @@ mod tests {
 }
 
 // Historical finite planning reference only; production dispatch remains graph-indexed.
-pub mod bundle_search;
+#[cfg(test)]
+mod bundle_search;

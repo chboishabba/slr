@@ -136,7 +136,7 @@ pub use investigation_acquisition::{
     RecordAvailability, AccessDisposition, EvidenceIndependence,
     DuplicateRelation, AcquisitionObligation, AcquisitionRouteCandidate,
     AcquisitionPriorityReceipt, AcquisitionUpdate,
-    SelectiveReopeningReceipt, InvestigationAcquisitionError,
+    SelectiveReopeningReceipt, InvestigationAcquisitionError, PotentialReopeningCone,
     obligation_from_residual, weakly_dominates,
     acquisition_pareto_frontier, apply_acquisition_update,
     route_frontier_dispositions, potential_reopening_cone,
@@ -557,8 +557,3 @@ mod public_gwb_capstone_manifest_api_tests {
 /// Independent referee coordinate used by the native query admission endpoint.
 pub use sensiblaw_formal_proof_bridge::RefereeReceiptLocator;
 
-// Source-unpaid explicit Woogaroo case/reference projections; no Matter persistence owner.
-mod woogaroo_case;
-mod woogaroo_legal_closure;
-pub use woogaroo_case::*;
-pub use woogaroo_legal_closure::*;

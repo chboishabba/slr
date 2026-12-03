@@ -1,8 +1,8 @@
-//! Woogaroo EPBC 2019/8575: bounded production-side case intake.
+//! Woogaroo EPBC 2019/8575: historical candidate-only case fixture.
 //!
 //! This is a source-unpaid case reference over the existing SLR Matter owners,
 //! not a second evidence engine. SensibLaw (Python) is historical prototype;
-//! newly authored runtime case logic belongs here in SLR (Rust).
+//! case-specific data and reference arithmetic belong only in this test fixture.
 //!
 //! A source URL is a locator, NOT retained source bytes, canonical text,
 //! span payment, review, ministerial receipt, evidence of a contravention,

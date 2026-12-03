@@ -6,12 +6,10 @@
 //! retain separate authorship. Johl Brown directed synthesis; ChatGPT assisted.
 
 use std::collections::BTreeSet;
-use crate::investigation_acquisition::PotentialReopeningCone;
+use sensiblaw_pg_source_store::PotentialReopeningCone;
 use sensiblaw_core::legal_controversy::ProceduralGoal;
-use crate::{
-    potential_reopening_cone, InvestigationAcquisitionError,
-    WOOGAROO_GROUNDS,
-};
+use sensiblaw_pg_source_store::{potential_reopening_cone, InvestigationAcquisitionError};
+use crate::woogaroo_case::WOOGAROO_GROUNDS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WoogarooClosureClass { Identity, Provenance, Procedure, DecisionFile, Ground, Ecology, Verification, Outcome }

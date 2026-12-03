@@ -1,6 +1,14 @@
 //! Candidate-only case/reference controls recovered from PR #59; old JSON Matter tests remain on donor branch.
+#[path = "support/woogaroo_case.rs"]
+mod woogaroo_case;
+#[path = "support/woogaroo_legal_closure.rs"]
+mod woogaroo_legal_closure;
+mod woogaroo_fixture {
+    pub use super::woogaroo_case::*;
+    pub use super::woogaroo_legal_closure::*;
+}
 use sensiblaw_core::legal_controversy::ProceduralGoal;
-use sensiblaw_pg_source_store::{
+use crate::woogaroo_fixture::{
     validate_woogaroo_case_cut, woogaroo_locator_matches_springview, woogaroo_priority_frontier,
     WoogarooCaseCutError, WoogarooGroundPriority, WOOGAROO_ACTION_REF, WOOGAROO_CASE_CONTRACT,
     WOOGAROO_GROUNDS, WOOGAROO_SOURCE_LOCATORS, WOOGAROO_PRECONDITIONS, SCENIC_ACTION_REF,
@@ -127,7 +135,7 @@ fn pareto_frontier_is_a_deterministic_evidence_queue_not_a_success_score() {
     assert_eq!(frontier, woogaroo_priority_frontier());
 }
 
-use sensiblaw_pg_source_store::{
+use crate::woogaroo_fixture::{
     validate_woogaroo_closure_contract, woogaroo_closure_frontier,
     WoogarooClosureClass, WoogarooClosureError, WOOGAROO_ACQUISITION_PACKETS,
     WOOGAROO_CLOSURE_OBLIGATIONS,
@@ -237,7 +245,7 @@ fn max_cut_packets_derive_all_open_queries_without_success_probabilities() {
 
 #[test]
 fn source_snowball_is_a_potential_reopening_cone_only() {
-    use sensiblaw_pg_source_store::woogaroo_potential_reopening_cone;
+    use crate::woogaroo_fixture::woogaroo_potential_reopening_cone;
     for packet in woogaroo_closure_frontier() {
         let cone = woogaroo_potential_reopening_cone(packet.packet_key)
             .expect("all canonical acquisition packets have a cone");
@@ -262,7 +270,7 @@ fn source_snowball_is_a_potential_reopening_cone_only() {
 
 #[test]
 fn all_seven_grounds_have_exhaustive_hypothetical_for_against_tests() {
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         woogaroo_hypothetical_adversarial_test, WoogarooHypotheticalWorld,
     };
     let mut ground_worlds = 0usize;
@@ -320,7 +328,7 @@ fn all_seven_grounds_have_exhaustive_hypothetical_for_against_tests() {
 
 #[test]
 fn conflicting_defect_and_compliance_claims_are_retained_not_exploded() {
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         woogaroo_hypothetical_adversarial_test, WoogarooHypotheticalWorld,
     };
     for ground in WOOGAROO_GROUNDS {
@@ -344,7 +352,7 @@ fn conflicting_defect_and_compliance_claims_are_retained_not_exploded() {
 
 #[test]
 fn ecological_harm_does_not_entail_unlawfulness_and_compliance_does_not_deny_harm() {
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         woogaroo_hypothetical_adversarial_test, WoogarooHypotheticalWorld,
     };
     let w = WoogarooHypotheticalWorld {
@@ -366,7 +374,7 @@ fn ecological_harm_does_not_entail_unlawfulness_and_compliance_does_not_deny_har
 
 #[test]
 fn dialectic_trialectic_output_preserves_three_lenses_and_unpaid_face() {
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         woogaroo_synthesise_dialectic_trialectic, woogaroo_unpaid_trialectic_synthesis,
         WoogarooDialecticEdge, WoogarooHypotheticalWorld, WoogarooSynthesisKind,
         WoogarooTrialecticFace,
@@ -388,7 +396,7 @@ fn dialectic_trialectic_output_preserves_three_lenses_and_unpaid_face() {
                 && packet.original_acquisition_packet_key == o.primary_packet
                 && !o.discharged
         }));
-        let cone = sensiblaw_pg_source_store::woogaroo_potential_reopening_cone(
+        let cone = crate::woogaroo_fixture::woogaroo_potential_reopening_cone(
             packet.original_acquisition_packet_key).unwrap();
         assert!(!cone.creates_actual_reopening);
         assert!(!cone.creates_semantic_authority);
@@ -429,7 +437,7 @@ fn dialectic_trialectic_output_preserves_three_lenses_and_unpaid_face() {
 
 #[test]
 fn trialectic_routes_all_448_worlds_without_filling_missing_face() {
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         woogaroo_synthesise_dialectic_trialectic,
         WoogarooDialecticEdge, WoogarooHypotheticalWorld, WoogarooSynthesisKind,
         WoogarooTrialecticFace,
@@ -483,7 +491,7 @@ fn trialectic_routes_all_448_worlds_without_filling_missing_face() {
 
 #[test]
 fn geometric_sophontic_reference_pairs_are_load_bearing_or_nuisance_by_construction() {
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         woogaroo_geometric_pair, WoogarooGeometricIntervention,
         WoogarooHypotheticalWorld, WoogarooSynthesisKind,
     };
@@ -551,7 +559,7 @@ fn geometric_sophontic_reference_pairs_are_load_bearing_or_nuisance_by_construct
 #[test]
 fn all_64_boolean_worlds_embed_in_ternary_369_without_loss_of_legal_inputs() {
     use std::collections::BTreeSet;
-    use sensiblaw_pg_source_store::{woogaroo_369_chart, WoogarooHypotheticalWorld};
+    use crate::woogaroo_fixture::{woogaroo_369_chart, WoogarooHypotheticalWorld};
     let mut codes = BTreeSet::new();
     for mask in 0..64u8 {
         let world = WoogarooHypotheticalWorld {
@@ -585,7 +593,7 @@ fn all_64_boolean_worlds_embed_in_ternary_369_without_loss_of_legal_inputs() {
 
 #[test]
 fn all_single_axis_369_perturbations_respect_grounded_pair_semantics() {
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         woogaroo_geometric_pair, WoogarooGeometricIntervention, WoogarooHypotheticalWorld,
     };
     let mut tested = 0usize;
@@ -642,7 +650,7 @@ fn all_single_axis_369_perturbations_respect_grounded_pair_semantics() {
 
 #[test]
 fn signed_proposition_negative_is_minus_and_both_is_not_neither() {
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         WoogarooEvidenceStatus, WoogarooSignedEvidence, WoogarooScopedSignedEvidence
     };
     let blank = WoogarooSignedEvidence::unknown();
@@ -682,7 +690,7 @@ fn signed_proposition_negative_is_minus_and_both_is_not_neither() {
 
 #[test]
 fn signed_fibre_drives_paired_candidate_synthesis_without_truth_promotion() {
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         woogaroo_synthesise_signed_fibre, woogaroo_signed_padic_prefix,
         WoogarooSignedClaimFibre, WoogarooSignedEvidence, WoogarooSignedSearchFocus,
     };
@@ -753,7 +761,7 @@ fn signed_fibre_drives_paired_candidate_synthesis_without_truth_promotion() {
         assert_eq!(both.signed_369.conflict_predicate_keys,vec!["alleged-defect"]);
         assert_eq!(both.focus, WoogarooSignedSearchFocus::ReconcileContradiction);
         assert_eq!(both.nested_predicate_tree[0].children[0].evidence.status(),
-            sensiblaw_pg_source_store::WoogarooEvidenceStatus::Both);
+            crate::woogaroo_fixture::WoogarooEvidenceStatus::Both);
         // The projection is NOT lossless for both/neither. Fine fibre is.
         assert_eq!(unresolved.signed_369.applicant_cube, [0,0,0]);
         assert_ne!(both.signed_fibre.evidence[1].status(),
@@ -772,7 +780,7 @@ fn signed_fibre_drives_paired_candidate_synthesis_without_truth_promotion() {
 
 #[test]
 fn all_unpaid_signed_outputs_keep_seven_distinct_fibres_and_obligation_roots() {
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         woogaroo_unpaid_signed_fibre_synthesis, WoogarooSignedSearchFocus,
         WOOGAROO_SIGNED_PREDICATES,
     };
@@ -800,7 +808,7 @@ fn all_unpaid_signed_outputs_keep_seven_distinct_fibres_and_obligation_roots() {
 
 #[test]
 fn one_converged_synthesis_per_ground_preserves_signed_and_dialectical_owners() {
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         woogaroo_unpaid_converged_synthesis, WoogarooSignedSearchFocus,
         WoogarooTrialecticFace,
     };
@@ -831,7 +839,7 @@ fn one_converged_synthesis_per_ground_preserves_signed_and_dialectical_owners() 
 #[test]
 fn dialectic_xy_has_nine_encounters_each_with_three_independent_z_positions() {
     use std::collections::BTreeSet;
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         woogaroo_xy_interaction_cell, woogaroo_xy_interaction_column,
         woogaroo_xy_transport_selected_z, woogaroo_xy_next_z_step,
         woogaroo_unpaid_xy_interaction_carrier, WoogarooDialecticPosition as P,
@@ -889,7 +897,7 @@ fn dialectic_xy_has_nine_encounters_each_with_three_independent_z_positions() {
 
 #[test]
 fn converged_ground_preserves_xy_z_as_roles_and_polar_evidence_as_fibre() {
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         woogaroo_unpaid_converged_synthesis, woogaroo_xy_interaction_cell,
         WoogarooDialecticPosition as P,
     };
@@ -921,7 +929,7 @@ fn converged_ground_preserves_xy_z_as_roles_and_polar_evidence_as_fibre() {
 #[test]
 fn polynomial_1414_s3_presentation_cannot_change_woogaroo_unpaid_proof_cut() {
     use std::collections::BTreeSet;
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         woogaroo_chart_invariant_case_packet, WoogarooDialecticPosition as P,
         WoogarooPresentationS3 as S3,
     };
@@ -974,7 +982,7 @@ fn polynomial_1414_s3_presentation_cannot_change_woogaroo_unpaid_proof_cut() {
 
 #[test]
 fn polynomial_1414_c3_has_order_three_not_legal_stage_progression() {
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         WoogarooDialecticPosition as P,
         WoogarooPresentationS3 as S3,
         woogaroo_chart_invariant_case_packet,
@@ -1001,7 +1009,7 @@ fn polynomial_1414_c3_has_order_three_not_legal_stage_progression() {
 #[test]
 fn p0_woogaroo_source_worklist_is_chart_independent_and_full_coverage() {
     use std::collections::BTreeSet;
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         woogaroo_original_source_maxcut, WOOGAROO_CLOSURE_OBLIGATIONS,
         WOOGAROO_ACQUISITION_PACKETS,
     };
@@ -1024,7 +1032,7 @@ fn p0_woogaroo_source_worklist_is_chart_independent_and_full_coverage() {
 
 #[test]
 fn monodromy_s3_is_not_27_grid_geometry_except_identity_and_endpoint_swap() {
-    use sensiblaw_pg_source_store::{
+    use crate::woogaroo_fixture::{
         WoogarooPresentationS3 as S3, WoogarooDialecticPosition as P,
     };
     let vertices: Vec<[P;3]> = P::ALL.into_iter().flat_map(|x|
