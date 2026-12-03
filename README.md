@@ -34,6 +34,7 @@ The parser sidecar never owns canonical semantic state; Rust owns deterministic 
 SLR is the production SensibLaw runtime; DASHI/Agda is the golden semantic/reference layer.
 
 - [Production roadmap](docs/ROADMAP.md)
+- [Graph-first P0 phases, deliverables and regression ledger](docs/roadmap/graph_first_incremental_world_p0.md)
 - [Capability-sized sprint board](docs/SPRINTS.md)
 
 The current critical path is: verify/close the Sprint-2 mixed-family persisted replay gate -> compose the already-rich formal legal machinery into the production Rust evaluator -> run a persisted adaptive Australian legal capstone -> product projections. Digital-ESD is now a regression/capstone workload, not a core-development lane. A compile-only, one-file, or one-adapter tranche is progress inside a milestone, not a completed sprint.
