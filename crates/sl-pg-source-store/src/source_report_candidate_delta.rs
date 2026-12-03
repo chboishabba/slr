@@ -59,6 +59,34 @@ CREATE TABLE IF NOT EXISTS ingest.source_report_campaign_nomination(
  REFERENCES ingest.source_report_campaign_step(consumer_ref,campaign_ref,operation_ref));
 CREATE INDEX IF NOT EXISTS source_report_campaign_nomination_route_idx
  ON ingest.source_report_campaign_nomination(consumer_ref,campaign_ref,route,operation_ref);
+CREATE OR REPLACE FUNCTION ingest.guard_source_report_campaign_head() RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+ IF TG_OP='UPDATE' THEN
+  IF NEW.consumer_ref=OLD.consumer_ref AND NEW.campaign_ref=OLD.campaign_ref
+     AND NEW.genesis_ref=OLD.genesis_ref AND NEW.sequence=OLD.sequence+1
+     AND EXISTS(SELECT 1 FROM ingest.source_report_campaign_step s
+       JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+       WHERE s.consumer_ref=OLD.consumer_ref AND s.campaign_ref=OLD.campaign_ref
+       AND s.sequence=NEW.sequence AND s.prior_ref=OLD.head_ref AND s.step_ref=NEW.head_ref AND d.sealed)
+  THEN RETURN NEW; END IF;
+ END IF;
+ RAISE EXCEPTION 'campaign head must advance through sealed consecutive source step';
+END;
+$;
+CREATE OR REPLACE FUNCTION ingest.guard_source_report_campaign_nomination() RETURNS trigger LANGUAGE plpgsql AS $
+DECLARE bad BOOLEAN;
+BEGIN
+ WITH locked AS MATERIALIZED(
+  SELECT h.sequence AS head_sequence,h.head_ref,s.sequence AS step_sequence,s.prior_ref
+  FROM (SELECT DISTINCT consumer_ref,campaign_ref,operation_ref FROM inserted_nominations) i
+  JOIN ingest.source_report_campaign_step s USING(consumer_ref,campaign_ref,operation_ref)
+  JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+  ORDER BY h.consumer_ref,h.campaign_ref FOR UPDATE OF h)
+ SELECT COALESCE(bool_or(head_sequence+1<>step_sequence OR head_ref<>prior_ref),FALSE) INTO bad FROM locked;
+ IF bad THEN RAISE EXCEPTION 'campaign nomination history is sealed'; END IF;
+ RETURN NULL;
+END;
+$;
 CREATE OR REPLACE FUNCTION ingest.guard_source_candidate_delta_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_TABLE_NAME='source_report_candidate_delta' AND TG_OP='UPDATE' THEN
@@ -87,6 +115,14 @@ BEGIN
  EXECUTE format('CREATE TRIGGER guard_source_candidate_delta_mutation BEFORE UPDATE OR DELETE ON ingest.%I FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_candidate_delta_mutation()',t);
  END IF;
  END LOOP;
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_campaign_head'::regclass AND tgname='guard_source_report_campaign_head') THEN
+ CREATE TRIGGER guard_source_report_campaign_head BEFORE UPDATE OR DELETE ON ingest.source_report_campaign_head
+ FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_report_campaign_head();
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_campaign_nomination'::regclass AND tgname='guard_source_report_campaign_nomination') THEN
+ CREATE TRIGGER guard_source_report_campaign_nomination AFTER INSERT ON ingest.source_report_campaign_nomination
+ REFERENCING NEW TABLE AS inserted_nominations FOR EACH STATEMENT EXECUTE FUNCTION ingest.guard_source_report_campaign_nomination();
+ END IF;
  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_candidate_delta_member'::regclass AND tgname='guard_source_candidate_delta_members') THEN
  CREATE TRIGGER guard_source_candidate_delta_members AFTER INSERT ON ingest.source_report_candidate_delta_member
  REFERENCING NEW TABLE AS inserted_members FOR EACH STATEMENT EXECUTE FUNCTION ingest.guard_source_candidate_delta_members();
@@ -212,7 +248,7 @@ fn advance_campaign_on_tx(tx:&mut Transaction<'_>,consumer:&str,delta_ref:&str,r
           (consumer_ref,campaign_ref,operation_ref,route,witness_ref)
           SELECT $1,$2,$3,x.route,x.witness_ref FROM jsonb_to_recordset($4::jsonb) AS x(route text,witness_ref text)",
           &[&consumer,&campaign,&operation,nominations]).map_err(pg)?;
-        if count!=array(&json!({"rows":nominations}),"rows")?.len() as u64{return Err("nomination count mismatch".into());}
+        if count!=nominations.as_array().ok_or("invalid nominations")?.len() as u64{return Err("nomination count mismatch".into());}
         if tx.execute("UPDATE ingest.source_report_campaign_head SET sequence=$4,head_ref=$5
           WHERE consumer_ref=$1 AND campaign_ref=$2 AND sequence=$3 AND head_ref=$6",
           &[&consumer,&campaign,&expected,&next,&step,&prior]).map_err(pg)?!=1{return Err("campaign CAS lost".into());}
@@ -299,7 +335,12 @@ pub(crate) fn publish_on_tx(tx:&mut Transaction<'_>,consumer:&str,revision:&str,
         return Err("candidate delta sealing mismatch".into());
     }
     let campaign_step=match delta.get("campaign_step"){
-        Some(request)=>Some(advance_campaign_on_tx(tx,consumer,&delta_ref,request,nominations)?),
+        Some(request)=>{
+            if request["consumer_ref"]!=consumer||request["source_revision_ref"]!=revision||request["parser_run_ref"]!=parser{
+                return Err("foreign campaign source scope".into());
+            }
+            Some(advance_campaign_on_tx(tx,consumer,&delta_ref,request,nominations)?)
+        },
         None=>None,
     };
     let advanced=campaign_step.as_ref().is_some_and(|r|r["head_advanced"]==true);

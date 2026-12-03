@@ -465,9 +465,12 @@ fn main()->Res<()>{
             }
             emit(receipt)
         }
-        "reenter"=>{
-            if !((a.len()==3&&a[2]=="--commit")||(a.len()==4&&a[3]=="--commit")){
-                return Err("reenter [HISTORICAL_PUBLICATION_JSON] --commit".into());
+        "reenter"|"reenter-cas"=>{
+            let cas=op=="reenter-cas";
+            if !(if cas{a.len()==4&&a[3]=="--commit"}else{
+                (a.len()==3&&a[2]=="--commit")||(a.len()==4&&a[3]=="--commit")
+            }){
+                return Err("reenter [HISTORICAL_PUBLICATION_JSON] --commit | reenter-cas PINNED_STEP_JSON --commit".into());
             }
             let (dir,html,p)=source_files(root,&s)?;
             let final_receipt=value(&dir.join("final.json"))?;
@@ -482,14 +485,31 @@ fn main()->Res<()>{
             let mut c=s.campaign();let mut g=s.graph()?;let db=load_database_config(None)?;
             let language=s.packet()?.receipt["site"].as_str().and_then(|s|s.strip_suffix(".wikipedia.org"))
                 .ok_or("missing article language")?;
-            let receipt=if a.len()==4{
+            let checkpoint=if cas{
+                let v=value(Path::new(&a[2]))?;
+                if v["schema"]!="slr.candidate-campaign-step.v1"||v["consumer_ref"]!=s.consumer
+                    ||v["active_route"].as_str()!=s.active.as_deref()||v["source_revision_ref"]!=revision
+                    ||v["parser_run_ref"]!=parser{return Err("foreign pinned campaign step".into());}
+                let selection=required(&v,"selection_ref")?;
+                if selection.len()!=64||!selection.bytes().all(|b|b.is_ascii_hexdigit()){
+                    return Err("invalid selection digest".into());
+                }
+                let bytes=fs::read(root.join("route-selections").join(format!("{selection}.json")))?;
+                if sha(&bytes)!=selection{return Err("changed original selection receipt".into());}
+                let selected:Value=serde_json::from_slice(&bytes)?;
+                if selected["schema"]!="slr.recursive-route-selection.v2"||selected["consumer_ref"]!=s.consumer
+                    ||selected["selection"]["route"]!=v["active_route"]||selected["candidate_only"]!=true
+                    ||selected["proof_payment_created"]!=false{return Err("foreign original selection receipt".into());}
+                Some(v)
+            }else{None};
+            let receipt=if !cas&&a.len()==4{
                 let pubn=value(Path::new(&a[2]))?;
                 reenter_article_discovery(&db,&mut c,&mut g,s.packet()?,&html,revision,parser,
                     &s.consumer,required(&pubn,"numeric_run_ref")?,required(&pubn,"document_ref")?,
                     required(&pubn,"snapshot_ref")?,required(&pubn,"packet_sha256")?,language,&s.ledger())?
             }else{
-                match reenter_article_source_report(&db,&mut c,&mut g,s.packet()?,&html,revision,parser,
-                    &s.consumer,language,&s.ledger()){
+                match reenter_article_source_report_with_checkpoint(&db,&mut c,&mut g,s.packet()?,&html,revision,parser,
+                    &s.consumer,language,&s.ledger(),checkpoint.as_ref()){
                     Ok(receipt)=>receipt,
                     Err(e)=>{
                         // Guarded source transaction rejects pending work

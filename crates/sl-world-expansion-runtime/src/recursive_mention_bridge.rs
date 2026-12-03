@@ -96,8 +96,16 @@ pub fn reenter_article_discovery(db:&DatabaseConfig,campaign:&mut Campaign,graph
 pub fn reenter_article_source_report(db:&DatabaseConfig,campaign:&mut Campaign,graph:&mut GapWorldGraph,
     packet:&ArticlePacket,html:&[u8],revision:&str,parser_run:&str,consumer:&str,language:&str,
     ledger:&MentionLedger)->Result<Value,String>{
+    reenter_article_source_report_with_checkpoint(db,campaign,graph,packet,html,revision,parser_run,consumer,language,ledger,None)
+}
+
+/// Explicit pinned campaign operation. An old caller keeps the original
+/// compatibility contract; no automatic head lookup or silent rebase on retry.
+pub fn reenter_article_source_report_with_checkpoint(db:&DatabaseConfig,campaign:&mut Campaign,graph:&mut GapWorldGraph,
+    packet:&ArticlePacket,html:&[u8],revision:&str,parser_run:&str,consumer:&str,language:&str,
+    ledger:&MentionLedger,checkpoint:Option<&Value>)->Result<Value,String>{
     let chart=article_chart(packet,html)?;
-    if std::env::var("SLR_NATIVE_GRAPH_DELTA").as_deref()==Ok("1"){
+    if checkpoint.is_some()||std::env::var("SLR_NATIVE_GRAPH_DELTA").as_deref()==Ok("1"){
         // Guarded migration path, not a migrated campaign checkpoint.
         let mut staged=None;
         let (_,_,_,pg_receipt)=query_native_source_report_with_moments_and_delta(db,revision,parser_run,consumer,
@@ -120,9 +128,10 @@ pub fn reenter_article_source_report(db:&DatabaseConfig,campaign:&mut Campaign,g
                         ||r["alternatives"].as_array().is_some_and(|a|a.iter().any(|x|x["state"]=="entity_pending"))){
                     return Err("original mention frontier still pending; rebuild workset and resume".into());
                 }
-                let delta=json!({"schema":"slr.source-candidate-delta.v1",
+                let mut delta=json!({"schema":"slr.source-candidate-delta.v1",
                     "article_route":packet.receipt["candidate_route"],"associations":associations,
                     "nominations":nominations,"candidate_only":true,"proof_payment_created":false,"world_truth_paid":false});
+                if let Some(request)=checkpoint{delta["campaign_step"]=request.clone();}
                 staged=Some((next,associations,receipt));
                 Ok(Some(delta))
             }).map_err(|e|e.to_string())?;
@@ -228,7 +237,17 @@ fn stage_source_report_reentry(campaign:&Campaign,packet:&ArticlePacket,html:&[u
     let mut staged=campaign.clone();
     staged.nominate_many(&chart.parent,subject_nomination.clone())?;
     staged.nominate_many(&chart.parent,mention_nominations.clone())?;
-    let nominations=subject_nomination.into_iter().chain(mention_nominations).collect::<BTreeSet<_>>()
+    // Explicit original links were already nominated by Campaign::stage.
+    // Preserve those exact witnesses in the durable source publication too.
+    let mut link_nominations=Vec::new();
+    for row in packet.links["rows"].as_array().ok_or("missing original link rows")?{
+        if let Some(route)=row["candidate_route"].as_str(){
+            let ordinal=row["ordinal"].as_u64().ok_or("missing original link ordinal")?;
+            link_nominations.push((route.to_owned(),format!("mediawiki:{}:{}:{}:link:{ordinal}",
+                chart.parent.site,chart.parent.page,chart.parent.revision)));
+        }
+    }
+    let nominations=subject_nomination.into_iter().chain(mention_nominations).chain(link_nominations).collect::<BTreeSet<_>>()
         .into_iter().map(|(route,witness_ref)|json!({"route":route,"witness_ref":witness_ref})).collect();
     Ok((staged,associations,nominations,json!({"schema":"slr.recursive-native-discovery-reentry.v1","source_revision_ref":revision,
         "parser_run_ref":parser_run,"event_dependency_coordinates":event_refs,
