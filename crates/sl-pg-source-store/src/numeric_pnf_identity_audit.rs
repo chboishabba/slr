@@ -6122,6 +6122,41 @@ fn query_native_source_report_transaction(
     Ok((names,native,moments,graph_receipt))
 }
 
+
+/// Explicit MP materialisation of one sealed original source delta. The
+/// existing moments owner still performs its original global row/panel
+/// readback and diagnostic; no locality or whole-campaign catchup is claimed.
+/// The sealed source, parser and inventory pin must match before commit.
+pub fn materialize_native_candidate_delta_moments(
+    config:&crate::DatabaseConfig,consumer:&str,delta_ref:&str,
+    feature:&dyn Fn(&serde_json::Value)->Option<BTreeSet<String>>,
+    diagnostic:&dyn Fn(&crate::native_batch_moments::NativeBatchMomentIndex)->serde_json::Value,
+    verify_full:bool,
+)->Result<serde_json::Value,NativeNumericAuditError>{
+    let sealed=crate::source_report_candidate_delta::reopen_native_source_candidate_delta(config,consumer,delta_ref)
+        .map_err(NativeNumericAuditError::CandidateGraphDelta)?;
+    let bad=||NativeNumericAuditError::ForeignSource;
+    let revision=sealed["source_revision_ref"].as_str().ok_or_else(bad)?;
+    let parser=sealed["parser_run_ref"].as_str().ok_or_else(bad)?;
+    let sha=sealed["source_sha256"].as_str().ok_or_else(bad)?;
+    let expected_inventory=sealed["inventory_sha256"].as_str().ok_or_else(bad)?;
+    let (source,_)=crate::generic_source_content_store::load_generic_text_source(config,revision).map_err(|_|bad())?;
+    let (_,_,moments,graph)=query_native_source_report_with_moments_and_delta(config,revision,parser,consumer,
+        sha,&source.source_ref,&source.acquisition_receipt_ref,feature,diagnostic,verify_full,
+        |_,native,_|{
+            if native["recorded_inventory_sha256"]!=expected_inventory{
+                return Err("sealed source delta inventory no longer matches original producer".into());
+            }
+            Ok(None)
+        })?;
+    if graph.is_some(){return Err(bad());}
+    Ok(serde_json::json!({"schema":"slr.native-candidate-delta-mp-materialization.v1",
+        "consumer_ref":consumer,"delta_ref":delta_ref,"source_revision_ref":revision,
+        "parser_run_ref":parser,"inventory_sha256":expected_inventory,"moments":moments,
+        "source_delta_advanced":false,"whole_campaign_mp_coverage_paid":false,
+        "candidate_only":true,"proof_payment_created":false}))
+}
+
 /// Same original source and checked PNF owners, but a bounded parser job
 /// window. All names and factors use the same borrowed evidence and the
 /// same read-only transaction. No global coverage or absence is paid.

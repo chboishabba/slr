@@ -68,6 +68,15 @@ fn local_ledger(db:&DatabaseConfig,root:&Path,c:&str,g:&str,packet:&ArticlePacke
 }
 pub(super) fn run(root:&Path,a:&[String])->Res<()>{
     match a[1].as_str(){
+        "mp-indexed"=>{
+            if a.len()!=5||a[4]!="--commit"{return Err("mp-indexed CONSUMER DELTA_REF --commit".into());}
+            let db=load_database_config(None)?;
+            let receipt=sensiblaw_pg_source_store::materialize_native_candidate_delta_moments(&db,&a[2],&a[3],
+                &sensiblaw_proof_search_loop::world_observation::source_report_batch_feature_row,
+                &sensiblaw_proof_search_loop::world_observation::source_mp_incremental_diagnostic,
+                std::env::var("SLR_NATIVE_MP_VERIFY_FULL").as_deref()==Ok("1"))?;
+            emit(receipt)
+        }
         "next-indexed"=>{
             if a.len()!=4||a[3]!="--acquire"{return Err("next-indexed PIN_JSON --acquire".into());}
             let (pin,bytes,selection)=pinned(root,Path::new(&a[2]))?;
@@ -89,6 +98,9 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
         }
         "reenter-indexed"=>{
             if a.len()!=7||a[6]!="--commit"{return Err("reenter-indexed PIN_JSON PREPARED_JSON RENDER_HTML LANGUAGE --commit".into());}
+            if std::env::var("SLR_NATIVE_MP_VERIFY_FULL").as_deref()==Ok("1"){
+                return Err("discovery-only reentry cannot pay full MP verification; use explicit mp-indexed after publication".into());
+            }
             let (pin,bytes,selection)=pinned(root,Path::new(&a[2]))?;
             let c=required(&pin,"consumer_ref")?;let g=required(&pin,"campaign_ref")?;
             let seq=pin["expected_sequence"].as_i64().ok_or("missing predecessor")?;
