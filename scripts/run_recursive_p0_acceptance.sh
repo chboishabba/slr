@@ -2,6 +2,14 @@
 # Host acceptance: existing acquired-world driver, exact original identity scopes,
 # independent proof locators, and existing six-workload runner. No proof invention.
 set -euo pipefail
+# This retained comparator still invokes the legacy article/JMD filesystem
+# lifecycle. It must not be mistaken for the indexed production release gate.
+# Explicit opt-in preserves historical parity work, never production payment.
+if [[ "${SLR_P0_LEGACY_REFERENCE:-0}" != 1 ]];then
+  printf '%s\n' 'HOLD: indexed production acceptance is not implemented by this legacy reference runner; explicit SLR_P0_LEGACY_REFERENCE=1 is reference-only.' >&2
+  exit 3
+fi
+printf '%s\n' 'SLR legacy reference only; indexed production acceptance remains unpaid.' >&2
 cd "$(dirname "$0")/.."
 : "${SLR_EXPECTED_HEAD:?Pin compiled SLR checkout}"
 : "${SLR_GOLDEN_LEAN_ROOT:?Golden Lean checkout}"
@@ -112,7 +120,7 @@ done < <(find "$SLR_WORLD_ROOT/articles" -name discovery-reentry.json -print0)
 # Acquisition-only is a separately labelled milestone, not full acceptance.
 if [[ "${2:-}" == --acquisition-only ]];then
   if [[ -s "$OUT/holds.txt" ]];then cat "$OUT/holds.txt" >&2; exit 3;fi
-  printf 'Represented acquisition and geometry comparison complete; semantic licence and six-workload payment outstanding.\n'
+  printf 'Legacy reference acquisition and geometry comparison complete; indexed production acceptance, semantic licence and six-workload payment outstanding.\n'
   exit 0
 fi
 if [[ -n "${SLR_P0_IDENTITY_SCOPES:-}" ]];then
@@ -147,4 +155,4 @@ bash scripts/run_operator_workload_campaign.sh || hold "six-workload runner held
 call "$DRIVER" "$SLR_WORLD_ROOT" report >"$OUT/world-final.json"
 jq -e '.report.open_residual_refs|length==0' "$OUT/world-final.json" >/dev/null || hold "original open residuals remain"
 if [[ -s "$OUT/holds.txt" ]];then cat "$OUT/holds.txt" >&2; exit 3;fi
-printf "Host checks complete; inspect original kernel and authority receipts separately.\n"
+printf "Legacy reference host checks complete; indexed production acceptance remains unpaid. Inspect original kernel and authority receipts separately.\n"
