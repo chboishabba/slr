@@ -5,7 +5,7 @@ use crate::DatabaseConfig;
 use postgres::{Client,NoTls,Transaction,IsolationLevel};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 
 const DDL:&str=r#"
 CREATE TABLE IF NOT EXISTS ingest.source_report_candidate_incidence(
@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS ingest.source_report_campaign_step(
  UNIQUE(consumer_ref,campaign_ref,sequence),UNIQUE(consumer_ref,campaign_ref,step_ref),
  FOREIGN KEY(consumer_ref,campaign_ref) REFERENCES ingest.source_report_campaign_head(consumer_ref,campaign_ref),
  FOREIGN KEY(consumer_ref,delta_ref) REFERENCES ingest.source_report_candidate_delta(consumer_ref,delta_ref));
+CREATE INDEX IF NOT EXISTS source_report_campaign_step_delta_idx
+ ON ingest.source_report_campaign_step(consumer_ref,campaign_ref,delta_ref,sequence);
 CREATE TABLE IF NOT EXISTS ingest.source_report_campaign_nomination(
  consumer_ref text NOT NULL,campaign_ref text NOT NULL,operation_ref text NOT NULL,
  route text NOT NULL,witness_ref text NOT NULL,
@@ -422,6 +424,96 @@ pub fn reopen_native_source_candidate_delta(config:&DatabaseConfig,consumer:&str
         "source_sha256":source_sha,"inventory_sha256":inventory,"delta":delta,
         "exact_source_delta_readback":true,"candidate_only":true,"proof_payment_created":false,
         "campaign_checkpoint_advanced":false}))
+}
+
+
+/// Bounded candidate neighbourhood in one pinned campaign snapshot. The
+/// scope is the committed publication prefix, not all consumer observations.
+pub fn read_native_candidate_campaign_neighbourhood(config:&DatabaseConfig,consumer:&str,campaign:&str,
+    sequence:i64,head_ref:&str,seeds:&[String],max_hops:usize,max_edges:usize,max_nodes:usize)->Result<Value,String>{
+    if [consumer,campaign,head_ref].iter().any(|s|s.trim().is_empty())||sequence<0||seeds.is_empty()
+      ||seeds.iter().any(|s|s.trim().is_empty())||max_hops>64||!(1..=10000).contains(&max_edges)
+      ||!(1..=10000).contains(&max_nodes){return Err("invalid campaign neighbourhood scope".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let h=tx.query_opt("SELECT sequence,head_ref FROM ingest.source_report_campaign_head
+      WHERE consumer_ref=$1 AND campaign_ref=$2",&[&consumer,&campaign]).map_err(pg)?.ok_or("unknown campaign")?;
+    if h.get::<_,i64>(0)!=sequence||h.get::<_,String>(1)!=head_ref{return Err("stale campaign head".into());}
+    let mut visited:BTreeSet<String>=seeds.iter().cloned().collect();
+    if visited.len()>max_nodes{return Err("seed set exceeds budget".into());}
+    let mut frontier=visited.clone();let mut edges=BTreeMap::<String,Value>::new();
+    let mut truncated=false;let mut waves=0;
+    for _ in 0..max_hops{
+        if frontier.is_empty(){break;}
+        let coords=frontier.iter().cloned().collect::<Vec<_>>();
+        let seen=edges.keys().cloned().collect::<Vec<_>>();
+        let remaining=max_edges-edges.len();let cap=(remaining+1) as i64;
+        let rows=tx.query("SELECT i.request_ref,i.left_coordinate,i.right_coordinate,i.association
+          FROM ingest.source_report_candidate_incidence i JOIN (
+            SELECT request_ref FROM ingest.source_report_candidate_incidence WHERE consumer_ref=$1 AND left_coordinate=ANY($2::text[])
+            UNION SELECT request_ref FROM ingest.source_report_candidate_incidence WHERE consumer_ref=$1 AND right_coordinate=ANY($2::text[])
+          ) hit USING(request_ref)
+          WHERE i.consumer_ref=$1 AND NOT(i.request_ref=ANY($3::text[])) AND EXISTS(
+            SELECT 1 FROM ingest.source_report_candidate_delta_member m
+            JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+            JOIN ingest.source_report_campaign_step s USING(consumer_ref,delta_ref)
+            WHERE m.consumer_ref=i.consumer_ref AND m.request_ref=i.request_ref AND d.sealed
+              AND s.campaign_ref=$4 AND s.sequence<=$5)
+          ORDER BY i.request_ref COLLATE \"C\" LIMIT $6",
+          &[&consumer,&coords,&seen,&campaign,&sequence,&cap]).map_err(pg)?;
+        waves+=1;
+        if rows.len()>remaining{truncated=true;}
+        let mut next=BTreeSet::new();
+        for r in rows.into_iter().take(remaining){
+            let key:String=r.get(0);let left:String=r.get(1);let right:String=r.get(2);let a:Value=r.get(3);
+            if (!frontier.contains(&left)&&!frontier.contains(&right))||coordinate(&a["left"])?!=left
+              ||coordinate(&a["right"])?!=right||field(&a["observation"],"request_ref")?!=key{
+                return Err("candidate endpoint inverse mismatch".into());
+            }
+            let new=[&left,&right].into_iter().filter(|n|!visited.contains(*n)).count();
+            if visited.len()+new>max_nodes{truncated=true;continue;}
+            for n in [left,right]{if visited.insert(n.clone()){next.insert(n);}}
+            edges.insert(key,a);
+        }
+        if truncated{break;}
+        frontier=next;
+    }
+    tx.rollback().map_err(pg)?;
+    Ok(json!({"schema":"slr.candidate-campaign-neighbourhood.v1","consumer_ref":consumer,"campaign_ref":campaign,
+        "sequence":sequence,"head_ref":head_ref,"associations":edges.into_values().collect::<Vec<_>>(),
+        "visited_coordinates":visited,"query_waves":waves,"max_hops":max_hops,"truncated":truncated,
+        "complete_within_requested_hops":!truncated,"candidate_only":true,"historical_observations_only":true,
+        "proof_payment_created":false,"actual_examined_rows_measured":false}))
+}
+
+/// Exact operation recovery; never guesses the latest historical receipt.
+pub fn reopen_native_candidate_campaign_step(config:&DatabaseConfig,consumer:&str,campaign:&str,operation:&str)->Result<Value,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let r=tx.query_opt("SELECT s.sequence,s.prior_ref,s.step_ref,s.delta_ref,s.active_route,s.selection_ref,
+        h.sequence,h.head_ref,d.nominations,d.sealed
+        FROM ingest.source_report_campaign_step s JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+        JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+        WHERE s.consumer_ref=$1 AND s.campaign_ref=$2 AND s.operation_ref=$3",
+        &[&consumer,&campaign,&operation]).map_err(pg)?.ok_or("unknown campaign operation")?;
+    let seq:i64=r.get(0);let prior:String=r.get(1);let step:String=r.get(2);let delta:String=r.get(3);
+    let active:String=r.get(4);let selection:String=r.get(5);let current:i64=r.get(6);let current_ref:String=r.get(7);
+    if !r.get::<_,bool>(9)||current<seq||(current==seq&&current_ref!=step)
+      ||digest(&json!(["slr.candidate-campaign-step.v1",consumer,campaign,operation,seq,prior,delta,active,selection]))?!=step{
+        return Err("campaign step inverse mismatch".into());}
+    let rows=tx.query("SELECT route,witness_ref FROM ingest.source_report_campaign_nomination
+      WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 ORDER BY route COLLATE \"C\",witness_ref COLLATE \"C\"",
+      &[&consumer,&campaign,&operation]).map_err(pg)?;
+    let nominations=rows.iter().map(|r|json!({"route":r.get::<_,String>(0),"witness_ref":r.get::<_,String>(1)})).collect::<Vec<_>>();
+    if json!(nominations)!=r.get::<_,Value>(8){return Err("campaign nomination inverse mismatch".into());}
+    tx.rollback().map_err(pg)?;
+    Ok(json!({"schema":"slr.candidate-campaign-step-reopen.v1","consumer_ref":consumer,"campaign_ref":campaign,
+      "operation_ref":operation,"sequence":seq,"prior_ref":prior,"step_ref":step,"delta_ref":delta,
+      "active_route":active,"selection_ref":selection,"nominations":nominations,
+      "current_sequence":current,"current_head_ref":current_ref,"candidate_only":true,"legacy_migration_paid":false,
+      "registered_dependency_dispatch_paid":false}))
 }
 
 #[cfg(test)]
