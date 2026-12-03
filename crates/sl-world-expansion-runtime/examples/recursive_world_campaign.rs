@@ -14,6 +14,8 @@ use std::{collections::{BTreeMap,BTreeSet},fs,io::Write,path::{Path,PathBuf}};
 use sha2::{Digest,Sha256};
 
 type Res<T> = Result<T,Box<dyn std::error::Error>>;
+#[path="recursive_world_campaign/legacy_import.rs"]
+mod legacy_import;
 // Keep transport serialization here; no new provider dependency or lockfile edit.
 #[derive(Clone,Serialize,Deserialize)]
 struct EntityCheckpoint{
@@ -230,6 +232,9 @@ fn main()->Res<()>{
     // filename is not a live lease. Linux native host, no extra dependency.
     // Do not concurrently run the historical create_new-lock executable.
     let _guard=operator_lock(root)?;
+    if matches!(op,"pg-import-plan"|"pg-import-batch"|"pg-import-seal"){
+        return legacy_import::run(root,&a);
+    }
     let mut s=load_state(root)?;
     match op{
         "extend-bounds"=>{
