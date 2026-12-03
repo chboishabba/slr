@@ -502,3 +502,48 @@ mod tests{
         let mut bad=rows;bad[4].1[0]["depth"]=json!(2);assert!(compile_baseline(bad).is_err());
     }
 }
+
+/// Monotone native bounds and seed additions share the same head lock as
+/// reservation/publication. A pending operation pins its original selection;
+/// changing the scope while it is unfinished is refused.
+pub fn extend_native_candidate_scope(config:&DatabaseConfig,c:&str,g:&str,epoch:i64,
+    bounds:Option<&Value>,seed:Option<&str>)->Result<Value,String>{
+    if bounds.is_none()&&seed.is_none(){return Err("empty scope extension".into());}
+    if seed.is_some_and(|s|s.trim().is_empty()){return Err("empty seed".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    tx.query_one("SELECT sequence FROM ingest.source_report_campaign_head WHERE consumer_ref=$1 AND campaign_ref=$2 FOR UPDATE",&[&c,&g]).map_err(pg)?;
+    let row=tx.query_one("SELECT bounds,route_epoch FROM ingest.source_report_campaign_adoption WHERE consumer_ref=$1 AND campaign_ref=$2 FOR UPDATE",&[&c,&g]).map_err(pg)?;
+    if row.get::<_,i64>(1)!=epoch{return Err("stale route epoch".into());}
+    if tx.query_opt("SELECT operation_ref FROM ingest.source_report_acquisition WHERE consumer_ref=$1 AND campaign_ref=$2
+       AND (outcome IS NULL OR (outcome->'result' ? 'Ok' AND published_step_ref IS NULL)) LIMIT 1",
+       &[&c,&g]).map_err(pg)?.is_some(){return Err("unfinished native acquisition pins scope".into());}
+    let old:Value=row.get(0);let mut changed=false;
+    if let Some(b)=bounds{
+        checked_bounds(b)?;
+        for k in ["article_depth","max_attempts","graph_hops"]{
+            if nat(&b[k])?<nat(&old[k])?{return Err("cannot shrink original bounds".into());}
+        }
+        if b!=&old{
+            tx.execute("UPDATE ingest.source_report_campaign_adoption SET bounds=$3 WHERE consumer_ref=$1 AND campaign_ref=$2",
+                &[&c,&g,b]).map_err(pg)?;
+            changed=true;
+        }
+    }
+    if let Some(seed)=seed{
+        let r=tx.query_opt("INSERT INTO ingest.source_report_campaign_route(consumer_ref,campaign_ref,route,depth)
+            VALUES($1,$2,$3,0) ON CONFLICT(consumer_ref,campaign_ref,route) DO UPDATE SET depth=0
+            WHERE ingest.source_report_campaign_route.depth>0 RETURNING article_key",&[&c,&g,&seed]).map_err(pg)?;
+        let n=tx.execute("INSERT INTO ingest.source_report_campaign_origin(consumer_ref,campaign_ref,route,parent_key,witness_ref)
+            VALUES($1,$2,$3,'','campaign:seed') ON CONFLICT DO NOTHING",&[&c,&g,&seed]).map_err(pg)?;
+        changed|=r.is_some()||n>0;
+        if let Some(r)=r{if let Some(k)=r.get::<_,Option<String>>(0){propagate(&mut tx,c,g,vec![(k,0)])?;}}
+    }
+    let next=if changed{
+        tx.query_one("UPDATE ingest.source_report_campaign_adoption SET route_epoch=route_epoch+1
+           WHERE consumer_ref=$1 AND campaign_ref=$2 RETURNING route_epoch",&[&c,&g]).map_err(pg)?.get::<_,i64>(0)
+    }else{epoch};
+    tx.commit().map_err(pg)?;
+    Ok(json!({"route_epoch":next,"changed":changed,"candidate_only":true,"proof_payment_created":false}))
+}

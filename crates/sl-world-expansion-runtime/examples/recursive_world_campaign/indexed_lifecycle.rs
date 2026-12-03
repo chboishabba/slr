@@ -96,6 +96,40 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                 std::env::var("SLR_NATIVE_MP_VERIFY_FULL").as_deref()==Ok("1"))?;
             emit(receipt)
         }
+        "seed-indexed"|"bounds-indexed"=>{
+            let seed=a[1]=="seed-indexed";
+            if !(if seed{a.len()==7&&a[6]=="--commit"}else{a.len()==9&&a[8]=="--commit"}){
+                return Err("seed-indexed CONSUMER CAMPAIGN EPOCH URL --commit | bounds-indexed CONSUMER CAMPAIGN EPOCH DEPTH ATTEMPTS HOPS --commit".into());
+            }
+            let db=load_database_config(None)?;
+            let epoch:i64=a[4].parse()?;
+            let bounds=if seed{None}else{Some(serde_json::to_value(Bounds{article_depth:a[5].parse()?,
+                max_attempts:a[6].parse()?,graph_hops:a[7].parse()?})?)};
+            emit(sensiblaw_pg_source_store::extend_native_candidate_scope(&db,&a[2],&a[3],epoch,
+                bounds.as_ref(),if seed{Some(a[5].as_str())}else{None})?)
+        }
+        "render-indexed"=>{
+            if a.len()!=5||a[4]!="--acquire"{return Err("render-indexed PIN_JSON ARTIFACT_DIR --acquire".into());}
+            let (pin,bytes,selection)=pinned(root,Path::new(&a[2]))?;
+            let db=load_database_config(None)?;
+            let r=reopen_native_candidate_acquisition(&db,required(&pin,"consumer_ref")?,required(&pin,"campaign_ref")?,
+                pin["expected_sequence"].as_i64().ok_or("missing predecessor")?,required(&pin,"expected_head_ref")?,&bytes)?;
+            let packet:ArticlePacket=serde_json::from_value(r["committed_outcome"]["result"]["Ok"].clone())?;
+            packet.reopen(&selection.route)?;
+            let dir=Path::new(&a[3]);fs::create_dir_all(dir)?;
+            let html=dir.join("render.html");let receipt=dir.join("render-receipt.json");
+            if html.exists()&&receipt.exists(){
+                let raw=fs::read(&html)?;
+                article_chart(&packet,&raw)?;
+                return emit(json!({"html":html,"provider_called":false,"candidate_only":true}));
+            }
+            if html.exists()||receipt.exists(){return Err("incomplete render artifact; explicit recovery required".into());}
+            let (r,raw,_)=fetch_selected_article_rendering(&selection.route,&packet.receipt)?;
+            article_chart(&packet,&raw)?;
+            write_atomic(&receipt,&serde_json::to_vec(&r)?)?;
+            write_atomic(&html,&raw)?;
+            emit(json!({"html":html,"provider_called":true,"candidate_only":true}))
+        }
         "next-indexed"=>{
             if a.len()!=4||a[3]!="--acquire"{return Err("next-indexed PIN_JSON --acquire".into());}
             let (pin,bytes,selection)=pinned(root,Path::new(&a[2]))?;
@@ -109,11 +143,12 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                 NativeArticleProvider{acquisition_authorized:true}.acquire(&selection.route)
             }else{serde_json::from_value(r["committed_outcome"]["result"].clone())?};
             if let Ok(p)=&result{p.reopen(&selection.route)?;}
+            let acquired=result.is_ok();
             let outcome=json!({"schema":"slr.native-candidate-acquisition-outcome.v1","route":selection.route,
                 "selection_ref":pin["selection_ref"],"result":result,"candidate_only":true,"proof_payment_created":false});
             let receipt=record_native_candidate_acquisition(&db,c,g,op,fence,&outcome)?;
             emit(json!({"acquisition":receipt,"provider_called":r["provider_call_required"],"route":selection.route,
-                "legacy_mirror_advanced":false,"candidate_only":true}))
+                "legacy_mirror_advanced":false,"acquired":acquired,"candidate_only":true}))
         }
         "prepare-indexed"=>{
             if a.len()!=9||a[8]!="--commit"{return Err("prepare-indexed PIN_JSON RENDER_HTML PARSER VERSION MODEL CONFIG --commit".into());}

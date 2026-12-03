@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Guarded native indexed runner. Original source/PNF parser owners retained.
+# Selection pin and rendered artifacts are evidence/recovery inputs, not a
+# mutable graph ledger. A held operation never silently moves to another pin.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${SLR_WORLD_ROOT:?original/adopted campaign artifact root}"
+: "${SLR_CAMPAIGN_REF:?exact adopted PG campaign}"
+: "${SLR_ORIGINAL_RESIDUAL_JSON:?exact adopted residual inventory}"
+: "${SLR_PARSER_VERSION:?}"
+: "${SLR_PARSER_MODEL:?}"
+: "${SLR_PARSER_CONFIG_JSON:?}"
+DRIVER="${SLR_WORLD_DRIVER:-$PWD/target/debug/examples/recursive_world_campaign}"
+WORKER="${SLR_NATIVE_WORKER:-$PWD/target/debug/examples/scale1_long_document}"
+LIMIT="${SLR_TIMEOUT_SECONDS:-90}"
+BATCH_SIZE="${SLR_PARSER_BATCH_SIZE:-16}"
+[[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] && ((LIMIT<=90))
+[[ "$BATCH_SIZE" =~ ^[1-9][0-9]*$ ]] && ((BATCH_SIZE<=256))
+[[ "${1:-}" == --commit && -x "$DRIVER" && -x "$WORKER" ]] || exit 2
+root="$(realpath "$SLR_WORLD_ROOT")"
+exec 9>"$root/runner.lock"
+flock -n 9 || exit 2
+call(){ timeout --kill-after=5s "$LIMIT" "$@"; }
+driver(){ call "$DRIVER" "$root" "$@"; }
+# A pin is immutable archived selection evidence. The PG reservation/outcome,
+# not this pointer, decides whether provider I/O or publication is required.
+pointer="$root/indexed-active-pin"
+tmp="$root/indexed-operation.json.tmp"
+if [[ ! -s "$pointer" ]];then
+  driver plan-indexed "$SLR_CAMPAIGN_REF" "$SLR_ORIGINAL_RESIDUAL_JSON" --commit >"$tmp"
+  if jq -e '.held!=null' "$tmp" >/dev/null;then cat "$tmp";exit 4;fi
+  if jq -e '.stop==true' "$tmp" >/dev/null;then cat "$tmp";exit 0;fi
+  jq -er '.pin' "$tmp" >"$pointer.tmp"
+  mv "$pointer.tmp" "$pointer"
+fi
+pin="$(cat "$pointer")"
+jq -e --arg c "$SLR_CAMPAIGN_REF" '.campaign_ref==$c' "$pin" >/dev/null
+id="$(jq -er '.selection_ref' "$pin")"
+[[ "$id" =~ ^[a-f0-9]{64}$ ]]
+dir="$root/indexed-articles/$id"
+mkdir -p "$dir"
+driver next-indexed "$pin" --acquire >"$tmp"
+if ! jq -e '.acquired==true' "$tmp" >/dev/null;then
+  cat "$tmp"
+  jq -e '.acquired==false and .acquisition.outcome_ref!=null' "$tmp" >/dev/null
+  rm "$pointer";exit 3
+fi
+# Check exact historical publication first; no render/parser/retrieval replay
+# is necessary once the guarded reentry receipt has been archived locally.
+if [[ -s "$dir/published.json" ]];then
+  jq -e '.candidate_only==true' "$dir/published.json" >/dev/null
+  cat "$dir/published.json";rm "$pointer";exit 3
+fi
+driver render-indexed "$pin" "$dir" --acquire >"$tmp"
+if [[ ! -s "$dir/prepared.json" ]];then
+  driver prepare-indexed "$pin" "$dir/render.html" spacy "$SLR_PARSER_VERSION" "$SLR_PARSER_MODEL" "$SLR_PARSER_CONFIG_JSON" --commit >"$dir/prepared.json.tmp"
+  mv "$dir/prepared.json.tmp" "$dir/prepared.json"
+fi
+rev="$(jq -er '.source_revision_ref' "$dir/prepared.json")"
+parser="$(jq -er '.parser_run_ref' "$dir/prepared.json")"
+if [[ ! -s "$dir/final.json" ]];then
+  call "$WORKER" status "$parser" >"$dir/worker-status.json.tmp"
+  mv "$dir/worker-status.json.tmp" "$dir/worker-status.json"
+  if ! jq -e --arg p "$parser" '.parser_run_ref==$p and .queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$dir/worker-status.json" >/dev/null;then
+    : "${SLR_PARSER_SCRIPT:?existing parser observation adapter for missing jobs}"
+    call "$WORKER" worker "$parser" worker:recursive-indexed "$BATCH_SIZE" "$SLR_PARSER_SCRIPT" >"$dir/worker.json.tmp"
+    jq -e --arg p "$parser" '.parser_run_ref==$p and ([.queued,.leased,.unattempted_semantic_regions]|all(type=="number" and .>=0))' "$dir/worker.json.tmp" >/dev/null
+    mv "$dir/worker.json.tmp" "$dir/worker.json"
+    if ! jq -e '.queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$dir/worker.json" >/dev/null;then cat "$dir/worker.json";exit 3;fi
+  fi
+  call "$WORKER" finalize "$parser" >"$dir/final.json.tmp"
+  jq -e --arg p "$parser" --arg r "$rev" '.parser_run_ref==$p and .source_revision_ref==$r and .canonical_bytes_reload_identically and .every_region_reloaded and .candidate_pnf_reopen_complete and .candidate_only==true and .creates_semantic_authority==false' "$dir/final.json.tmp" >/dev/null
+  mv "$dir/final.json.tmp" "$dir/final.json"
+fi
+lang="$(jq -er '.projection.site | sub("\\.wikipedia\\.org$";"")' "$dir/prepared.json")"
+# If the process died after PG publication, exact reentry can reopen its
+# historical receipt. Retrieval is only for an unpublished acquired source.
+driver reenter-indexed "$pin" "$dir/prepared.json" "$dir/render.html" "$lang" --commit >"$dir/published.json.tmp" 2>"$dir/reenter-error.log" && status=0 || status=$?
+if ((status!=0));then
+  if ! grep -q 'original mention frontier still pending' "$dir/reenter-error.log";then cat "$dir/reenter-error.log" >&2;exit "$status";fi
+  driver retrieve-indexed "$pin" "$dir/prepared.json" "$dir/render.html" "$lang" --acquire >"$tmp"
+  cat "$tmp";exit 3
+fi
+jq -e '.candidate_only==true and (.exact_replay==true or .native_graph_delta.exact_source_delta_readback==true)' "$dir/published.json.tmp" >/dev/null
+mv "$dir/published.json.tmp" "$dir/published.json"
+cat "$dir/published.json"
+rm "$pointer"
+# No MP/proof completion implied. Independent golden/coverage runner remains held.
+exit 3
