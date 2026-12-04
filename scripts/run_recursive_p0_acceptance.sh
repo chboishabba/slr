@@ -2,6 +2,12 @@
 # Host acceptance: existing acquired-world driver, exact original identity scopes,
 # independent proof locators, and existing six-workload runner. No proof invention.
 set -euo pipefail
+# Explicit diagnostic uses the new PG-indexed entrypoint, not the legacy
+# comparator. Full production acceptance is still held below.
+if [[ "${1:-}" == --diagnostic ]];then
+  shift
+  exec bash "$(dirname "$0")/run_recursive_p0_indexed_diagnostic.sh" "$@"
+fi
 # This retained comparator still invokes the legacy article/JMD filesystem
 # lifecycle. It must not be mistaken for the indexed production release gate.
 # Explicit opt-in preserves historical parity work, never production payment.

@@ -96,6 +96,11 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                 std::env::var("SLR_NATIVE_MP_VERIFY_FULL").as_deref()==Ok("1"))?;
             emit(receipt)
         }
+        "inspect-indexed"=>{
+            if a.len()!=4{return Err("inspect-indexed CONSUMER CAMPAIGN".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::read_native_candidate_route_workset(&db,&a[2],&a[3],1)?)
+        }
         "recover-indexed"=>{
             if a.len()!=4{return Err("recover-indexed CONSUMER CAMPAIGN".into());}
             let db=load_database_config(None)?;
@@ -179,6 +184,11 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                 }
             };
             let chart=article_chart(&packet,&html)?;
+            // Independently rederive every projection coordinate from the
+            // original packet and bytes; transport fields are extra provenance.
+            for (k,v) in chart.projection.as_object().ok_or("invalid rendering projection")?{
+                if receipt.get(k)!=Some(v){return Err("retained rendering projection mismatch".into());}
+            }
             let cached_receipt=json!({"operation_ref":op,"selection_ref":pin["selection_ref"],
                 "html_sha256":sha(&html),"original_render_receipt":receipt});
             // Local files are disposable projections of the PG product.
@@ -224,6 +234,9 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                 inspect_native_provider_workset,complete_native_provider_workset_key,
                 read_native_candidate_provider_record};
             let op=required(&r,"operation_ref")?;
+            let (_,retained)=sensiblaw_pg_source_store::read_native_acquisition_render(&db,c,g,op)?
+                .ok_or("missing PG rendering product")?;
+            if retained!=html{return Err("foreign retrieval rendering bytes".into());}
             let revision=required(&prep,"source_revision_ref")?;
             let parser=required(&prep,"parser_run_ref")?;
             if prep["acquisition_operation_ref"]!=op||prep["render_sha256"]!=sha(&html){
@@ -337,6 +350,9 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                 return emit(json!({"exact_replay":true,"step":step,"delta":delta,"provider_called":false,
                     "source_report_regenerated":false,"candidate_only":true}));
             }
+            let (_,retained)=sensiblaw_pg_source_store::read_native_acquisition_render(&db,c,g,op)?
+                .ok_or("missing PG rendering product")?;
+            if retained!=html{return Err("foreign publication rendering bytes".into());}
             if prepared["acquisition_operation_ref"]!=op||prepared["render_sha256"]!=sha(&html){
                 return Err("foreign prepared source/render for publication".into());
             }

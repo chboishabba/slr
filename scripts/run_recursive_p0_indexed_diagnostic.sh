@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Bounded PG-only diagnostic. No full product gate, network acquisition or
+# parser execution. Export files are observations, never recovery authority.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode="${1:---preflight}"
+[[ "$#" -le 1 && ( "$mode" == --preflight || "$mode" == --warm-commit ) ]] || exit 2
+: "${SLR_EXPECTED_HEAD:?pin SLR checkout}"
+: "${SLR_CONSUMER_REF:?exact adopted PG consumer}"
+: "${SLR_CAMPAIGN_REF:?exact adopted PG campaign}"
+: "${SLR_P0_OUT:?private diagnostic output directory}"
+[[ "$(git rev-parse HEAD)" == "$SLR_EXPECTED_HEAD" ]]
+[[ -z "$(git status --porcelain --untracked-files=no)" ]]
+DRIVER="${SLR_WORLD_DRIVER:-$PWD/target/debug/examples/recursive_world_campaign}"
+WORKER="${SLR_NATIVE_WORKER:-$PWD/target/debug/examples/scale1_long_document}"
+[[ -x "$DRIVER" && -x "$WORKER" ]]
+for c in jq timeout sha256sum flock realpath mktemp;do command -v "$c" >/dev/null;done
+LIMIT="${SLR_TIMEOUT_SECONDS:-85}"
+[[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] && ((LIMIT<=85))
+umask 077; mkdir -p "$SLR_P0_OUT"; OUT="$(realpath "$SLR_P0_OUT")"
+exec 8>"$OUT/indexed-diagnostic.lock"; flock -n 8 || exit 2
+scratch="$(mktemp -d "$OUT/recovery.XXXXXXXX")"
+mkdir "$scratch/a" "$scratch/b"
+trap 'rm -rf -- "$scratch"' EXIT
+call(){ timeout --kill-after=5s "${LIMIT}s" "$@"; }
+stage(){ local label="$1";shift; printf '[slr-preflight] %s\n' "$label" >&2
+  call "$@" >"$OUT/$label.json.tmp"; mv "$OUT/$label.json.tmp" "$OUT/$label.json"; }
+# Fresh observation files only; never consume a stale previous report.
+rm -f "$OUT/diagnostic.json"
+stage scope "$DRIVER" "$scratch/a" inspect-indexed "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF"
+stage recovery-a "$DRIVER" "$scratch/a" recover-indexed "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF"
+stage recovery-b "$DRIVER" "$scratch/b" recover-indexed "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF"
+stage scope-after "$DRIVER" "$scratch/b" inspect-indexed "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF"
+jq -e --slurpfile after "$OUT/scope-after.json" --arg c "$SLR_CONSUMER_REF" --arg g "$SLR_CAMPAIGN_REF" \
+  '.schema=="slr.candidate-route-workset.v1" and .consumer_ref==$c and .campaign_ref==$g and .candidate_only==true and .==$after[0]' "$OUT/scope.json" >/dev/null
+a="$OUT/recovery-a.json"; b="$OUT/recovery-b.json"
+jq -e --slurpfile b "$b" '(.unfinished|type)=="boolean" and .unfinished==$b[0].unfinished and .candidate_only==true and $b[0].candidate_only==true' "$a" >/dev/null
+jq -e --slurpfile a "$a" '.unfinished_acquisition==$a[0].unfinished' "$OUT/scope.json" >/dev/null
+if jq -e '.unfinished==true' "$a" >/dev/null;then
+  pa="$(jq -er '.pin' "$a")"; pb="$(jq -er '.pin' "$b")"
+  jq -e '.provider_called==false' "$a" >/dev/null
+  jq -e '.provider_called==false' "$b" >/dev/null
+  cmp "$pa" "$pb"
+  id="$(jq -er '.selection_ref' "$pa")"; [[ "$id" =~ ^[a-f0-9]{64}$ ]]
+  cmp "$scratch/a/route-selections/$id.json" "$scratch/b/route-selections/$id.json"
+fi
+warm=false
+if [[ "$mode" == --warm-commit ]];then
+  : "${SLR_WARM_REFERENCE:?historical native finalizer reference receipt}"
+  : "${SLR_WARM_PARSER_RUN:?exact retained parser run}"
+  : "${SLR_WARM_SOURCE_REVISION:?exact retained source revision}"
+  jq -e --arg p "$SLR_WARM_PARSER_RUN" --arg r "$SLR_WARM_SOURCE_REVISION" \
+    '.parser_run_ref==$p and .source_revision_ref==$r and .canonical_bytes_reload_identically==true
+    and .every_region_reloaded==true and .candidate_pnf_reopen_complete==true and .candidate_only==true
+    and .creates_semantic_authority==false and (.total_structural_regions|type)=="number"
+    and (.persisted_candidate_factor_count|type)=="number"' "$SLR_WARM_REFERENCE" >/dev/null
+  stage warm-status "$WORKER" status "$SLR_WARM_PARSER_RUN"
+  jq -e --arg p "$SLR_WARM_PARSER_RUN" '.parser_run_ref==$p and .queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$OUT/warm-status.json" >/dev/null
+  stage warm-finalizer "$WORKER" finalize "$SLR_WARM_PARSER_RUN"
+  jq -e --slurpfile ref "$SLR_WARM_REFERENCE" '
+    .parser_run_ref==$ref[0].parser_run_ref and .source_revision_ref==$ref[0].source_revision_ref
+    and .content_digest_ref==$ref[0].content_digest_ref and .total_structural_regions==$ref[0].total_structural_regions
+    and .persisted_candidate_factor_count==$ref[0].persisted_candidate_factor_count
+    and .canonical_bytes_reload_identically==true and .every_region_reloaded==true
+    and .candidate_pnf_reopen_complete==true and .candidate_partition_recovered_without_m12==true
+    and .candidate_product_new_this_run==0 and .candidate_product_factor_rows_inserted_this_run==0
+    and .source_statement_rows_inserted_this_run==0 and .candidate_batch_rows_inserted_this_run==0
+    and .candidate_only==true and .creates_semantic_authority==false
+    and .l2_reconciliation_reused==true and .review_projection_reused==true and .auto_event_projection_reused==true
+    ' "$OUT/warm-finalizer.json" >/dev/null
+  warm=true
+fi
+driver_sha="$(sha256sum "$DRIVER"|cut -d' ' -f1)"
+worker_sha="$(sha256sum "$WORKER"|cut -d' ' -f1)"
+jq -n --arg head "$SLR_EXPECTED_HEAD" --arg d "$driver_sha" --arg w "$worker_sha" \
+  --arg mode "$mode" --argjson warm "$warm" --slurpfile scope "$OUT/scope.json" \
+  '{schema:"slr.indexed-p0-diagnostic.v1",checkout_head:$head,driver_sha256:$d,worker_sha256:$w,
+   binary_build_head_authenticated:false,mode:$mode,pg_adopted_scope:$scope[0],
+   fresh_directory_selection_recovery_consistent:true,provider_or_parser_invoked:false,
+   warm_reference_selected_counters_match:$warm,full_workload_acceptance_paid:false,
+   integrated_release_paid:false,all_cache_loss_paid:false,all_physical_writes_measured:false}' >"$OUT/diagnostic.json.tmp"
+mv "$OUT/diagnostic.json.tmp" "$OUT/diagnostic.json"
+cat "$OUT/diagnostic.json"
