@@ -177,8 +177,21 @@ pub fn adopt_native_candidate_campaign(config:&DatabaseConfig,c:&str,g:&str,mani
     if let Some(row)=tx.query_opt("SELECT manifest_ref FROM ingest.source_report_campaign_adoption WHERE consumer_ref=$1 AND campaign_ref=$2",
         &[&c,&g]).map_err(pg)?{
         if row.get::<_,String>(0)!=manifest{return Err("different adopted baseline".into());}
+        // Replay checks the immutable original continuation, even after
+        // publication. Never require or restore the old live route head.
+        let active_key=json!(["active",null]).to_string();
+        let active:Value=tx.query_one("SELECT convert_from(b.bytes,'UTF8')::jsonb
+          FROM ingest.source_report_campaign_import_record r JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+          WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.manifest_ref=$3 AND r.kind='state' AND r.record_key=$4",
+          &[&c,&g,&manifest,&active_key]).map_err(pg)?.get(0);
+        let continuation=if let Some(route)=active.as_str(){
+            Some(crate::source_report_acquisition::inspect_adopted_acquisition_on_tx(&mut tx,c,g,manifest,route,original_state_sha256)?)
+        }else if active.is_null(){None}else{return Err("invalid retained active coordinate".into());};
+        let attempted:i64=tx.query_one("SELECT attempted FROM ingest.source_report_campaign_adoption
+            WHERE consumer_ref=$1 AND campaign_ref=$2",&[&c,&g]).map_err(pg)?.get(0);
         tx.rollback().map_err(pg)?;
-        return Ok(json!({"manifest_ref":manifest,"already_adopted":true,"legacy_runtime_retired":false}));
+        return Ok(json!({"manifest_ref":manifest,"already_adopted":true,"active_continuation":continuation,
+            "attempted":attempted,"additional_attempts":0,"legacy_runtime_retired":false}));
     }
     if h.get::<_,i64>(0)!=0||header["expected_sequence"]!=0||header["expected_head_ref"]!=h.get::<_,String>(1)
         ||header["genesis_ref"]!=h.get::<_,String>(2){return Err("adoption requires exact quiescent genesis head".into());}

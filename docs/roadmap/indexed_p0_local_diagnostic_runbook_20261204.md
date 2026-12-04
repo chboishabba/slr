@@ -85,3 +85,48 @@ open. Missing relations/permissions are a hold, not automatic DDL.
 ## Active continuation artifact and parser recovery
 
 The original sealed artifact chunk inverse now reconstructs active render bytes, render receipt and prepared parser identity by exact historical route path, sizes and digest. For adopted active work, `render-indexed --acquire` migrates the sealed render through the original PG rendering owner (no provider call); `--reopen` remains read-only and requires it already retained. `prepare-indexed` checks the archived chart against the original canonical source and parser configuration in PG without schema installation or job enqueue; the indexed runner regenerates the prepared export and uses strict `reopen-warm`, never the repair-capable finalizer, for this historical continuation. This intentionally holds if the active parser is incomplete or missing, if legacy artifact bytes are absent, or if the exact requested config differs; no silent replacement. Existing indexed retrieval reuses sealed search/entity records and resumes missing keys. The first retrieval workset establishes its existing parser membership. Warm inverse repeats on later invocations; no performance claim or integrated acceptance. Local execution not performed. Run `pg-adopt` against the already sealed manifest on the exact original directory, then recover via `recover-indexed` in a disposable new directory. Use the indexed runner only after checking the recovered operation and no provider acquisition. No legacy completion or parser rerun.
+
+
+## Exact active adoption replay and operator continuation
+
+First adoption and exact replay retain the same operation, selection, outcome digest and historical attempt count (subsequent actual work may increase the live count). Replay checks the original immutable selection and outcome against the sealed packet, including after publication, without updating the head or incrementing attempts. A fresh reservation cannot declare itself a historical continuation. Rendering telemetry now distinguishes adoption of archived bytes from read-only reopen. The observed 3742/50200/~3.7s/zero-tuple result remains operator-reported. Source implementation only; no local execution, CI or raw receipt inspection. Unsupported historical alias and reopened completed-route cases fail closed. Pending incomplete parser or missing archived render/preparation also holds; no legacy fallback.
+
+### Operator commands for the already sealed active checkpoint
+
+Use the newly reviewed native binaries, exact genesis consumer/campaign and
+original sealed manifest. Keep the original legacy directory immutable.
+Do not create another import or finish its active route through the legacy
+runtime. Set `SLR_LEGACY_ROOT`, `SLR_MANIFEST_REF`, `SLR_CONSUMER_REF`,
+`SLR_CAMPAIGN_REF`, `SLR_WORLD_DRIVER`, `SLR_NATIVE_WORKER` to the actual
+existing values; do not guess them.
+
+```bash
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_LEGACY_ROOT" \
+  pg-adopt "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" "$SLR_MANIFEST_REF" --commit
+# Repeat the identical adoption command; compare operation/selection/outcome
+# refs and attempted count before running any other campaign work.
+mkdir -p "$SLR_WORLD_ROOT"
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  recover-indexed "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" > "$SLR_WORLD_ROOT/recovery.json"
+pin="$(jq -er '.pin' "$SLR_WORLD_ROOT/recovery.json")"
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  next-indexed "$pin" --acquire
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  render-indexed "$pin" "$SLR_WORLD_ROOT/adopted-render" --acquire
+```
+
+Require `provider_called:false` for both operations. The first render call
+may adopt the existing sealed artifact; a second call with `--reopen` must
+reopen it from PG without a provider call. Use a separate fresh runtime
+directory (not the original legacy directory). Run the existing
+`run_recursive_article_indexed.sh --commit` with the exact historical
+parser version/model/config and PG scope. It strictly reopens the
+retained completed parser and then resumes one bounded retrieval key at
+a time (exit 3 denotes continuation/hold; inspect the receipt before
+resuming). Do not treat an exit 3 as completion. If the held active
+operation lacks an exact archived receipt, stop; no reacquisition,
+reparse or repair is authorized for this specimen. Run the diagnostic
+with `SLR_REQUIRE_UNFINISHED=1 SLR_REQUIRE_RETAINED_RENDER=1` before
+publication if testing fresh-directory recovery. Warm campaign membership
+is established after the retrieval workset is initialized or publication
+is committed; don't bypass that gate.

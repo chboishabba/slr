@@ -213,6 +213,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let html_path=dir.join("render.html");let receipt_path=dir.join("render-receipt.json");
             let historical=historical_selection(&bytes)?;
             let retained=sensiblaw_pg_source_store::read_native_acquisition_render(&db,c,g,op)?;
+            let had_retained=retained.is_some();
             let (receipt,html,called)=match retained{
                 Some((receipt,html))=>(receipt,html,false),
                 None=>{
@@ -253,7 +254,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             if fs::read(&receipt_path).ok().as_deref()!=Some(rb.as_slice()){write_atomic(&receipt_path,&rb)?;}
             emit(json!({"render_ready":true,"operation_ref":op,"html_sha256":sha(&html),
                 "html":html_path,"projection":chart.projection,"provider_called":called,"render_provider_called":called,
-                "pg_render_reopened":!called,"historical_continuation":historical,"candidate_only":true}))
+                "pg_render_reopened":had_retained,"historical_render_adopted":historical&&!had_retained,"historical_continuation":historical,"candidate_only":true}))
         }
         "prepare-indexed"=>{
             if a.len()!=9||a[8]!="--commit"{return Err("prepare-indexed PIN_JSON RENDER_HTML PARSER VERSION MODEL CONFIG --commit".into());}

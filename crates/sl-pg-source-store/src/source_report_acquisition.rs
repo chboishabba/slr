@@ -100,6 +100,36 @@ pub(crate) fn adopt_acquired_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,head:&s
         "provider_called":false,"additional_attempts":0,"source_publication_paid":false}))
 }
 
+/// Inspect the original historical operation without moving its current
+/// head, fence or publication. The sealed manifest pins its identity.
+pub(crate) fn inspect_adopted_acquisition_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,manifest:&str,route:&str,state:&str)
+    ->Result<Value,String>{
+    let row=tx.query_one("SELECT operation_ref,expected_sequence,expected_head_ref,selection_ref,selection_bytes,
+        outcome,outcome_ref,published_step_ref FROM ingest.source_report_acquisition
+        WHERE consumer_ref=$1 AND campaign_ref=$2 AND expected_sequence=0 AND route=$3",
+        &[&c,&g,&route]).map_err(pg)?;
+    let op:String=row.get(0);let seq:i64=row.get(1);let head:String=row.get(2);let sel:String=row.get(3);
+    let bytes:Vec<u8>=row.get(4);
+    let v:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
+    let outcome:Value=row.get::<_,Option<Value>>(5).ok_or("missing historical outcome")?;
+    let sha:String=row.get::<_,Option<String>>(6).ok_or("missing historical outcome digest")?;
+    if check_selection(c,&bytes)?!=(route.to_owned(),sel.clone())
+        ||digest(&json!(["slr.candidate-acquisition.v1",c,g,seq,head,sel]))?!=op
+        ||digest(&outcome)?!=sha||outcome["route"]!=route||outcome["selection_ref"]!=sel
+        ||v["historical_continuation"]["manifest_ref"]!=manifest
+        ||v["historical_continuation"]["original_state_sha256"]!=state
+        ||outcome["result"]["Ok"]["receipt"]["candidate_route"]!=route{
+        return Err("historical acquisition replay mismatch".into());
+    }
+    let packet_sha=field(&v["historical_continuation"],"packet_sha256")?;
+    let archived=crate::source_report_campaign_import::read_bytes(tx,c,packet_sha)?;
+    let packet:Value=serde_json::from_slice(&archived).map_err(|e|e.to_string())?;
+    if outcome["result"]["Ok"]!=packet{return Err("changed historical acquisition packet".into());}
+    let published:Option<String>=row.get(7);
+    Ok(json!({"operation_ref":op,"route":route,"selection_ref":sel,"outcome_ref":sha,
+        "published_step_ref":published,"provider_called":false,"additional_attempts":0,"source_publication_paid":published.is_some()}))
+}
+
 /// Same selection + head identifies the operation. A live lease is not stolen.
 /// Expired leases can resume with a new fence. A committed result is returned
 /// before checking the live head, and never replaced.
@@ -140,6 +170,9 @@ pub fn reserve_native_candidate_acquisition(config:&DatabaseConfig,consumer:&str
     }else{
         if current!=(sequence,head.to_owned()){return Err("stale acquisition checkpoint".into());}
         let selection_value:Value=serde_json::from_slice(selection_bytes).map_err(|e|e.to_string())?;
+        if selection_value.get("historical_continuation").is_some(){
+            return Err("historical continuation must originate in sealed adoption".into());
+        }
         crate::source_report_route_index::verify_route_reservation_on_tx(&mut tx,consumer,campaign,&route,&selection_value)?;
         // Unique pending slot also prevents a different selection from
         // bypassing the original operation after timeout.
