@@ -3,6 +3,151 @@ use super::*;
 use sensiblaw_pg_source_store::{install_indexed_jmd_checkpoint,read_indexed_jmd_entity,
  read_indexed_jmd_input,record_indexed_jmd_input,read_indexed_jmd_replay,record_indexed_jmd_replay,plan_indexed_jmd_registered_work};
 use std::process::{Command,Stdio};
+
+/// Reuse DASHI's existing lock; never update it or realize a new compiler in
+/// a bounded work unit. A missing local Nix realization is an explicit hold.
+const DASHI_NIX_LEAN_FLAKE:&str="github:chboishabba/dashi_agda/57e509d29202b85cbea10964911bd100fa818d81";
+struct NixLeanEnvironment{
+    executable:std::path::PathBuf,
+    search_roots:Vec<std::path::PathBuf>,
+    identity:Value,
+}
+fn nix_observe(args:&[&str])->Res<Vec<u8>>{
+    let out=Command::new("timeout").args(["--kill-after=1s","5s","nix"])
+        .args(args).stdin(Stdio::null()).output()?;
+    if !out.status.success()||out.stdout.len()>16*1024*1024{
+        return Err("held_nix_environment_unavailable_or_oversized".into());
+    }
+    Ok(out.stdout)
+}
+/// Canonicalize both the immutable root and the selected directory. Symlinks
+/// escaping the Nix store are never accepted as immutable import locations.
+fn nix_store_root(path:&Path)->Res<std::path::PathBuf>{
+    let canonical=fs::canonicalize(path)?;
+    let relative=canonical.strip_prefix("/nix/store")?;
+    let first=relative.components().next().ok_or("missing Nix store object")?;
+    let name=first.as_os_str().to_str().ok_or("invalid Nix store object")?;
+    let (hash,name)=name.split_once('-').ok_or("invalid Nix store object")?;
+    if hash.len()!=32||!hash.bytes().all(|b|b"0123456789abcdfghijklmnpqrsvwxyz".contains(&b))||name.is_empty(){
+        return Err("invalid Nix store object".into());
+    }
+    Ok(Path::new("/nix/store").join(first.as_os_str()))
+}
+/// Keep path, NAR hash and references, not volatile registration timestamps.
+fn normalized_nix_closure(raw:&Value,required:&std::collections::BTreeSet<String>)->Res<Value>{
+    use std::collections::{BTreeMap,BTreeSet};
+    let mut result=BTreeMap::<String,Value>::new();
+    let mut insert=|path:&str,v:&Value|->Res<()>{
+        if !path.starts_with("/nix/store/")||path["/nix/store/".len()..].contains('/'){
+            return Err("foreign Nix closure path".into());
+        }
+        let h=v["narHash"].as_str().filter(|s|!s.is_empty()).ok_or("missing NAR hash")?;
+        let size=v["narSize"].as_u64().ok_or("missing NAR size")?;
+        let refs=v["references"].as_array().ok_or("missing Nix reference closure")?
+            .iter().map(|r|r.as_str().map(str::to_owned).ok_or("invalid Nix reference"))
+            .collect::<Result<BTreeSet<_>,_>>()?;
+        if result.insert(path.to_owned(),json!({"narHash":h,"narSize":size,"references":refs})).is_some(){
+            return Err("duplicate Nix closure path".into());
+        }
+        Ok(())
+    };
+    if let Some(rows)=raw.as_array(){
+        for v in rows{insert(v["path"].as_str().ok_or("missing Nix path")?,v)?;}
+    }else if let Some(rows)=raw.as_object(){
+        for (path,v) in rows{insert(path,v)?;}
+    }else{return Err("invalid Nix closure observation".into());}
+    if result.len()>16384||required.iter().any(|p|!result.contains_key(p)){
+        return Err("missing or oversized Nix closure".into());
+    }
+    for v in result.values(){
+        for p in v["references"].as_array().ok_or("missing closure references")?{
+            if !result.contains_key(p.as_str().ok_or("invalid closure reference")?){
+                return Err("incomplete transitive Nix closure".into());
+            }
+        }
+    }
+    Ok(json!(result))
+}
+impl NixLeanEnvironment{
+    fn resolve(golden:&Path,head:&str)->Res<Self>{
+        use std::collections::BTreeSet;
+        let toolchain=fs::read(golden.join("lean-toolchain"))?;
+        let expected=std::str::from_utf8(&toolchain)?.trim()
+            .strip_prefix("leanprover/lean4:v").ok_or("unsupported original Lean toolchain")?;
+        if expected!="4.28.0"{return Err("held_original_toolchain_mismatch".into());}
+        let target=format!("{DASHI_NIX_LEAN_FLAKE}#lean-world-bin.outPath");
+        let output=nix_observe(&["eval","--offline","--no-update-lock-file","--raw",&target])?;
+        let selected=Path::new(std::str::from_utf8(&output)?.trim());
+        let store=nix_store_root(selected)?;
+        if selected!=store{return Err("foreign resolved Lean store root".into());}
+        let executable=fs::canonicalize(store.join("bin/lean"))?;
+        if !executable.starts_with(&store)||!executable.is_file(){return Err("foreign Lean executable".into());}
+        let v=Command::new("timeout").args(["--kill-after=1s","5s"]).arg(&executable)
+            .arg("--version").env_clear().stdin(Stdio::null()).output()?;
+        let version=std::str::from_utf8(&v.stdout)?.trim();
+        if !v.status.success()||!version.starts_with(&format!("Lean (version {expected},")){
+            return Err("held_nix_lean_version_mismatch".into());
+        }
+        // These directories must be provisioned by the original trusted
+        // dependency build, not generated by this runtime or taken from PATH.
+        let configured=std::env::var_os("SLR_JMD_NIX_IMPORT_PATH").ok_or(
+            "held_missing_immutable_original_import_closure")?;
+        let mut search_roots=Vec::new();
+        let mut objects=BTreeSet::from([store.to_str().ok_or("non-UTF8 store")?.to_owned()]);
+        for p in std::env::split_paths(&configured){
+            if !p.is_absolute(){return Err("relative Nix import path".into());}
+            let canonical=fs::canonicalize(&p)?;
+            if !canonical.is_dir()||search_roots.contains(&canonical){
+                return Err("invalid or duplicate immutable import root".into());
+            }
+            let object=nix_store_root(&canonical)?;
+            objects.insert(object.to_str().ok_or("non-UTF8 import store")?.to_owned());
+            search_roots.push(canonical);
+        }
+        if search_roots.is_empty()||search_roots.len()>64{
+            return Err("invalid bounded original import path".into());
+        }
+        if !search_roots.iter().any(|p|p.join("RequestProject/Slr/GwbWorldGraphProof.olean").is_file()){
+            return Err("held_missing_original_JMD_import".into());
+        }
+        let mut args=vec!["path-info","--offline","--recursive","--json"];
+        args.extend(objects.iter().map(String::as_str));
+        let raw:Value=serde_json::from_slice(&nix_observe(&args)?)?;
+        let closure=normalized_nix_closure(&raw,&objects)?;
+        let identity=json!({"schema":"slr.dashi-nix-lean-environment.v1","flake":DASHI_NIX_LEAN_FLAKE,
+            "flake_output":"lean-world-bin","golden_head":head,"lean_store":store,"lean_version":version,
+            "lean_toolchain_sha256":sha(&toolchain),
+            "lake_manifest_sha256":sha(&fs::read(golden.join("lake-manifest.json"))?),
+            "ordered_import_roots":search_roots,"transitive_nix_closure":closure});
+        Ok(Self{executable,search_roots,identity})
+    }
+    fn command(&self,dir:&Path,seconds:&str)->Res<Command>{
+        let search=std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(self.search_roots.iter().cloned()))?;
+        let mut cmd=Command::new("timeout");
+        cmd.args(["--kill-after=1s",seconds]).arg(&self.executable)
+            .env_clear().env("LEAN_PATH",search).env("HOME",dir.join("home"))
+            .env("TMPDIR",dir.join("tmp")).env("LANG","C.UTF-8")
+            .current_dir(dir).stdin(Stdio::null());
+        Ok(cmd)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn nix_closure_identity_requires_transitive_references(){
+    use std::collections::BTreeSet;
+    let a="/nix/store/a-lean";let b="/nix/store/b-lib";
+    let required=BTreeSet::from([a.to_owned()]);
+    let raw=json!(std::collections::BTreeMap::from([
+        (a,json!({"narHash":"sha256-a","narSize":1,"references":[b],"registrationTime":12})),
+        (b,json!({"narHash":"sha256-b","narSize":2,"references":[]}))]));
+    let first=normalized_nix_closure(&raw,&required).unwrap();
+    let mut changed=raw.clone();changed[a]["registrationTime"]=json!(99);
+    assert_eq!(first,normalized_nix_closure(&changed,&required).unwrap());
+    changed.as_object_mut().unwrap().remove(b);
+    assert!(normalized_nix_closure(&changed,&required).is_err());
+}
+
 fn check_head(golden:&Path,head:&str)->Res<()>{
  if !head_valid(head){return Err("invalid golden head".into());}
  let git=|args:&[&str]|->Res<Vec<u8>>{
@@ -262,17 +407,13 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
     if fs::read(batch.join(&name))?!=source.as_bytes(){return Err("candidate source publication changed".into());}
     write_atomic(&dir.join(name),source.as_bytes())?;
  }
- // Resolve the pinned checkout's search path using Lake itself. Local generated
- // modules are first; keep the original import resolution for all other names.
- // The path is an observation, not a trusted digest of the imported environment.
- let paths=Command::new("timeout").args(["--kill-after=1s","5s","lake","env","printenv","LEAN_PATH"])
-    .current_dir(&golden).stdin(Stdio::null()).output()?;
- if !paths.status.success()||paths.stdout.len()>1024*1024{return Err("could not observe Lake import search path".into());}
- let path_text=std::str::from_utf8(&paths.stdout)?.trim_end_matches(&['\r','\n'][..]);
- if path_text.is_empty(){return Err("empty Lake import search path".into());}
- let search=std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(path_text)))?;
- let mut search_assignment=std::ffi::OsString::from("LEAN_PATH=");
- search_assignment.push(search);
+ // Reuse the exact DASHI Nix toolchain and immutable ordered import roots.
+ // No Lake update, mutable .lake fallback, or system Lean invocation.
+ let environment=NixLeanEnvironment::resolve(&golden,head)?;
+ let environment_sha256=sha(&serde_json::to_vec(&environment.identity)?);
+ write_atomic(&dir.join("nix-environment.json"),&serde_json::to_vec_pretty(&environment.identity)?)?;
+ fs::create_dir(dir.join("home"))?;
+ fs::create_dir(dir.join("tmp"))?;
  let deadline=Duration::from_secs(68);
  let mut outcomes=BTreeMap::<String,Value>::new();
  let mut successful=BTreeSet::<String>::new();
@@ -299,9 +440,9 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
         let t=Instant::now();
         let seconds=format!("{}s",remaining.as_secs().saturating_sub(1));
         let root_arg=format!("--root={}",dir.display());
-        let status=Command::new("timeout").args(["--kill-after=1s",&seconds,"lake","env","env"])
-            .arg(&search_assignment).arg("lean").arg(root_arg).arg("-o").arg(&output).arg(&source)
-            .current_dir(&golden).stdin(Stdio::null()).stdout(Stdio::from(log_file.try_clone()?))
+        let status=environment.command(&dir,&seconds)?
+            .arg(root_arg).arg("-o").arg(&output).arg(&source)
+            .stdout(Stdio::from(log_file.try_clone()?))
             .stderr(Stdio::from(log_file)).status()?.code().unwrap_or(-1);
         receipt["elapsed_ms"]=json!(t.elapsed().as_millis());
         receipt["exit_code"]=json!(status);
@@ -339,9 +480,9 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
         let file=fs::File::create(&log)?;
         let seconds=format!("{}s",remaining.as_secs().saturating_sub(1));
         let root_arg=format!("--root={}",dir.display());
-        let code=Command::new("timeout").args(["--kill-after=1s",&seconds,"lake","env","env"])
-            .arg(&search_assignment).arg("lean").arg(root_arg).arg(&path)
-            .current_dir(&golden).stdin(Stdio::null()).stdout(Stdio::from(file.try_clone()?))
+        let code=environment.command(&dir,&seconds)?
+            .arg(root_arg).arg(&path)
+            .stdout(Stdio::from(file.try_clone()?))
             .stderr(Stdio::from(file)).status()?.code().unwrap_or(-1);
         observed["observer_source_sha256"]=json!(sha(source.as_bytes()));
         observed["exit_code"]=json!(code);
@@ -373,6 +514,7 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
     "directory":dir,"candidate_directory":batch,"candidate_manifest_sha256":sha(&manifest_bytes),
     "golden_head":head,"elapsed_ms":started.elapsed().as_millis(),
     "source_units":order.len(),"completed_candidate_units":successful.len(),"outcomes":outcomes,
+    "nix_environment_sha256":environment_sha256,"nix_environment_observed":true,
     "execution_environment_bound":false,"checked_declaration_identity_paid":false,
     "current_consumer_admission_paid":false,"independent_referee_paid":false,
     "proof_payment_created":false,"automatic_resume_paid":false});
