@@ -22,22 +22,6 @@ mod indexed_select;
 mod indexed_lifecycle;
 #[path="recursive_world_campaign/indexed_jmd.rs"]
 mod indexed_jmd;
-// Keep transport serialization here; no new provider dependency or lockfile edit.
-#[derive(Clone,Serialize,Deserialize)]
-struct EntityCheckpoint{
-    qid:String,revision_id:u64,source_revision_ref:String,content_digest_ref:String,
-    rdf_bytes:Vec<u8>,candidate_only:bool,semantic_promotion:bool,
-}
-impl From<AcquiredEntityRdf> for EntityCheckpoint{
-    fn from(e:AcquiredEntityRdf)->Self{Self{qid:e.qid,revision_id:e.revision_id,
-        source_revision_ref:e.source_revision_ref,content_digest_ref:e.content_digest_ref,
-        rdf_bytes:e.rdf_bytes,candidate_only:e.candidate_only,semantic_promotion:e.semantic_promotion}}
-}
-impl From<EntityCheckpoint> for AcquiredEntityRdf{
-    fn from(e:EntityCheckpoint)->Self{Self{qid:e.qid,revision_id:e.revision_id,
-        source_revision_ref:e.source_revision_ref,content_digest_ref:e.content_digest_ref,
-        rdf_bytes:e.rdf_bytes,candidate_only:e.candidate_only,semantic_promotion:e.semantic_promotion}}
-}
 #[derive(Serialize,Deserialize)]
 struct State{
     schema:String, consumer:String,bounds:Bounds,

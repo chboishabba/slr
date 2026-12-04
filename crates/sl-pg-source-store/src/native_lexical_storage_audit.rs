@@ -204,6 +204,8 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
           ('ingest','source_report_campaign_step_provider'),
           ('ingest','source_report_provider_workset'),
           ('ingest','source_report_provider_workset_key'),
+          ('ingest','source_report_source_representation'),
+          ('ingest','source_report_discovery_enrichment'),
           ('ingest','source_report_campaign_import'),
           ('ingest','source_report_campaign_import_bytes'),
           ('ingest','source_report_campaign_import_record'),

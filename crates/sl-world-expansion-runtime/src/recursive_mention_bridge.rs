@@ -244,40 +244,69 @@ pub fn publish_indexed_source_representation(db:&DatabaseConfig,packet:&ArticleP
     pg.ok_or("missing committed source representation".into())
 }
 
+// Original entity checkpoint wire type shared by the native producer and driver.
+#[derive(Clone,serde::Serialize,serde::Deserialize)]
+pub struct EntityCheckpoint{
+    pub qid:String,pub revision_id:u64,pub source_revision_ref:String,pub content_digest_ref:String,
+    pub rdf_bytes:Vec<u8>,pub candidate_only:bool,pub semantic_promotion:bool,
+}
+impl From<AcquiredEntityRdf> for EntityCheckpoint{
+    fn from(e:AcquiredEntityRdf)->Self{Self{qid:e.qid,revision_id:e.revision_id,
+        source_revision_ref:e.source_revision_ref,content_digest_ref:e.content_digest_ref,
+        rdf_bytes:e.rdf_bytes,candidate_only:e.candidate_only,semantic_promotion:e.semantic_promotion}}
+}
+impl From<EntityCheckpoint> for AcquiredEntityRdf{
+    fn from(e:EntityCheckpoint)->Self{Self{qid:e.qid,revision_id:e.revision_id,
+        source_revision_ref:e.source_revision_ref,content_digest_ref:e.content_digest_ref,
+        rdf_bytes:e.rdf_bytes,candidate_only:e.candidate_only,semantic_promotion:e.semantic_promotion}}
+}
+
+fn checked_enrichment_inputs(searches:&BTreeMap<String,&[u8]>,entities:&BTreeMap<String,&[u8]>,language:&str)
+    ->Result<(MentionLedger,Vec<Value>,BTreeSet<SearchKey>),String>{
+    if searches.is_empty()||searches.len()>32||entities.len()>10000{return Err("invalid enrichment batch bound".into());}
+    let mut ledger=MentionLedger::default();let mut readsets=Vec::new();
+    let mut keys=BTreeSet::new();let mut used_entities=BTreeSet::new();
+    for (key,raw) in searches{
+        let (actual,result):(SearchKey,Result<MentionSearch,String>)=serde_json::from_slice(raw).map_err(|e|e.to_string())?;
+        if serde_json::to_string(&actual).map_err(|e|e.to_string())?!=*key||actual.language!=language||!keys.insert(actual.clone()){
+            return Err("foreign enrichment search key".into());}
+        let mut image=BTreeSet::new();
+        if let Ok(search)=&result{
+            if search.needs_page(){return Err("enrichment search still pending".into());}
+            for (page,_) in search.checked_pages(&actual)?{
+                for h in page["candidates"].as_array().ok_or("missing original candidates")?{
+                    image.insert(serde_json::to_string(string(h,"qid_candidate")?).map_err(|e|e.to_string())?);
+                }
+            }
+        }
+        let mut entity_refs=Vec::new();
+        for q in image{
+            let bytes=entities.get(&q).ok_or("missing completed entity image")?;
+            if used_entities.insert(q.clone()){
+                let (qid,result):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
+                if serde_json::to_string(&qid).map_err(|e|e.to_string())?!=q{return Err("foreign entity enrichment key".into());}
+                ledger.entities.insert(qid,result.map(AcquiredEntityRdf::from));
+            }
+            entity_refs.push(json!({"record_key":q,"payload_sha256":digest(bytes)}));
+        }
+        ledger.searches.insert(actual,result);
+        readsets.push(json!({"search_key":key,"search_payload_sha256":digest(raw),"entities":entity_refs}));
+    }
+    if used_entities!=entities.keys().cloned().collect::<BTreeSet<_>>(){return Err("foreign enrichment entity member".into());}
+    Ok((ledger,readsets,keys))
+}
+
 /// Publish only the selected terminal search contributions and their
 /// completed entity image, using the original mention/RDF inverse. The
 /// full original source inventory is checked once per bounded batch.
 pub fn publish_indexed_source_enrichment(db:&DatabaseConfig,packet:&ArticlePacket,html:&[u8],
-    consumer:&str,campaign:&str,operation:&str,binding:&Value,ledger:&MentionLedger,readsets:&[Value])->Result<Value,String>{
+    consumer:&str,campaign:&str,operation:&str,binding:&Value,
+    searches:&BTreeMap<String,&[u8]>,entities:&BTreeMap<String,&[u8]>)->Result<Value,String>{
     let revision=string(binding,"source_revision_ref")?;let parser=string(binding,"parser_run_ref")?;
     let language=string(binding,"language")?;
     let chart=article_chart(packet,html)?;
-    if binding["render_sha256"]!=digest(html)||readsets.is_empty()||readsets.len()>32{
-        return Err("foreign or unbounded source enrichment".into());}
-    let mut keys=BTreeSet::<SearchKey>::new();let mut qids=BTreeSet::<String>::new();
-    for r in readsets{
-        let key:SearchKey=serde_json::from_str(string(r,"search_key")?).map_err(|e|e.to_string())?;
-        if key.language!=language||!keys.insert(key.clone()){return Err("foreign or duplicate enrichment key".into());}
-        let result=ledger.searches.get(&key).ok_or("missing typed terminal search")?;
-        let mut expected=BTreeSet::new();
-        if let Ok(search)=result{
-            if search.needs_page(){return Err("enrichment search still pending".into());}
-            for (page,_) in search.checked_pages(&key)?{
-                for h in page["candidates"].as_array().ok_or("missing original candidates")?{
-                    expected.insert(string(h,"qid_candidate")?.to_owned());
-                }
-            }
-        }
-        let mut actual=BTreeSet::new();
-        for e in r["entities"].as_array().ok_or("missing entity readset")?{
-            let qid:String=serde_json::from_str(string(e,"record_key")?).map_err(|e|e.to_string())?;
-            if !ledger.entities.contains_key(&qid)||!actual.insert(qid){return Err("missing or duplicate completed entity".into());}
-        }
-        if actual!=expected{return Err("incomplete terminal search entity image".into());}
-        qids.extend(actual);
-    }
-    if keys!=ledger.searches.keys().cloned().collect()||qids!=ledger.entities.keys().cloned().collect(){
-        return Err("foreign enrichment ledger members".into());}
+    if binding["render_sha256"]!=digest(html){return Err("foreign source enrichment rendering".into());}
+    let (ledger,readsets,keys)=checked_enrichment_inputs(searches,entities,language)?;
     let (_,_,_,pg)=query_native_source_report_with_delta(db,revision,parser,consumer,
         &digest(chart.canonical_text.as_bytes()),&chart.source_ref,&chart.acquisition_ref,
         |names,_native,_moments|{
@@ -291,7 +320,7 @@ pub fn publish_indexed_source_enrichment(db:&DatabaseConfig,packet:&ArticlePacke
             }
             if seen!=keys{return Err("enrichment key outside original mention inventory".into());}
             subset["demands"]=json!(demands);
-            let (associations,nominations,_receipt)=collect_mentions(packet,html,&subset,language,ledger)?;
+            let (associations,nominations,_receipt)=collect_mentions(packet,html,&subset,language,&ledger)?;
             let nominations=nominations.into_iter().collect::<BTreeSet<_>>().into_iter()
                 .map(|(route,witness_ref)|json!({"route":route,"witness_ref":witness_ref})).collect::<Vec<_>>();
             let route=string(&packet.receipt,"candidate_route")?;
@@ -769,4 +798,27 @@ pub fn audit_original_page_search_geometry(panel:&Value,language:&str,seed_keys:
         "extra_seed_key_count":retained.difference(&expected).count(),
         "lexical_only_keys_are_not_omission_authority":true,
         "coverage_reduced":false,"candidate_only":true,"identity_paid":false,"writes_database":false}))
+}
+
+#[cfg(test)]
+mod enrichment_readset_tests{
+    use super::*;
+    #[test]
+    fn terminal_failure_is_retained_without_entity_or_absence_payment(){
+        let key=SearchKey{literal:"Example".into(),language:"en".into()};
+        let wire=serde_json::to_vec(&(key.clone(),Err::<MentionSearch,String>("provider failed".into()))).unwrap();
+        let encoded=serde_json::to_string(&key).unwrap();
+        let searches=BTreeMap::from([(encoded.clone(),wire.as_slice())]);
+        let entities=BTreeMap::new();
+        let (ledger,refs,keys)=checked_enrichment_inputs(&searches,&entities,"en").unwrap();
+        assert!(ledger.searches[&key].is_err());
+        assert!(ledger.entities.is_empty());assert_eq!(keys,BTreeSet::from([key]));
+        assert_eq!(refs[0]["search_payload_sha256"],digest(&wire));
+        assert_eq!(refs[0]["entities"],json!([]));
+        assert!(checked_enrichment_inputs(&searches,&entities,"fr").is_err());
+        let foreign=BTreeMap::from([("\"Q1\"".to_owned(),wire.as_slice())]);
+        assert!(checked_enrichment_inputs(&searches,&foreign,"en").is_err());
+        let wrong=BTreeMap::from([("wrong".to_owned(),wire.as_slice())]);
+        assert!(checked_enrichment_inputs(&wrong,&entities,"en").is_err());
+    }
 }

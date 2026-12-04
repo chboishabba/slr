@@ -587,24 +587,17 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             }
             let all_entities=all_entities.into_iter().collect::<Vec<_>>();
             let entities=pg.completed_focused_records("entity",&all_entities)?.into_iter().collect::<BTreeMap<_,_>>();
-            let mut ledger=MentionLedger::default();let mut readsets=Vec::new();let mut held=0usize;
-            for (key,bytes) in searches{
-                let image=images.get(&key).ok_or("missing terminal search image")?;
+            let mut ready_searches=BTreeMap::<String,&[u8]>::new();
+            let mut ready_entities=BTreeMap::<String,&[u8]>::new();let mut held=0usize;
+            for (key,bytes) in &searches{
+                let image=images.get(key).ok_or("missing terminal search image")?;
                 if image.iter().any(|q|!entities.contains_key(q)){held+=1;continue;}
-                let (actual,result):(SearchKey,Result<MentionSearch,String>)=serde_json::from_slice(&bytes)?;
-                if serde_json::to_string(&actual)?!=key{return Err("changed search key".into());}
-                ledger.searches.insert(actual,result);
-                let mut entity_refs=Vec::new();
+                ready_searches.insert(key.clone(),bytes.as_slice());
                 for q in image{
-                    let raw=entities.get(q).ok_or("missing terminal entity")?;
-                    let (qid,result):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(raw)?;
-                    if serde_json::to_string(&qid)?!=*q{return Err("foreign entity enrichment key".into());}
-                    ledger.entities.insert(qid,result.map(AcquiredEntityRdf::from));
-                    entity_refs.push(json!({"record_key":q,"payload_sha256":sha(raw)}));
+                    ready_entities.insert(q.clone(),entities.get(q).ok_or("missing terminal entity")?.as_slice());
                 }
-                readsets.push(json!({"search_key":key,"search_payload_sha256":sha(&bytes),"entities":entity_refs}));
             }
-            if readsets.is_empty(){
+            if ready_searches.is_empty(){
                 return emit(json!({"status":"no_ready_unpublished_focused_search_contribution","selected":selected.len(),
                     "held_pending_entities":held,"exhaustive_discovery_paid":false,"candidate_only":true}));
             }
@@ -612,7 +605,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let packet:ArticlePacket=serde_json::from_value(acquisition["committed_outcome"]["result"]["Ok"].clone())?;
             packet.reopen(required(&packet.receipt,"candidate_route")?)?;
             let (_,html)=sensiblaw_pg_source_store::read_native_acquisition_render(&db,c,g,op)?.ok_or("missing retained render")?;
-            let mut result=publish_indexed_source_enrichment(&db,&packet,&html,c,g,op,binding,&ledger,&readsets)?;
+            let mut result=publish_indexed_source_enrichment(&db,&packet,&html,c,g,op,binding,&ready_searches,&ready_entities)?;
             result["selected_searches"]=json!(selected.len());result["held_pending_entities"]=json!(held);
             result["provider_called"]=json!(false);
             emit(result)
