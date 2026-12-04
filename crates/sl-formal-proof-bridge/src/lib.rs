@@ -717,6 +717,9 @@ pub fn discover_authenticated_formal_evidence_selected_tx(
         None=>(None,None,None,None),
     };
     let demand=load_open_demand_tx(tx,demand_ref)?;
+    if requires_checked_jmd_application(&demand)&&product.is_none(){
+        return Ok(None);
+    }
     require_read_only_referee_store(tx)?;
     let rows=tx.query("SELECT r.repo,r.sha,r.path,r.canonical_thread_id,
         b.p->>'evidence_ref',b.p->>'producer',b.p->>'artifact_ref',b.p->>'artifact_digest',
@@ -837,7 +840,7 @@ fn persist_formal_evidence_inner(database_url: &str, evidence: &FormalEvidenceRe
     // Explicit install_schema owns schema setup for the strict runtime
     // role; do not require DDL rights on each authenticated payment.
     if locator.is_none() { tx.batch_execute(FORMAL_PROOF_BRIDGE_SQL)?; }
-    let payment=persist_formal_evidence_on_tx(&mut tx,evidence,locator)?;
+    let payment=persist_formal_evidence_on_tx(&mut tx,evidence,locator,false)?;
     tx.commit()?;
     Ok(payment)
 }
@@ -849,13 +852,41 @@ pub fn persist_authenticated_formal_evidence_tx(tx:&mut Transaction<'_>,
     ->Result<AuthenticatedFormalEvidencePayment,FormalProofBridgeError>{
     let isolation:String=tx.query_one("SHOW transaction_isolation",&[])?.get(0);
     if isolation!="serializable"{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
-    let payment=persist_formal_evidence_on_tx(tx,evidence,Some(locator))?;
+    let payment=persist_formal_evidence_on_tx(tx,evidence,Some(locator),false)?;
     Ok(AuthenticatedFormalEvidencePayment{payment,locator:locator.clone()})
 }
+/// Modern JMD source-level production route. The PG domain owner must
+/// validate the work-local preparation and checked-product contract in
+/// this same serializable transaction before calling this receiver.
+/// Re-discover exact selected evidence; a generic payment cannot bypass
+/// this route. Database roles remain the actual security boundary.
+pub fn persist_selected_jmd_application_tx(tx:&mut Transaction<'_>,
+    evidence:&FormalEvidenceReceiptInput,locator:&RefereeReceiptLocator,
+    selector:(&str,&str,&str,&str))->Result<AuthenticatedFormalEvidencePayment,FormalProofBridgeError>{
+    let demand=load_open_demand_tx(tx,&evidence.demand_ref)?;
+    if !requires_checked_jmd_application(&demand){
+        return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);
+    }
+    let Some((selected,selected_locator))=discover_authenticated_formal_evidence_selected_tx(
+        tx,&demand.demand_ref,Some(selector),false)? else{
+        return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);
+    };
+    if &selected_locator!=locator||!evidence_replay_matches(&selected,evidence){
+        return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);
+    }
+    let payment=persist_formal_evidence_on_tx(tx,evidence,Some(locator),true)?;
+    Ok(AuthenticatedFormalEvidencePayment{payment,locator:locator.clone()})
+}
+fn requires_checked_jmd_application(demand:&FormalProofDemand)->bool{
+    demand.target_prover=="jmd"&&demand.statement_language=="jmd-recorded-premise-v1"
+}
 fn persist_formal_evidence_on_tx(tx:&mut Transaction<'_>,evidence:&FormalEvidenceReceiptInput,
-    locator:Option<&RefereeReceiptLocator>)->Result<FormalEvidencePayment,FormalProofBridgeError>{
+    locator:Option<&RefereeReceiptLocator>,selected_jmd_application:bool)->Result<FormalEvidencePayment,FormalProofBridgeError>{
     evidence.validate()?;
     let demand = load_demand_tx(tx, &evidence.demand_ref)?;
+    if requires_checked_jmd_application(&demand)!=selected_jmd_application{
+        return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);
+    }
     let payment = validate_formal_evidence_payment(&demand, evidence)?;
     if let Some(locator) = locator {
         require_existing_inputs(tx, &demand)?;

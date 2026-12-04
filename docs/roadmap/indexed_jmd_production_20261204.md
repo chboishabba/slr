@@ -239,3 +239,30 @@ Do not promote the new receiver/observer fixtures to executed proof or product a
 | Exact replay | No unnecessary writes or kernel execution | Historical notification replay source-written; full lifecycle physical economy open |
 
 Next controlling implementation: controlled independent issuer and compatible artifact reopening, then durable reverse-index/affected closure with persistent scheduling and selective H3/H6/MP completion on the existing owners. Preserve exact scope, negative dependencies, and historical mathematical products. Run the complete specimen and six original workloads only after the source implementation is ready, with below-input schema/PNF and separately measured fulltext, post-parser <=10% of parser time, marginal physical storage/kernel cost per compatible consumer, and bounded 90s checkpointed operations. No new authority or Vesper acquisition prerequisite.
+
+
+## Modern route enforcement and indexed affected-closure construction
+
+Source-written. The exact jmd-recorded-premise-v1 language/target pair now
+requires the selected checked-application persistence entrypoint. Generic
+authenticated and legacy structural payment routes refuse that pair, and
+unselected discovery returns no modern nomination. The existing PG guarded
+receiver uses the selected bridge entrypoint after validating the protected
+product binding and work-local currentness in the same transaction.
+The selected receiver rechecks the independent exact locator/evidence.
+Historical other-language routes remain unchanged. This is API-level route
+enforcement, not a new security boundary: a privileged direct SQL caller
+or caller misusing the explicit selected API still needs deployment controls.
+Independent receipt issuance and mandatory domain guard at every direct
+SQL path remain open.
+
+The existing sl-evidential-reopen reverse-dependency owner now exposes a
+reusable indexed, bounded transitive affected closure over explicit consumer
+output incidence. Preserve exact scoped consumer keys and all retained
+horizons, terminate cycles, reject over-budget closure without truncation.
+A reachability nomination is not a proof invalidation or a changed output.
+No string-based inferred edge, no new graph persistence owner. Persistent
+output incidence derivation and scheduling/withdrawal consumption still
+need the existing PG owners. Acceptance fixture covers a cyclic two-step
+closure, unrelated consumers, bounds and absent edges. No new schema or
+dependencies; no compile, kernel, PG or CI acceptance performed.
