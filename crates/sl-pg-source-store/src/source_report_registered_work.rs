@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS execution.slr_source_report_registered_work(
  REFERENCES ingest.source_report_acquisition(consumer_ref,campaign_ref,operation_ref));
 -- Explicit migration of the old step-only anchor. Old rows were guarded by
 -- the same acquisition relation; any orphan fails migration, not silently dropped.
-DO $ DECLARE old_fk text; BEGIN
+DO $$ DECLARE old_fk text; BEGIN
  FOR old_fk IN SELECT conname FROM pg_constraint
    WHERE conrelid='execution.slr_source_report_registered_work'::regclass
      AND contype='f' AND confrelid='ingest.source_report_campaign_step'::regclass
@@ -29,7 +29,7 @@ DO $ DECLARE old_fk text; BEGIN
  FOREIGN KEY(consumer_ref,campaign_ref,operation_ref)
  REFERENCES ingest.source_report_acquisition(consumer_ref,campaign_ref,operation_ref);
  END IF;
-END; $;
+END; $$;
 CREATE INDEX IF NOT EXISTS slr_source_report_registered_work_demand_idx
  ON execution.slr_source_report_registered_work(consumer_ref,demand_ref,operation_ref);
 CREATE OR REPLACE FUNCTION execution.guard_slr_source_report_registered_work() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -68,7 +68,7 @@ BEGIN
  EXECUTE FUNCTION execution.guard_slr_source_report_registered_work();
  END IF;
 END;
-$;
+$$;
 -- Original step anchors and independent source-local anchors share the
 -- immutable registered work owner. No synthetic campaign step is created.
 CREATE OR REPLACE VIEW execution.slr_source_report_registered_work_sealed AS
@@ -94,7 +94,7 @@ fn hash(v:&Value)->Result<String,String>{
     Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(v).map_err(|e|e.to_string())?)))
 }
 fn reopen_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str)->Result<Vec<Value>,String>{
-    let rows=tx.query("SELECT work_ref,nomination FROM execution.slr_source_report_registered_work
+    let rows=tx.query("SELECT work_ref,nomination FROM execution.slr_source_report_registered_work_sealed
         WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 ORDER BY demand_ref COLLATE \"C\" LIMIT 4097",
         &[&c,&g,&op]).map_err(pg)?;
     if rows.len()>4096{return Err("registered source work exceeds bound".into());}
@@ -133,6 +133,7 @@ fn nominate_on_anchor(tx:&mut Transaction<'_>,consumer:&str,revision:&str,g:&str
     // direct registered-source incidence. No replacement is inferred here.
     let demands=sensiblaw_formal_proof_bridge::load_open_source_demands_tx(
         tx,consumer,&[revision.to_owned()]).map_err(|e|e.to_string())?;
+    if demands.len()>4096{return Err("registered source demand bound exceeded".into());}
     let mut payload=Vec::new();
     for d in demands{
         let id=d.demand_ref.clone();
