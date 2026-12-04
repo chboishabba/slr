@@ -25,15 +25,17 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    if a.len()!=3||a[2]!="--commit"{return Err("jmd-install-indexed --commit".into());}
    install_indexed_jmd_checkpoint(&db)?;return emit(json!({"installed":true,"proof_payment_created":false}));
  }
- if matches!(a[1].as_str(),"jmd-compile-indexed-batch"|"jmd-compile-indexed-factored-batch"){
-   let factored=a[1]=="jmd-compile-indexed-factored-batch";
-   if a.len()<10||a.last().map(String::as_str)!=Some("--commit"){
-     return Err("jmd-compile-indexed-batch CONSUMER CAMPAIGN OPERATION QID REV GOLDEN_HEAD WORK_REF... --commit".into());
+ if matches!(a[1].as_str(),"jmd-compile-indexed-batch"|"jmd-compile-indexed-factored-batch"|"jmd-execute-indexed-factored-batch"){
+   let execute=a[1]=="jmd-execute-indexed-factored-batch";
+   let factored=a[1]!="jmd-compile-indexed-batch";
+   let first_work=if execute{9}else{8};
+   if a.len()<first_work+2||a.last().map(String::as_str)!=Some("--commit"){
+     return Err("jmd-compile-indexed[-factored]-batch CONSUMER CAMPAIGN OPERATION QID REV GOLDEN_HEAD WORK_REF... --commit; jmd-execute-indexed-factored-batch adds GOLDEN_ROOT immediately after GOLDEN_HEAD".into());
    }
    let rev:u64=a[6].parse()?;
    use sensiblaw_world_expansion_runtime::jmd_demand_source::{prepare_indexed_entity_batch,prepare_indexed_entity_batch_factored};
    let (sources,manifest)=if factored{
-       prepare_indexed_entity_batch_factored(&db,&a[2],&a[3],&a[4],&a[5],rev,&a[7],&a[8..a.len()-1])?
+       prepare_indexed_entity_batch_factored(&db,&a[2],&a[3],&a[4],&a[5],rev,&a[7],&a[first_work..a.len()-1])?
    }else{
        prepare_indexed_entity_batch(&db,&a[2],&a[3],&a[4],&a[5],rev,&a[7],&a[8..a.len()-1])?
    };
@@ -68,6 +70,10 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
      result?;
    }
    verify(&dir)?;
+   if execute{
+       let receipt=execute_factored_candidate(root,&dir,&a[8],&a[7],&sources,&manifest)?;
+       return emit(receipt);
+   }
    return emit(json!({"status":"entity_candidate_batch_published","directory":dir,
        "manifest":manifest,"proof_payment_created":false}));
  }
@@ -169,4 +175,133 @@ fn replay(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str
  receipt["input_acquired"]=json!(acquired);receipt["proof_payment_created"]=json!(false);
  receipt["registered_job"]=json!(job);receipt["automatic_dispatch_paid"]=json!(job.is_some());receipt["candidate_only"]=json!(true);
  emit(receipt)
+}
+
+
+/// A producer-side attempt only. Fresh directory and exact in-memory source
+/// DAG from the registered compiler; no arbitrary manifest/source execution,
+/// no reuse of unauthenticated .olean files from previous attempts.
+/// Independent semantic/type/axiom validation and environment identity remain
+/// separate. Keep every unit's status, even when an unrelated branch fails.
+fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
+    sources:&std::collections::BTreeMap<String,String>,manifest:&Value)->Res<Value>{
+ use std::collections::{BTreeMap,BTreeSet};
+ use std::time::{Duration,Instant};
+ const BYTE_CAP:u64=64*1024*1024;
+ let dag=&manifest["factored_source_dag"];
+ if sources.is_empty(){
+    return Ok(json!({"status":"held_no_prepared_source_units","directory":batch,
+        "proof_payment_created":false,"independent_referee_paid":false}));
+ }
+ if dag["schema"]!="slr.jmd-factored-source-dag.v1"||manifest["golden_head"]!=head{
+    return Err("foreign factored execution candidate".into());
+ }
+ let order=dag["topological_order"].as_array().ok_or("missing source order")?;
+ let nodes=dag["nodes"].as_object().ok_or("missing source nodes")?;
+ if order.len()!=sources.len()||nodes.len()!=sources.len()||order.len()>129{
+    return Err("invalid bounded source DAG".into());
+ }
+ let mut seen=BTreeSet::new();
+ for h in order{
+    let h=h.as_str().ok_or("missing source digest")?;
+    let source=sources.get(h).ok_or("unknown source unit")?;
+    let node=nodes.get(h).ok_or("unknown source node")?;
+    if sha(source.as_bytes())!=h||node["module"]!=format!("Jmd_{h}")||
+       node["source_sha256"]!=h||seen.contains(h){
+        return Err("invalid exact source unit identity".into());
+    }
+    for dep in node["requires"].as_array().ok_or("missing source dependencies")?{
+        let dep=dep.as_str().ok_or("invalid dependency")?;
+        if !seen.contains(dep){return Err("source DAG not topological".into());}
+    }
+    seen.insert(h.to_owned());
+ }
+ let golden=fs::canonicalize(golden_root)?;
+ let started=Instant::now();
+ check_head(&golden,head)?;
+ let parent=root.join("jmd-factored-execution-attempts");
+ fs::create_dir_all(&parent)?;
+ let parent=fs::canonicalize(parent)?;
+ let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+ let dir=parent.join(format!("{}-{nonce}",std::process::id()));
+ fs::create_dir(&dir)?;
+ let manifest_bytes=serde_json::to_vec_pretty(manifest)?;
+ write_atomic(&dir.join("candidate-manifest.json"),&manifest_bytes)?;
+ for (h,source) in sources{
+    let name=format!("Jmd_{h}.lean");
+    if fs::read(batch.join(&name))?!=source.as_bytes(){return Err("candidate source publication changed".into());}
+    write_atomic(&dir.join(name),source.as_bytes())?;
+ }
+ // Resolve the pinned checkout's search path using Lake itself. Local generated
+ // modules are first; keep the original import resolution for all other names.
+ // The path is an observation, not a trusted digest of the imported environment.
+ let paths=Command::new("timeout").args(["--kill-after=1s","5s","lake","env","printenv","LEAN_PATH"])
+    .current_dir(&golden).stdin(Stdio::null()).output()?;
+ if !paths.status.success()||paths.stdout.len()>1024*1024{return Err("could not observe Lake import search path".into());}
+ let path_text=std::str::from_utf8(&paths.stdout)?.trim_end_matches(&['\r','\n'][..]);
+ if path_text.is_empty(){return Err("empty Lake import search path".into());}
+ let search=std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(path_text)))?;
+ let mut search_assignment=std::ffi::OsString::from("LEAN_PATH=");
+ search_assignment.push(search);
+ let deadline=Duration::from_secs(68);
+ let mut outcomes=BTreeMap::<String,Value>::new();
+ let mut successful=BTreeSet::<String>::new();
+ for (i,h) in order.iter().enumerate(){
+    let h=h.as_str().ok_or("missing source digest")?;
+    let node=&nodes[h];
+    let deps=node["requires"].as_array().ok_or("missing source dependencies")?;
+    let blocked:Vec<_>=deps.iter().filter(|dep|dep.as_str().map_or(true,|s|!successful.contains(s))).collect();
+    let remaining=deadline.saturating_sub(started.elapsed());
+    let mut receipt=json!({"source_sha256":h,"module":node["module"],"theorem":node["theorem"],
+        "requires":deps,"candidate_only":true,"kernel_certified":false,"proof_payment_created":false});
+    if !blocked.is_empty(){
+        receipt["status"]=json!("held_dependency_not_completed");
+        receipt["blocked_by"]=json!(blocked);
+    }else if remaining.as_secs()<2{
+        receipt["status"]=json!("held_attempt_budget");
+    }else{
+        let module=format!("Jmd_{h}");
+        let source=dir.join(format!("{module}.lean"));
+        let output=dir.join(format!("{module}.olean"));
+        let log=dir.join(format!("{module}.log"));
+        if fs::read(&source)?!=sources[h].as_bytes(){return Err("attempt source changed".into());}
+        let log_file=fs::File::create(&log)?;
+        let t=Instant::now();
+        let seconds=format!("{}s",remaining.as_secs().saturating_sub(1));
+        let root_arg=format!("--root={}",dir.display());
+        let status=Command::new("timeout").args(["--kill-after=1s",&seconds,"lake","env","env"])
+            .arg(&search_assignment).arg("lean").arg(root_arg).arg("-o").arg(&output).arg(&source)
+            .current_dir(&golden).stdin(Stdio::null()).stdout(Stdio::from(log_file.try_clone()?))
+            .stderr(Stdio::from(log_file)).status()?.code().unwrap_or(-1);
+        receipt["elapsed_ms"]=json!(t.elapsed().as_millis());
+        receipt["exit_code"]=json!(status);
+        if fs::metadata(&log)?.len()<=BYTE_CAP{
+            receipt["log_sha256"]=json!(sha(&fs::read(&log)?));
+        }else{receipt["log_oversized"]=json!(true);}
+        if status==0&&fs::metadata(&output).map(|m|m.is_file()&&m.len()>0&&m.len()<=BYTE_CAP).unwrap_or(false)
+            &&receipt["log_oversized"]!=true{
+            receipt["status"]=json!("lean_process_completed_candidate");
+            receipt["olean_sha256"]=json!(sha(&fs::read(&output)?));
+            successful.insert(h.to_owned());
+        }else{
+            receipt["status"]=json!(if matches!(status,124|137){"held_attempt_timeout"}else{"held_lean_process_failure"});
+        }
+        if fs::read(&source)?!=sources[h].as_bytes(){return Err("attempt source changed after execution".into());}
+    }
+    write_atomic(&dir.join(format!("Jmd_{h}.receipt.json")),&serde_json::to_vec_pretty(&receipt)?)?;
+    outcomes.insert(h.to_owned(),receipt);
+    eprintln!("jmd factored execution: {}/{} units, {} completed, {}ms",
+        i+1,order.len(),successful.len(),started.elapsed().as_millis());
+ }
+ check_head(&golden,head)?;
+ let receipt=json!({"schema":"slr.jmd-factored-execution-attempt.v1","status":"candidate_attempt_retained",
+    "directory":dir,"candidate_directory":batch,"candidate_manifest_sha256":sha(&manifest_bytes),
+    "golden_head":head,"elapsed_ms":started.elapsed().as_millis(),
+    "source_units":order.len(),"completed_candidate_units":successful.len(),"outcomes":outcomes,
+    "execution_environment_bound":false,"checked_declaration_identity_paid":false,
+    "current_consumer_admission_paid":false,"independent_referee_paid":false,
+    "proof_payment_created":false,"automatic_resume_paid":false});
+ write_atomic(&dir.join("attempt.json"),&serde_json::to_vec_pretty(&receipt)?)?;
+ fs::File::open(&dir)?.sync_all()?;
+ Ok(receipt)
 }
