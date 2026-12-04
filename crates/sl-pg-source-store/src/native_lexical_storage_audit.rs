@@ -226,6 +226,21 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
           ('ingest','slr_source_batch_mp_frequency'),
           ('ingest','slr_source_batch_mp_posting'),
           ('execution','slr_source_report_registered_work'),
+          ('execution','slr_recursive_formal_wake'),
+          ('execution','slr_recursive_query_licence'),
+          ('execution','slr_recursive_query_licence_history'),
+          ('execution','semantic_pnf_consumer_reverse_dependency'),
+          ('execution','semantic_pnf_consumer_horizon_work_queue'),
+          ('execution','semantic_pnf_consumer_horizon_outcome'),
+          ('execution','slr_native_consumer_source_interval'),
+          ('execution','slr_native_partition_wake_receipt'),
+          ('execution','slr_native_partition_consumer_ack'),
+          ('execution','slr_native_h3_validity_current'),
+          ('execution','slr_native_h3_validity_history'),
+          ('execution','slr_native_h6_validity_current'),
+          ('execution','slr_native_h6_validity_history'),
+          ('ingest','generic_source_selection_transition'),
+          ('formal','referee_receipt'),
           ('execution','dependency'),
           ('formal_bridge','demand'),
           ('formal_bridge','route_receipt'),
@@ -242,6 +257,7 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
     let mut physical=Vec::new();
     let mut physical_missing=Vec::new();
     let mut selected_total=0u128;
+    let mut by_schema=BTreeMap::<String,u128>::new();
     for r in physical_rows{
         let schema:String=r.get(0);let table:String=r.get(1);
         let Some(total)=r.get::<_,Option<i64>>(2) else {
@@ -253,7 +269,9 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
         // Size functions observe concurrent physical allocation, not an MVCC
         // logical snapshot. Report disagreement, never certify an exact split.
         let split_matches=table_bytes.checked_add(indexes)==Some(total);
-        selected_total+=u128::try_from(total).map_err(|_|"negative relation size".to_owned())?;
+        let total_u=u128::try_from(total).map_err(|_|"negative relation size".to_owned())?;
+        selected_total+=total_u;
+        *by_schema.entry(schema.clone()).or_default()+=total_u;
         physical.push(json!({"schema":schema,"table":table,"total_allocated_bytes":total,
             "main_fork_bytes":main,"table_including_toast_bytes":table_bytes,
             "indexes_bytes":indexes,"toast_including_its_indexes_bytes_subset":toast,
@@ -273,6 +291,8 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
             "all_consumers_reference_only_ready":false,"deletion_authorized":false},
         "candidate_pnf":pnf,"shared_parser_bindings":bindings,"physical_relations_database_wide":physical,"physical_expected_owners_missing":physical_missing,
         "physical_selected_relations_total_bytes":selected_total.to_string(),
+        "physical_selected_bytes_by_schema":by_schema.into_iter().map(|(s,b)|(s,b.to_string())).collect::<BTreeMap<_,_>>(),
+        "physical_schema_grouping_is_source_attribution":false,
         "physical_allocation_scope":"selected relation allocations across database; not source-attributed, not all DB, not write amplification; partition descendants not enumerated",
         "physical_budget_paid":false,
         "scope":"selected original parser run; sibling succeeded product jobs across revisions; physical sizes database-wide",

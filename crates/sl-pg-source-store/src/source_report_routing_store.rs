@@ -614,6 +614,44 @@ fn withdraw_recursive_query_licence_tx(tx:&mut Transaction<'_>,consumer:&str,lic
     Ok(count==1)
 }
 
+/// An authenticated new licence is an input change for the existing numeric
+/// scheduler, not a proof of its downstream result. Require the original
+/// persisted source interval and exact already registered horizon key.
+fn nominate_guarded_licence_work_tx(tx:&mut Transaction<'_>,numeric:&Value,wake:&Value)->Result<Value,String>{
+    let (run,doc,sha,id,query,horizon)=numeric_probe_coordinates(numeric,wake)?;
+    let consumer=field(wake,"consumer_ref")?;
+    let policy=numeric["policy_ref"].as_str().ok_or("missing policy")?;
+    let revision=field(numeric,"source_revision_ref")?;
+    let owners=tx.query_one("SELECT to_regclass('execution.slr_native_consumer_source_interval') IS NOT NULL,
+        to_regclass('execution.semantic_pnf_consumer_horizon_work_queue') IS NOT NULL",&[]).map_err(pg)?;
+    if !owners.get::<_,bool>(0)||!owners.get::<_,bool>(1){
+        return Ok(json!({"status":"held_numeric_registration_owner_absent","rows_written":0}));
+    }
+    crate::generic_source_content_store::check_scoped_source_selection_tx(tx,consumer,&query,policy,revision)?;
+    let row=tx.query_one("WITH eligible AS MATERIALIZED (
+        SELECT w.demand_id,w.consumer_ref,w.query_ref,w.policy_ref,w.horizon
+        FROM execution.semantic_pnf_consumer_horizon_work_queue w
+        WHERE w.demand_id=$5 AND w.consumer_ref=$6 AND w.query_ref=$7 AND w.policy_ref=$8 AND w.horizon=$9
+          AND EXISTS(SELECT 1 FROM execution.slr_native_consumer_source_interval i
+            WHERE i.run_ref=$1 AND i.document_ref=$2 AND i.source_revision_ref=$3 AND i.source_sha256=$4
+              AND i.demand_id=w.demand_id AND i.consumer_ref=w.consumer_ref
+              AND i.query_ref=w.query_ref AND i.policy_ref=w.policy_ref)
+        FOR UPDATE OF w
+    ), changed AS (
+        UPDATE execution.semantic_pnf_consumer_horizon_work_queue w SET work_state=1,completed_at=NULL
+        FROM eligible e WHERE w.demand_id=e.demand_id AND w.consumer_ref=e.consumer_ref
+          AND w.query_ref=e.query_ref AND w.policy_ref=e.policy_ref AND w.horizon=e.horizon
+          AND (w.work_state<>1 OR w.completed_at IS NOT NULL)
+        RETURNING w.demand_id
+    ) SELECT (SELECT count(*) FROM eligible),(SELECT count(*) FROM changed)",
+        &[&run,&doc,&revision,&sha,&id,&consumer,&query,&policy,&horizon]).map_err(pg)?;
+    let matched:i64=row.get(0);let written:i64=row.get(1);
+    Ok(json!({"status":if matched==1{"registered_numeric_work_pending"}else{"held_missing_exact_numeric_registration"},
+        "demand_id":id,"consumer_ref":consumer,"query_ref":query,"policy_ref":policy,
+        "horizon":horizon,"source_revision_ref":revision,"matched":matched,"rows_written":written,
+        "numerical_result_paid":false}))
+}
+
 fn record_guarded_query_licence_tx(tx:&mut Transaction<'_>,wake:&Value,outcome:&Value,referee:&Value)
     ->Result<Value,String>{
     let delta=&outcome["identity_delta"];
@@ -656,11 +694,13 @@ fn record_guarded_query_licence_tx(tx:&mut Transaction<'_>,wake:&Value,outcome:&
     if row.get::<_,bool>(1){
         return Ok(json!({"status":"held_withdrawn_licence","licence_ref":licence,"durable_admission_paid":false}));
     }
-    if inserted==1{
+    let nomination=if inserted==1{
         tx.execute("INSERT INTO execution.slr_recursive_query_licence_history(licence_ref,event_kind,reason)
             VALUES($1,'issued','independent_transport_and_original_domain_probe')",&[&licence]).map_err(pg)?;
-    }
+        nominate_guarded_licence_work_tx(tx,numeric,wake)?
+    }else{json!({"status":"historical_licence_replay","rows_written":0})};
     Ok(json!({"status":"guarded_licence_recorded","licence_ref":licence,
+        "numeric_work_nomination":nomination,
         "independent_transport_authenticated":true,"current_in_checked_snapshot":true,
         "requires_fresh_revalidation":true,"permanent_sql_stop_published":false,
         "durable_admission_paid":false}))

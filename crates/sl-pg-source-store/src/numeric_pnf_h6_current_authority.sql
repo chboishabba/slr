@@ -497,8 +497,50 @@ $slr_l3$;
 -- supported observation is not a validity change (m139 owns insertion).
 -- First observed withdrawal and later true/false revisions are changes.
 -- No new dependency graph, authority event or semantic refutation.
+-- One reverse-incidence receiver for actual changed numeric source atoms.
+-- Source kinds retain the original m139 coordinates. Never infer outputs
+-- from demand identifiers or proof reference strings.
+CREATE OR REPLACE FUNCTION execution.slr_nominate_native_changed_atoms(
+    changed_kinds smallint[],changed_ids bigint[]
+) RETURNS bigint LANGUAGE plpgsql AS $
+DECLARE written bigint;
+BEGIN
+    IF changed_kinds IS NULL OR changed_ids IS NULL
+       OR cardinality(changed_kinds)<>cardinality(changed_ids)
+       OR EXISTS(SELECT 1 FROM unnest(changed_kinds,changed_ids) AS x(source_kind,source_id)
+                 WHERE source_kind IS NULL OR source_id IS NULL OR source_id<=0) THEN
+        RAISE EXCEPTION 'invalid changed atom coordinates';
+    END IF;
+    WITH changed_source AS MATERIALIZED (
+        SELECT DISTINCT source_kind,source_id
+        FROM unnest(changed_kinds,changed_ids) AS x(source_kind,source_id)
+    ), affected AS MATERIALIZED (
+        SELECT d.demand_id,d.consumer_ref,d.query_ref,d.policy_ref,min(d.minimum_horizon) AS minimum_horizon
+        FROM changed_source c JOIN execution.semantic_pnf_consumer_reverse_dependency d
+          ON d.source_kind=c.source_kind AND d.source_id=c.source_id
+        GROUP BY d.demand_id,d.consumer_ref,d.query_ref,d.policy_ref
+    ), work AS (
+        SELECT demand_id,consumer_ref,query_ref,policy_ref,minimum_horizon AS horizon FROM affected
+        UNION
+        SELECT q.demand_id,q.consumer_ref,q.query_ref,q.policy_ref,q.horizon
+        FROM affected a JOIN execution.semantic_pnf_consumer_horizon_work_queue q
+          ON q.demand_id=a.demand_id AND q.consumer_ref=a.consumer_ref
+         AND q.query_ref=a.query_ref AND q.policy_ref=a.policy_ref AND q.horizon>=a.minimum_horizon
+    )
+    INSERT INTO execution.semantic_pnf_consumer_horizon_work_queue AS q
+        (demand_id,consumer_ref,query_ref,policy_ref,horizon,work_state,completed_at)
+    SELECT demand_id,consumer_ref,query_ref,policy_ref,horizon,1::smallint,NULL FROM work
+    ON CONFLICT(demand_id,consumer_ref,query_ref,policy_ref,horizon)
+    DO UPDATE SET work_state=1,completed_at=NULL
+    WHERE q.work_state<>1 OR q.completed_at IS NOT NULL;
+    GET DIAGNOSTICS written=ROW_COUNT;
+    RETURN written;
+END;
+$;
+
 CREATE OR REPLACE FUNCTION execution.slr_wake_native_validity_delta()
-RETURNS trigger LANGUAGE plpgsql AS $$
+RETURNS trigger LANGUAGE plpgsql AS $
+DECLARE written bigint;
 BEGIN
     -- Debt belongs to the original demand, not the calling consumer or
     -- the current support bit. A later restoration must not delete it.
@@ -519,27 +561,11 @@ BEGIN
         SELECT 6::smallint AS source_kind,evidence_id AS source_id FROM atoms
         UNION SELECT 4::smallint,source_region_id FROM atoms WHERE source_region_id IS NOT NULL
         UNION SELECT 5::smallint,source_interface_id FROM atoms WHERE source_interface_id IS NOT NULL
-    ), affected AS MATERIALIZED (
-        SELECT d.demand_id,d.consumer_ref,d.query_ref,d.policy_ref,min(d.minimum_horizon) AS minimum_horizon
-        FROM changed_source c
-        JOIN execution.semantic_pnf_consumer_reverse_dependency d
-          ON d.source_kind=c.source_kind AND d.source_id=c.source_id
-        GROUP BY d.demand_id,d.consumer_ref,d.query_ref,d.policy_ref
-    ), work AS (
-        SELECT demand_id,consumer_ref,query_ref,policy_ref,minimum_horizon AS horizon FROM affected
-        UNION
-        SELECT q.demand_id,q.consumer_ref,q.query_ref,q.policy_ref,q.horizon
-        FROM affected a
-        JOIN execution.semantic_pnf_consumer_horizon_work_queue q
-          ON q.demand_id=a.demand_id AND q.consumer_ref=a.consumer_ref
-         AND q.query_ref=a.query_ref AND q.policy_ref=a.policy_ref AND q.horizon>=a.minimum_horizon
     )
-    INSERT INTO execution.semantic_pnf_consumer_horizon_work_queue AS q
-        (demand_id,consumer_ref,query_ref,policy_ref,horizon,work_state,completed_at)
-    SELECT demand_id,consumer_ref,query_ref,policy_ref,horizon,1::smallint,NULL FROM work
-    ON CONFLICT(demand_id,consumer_ref,query_ref,policy_ref,horizon)
-    DO UPDATE SET work_state=1,completed_at=NULL
-    WHERE q.work_state<>1 OR q.completed_at IS NOT NULL;
+    SELECT execution.slr_nominate_native_changed_atoms(
+        COALESCE(array_agg(source_kind ORDER BY source_kind,source_id),ARRAY[]::smallint[]),
+        COALESCE(array_agg(source_id ORDER BY source_kind,source_id),ARRAY[]::bigint[]))
+      INTO written FROM changed_source;
     RETURN NULL;
 END;
 $$;
