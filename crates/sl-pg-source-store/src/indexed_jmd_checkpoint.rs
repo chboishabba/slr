@@ -117,6 +117,18 @@ fn wikidata_pin(s:&str)->Option<(&str,u64)>{
  let raw=parts.next()?;let rev=raw.parse::<u64>().ok()?;
  if rev==0||raw!=rev.to_string()||parts.next().is_some(){return None;}Some((q,rev))
 }
+type NominationGroups=std::collections::BTreeMap<String,std::collections::BTreeMap<String,Value>>;
+
+/// Share the demand-level lookup, not the source-nomination identity.
+fn retain_nomination(groups:&mut NominationGroups,demand:String,work:String,nomination:Value)->Result<(),String>{
+ use std::collections::btree_map::Entry;
+ match groups.entry(demand).or_default().entry(work){
+  Entry::Vacant(e)=>{e.insert(nomination);Ok(())},
+  Entry::Occupied(e) if e.get()==&nomination=>Ok(()),
+  Entry::Occupied(_)=>Err("conflicting registered nomination".into()),
+ }
+}
+
 /// Reopen one sealed operation's *actual* registered work, and compare it with
 /// the original still-open formal demand before routing. This is a bounded
 /// source-local scheduler observation, not a formal payment or global frontier.
@@ -135,9 +147,9 @@ pub fn plan_indexed_jmd_registered_work(db:&DatabaseConfig,c:&str,g:&str,op:&str
  LEFT JOIN legal_controversy.proof_obligation o ON o.obligation_ref=d.obligation_ref
  WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3
  AND delta.sealed AND delta.source_revision_ref=w.source_revision_ref AND a.published_step_ref=s.step_ref
- ORDER BY w.demand_ref COLLATE \"C\" LIMIT 4097",&[&c,&g,&op]).map_err(pg)?;
+ ORDER BY w.demand_ref COLLATE \"C\",w.work_ref COLLATE \"C\" LIMIT 4097",&[&c,&g,&op]).map_err(pg)?;
  if rows.len()>4096{return Err("registered JMD work bound exceeded".into());}
- let mut nominations=BTreeMap::new();let mut ids=Vec::new();let mut held=Vec::new();
+ let mut nominations=NominationGroups::new();let mut held=Vec::new();
  for row in rows{
   let work:String=row.get(0);let n:Value=row.get(1);let id:String=row.get(2);
   let src:String=row.get(3);let step:String=row.get(4);
@@ -146,16 +158,19 @@ pub fn plan_indexed_jmd_registered_work(db:&DatabaseConfig,c:&str,g:&str,op:&str
      n["demand_ref"]!=id||n["source_revision_ref"]!=src||n["step_ref"]!=step{
    return Err("registered JMD nomination inverse mismatch".into());
   }
-  if row.get::<_,bool>(5){ids.push(id.clone());nominations.insert(id,(work,n));}
+  if row.get::<_,bool>(5){retain_nomination(&mut nominations,id,work,n)?;}
   else{held.push(json!({"work_ref":work,"status":"held_not_open"}));}
  }
+ let ids:Vec<String>=nominations.keys().cloned().collect();
  let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(&mut tx,&ids).map_err(|e|e.to_string())?;
  let mut jobs:BTreeMap<(String,u64),Vec<Value>>=BTreeMap::new();
+ let mut incidences=0usize;
  for d in demands{
-  let (work,n)=nominations.remove(&d.demand_ref).ok_or("missing original nomination")?;
+  let group=nominations.remove(&d.demand_ref).ok_or("missing original nomination")?;
   let live=json!({"consumer_ref":d.consumer_ref,"demand_ref":d.demand_ref,"obligation_ref":d.obligation_ref,
    "pnf_revision_ref":d.pnf_revision_ref,"residual_ref":d.residual_ref,"proposition_ref":d.proposition_ref,
    "statement_digest":d.statement_digest,"source_revision_refs":d.source_revision_refs,"dependent_refs":d.dependent_refs});
+  for (work,n) in group{
   // Same coordinate comparison as the wake owner, but no fabricated authentication flag.
   for k in ["consumer_ref","demand_ref","obligation_ref","pnf_revision_ref","residual_ref","proposition_ref","statement_digest","source_revision_refs","dependent_refs"]{
    if n.get(k).is_none()||n[k]!=live[k]{return Err(format!("changed registered JMD {k}"));}
@@ -171,11 +186,16 @@ pub fn plan_indexed_jmd_registered_work(db:&DatabaseConfig,c:&str,g:&str,op:&str
   let pins=d.source_revision_refs.iter().filter_map(|s|wikidata_pin(s)).collect::<BTreeSet<_>>();
   if pins.is_empty(){held.push(json!({"work_ref":work,"status":"held_missing_exact_wikidata_revision"}));continue;}
   for (q,rev) in pins{
+   incidences+=1;
+   if incidences>65536{return Err("JMD retained nomination incidence bound exceeded".into());}
    jobs.entry((q.into(),rev)).or_default().push(json!({"work_ref":work,"demand":live,
+       "nomination_source_revision_ref":n["source_revision_ref"],
        "statement_language":d.statement_language,"target_prover":d.target_prover,
        "requested_result_kind":d.requested_result_kind,"da51_address":d.da51_address}));
   }
+  }
  }
+ if !nominations.is_empty(){return Err("unreopened registered nominations".into());}
  if jobs.len()>4096{return Err("JMD entity work bound exceeded".into());}
  let mut out=Vec::new();
  for ((q,rev),work) in jobs{
@@ -223,5 +243,24 @@ mod tests{
   v[1]["Ok"]["rdf_bytes"]=json!([97,98]);
   v[1]["Ok"]["semantic_promotion"]=json!(true);assert!(pin(&v,"Q1").is_err());
   assert!(pin(&json!(["Q1",{"Err":"failed"}]),"Q1").is_err());
+ }
+}
+
+#[cfg(test)]
+mod retained_nomination_tests{
+ use super::*;
+ #[test]
+ fn one_demand_can_retain_multiple_source_work_coordinates(){
+  let mut groups=NominationGroups::new();
+  let a=json!({"source_revision_ref":"wikidata:Q1:oldid:7"});
+  let b=json!({"source_revision_ref":"wikidata:Q2:oldid:9"});
+  retain_nomination(&mut groups,"d".into(),"w1".into(),a.clone()).unwrap();
+  retain_nomination(&mut groups,"d".into(),"w2".into(),b.clone()).unwrap();
+  retain_nomination(&mut groups,"d".into(),"w1".into(),a.clone()).unwrap();
+  assert_eq!(groups.len(),1);
+  assert_eq!(groups["d"].len(),2);
+  assert_eq!(groups["d"]["w1"],a);
+  assert_eq!(groups["d"]["w2"],b);
+  assert!(retain_nomination(&mut groups,"d".into(),"w1".into(),b).is_err());
  }
 }
