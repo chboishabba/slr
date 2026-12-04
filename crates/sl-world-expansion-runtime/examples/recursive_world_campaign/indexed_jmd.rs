@@ -353,6 +353,11 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
                 observed["status"]=json!("elaborated_theorem_observed_candidate");
                 observed["elaborated_observation_sha256"]=json!(sha(&serde_json::to_vec(&value)?));
                 observed["elaborated_observation"]=value;
+                // Candidate diagnostics only: independent referee must
+                // rerun or reopen a compatible authenticated kernel product.
+                observed["structured_axiom_observation_retained"]=json!(true);
+                observed["imported_module_names_observed"]=json!(true);
+                observed["transitive_import_bytes_authenticated"]=json!(false);
             }else{
                 observed["status"]=json!("held_declaration_observation_failed");
             }

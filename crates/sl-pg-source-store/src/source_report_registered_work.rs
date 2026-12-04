@@ -368,6 +368,13 @@ mod checked_product_tests{
         assert!(validate_checked_product(&raw,&candidate,&id,"w",&h,"d","s",&h).is_err());
         assert!(validate_checked_product(&raw,&candidate,&id,"other",&p,"d","s",&h).is_err());
         assert!(validate_checked_product(&raw,&candidate,&id,"w",&p,"other","s",&h).is_err());
+        let mut second=raw.clone();
+        second["slr_jmd_application_binding"]["work_ref"]=json!("w2");
+        second["slr_jmd_application_binding"]["demand_ref"]=json!("d2");
+        second["slr_jmd_application_binding"]["preparation_readset_sha256"]=json!(h);
+        // Different application; identical independently issued product.
+        assert!(validate_checked_product(&second,&candidate,&id,"w2",&h,"d2","s",&h).is_ok());
+        assert_eq!(second["slr_checked_product_binding"],raw["slr_checked_product_binding"]);
         product["axioms"]=json!(["sorryAx"]);
         let bad=hash(&product).unwrap();
         raw["slr_checked_product_binding"]["product"]=product;

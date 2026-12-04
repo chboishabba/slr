@@ -739,7 +739,7 @@ pub fn factored_declaration_observers(manifest:&Value)
         }
         let name=part.theorem_name;
         let ty=part.theorem_type;
-        let source=format!("import Jmd_{h}\nopen Lean Wikidata Wikidata.Slr.GwbWorldGraph SlrGeneratedJmd\nexample : {ty} := {name}\nrun_cmd do\n  let env ← getEnv\n  let name := `{name}\n  match env.find? name with\n  | some (.thmInfo info) =>\n    let result := Json.mkObj [\n      (\"schema\", toJson (\"slr.jmd-elaborated-theorem.v1\" : String)),\n      (\"declaration\", toJson name.toString),\n      (\"level_params\", toJson (info.levelParams.map Name.toString)),\n      (\"type_expr_repr\", toJson (reprStr info.type))]\n    logInfo m!\"SLR_JMD_ELABORATED_THEOREM {{result.compress}}\"\n  | _ => throwError \"expected theorem not found\"\n#print axioms {name}\n");
+        let source=format!("import Jmd_{h}\nimport Lean.Util.CollectAxioms\nopen Lean Wikidata Wikidata.Slr.GwbWorldGraph SlrGeneratedJmd\nexample : {ty} := {name}\nrun_cmd do\n  let env ← getEnv\n  let name := `{name}\n  match env.checked.get.find? name with\n  | some (.thmInfo info) =>\n    let axioms ← Lean.collectAxioms name\n    let result := Json.mkObj [\n      (\"schema\", toJson (\"slr.jmd-elaborated-theorem.v2\" : String)),\n      (\"declaration\", toJson name.toString),\n      (\"level_params\", toJson (info.levelParams.map Name.toString)),\n      (\"type_expr_repr\", toJson (reprStr info.type)),\n      (\"proof_expr_repr\", toJson (reprStr info.value)),\n      (\"axioms\", toJson (axioms.map Name.toString)),\n      (\"imported_modules\", toJson (env.header.moduleNames.map Name.toString))]\n    logInfo m!\"SLR_JMD_ELABORATED_THEOREM {{result.compress}}\"\n  | _ => throwError \"expected theorem not found\"\n#print axioms {name}\n");
         if let Some(old)=result.insert(h.to_owned(),(source.clone(),name.clone())){
             if old!=(source,name){return Err("conflicting declaration observer".into());}
         }
@@ -750,22 +750,41 @@ pub fn factored_declaration_observers(manifest:&Value)
 pub fn decode_factored_declaration_observation(log:&[u8],name:&str)->Result<Value,String>{
     let text=std::str::from_utf8(log).map_err(|e|e.to_string())?;
     let mut records=text.lines().filter_map(|l|l.split_once("SLR_JMD_ELABORATED_THEOREM ").map(|(_,v)|v));
-    let value:Value=serde_json::from_str(records.next().ok_or("missing declaration observation")?)
+    let mut value:Value=serde_json::from_str(records.next().ok_or("missing declaration observation")?)
         .map_err(|e|e.to_string())?;
-    if records.next().is_some()||value["schema"]!="slr.jmd-elaborated-theorem.v1"
+    if records.next().is_some()||value["schema"]!="slr.jmd-elaborated-theorem.v2"
         ||value["declaration"]!=name
         ||!value["level_params"].as_array().is_some_and(|a|a.iter().all(Value::is_string))
-        ||!value["type_expr_repr"].as_str().is_some_and(|s|!s.is_empty()){
+        ||!value["type_expr_repr"].as_str().is_some_and(|s|!s.is_empty())
+        ||!value["proof_expr_repr"].as_str().is_some_and(|s|!s.is_empty())
+        ||!value["axioms"].as_array().is_some_and(|a|a.iter().all(|v|v.as_str().is_some_and(|s|!s.is_empty())))
+        ||!value["imported_modules"].as_array().is_some_and(|a|!a.is_empty()&&a.iter().all(|v|v.as_str().is_some_and(|s|!s.is_empty()))){
         return Err("invalid exact declaration observation".into());
     }
+    let mut axioms=value["axioms"].as_array().unwrap().iter().map(|v|v.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    axioms.sort();axioms.dedup();
+    let type_observation=json!({"schema":"slr.lean-elaborated-type-repr.v1",
+        "level_params":value["level_params"],"type_expr_repr":value["type_expr_repr"]});
+    let proof_observation=json!({"schema":"slr.lean-proof-witness-repr.v1",
+        "level_params":value["level_params"],"proof_expr_repr":value["proof_expr_repr"]});
+    value["elaborated_type_sha256"]=json!(hash(&serde_json::to_vec(&type_observation).map_err(|e|e.to_string())?));
+    value["proof_witness_sha256"]=json!(hash(&serde_json::to_vec(&proof_observation).map_err(|e|e.to_string())?));
+    value["axioms"]=json!(axioms);
+    // Full proof representation stays in the hashed original observer log,
+    // not in every compact application/observation receipt.
+    value.as_object_mut().ok_or("missing theorem observation object")?.remove("proof_expr_repr");
     Ok(value)
 }
 
 #[cfg(test)]
 #[test]
 fn declaration_observation_requires_one_named_theorem(){
-    let log=br#"info: SLR_JMD_ELABORATED_THEOREM {"schema":"slr.jmd-elaborated-theorem.v1","declaration":"a","level_params":[],"type_expr_repr":"expr"}"#;
-    assert!(decode_factored_declaration_observation(log,"a").is_ok());
+    let log=br#"info: SLR_JMD_ELABORATED_THEOREM {"schema":"slr.jmd-elaborated-theorem.v2","declaration":"a","level_params":[],"type_expr_repr":"expr","proof_expr_repr":"proof","axioms":["propext","Classical.choice"],"imported_modules":["Init"]}"#;
+    let value=decode_factored_declaration_observation(log,"a").unwrap();
+    assert_eq!(value["axioms"],json!(["Classical.choice","propext"]));
+    assert_eq!(value["proof_witness_sha256"].as_str().unwrap().len(),64);
+    assert_eq!(value["elaborated_type_sha256"].as_str().unwrap().len(),64);
+    assert!(value.get("proof_expr_repr").is_none());
     assert!(decode_factored_declaration_observation(log,"b").is_err());
     let twice=[log.as_slice(),b"\n",log.as_slice()].concat();
     assert!(decode_factored_declaration_observation(&twice,"a").is_err());
