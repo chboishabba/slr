@@ -70,12 +70,11 @@ pub fn fetch_latest_revision_id(qid: &str) -> Result<u64, ProviderError> {
 pub(crate) fn fetch_latest_revision_id_on(agent:&ureq::Agent,qid:&str)->Result<u64,ProviderError>{
     let url = latest_revision_api_url(qid)?;
     let response = agent.get(&url)
+        .query("maxlag","5")
         .set("Accept", "application/json")
-        .set(
-            "User-Agent",
-            "SensibLaw-SLR/0.1 (typed latest-revision coordinate lookup)",
-        )
+        .set("User-Agent",crate::RETRIEVAL_USER_AGENT)
         .call()?;
+    let retry_after=response.header("Retry-After").and_then(|v|v.parse::<u64>().ok());
     let mut bytes = Vec::new();
     response
         .into_reader()
@@ -86,6 +85,7 @@ pub(crate) fn fetch_latest_revision_id_on(agent:&ureq::Agent,qid:&str)->Result<u
             "latest-revision response exceeds size limit".into(),
         ));
     }
+    crate::check_action_api_deferral(&bytes,retry_after)?;
     parse_latest_revision_id(qid, &bytes)
 }
 

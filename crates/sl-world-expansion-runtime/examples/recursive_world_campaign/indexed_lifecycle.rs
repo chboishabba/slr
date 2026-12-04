@@ -193,7 +193,8 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
                 "successful_terminal_steps":success,"failed_terminal_steps":failures,"partial_page_steps":partial,
                 "completed_delta":advanced,"elapsed_seconds":elapsed,"keys_per_second":rate,
                 "eta_known_keys_seconds":rate.and_then(|v|progress["remaining_known_keys"].as_f64().map(|n|n/v)),
-                "held_retryable_provider":held,"exact_http_request_count_measured":false,
+                "held_retryable_provider":held,"request_dispatches":session.request_dispatches(),
+                "exact_http_request_count_measured":false,
                 "coverage_reduced":false,"checkpoint_per_key":true,"reused_pg_connection":true});
 
     Ok(progress)

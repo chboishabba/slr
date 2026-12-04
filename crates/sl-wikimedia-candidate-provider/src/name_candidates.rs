@@ -59,14 +59,17 @@ pub(crate) fn fetch_name_search_candidates_page_on(agent:&ureq::Agent,literal:&s
         .query("action","wbsearchentities").query("search",literal)
         .query("language",language).query("uselang",language)
         .query("type","item").query("limit","10").query("format","json")
-        .set("User-Agent","SensibLaw-SLR/0.1 (bounded candidate identity research)");
+        .query("maxlag","5")
+        .set("User-Agent",crate::RETRIEVAL_USER_AGENT);
     if let Some(n)=offset{
         if n==0{return Err(ProviderError::InvalidInput("invalid continuation offset".into()));}
         request=request.query("continue",&n.to_string());
     }
     let response=request.call()?;
+    let retry_after=response.header("Retry-After").and_then(|v|v.parse::<u64>().ok());
     let mut bytes=Vec::new();
     response.into_reader().take((LIMIT+1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len()<=LIMIT{crate::check_action_api_deferral(&bytes,retry_after)?;}
     let result=parse_name_search_candidates(literal,language,&bytes)?;
     Ok((result,bytes))
 }
