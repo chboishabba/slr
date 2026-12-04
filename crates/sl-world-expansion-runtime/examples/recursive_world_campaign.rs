@@ -20,6 +20,8 @@ mod legacy_import;
 mod indexed_select;
 #[path="recursive_world_campaign/indexed_lifecycle.rs"]
 mod indexed_lifecycle;
+#[path="recursive_world_campaign/indexed_jmd.rs"]
+mod indexed_jmd;
 // Keep transport serialization here; no new provider dependency or lockfile edit.
 #[derive(Clone,Serialize,Deserialize)]
 struct EntityCheckpoint{
@@ -253,6 +255,7 @@ fn run()->Res<()>{
     }
     if matches!(op,"pg-adopt"|"plan-indexed"){return indexed_select::run(root,&a);}
     if matches!(op,"next-indexed"|"render-indexed"|"prepare-indexed"|"retrieve-indexed"|"reenter-indexed"|"mp-indexed"|"mp-migrate-indexed"|"mp-panel-indexed"|"mp-audit-indexed"|"seed-indexed"|"bounds-indexed"|"recover-indexed"){return indexed_lifecycle::run(root,&a);}
+    if matches!(op,"jmd-install-indexed"|"jmd-replay-indexed"){return indexed_jmd::run(root,&a);}
     let mut s=load_state(root)?;
     match op{
         "extend-bounds"=>{

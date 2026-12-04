@@ -1,0 +1,75 @@
+//! Explicit bounded replay of one sealed indexed source entity. No legacy state.
+use super::*;
+use sensiblaw_pg_source_store::{install_indexed_jmd_checkpoint,read_indexed_jmd_entity,
+ read_indexed_jmd_input,record_indexed_jmd_input,read_indexed_jmd_replay,record_indexed_jmd_replay};
+use std::process::{Command,Stdio};
+fn check_head(golden:&Path,head:&str)->Res<()>{
+ if !head_valid(head){return Err("invalid golden head".into());}
+ let git=|args:&[&str]|->Res<Vec<u8>>{
+   let o=Command::new("timeout").args(["--kill-after=1s","5s","git"]).args(args).current_dir(golden).output()?;
+   if !o.status.success(){return Err("golden checkout inspection failed".into());}Ok(o.stdout)
+ };
+ if String::from_utf8(git(&["rev-parse","HEAD"])?)?.trim()!=head||!git(&["status","--porcelain","--untracked-files=normal"])?.is_empty(){
+    return Err("golden checkout is not exact and clean".into());
+ }Ok(())
+}
+fn checked(raw:&Value,b:&[u8],q:&str,rev:u64,digest:&str,status:i32)->Res<Value>{
+ let report:Value=serde_json::from_slice(b)?;
+ let result=validate_report(raw,&report,q,rev,digest)?;
+ if !matches!(status,0|3)||(status==0)!=(result["status"]=="checked"){return Err("golden runner status mismatch".into());}
+ Ok(result)
+}
+pub(super) fn run(root:&Path,a:&[String])->Res<()>{
+ let db=load_database_config(None)?;
+ if a[1]=="jmd-install-indexed"{
+   if a.len()!=3||a[2]!="--commit"{return Err("jmd-install-indexed --commit".into());}
+   install_indexed_jmd_checkpoint(&db)?;return emit(json!({"installed":true,"proof_payment_created":false}));
+ }
+ if a.len()!=9||a[8]!="--commit"{return Err("jmd-replay-indexed CONSUMER CAMPAIGN OPERATION QID GOLDEN_ROOT GOLDEN_HEAD --commit".into());}
+ let (c,g,op,q,head)=(&a[2],&a[3],&a[4],&a[5],&a[7]);
+ if !head_valid(head){return Err("invalid golden head".into());}
+ let pin=read_indexed_jmd_entity(&db,c,g,op,q)?;
+ let rev=pin["revision"].as_u64().ok_or("missing pinned entity revision")?;
+ let (bytes,acquired)=match read_indexed_jmd_input(&db,c,q,rev)?{
+   Some(b)=>(b,false),
+   None=>{let (_,b)=fetch_exact_entity_json(q,rev)?;
+      parse_exact_entity_json(q,rev,&b)?;
+      record_indexed_jmd_input(&db,c,q,rev,&b)?;(b,true)}
+ };
+ let original=parse_exact_entity_json(q,rev,&bytes)?;
+ let digest=sha(&bytes);
+ if original["entity_sha256"]!=digest{return Err("original input digest mismatch".into());}
+ let raw:Value=serde_json::from_slice(&bytes)?;
+ let mut reused=true;
+ let (status,artifact)=if let Some(p)=read_indexed_jmd_replay(&db,c,q,rev,head,&digest)?{p}else{
+   reused=false;
+   let golden=fs::canonicalize(&a[6])?;
+   check_head(&golden,head)?;
+   let dir=fs::canonicalize(root)?.join("jmd-indexed-attempts");
+   fs::create_dir_all(&dir)?;
+   let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+   let dir=dir.join(format!("{}-{}",std::process::id(),nonce));fs::create_dir(&dir)?;
+   let input=dir.join("input.json");let report=dir.join("report.json");
+   write_atomic(&input,&bytes)?;
+   let log=fs::File::create(dir.join("runner.log"))?;
+   let status=Command::new("timeout").args(["--kill-after=2s","75s","lake","env","lean","--run","tools/JmdAllPropertiesRunner.lean"])
+       .arg(q).arg(&input).arg(&digest).arg(&report).current_dir(&golden)
+       .stdin(Stdio::null()).stdout(Stdio::from(log.try_clone()?)).stderr(Stdio::from(log)).status()?.code().unwrap_or(-1);
+   check_head(&golden,head)?;
+   if !matches!(status,0|3){
+      return emit(json!({"status":"execution_failed","exit_code":status,"attempt_dir":dir,"pin":pin,
+       "retryable":true,"independent_referee_paid":false,"proof_payment_created":false,"world_truth_paid":false}));
+   }
+   if fs::metadata(&report)?.len()>64*1024*1024{return Err("JMD artifact exceeds byte cap".into());}
+   let b=fs::read(&report)?;
+   checked(&raw,&b,q,rev,&digest,status)?;
+   record_indexed_jmd_replay(&db,c,q,rev,head,&digest,status,&b)?;
+   (status,b)
+ };
+ let mut receipt=checked(&raw,&artifact,q,rev,&digest,status)?;
+ receipt["pin"]=pin;receipt["golden_head"]=json!(head);receipt["input_sha256"]=json!(digest);
+ receipt["artifact_sha256"]=json!(sha(&artifact));receipt["exact_replay"]=json!(reused);
+ receipt["input_acquired"]=json!(acquired);receipt["proof_payment_created"]=json!(false);
+ receipt["automatic_dispatch_paid"]=json!(false);receipt["candidate_only"]=json!(true);
+ emit(receipt)
+}
