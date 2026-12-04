@@ -546,7 +546,7 @@ pub fn load_long_document_structure(
     load_structure_with_client(&mut client, source_revision_ref)
 }
 
-fn load_structure_with_client(
+pub(crate) fn load_structure_with_client(
     client: &mut impl GenericClient, source_revision_ref: &str,
 ) -> Result<Vec<PersistedLongDocumentStructureRegion>, LongDocumentIngestStoreError> {
     let rows = client.query(
@@ -971,7 +971,15 @@ pub fn load_long_document_regions(
 
     let mut tx = client.transaction()?;
     lock_partition(&mut tx, source_revision_ref)?;
-    let current = active_partition(&mut tx, source_revision_ref)?;
+    let result=load_regions_on_client(&mut tx,source_revision_ref)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn load_regions_on_client(
+    tx:&mut impl GenericClient,source_revision_ref:&str,
+)->Result<Vec<PersistedLongDocumentRegion>,LongDocumentIngestStoreError>{
+    let current = active_partition(tx, source_revision_ref)?;
     let legacy_sql = "SELECT
            r.source_ref,
            r.region_ref,
@@ -1004,8 +1012,6 @@ pub fn load_long_document_regions(
     if current.is_some() && rows.len() as i64 != expected {
         return Err(LongDocumentIngestStoreError::PartitionNotCurrent);
     }
-    tx.commit()?;
-
     rows.into_iter()
         .map(|row| {
             let disposition_ref: String = row.get(6);
@@ -1075,7 +1081,15 @@ pub fn load_long_document_ingest_receipt(
 
     let mut tx = client.transaction()?;
     lock_partition(&mut tx, source_revision_ref)?;
-    let current = active_partition(&mut tx, source_revision_ref)?;
+    let result=load_ingest_receipt_on_client(&mut tx,source_revision_ref)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn load_ingest_receipt_on_client(
+    tx:&mut impl GenericClient,source_revision_ref:&str,
+)->Result<PersistedLongDocumentIngestReceipt,LongDocumentIngestStoreError>{
+    let current = active_partition(tx, source_revision_ref)?;
     let legacy_sql = "SELECT source_ref, exact_region_count, compiled_statement_count,
                 parser_residual_count, source_region_loss_count,
                 candidate_only, creates_semantic_authority,
@@ -1104,8 +1118,6 @@ pub fn load_long_document_ingest_receipt(
     if row.get::<_,i64>(1) != expected {
         return Err(LongDocumentIngestStoreError::PartitionNotCurrent);
     }
-    tx.commit()?;
-
     let counts = assignment_rows
         .into_iter()
         .map(|row| (row.get::<_, String>(0), row.get::<_, i64>(1) as usize))

@@ -1709,6 +1709,12 @@ impl DbNativeParserSnapshot {
     ) -> Result<Self, DbNativeParserError> {
         let mut client = Client::connect(config.database_url(), NoTls)?;
         client.batch_execute(DB_NATIVE_PARSER_SCHEMA_SQL)?;
+        Self::load_on_client(&mut client,parser_run_ref)
+    }
+
+    pub(crate) fn load_on_client(
+        client:&mut impl GenericClient, parser_run_ref:&str,
+    )->Result<Self,DbNativeParserError>{
         let run = client
             .query_opt(
                 "SELECT source_revision_ref, candidate_only,

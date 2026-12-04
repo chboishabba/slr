@@ -644,7 +644,7 @@ fn consumer_scope_ref(affected_consumer_refs: &[String]) -> String {
 }
 
 fn load_auto_stage_receipt(
-    client: &mut Client,
+    client: &mut impl postgres::GenericClient,
     source_revision_ref: &str,
     parser_run_ref: &str,
     consumer_scope_ref: &str,
@@ -955,4 +955,18 @@ mod tests {
             digest_ref("scale1-auto-observation:v1", &["DATE", "1997"])
         );
     }
+}
+
+/// Reopen the original empty-consumer-scope event stage and verify its retained handles.
+pub(crate) fn reopen_default_auto_stage(client:&mut impl postgres::GenericClient,
+    revision:&str,parser:&str)->Result<Option<Scale1AutoEventReceipt>,Scale1AutoEventError>{
+    let Some(r)=load_auto_stage_receipt(client,revision,parser,&consumer_scope_ref(&[]))? else{return Ok(None)};
+    let row=client.query_one("SELECT
+      (SELECT count(*) FROM semantic.event_join_proposal WHERE proposal_ref=ANY($1)),
+      (SELECT count(*) FROM semantic.review_item WHERE review_item_ref=ANY($2)
+        AND candidate_only AND NOT creates_semantic_authority AND NOT applicability_promoted AND NOT claim_truth_promoted)",
+      &[&r.proposal_refs,&r.review_item_refs])?;
+    if r.proposal_count!=r.proposal_refs.len()||r.review_item_count!=r.review_item_refs.len()
+        ||row.get::<_,i64>(0)!=r.proposal_refs.len() as i64||row.get::<_,i64>(1)!=r.review_item_refs.len() as i64{return Ok(None)}
+    Ok(Some(r))
 }

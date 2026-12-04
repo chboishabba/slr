@@ -903,8 +903,8 @@ pub fn install_corpus_reconciliation_schema(
     Ok(())
 }
 
-fn load_reconciliation_stage_receipt(
-    client: &mut Client,
+pub(crate) fn load_reconciliation_stage_receipt(
+    client: &mut impl postgres::GenericClient,
     source_revision_ref: &str,
     parser_run_ref: &str,
 ) -> Result<Option<CorpusReconciliationReceipt>, CorpusReconciliationError> {

@@ -502,6 +502,12 @@ pub fn load_generic_source_envelope(
     source_revision_ref: &str,
 ) -> Result<SourceIngestEnvelope, GenericSourceContentStoreError> {
     let (receipt, _) = load_generic_text_source(config, source_revision_ref)?;
+    envelope_from_retained_content(receipt)
+}
+
+pub(crate) fn envelope_from_retained_content(
+    receipt:PersistedGenericSourceContent,
+)->Result<SourceIngestEnvelope,GenericSourceContentStoreError>{
     let family = family_from_db(&receipt.source_family_ref)
         .ok_or(GenericSourceContentStoreError::StoredPromotionBoundary)?;
     let role_class = role_from_db(&receipt.ingest_role_class_ref)
