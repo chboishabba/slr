@@ -355,7 +355,7 @@ pub fn inspect_unfinished_native_candidate_acquisition(config:&DatabaseConfig,c:
 
 
 // An immutable operation incidence into the existing shared byte owner.
-const RENDER_DDL:&str=r#"
+pub(crate) const RENDER_DDL:&str=r#"
 CREATE TABLE IF NOT EXISTS ingest.source_report_acquisition_render(
  consumer_ref text NOT NULL,campaign_ref text NOT NULL,operation_ref text NOT NULL,
  payload_sha256 text NOT NULL,receipt jsonb NOT NULL,
