@@ -1,6 +1,6 @@
 //! Explicit bounded replay of one sealed indexed source entity. No legacy state.
 use super::*;
-use sensiblaw_pg_source_store::{install_indexed_jmd_checkpoint,read_indexed_jmd_entity,
+use sensiblaw_pg_source_store::{install_indexed_jmd_checkpoint,read_indexed_jmd_entity,read_indexed_jmd_entity_revision,
  read_indexed_jmd_input,record_indexed_jmd_input,read_indexed_jmd_replay,record_indexed_jmd_replay,plan_indexed_jmd_registered_work};
 use std::process::{Command,Stdio};
 
@@ -351,11 +351,9 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    let next=jobs.iter().find(|j|j["phase"]=="acquire").or_else(||jobs.iter().find(|j|j["phase"]=="replay"));
    let Some(job)=next else{return emit(json!({"status":"no_uncached_registered_replay","plan":plan,"proof_payment_created":false,"formal_closure_paid":false}));};
    let q=required(job,"qid")?;
-   let pin=read_indexed_jmd_entity(&db,&a[2],&a[3],&a[4],q)?;
-   if pin["revision"]!=job["revision"]{
-     return emit(json!({"status":"held_foreign_sealed_revision","job":job,"pin":pin,"proof_payment_created":false}));
-   }
    let rev=job["revision"].as_u64().ok_or("missing planned revision")?;
+   let pin=read_indexed_jmd_entity_revision(&db,&a[2],&a[3],&a[4],q,rev)?;
+   if pin["revision"].as_u64()!=Some(rev){return Err("foreign sealed revision".into());}
    if job["phase"]=="acquire"{
      let (receipt,bytes)=fetch_exact_entity_json(q,rev)?;
      record_indexed_jmd_input(&db,&a[2],q,rev,&bytes)?;
@@ -369,7 +367,9 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
 }
 fn replay(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,q:&str,golden_root:&str,head:&str,job:Option<&Value>)->Res<()>{
  if !head_valid(head){return Err("invalid golden head".into());}
- let pin=read_indexed_jmd_entity(db,c,g,op,q)?;
+ let pin=if let Some(j)=job{
+    read_indexed_jmd_entity_revision(db,c,g,op,q,j["revision"].as_u64().ok_or("missing planned revision")?)?
+ }else{read_indexed_jmd_entity(db,c,g,op,q)?};
  let rev=pin["revision"].as_u64().ok_or("missing pinned entity revision")?;
  if job.is_some_and(|j|j["revision"].as_u64()!=Some(rev)){return Err("changed dispatched entity revision".into());}
  let (bytes,acquired)=match read_indexed_jmd_input(db,c,q,rev)?{

@@ -101,6 +101,48 @@ DO $ BEGIN
  FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_report_provider_history();
  END IF;
 END $;
+CREATE OR REPLACE FUNCTION ingest.guard_source_report_workset_key_completion() RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+ IF TG_OP='INSERT' THEN
+   IF NEW.payload_sha256 IS NULL THEN RETURN NEW; END IF;
+ ELSIF TG_OP='UPDATE' THEN
+   IF OLD.payload_sha256 IS NULL AND NEW.payload_sha256 IS NOT NULL
+      AND (to_jsonb(OLD)-'payload_sha256')=(to_jsonb(NEW)-'payload_sha256')
+      AND EXISTS(SELECT 1 FROM ingest.source_report_campaign_adoption a
+        LEFT JOIN ingest.source_report_provider_record p ON p.consumer_ref=a.consumer_ref AND p.campaign_ref=a.campaign_ref
+           AND p.kind=NEW.kind AND p.record_key=NEW.record_key
+        LEFT JOIN ingest.source_report_campaign_import_record i ON i.consumer_ref=a.consumer_ref AND i.campaign_ref=a.campaign_ref
+           AND i.manifest_ref=a.manifest_ref AND i.kind=NEW.kind AND i.record_key=NEW.record_key
+        WHERE a.consumer_ref=NEW.consumer_ref AND a.campaign_ref=NEW.campaign_ref
+          AND COALESCE(p.payload_sha256,i.payload_sha256)=NEW.payload_sha256)
+   THEN RETURN NEW; END IF;
+ END IF;
+ RAISE EXCEPTION 'workset key membership and completed payload are immutable';
+END;
+$;
+DO $ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_provider_workset_key'::regclass
+   AND tgname='guard_source_report_workset_key_completion') THEN
+ CREATE TRIGGER guard_source_report_workset_key_completion BEFORE INSERT OR UPDATE OR DELETE
+ ON ingest.source_report_provider_workset_key FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_report_workset_key_completion();
+ END IF;
+END $;
+-- Existing completed key, not another provider store.
+CREATE OR REPLACE VIEW ingest.source_report_sealed_entity_provider AS
+ SELECT p.consumer_ref,p.campaign_ref,p.operation_ref,p.record_key,p.payload_sha256
+ FROM ingest.source_report_campaign_step_provider p
+ JOIN ingest.source_report_campaign_step s USING(consumer_ref,campaign_ref,operation_ref)
+ JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+ WHERE p.kind='entity' AND a.published_step_ref=s.step_ref
+ UNION
+ SELECT k.consumer_ref,k.campaign_ref,k.operation_ref,k.record_key,k.payload_sha256
+ FROM ingest.source_report_provider_workset_key k
+ JOIN ingest.source_report_source_representation r USING(consumer_ref,campaign_ref,operation_ref)
+ JOIN ingest.source_report_provider_workset w USING(consumer_ref,campaign_ref,operation_ref)
+ JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+ WHERE k.kind='entity' AND k.payload_sha256 IS NOT NULL AND d.sealed
+   AND r.coverage->'binding'=w.binding AND r.coverage->>'seed_sha256'=w.seed_sha256
+   AND d.source_revision_ref=w.binding->>'source_revision_ref' AND d.parser_run_ref=w.binding->>'parser_run_ref';
 "#;
 fn pg(e:postgres::Error)->String{format!("{e:?}")}
 fn hash(b:&[u8])->String{format!("{:x}",Sha256::digest(b))}

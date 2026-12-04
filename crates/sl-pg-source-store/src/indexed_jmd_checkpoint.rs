@@ -38,24 +38,42 @@ pub fn install_indexed_jmd_checkpoint(db:&DatabaseConfig)->Result<(),String>{
  let mut c=connect(db)?;let mut tx=c.transaction().map_err(pg)?;bound(&mut tx)?;
  tx.batch_execute(DDL).map_err(pg)?;tx.commit().map_err(pg)
 }
-/// Only a published, immutable provider readset can nominate an entity.
+/// Reopen a completed operation-local provider product or the original
+/// full publication readset. Both paths retain the same pin digest.
 pub fn read_indexed_jmd_entity(db:&DatabaseConfig,c:&str,g:&str,op:&str,qid:&str)->Result<Value,String>{
+ read_indexed_jmd_entity_requested(db,c,g,op,qid,None)
+}
+pub fn read_indexed_jmd_entity_revision(db:&DatabaseConfig,c:&str,g:&str,op:&str,qid:&str,rev:u64)->Result<Value,String>{
+ if rev==0{return Err("invalid requested revision".into());}
+ read_indexed_jmd_entity_requested(db,c,g,op,qid,Some(rev))
+}
+fn read_indexed_jmd_entity_requested(db:&DatabaseConfig,c:&str,g:&str,op:&str,qid:&str,rev:Option<u64>)->Result<Value,String>{
  let mut client=connect(db)?;let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;bound(&mut tx)?;
- let pin=read_indexed_jmd_entity_tx(&mut tx,c,g,op,qid)?;
+ let pin=read_indexed_jmd_entity_tx(&mut tx,c,g,op,qid,rev)?.ok_or("no compatible sealed entity provider record")?;
  tx.rollback().map_err(pg)?;Ok(pin)
 }
-fn read_indexed_jmd_entity_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,qid:&str)->Result<Value,String>{
+fn read_indexed_jmd_entity_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,qid:&str,rev:Option<u64>)->Result<Option<Value>,String>{
  let key=serde_json::to_string(qid).map_err(|e|e.to_string())?;
- let row=tx.query_opt("SELECT p.payload_sha256,b.bytes FROM ingest.source_report_campaign_step_provider p
- JOIN ingest.source_report_campaign_step s USING(consumer_ref,campaign_ref,operation_ref)
- JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+ let rows=tx.query("SELECT p.payload_sha256,b.byte_count FROM ingest.source_report_sealed_entity_provider p
  JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
- WHERE p.consumer_ref=$1 AND p.campaign_ref=$2 AND p.operation_ref=$3 AND p.kind='entity'
- AND p.record_key=$4 AND a.published_step_ref=s.step_ref AND b.byte_count<=$5",
- &[&c,&g,&op,&key,&(CAP as i64)]).map_err(pg)?.ok_or("no sealed entity provider record")?;
- let digest:String=row.get(0);let raw:Vec<u8>=row.get(1);
- if hash(&raw)!=digest{return Err("sealed entity digest mismatch".into());}
- decode_entity_pin(&raw,qid,&digest)
+ WHERE p.consumer_ref=$1 AND p.campaign_ref=$2 AND p.operation_ref=$3 AND p.record_key=$4 LIMIT 3",
+ &[&c,&g,&op,&key]).map_err(pg)?;
+ if rows.len()>2{return Err("ambiguous sealed entity history".into());}
+ let mut pin=None;
+ for row in rows{
+    let digest:String=row.get(0);let size:i64=row.get(1);
+    if size<0||size>CAP as i64{return Err("sealed entity exceeds bound".into());}
+    let raw=crate::source_report_campaign_import::read_bytes(tx,c,&digest)?;
+    if raw.len() as i64!=size||hash(&raw)!=digest{return Err("sealed entity digest mismatch".into());}
+    let v:Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+    if v[0]!=qid{return Err("foreign entity record".into());}
+    if v[1].get("Err").and_then(Value::as_str).is_some(){continue;}
+    let checked=decode_entity_pin(&raw,qid,&digest)?;
+    if rev.is_some_and(|r|checked["revision"].as_u64()!=Some(r)){continue;}
+    if pin.as_ref().is_some_and(|p|p!=&checked){return Err("conflicting compatible sealed entity".into());}
+    pin=Some(checked);
+ }
+ Ok(pin)
 }
 fn decode_entity_pin(raw:&[u8],qid:&str,digest:&str)->Result<Value,String>{
  let v:Value=serde_json::from_slice(raw).map_err(|e|e.to_string())?;
@@ -213,11 +231,7 @@ fn plan_indexed_jmd_registered_work_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:
  if jobs.len()>4096{return Err("JMD entity work bound exceeded".into());}
  let mut out=Vec::new();
  for ((q,rev),work) in jobs{
-  let key=serde_json::to_string(&q).map_err(|e|e.to_string())?;
-  // The sealed provider record is only a candidate input. Reopen it at dispatch.
-  let sealed:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM ingest.source_report_campaign_step_provider
-    WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND kind='entity' AND record_key=$4)",
-    &[&c,&g,&op,&key]).map_err(pg)?.get(0);
+  let sealed=read_indexed_jmd_entity_tx(tx,c,g,op,&q,Some(rev))?.is_some();
   let revision=rev.to_string();
   let cached=tx.query_opt("SELECT i.input_sha256,r.artifact_sha256,r.exit_code FROM execution.slr_jmd_indexed_input i
    LEFT JOIN execution.slr_jmd_indexed_replay r ON r.consumer_ref=i.consumer_ref AND r.qid=i.qid AND r.revision=i.revision
@@ -265,8 +279,7 @@ pub(crate) fn read_indexed_jmd_preparation_snapshot_tx(tx:&mut Transaction<'_>,c
  let plan=plan_indexed_jmd_registered_work_tx(tx,c,g,op,head)?;
  let job=plan["jobs"].as_array().ok_or("missing indexed jobs")?.iter()
     .find(|j|j["qid"]==q&&j["revision"].as_u64()==Some(rev)).ok_or("foreign indexed batch entity")?;
- let pin=read_indexed_jmd_entity_tx(tx,c,g,op,q)?;
- if pin["revision"].as_u64()!=Some(rev){return Err("foreign sealed source revision".into());}
+ let pin=read_indexed_jmd_entity_tx(tx,c,g,op,q,Some(rev))?.ok_or("missing exact sealed source revision")?;
  let raw=read_indexed_jmd_input_tx(tx,c,q,rev)?.ok_or("missing durable JMD input")?;
  let digest=hash(&raw);
  if job["input_sha256"]!=digest{return Err("changed batch source digest".into());}

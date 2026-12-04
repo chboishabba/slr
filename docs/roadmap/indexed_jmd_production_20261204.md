@@ -431,3 +431,8 @@ sealed step-provider readset: no early proof execution or payment inferred.
 Explicit schema migration required. Full independent campaign advancement,
 post-publication enrichment, durable changed-output propagation and global
 late-registration scheduling remain outstanding. No Rust/PG/CI execution.
+
+
+## M1/M7 conformance: reuse independently completed provider products in JMD
+
+Existing investigation_acquisition_store is a typed REL-comparison sidecar (requires actual persisted comparison/residual), not a generic Wiki workset replacement. Preserve its owner; no invented REL comparison. Use existing completed operation-local provider key as independently sealed input incidence, with explicit immutable completion trigger and derived view unioning original final step provider rows and representation-bound completed entity rows. No new store/table, no authority. Exact JMD pin digest unchanged across early/full publication; planning, dispatch and admission check demanded QID/revision and raw digest, hold missing/failed/different revision and conflicting compatible pins. Legacy explicit replay requires unambiguous pin. Correct malformed source representation dollar quoting still present at cb3b40a8. Explicit existing install-indexed-pg required. This removes exhaustive discovery from compatible JMD input preparation, not from missing historical revision acquisition; latter must be routed by actual demand, not latest substitution. Source-written, no local compile/DB/CI. Original workset unchanged. Candidate lookup still consumer scoped; general shared acquisition and actual independent issuance unpaid.
