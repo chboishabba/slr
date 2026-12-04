@@ -218,3 +218,24 @@ Source-written. The existing wake owner now retains compact checked application 
 ## Kernel declaration observation donor and two-application identity fixture
 
 Source-written. Upgrade the original factored observer to v2 using Lean 4.28.0 kernel environment (`env.checked.get.find?`) and `Lean.collectAxioms` (actual recursively used axioms). Retain exact type and proof-expression representations in the original log, toolchain-bound structural type/witness SHA256 in compact observation, sorted unique axiom names, and actual imported module names from the environment. The full proof repr is not copied into application receipts. The original type ascription remains. These are candidate observations, not independent issuance or complete imported bytes authentication: the original referee must execute the observer in its own trusted environment and bind the full toolchain/transitive artifacts before publishing the checked-product contract. Add a source fixture demonstrating two distinct application coordinates can bind one product identity without weakening exact work/demand/readset checks. No Rust/Lean/PG/CI run; representation-specific identity, not cross-toolchain semantic equivalence.
+
+
+## Whole-product acceptance terminal — retained proof versus current application
+
+Do not promote the new receiver/observer fixtures to executed proof or product acceptance. The reference/incremental square compares supported and contrary conclusions, residuals, coverage/provenance, consumer authority, numerical results under the relevant exact/tolerance contract, and unresolved dependencies under compatible resource/coverage conditions, not equality of witnesses or histories.
+
+| End-to-end event | Required terminal observation | State at this cut |
+| --- | --- | --- |
+| Two consumers request one exact proposition | One compatible independently checked product, two authorized applications | Identity fixture source-written; independent issuance/reuse open |
+| Third consumer requests another property | Shared import, distinct declaration, actual measured kernel reuse | Factored source DAG exists; execution reuse open |
+| Alternative valid proof appears | Exact product selection and governed Pareto frontier reconciliation | Exact selection source-written; portfolio convergence open |
+| One execution fails | Other successful branches survive | Candidate DAG receiver source-written; restart-safe survival open |
+| Crash after verification / before application | Reopen authentic product and pending application without unnecessary kernel execution | Original protected receipt and wake retention available; issuer and durable scheduling open |
+| Source changes during execution | Historical product retained, stale application held | Guard and binding receiver source-written; concurrency acceptance open |
+| Source changes during admission | Correct serialization and subsequent selective maintenance | Serializable guard and direct signed incidence source-written; transitive closure open |
+| Previously missing evidence arrives | Reopen affected negative/discovery dependency paths only | Preparation readset comparison exists; durable reverse dependency index open |
+| Support withdrawn/restored | Scope-specific signed transition, stale withdrawal rejected | Existing selection/licence owner retained; complete checked-application convergence open |
+| Independent referee unavailable | No authenticated payment | Fail-closed receiver source-written; live acceptance open |
+| Exact replay | No unnecessary writes or kernel execution | Historical notification replay source-written; full lifecycle physical economy open |
+
+Next controlling implementation: controlled independent issuer and compatible artifact reopening, then durable reverse-index/affected closure with persistent scheduling and selective H3/H6/MP completion on the existing owners. Preserve exact scope, negative dependencies, and historical mathematical products. Run the complete specimen and six original workloads only after the source implementation is ready, with below-input schema/PNF and separately measured fulltext, post-parser <=10% of parser time, marginal physical storage/kernel cost per compatible consumer, and bounded 90s checkpointed operations. No new authority or Vesper acquisition prerequisite.
