@@ -25,20 +25,26 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    if a.len()!=3||a[2]!="--commit"{return Err("jmd-install-indexed --commit".into());}
    install_indexed_jmd_checkpoint(&db)?;return emit(json!({"installed":true,"proof_payment_created":false}));
  }
- if a[1]=="jmd-compile-indexed-batch"{
+ if matches!(a[1].as_str(),"jmd-compile-indexed-batch"|"jmd-compile-indexed-factored-batch"){
+   let factored=a[1]=="jmd-compile-indexed-factored-batch";
    if a.len()<10||a.last().map(String::as_str)!=Some("--commit"){
      return Err("jmd-compile-indexed-batch CONSUMER CAMPAIGN OPERATION QID REV GOLDEN_HEAD WORK_REF... --commit".into());
    }
    let rev:u64=a[6].parse()?;
-   let (sources,manifest)=sensiblaw_world_expansion_runtime::jmd_demand_source::prepare_indexed_entity_batch(
-       &db,&a[2],&a[3],&a[4],&a[5],rev,&a[7],&a[8..a.len()-1])?;
+   use sensiblaw_world_expansion_runtime::jmd_demand_source::{prepare_indexed_entity_batch,prepare_indexed_entity_batch_factored};
+   let (sources,manifest)=if factored{
+       prepare_indexed_entity_batch_factored(&db,&a[2],&a[3],&a[4],&a[5],rev,&a[7],&a[8..a.len()-1])?
+   }else{
+       prepare_indexed_entity_batch(&db,&a[2],&a[3],&a[4],&a[5],rev,&a[7],&a[8..a.len()-1])?
+   };
+   let filename=|h:&str|if factored{format!("Jmd_{h}.lean")}else{format!("{h}.lean")};
    let parent=root.join("jmd-entity-candidate-batches");fs::create_dir_all(&parent)?;
    let bytes=serde_json::to_vec_pretty(&manifest)?;
    let dir=parent.join(sha(&bytes));
    let verify=|path:&Path|->Res<()>{
      if fs::read(path.join("manifest.json"))?!=bytes{return Err("conflicting batch manifest".into());}
      for (h,s) in &sources{
-       if fs::read(path.join(format!("{h}.lean")))?!=s.as_bytes(){return Err("conflicting batch source".into());}
+       if fs::read(path.join(filename(h)))?!=s.as_bytes(){return Err("conflicting batch source".into());}
      }
      if fs::read_dir(path)?.count()!=sources.len()+1{return Err("unexpected batch file".into());}
      Ok(())
@@ -48,7 +54,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
      let stage=parent.join(format!(".stage-{}-{nonce}",std::process::id()));
      fs::create_dir(&stage)?;
      let result=(||->Res<()>{
-       for (h,s) in &sources{write_atomic(&stage.join(format!("{h}.lean")),s.as_bytes())?;}
+       for (h,s) in &sources{write_atomic(&stage.join(filename(h)),s.as_bytes())?;}
        write_atomic(&stage.join("manifest.json"),&bytes)?;
        verify(&stage)?;
        match fs::rename(&stage,&dir){

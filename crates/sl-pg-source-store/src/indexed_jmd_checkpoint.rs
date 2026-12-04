@@ -348,3 +348,31 @@ mod retained_nomination_tests{
   assert!(retain_nomination(&mut groups,"d".into(),"w1".into(),b).is_err());
  }
 }
+
+
+#[cfg(test)]
+mod preparation_snapshot_tests{
+ use super::*;
+ use std::collections::BTreeMap;
+ #[test]
+ fn actual_observation_projection_excludes_unused_report_and_unrelated_work(){
+    let before=IndexedJmdPreparationSnapshot{
+        job:json!({"artifact_sha256":null,"registered_work":["selected"]}),
+        pin:json!({"revision":7}),raw:vec![1],
+        selected:BTreeMap::from([("w".into(),json!({"demand":"d"}))]),
+        preimages:BTreeMap::from([("d".into(),Some(vec![2]))]),
+        report_observed:false,report:None};
+    let mut after=before.clone();
+    after.job["artifact_sha256"]=json!("unused-report");
+    after.job["registered_work"]=json!(["selected","unrelated"]);
+    assert!(indexed_jmd_preparation_matches(&before,&after));
+    after.preimages.insert("d".into(),None);
+    assert!(!indexed_jmd_preparation_matches(&before,&after));
+    let mut before=before;
+    before.preimages.insert("d".into(),None);
+    before.report_observed=true;
+    after=before.clone();
+    after.report=Some((0,vec![3]));
+    assert!(!indexed_jmd_preparation_matches(&before,&after));
+ }
+}

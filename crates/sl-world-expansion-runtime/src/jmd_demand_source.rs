@@ -380,37 +380,107 @@ pub fn prepare_indexed_candidate(db:&sensiblaw_pg_source_store::DatabaseConfig,c
 /// One candidate module for one exact entity. Original JMD checks remain
 /// proof-relevant; the shared importer binding is definitional, not a
 /// claim that the kernel memoizes reductions. No authority is granted here.
-fn compile_shared_module(q:&str,rev:u64,raw:&[u8],
-    premises:&std::collections::BTreeMap<String,(Premise,Value)>)
-    ->Result<String,String>{
-    use std::collections::BTreeSet;
-    if premises.is_empty()||!identifier(q,'Q')||rev==0||raw.len()>16*1024*1024{
+const SHARED_OPEN:&str="open Lean Wikidata Wikidata.Slr.GwbWorldGraph\nnamespace SlrGeneratedJmd\nset_option maxRecDepth 10000\nset_option maxHeartbeats 2000000\n";
+const SHARED_END:&str="end SlrGeneratedJmd\n";
+const ORIGINAL_IMPORT:&str="import RequestProject.Slr.GwbWorldGraphProof\n";
+
+fn shared_base_body(q:&str,rev:u64,raw:&[u8])->Result<String,String>{
+    if !identifier(q,'Q')||rev==0||raw.len()>16*1024*1024{
         return Err("invalid shared module input".into());
     }
     let data=literal(std::str::from_utf8(raw).map_err(|e|e.to_string())?)?;
     let subject=literal(q)?;
-    let mut out=format!("import RequestProject.Slr.GwbWorldGraphProof\nopen Lean Wikidata Wikidata.Slr.GwbWorldGraph\nnamespace SlrGeneratedJmd\nset_option maxRecDepth 10000\nset_option maxHeartbeats 2000000\ndef entity : Json := (Json.parse {data}).toOption.getD Json.null\ndef sharedQidGuard : Bool := jsonEntityMatchesQid {subject} entity\ndef sharedKb := pkbFromImportedEntities (Cli.entitiesOfJson entity)\ntheorem sharedRevision : exactEntityRevision entity {subject} {rev} = true := by decide\n");
+    Ok(format!("def entity : Json := (Json.parse {data}).toOption.getD Json.null\ndef sharedQidGuard : Bool := jsonEntityMatchesQid {subject} entity\ndef sharedKb := pkbFromImportedEntities (Cli.entitiesOfJson entity)\ntheorem sharedRevision : exactEntityRevision entity {subject} {rev} = true := by decide\n"))
+}
+
+struct SharedDeclaration{
+    property_id:String,
+    property_body:String,
+    theorem_name:String,
+    theorem_body:String,
+}
+fn shared_declaration(q:&str,rev:u64,digest:&str,p:&Premise)->Result<SharedDeclaration,String>{
+    let (pq,pr,prop,target)=p.coordinates();
+    if pq!=q||pr!=rev||p.digest()?!=digest{return Err("foreign shared module premise".into());}
+    let property_id=format!("propertyCheck_{prop}_{target}");
+    let subject=literal(q)?;let prop=literal(prop)?;let target=literal(target)?;
+    let property_body=format!("theorem {property_id} : (importedEntityPropertyProof? sharedQidGuard sharedKb {subject} {prop} {target}).isSome = true := by decide\n");
+    let name=format!("demand_{}",digest.strip_prefix("sha256:").ok_or("foreign digest")?);
+    let (ty,proof)=match p{
+        Premise::ItemProperty{..}=>(format!("RecordedItemPremise entity {subject} {prop} {target} {rev}"),
+            format!("recordedItemPremiseOfSharedChecks entity {subject} {prop} {target} {rev} sharedQidGuard sharedKb rfl rfl sharedRevision {property_id}")),
+        Premise::QualifiedYear{start_year,end_year,..}=>(format!("RecordedQualifiedYearPremise entity {subject} {prop} {target} {rev} {start_year} {end_year}"),
+            format!("recordedQualifiedYearPremiseOfSharedChecks entity {subject} {prop} {target} {rev} {start_year} {end_year} sharedQidGuard sharedKb rfl rfl sharedRevision {property_id} (by decide)")),
+    };
+    Ok(SharedDeclaration{property_id,property_body,theorem_name:format!("SlrGeneratedJmd.{name}"),
+        theorem_body:format!("theorem {name} : {ty} :=\n  {proof}\n#print axioms {name}\n")})
+}
+
+/// Historical v2 artifact, unchanged theorem bodies and names.
+fn compile_shared_module(q:&str,rev:u64,raw:&[u8],
+    premises:&std::collections::BTreeMap<String,(Premise,Value)>)
+    ->Result<String,String>{
+    use std::collections::BTreeSet;
+    if premises.is_empty(){return Err("empty shared module".into());}
+    let mut out=format!("{ORIGINAL_IMPORT}{SHARED_OPEN}{}",shared_base_body(q,rev,raw)?);
     let mut properties=BTreeSet::new();
     for (digest,(p,_)) in premises{
-        let (pq,pr,prop,target)=p.coordinates();
-        if pq!=q||pr!=rev||p.digest()?!=*digest{return Err("foreign shared module premise".into());}
-        let property_id=format!("propertyCheck_{prop}_{target}");
-        let prop=literal(prop)?;let target=literal(target)?;
-        if properties.insert(property_id.clone()){
-            out.push_str(&format!("theorem {property_id} : (importedEntityPropertyProof? sharedQidGuard sharedKb {subject} {prop} {target}).isSome = true := by decide\n"));
-        }
-        let name=format!("demand_{}",digest.strip_prefix("sha256:").ok_or("foreign digest")?);
-        let (ty,proof)=match p{
-            Premise::ItemProperty{..}=>(format!("RecordedItemPremise entity {subject} {prop} {target} {rev}"),
-                format!("recordedItemPremiseOfSharedChecks entity {subject} {prop} {target} {rev} sharedQidGuard sharedKb rfl rfl sharedRevision {property_id}")),
-            Premise::QualifiedYear{start_year,end_year,..}=>(format!("RecordedQualifiedYearPremise entity {subject} {prop} {target} {rev} {start_year} {end_year}"),
-                format!("recordedQualifiedYearPremiseOfSharedChecks entity {subject} {prop} {target} {rev} {start_year} {end_year} sharedQidGuard sharedKb rfl rfl sharedRevision {property_id} (by decide)")),
-        };
-        out.push_str(&format!("theorem {name} : {ty} :=\n  {proof}\n#print axioms {name}\n"));
+        let part=shared_declaration(q,rev,digest,p)?;
+        if properties.insert(part.property_id){out.push_str(&part.property_body);}
+        out.push_str(&part.theorem_body);
     }
-    out.push_str("end SlrGeneratedJmd\n");
+    out.push_str(SHARED_END);
     if out.len()>64*1024*1024{return Err("held_shared_module_bound".into());}
     Ok(out)
+}
+
+type SourceProducts=std::collections::BTreeMap<String,String>;
+
+/// Exact source-unit DAG, not checked declaration identity. Import names
+/// include the complete source digest of their parent. All modules live in
+/// one exact entity closure; never import unrelated entity closures together
+/// (they deliberately preserve the original namespace and theorem names).
+fn compile_factored_modules(q:&str,rev:u64,raw:&[u8],head:&str,
+    premises:&std::collections::BTreeMap<String,(Premise,Value)>)
+    ->Result<(SourceProducts,Value),String>{
+    use std::collections::BTreeMap;
+    if head!=GOLDEN_SHARED_IMPORT||premises.is_empty(){return Err("unsupported factored module owner".into());}
+    let mut sources=SourceProducts::new();
+    let mut nodes=BTreeMap::<String,Value>::new();
+    let mut order=Vec::<String>::new();
+    let mut total=0usize;
+    let mut add=|source:String,kind:&str,requires:Vec<String>,theorem:Option<&str>|->Result<String,String>{
+        let h=hash(source.as_bytes());
+        let node=json!({"module":format!("Jmd_{h}"),"source_sha256":h,"kind":kind,
+            "requires":requires,"theorem":theorem,"kernel_checked":false});
+        if let Some(old)=sources.get(&h){
+            if old!=&source||nodes.get(&h)!=Some(&node){return Err("conflicting source unit".into());}
+        }else{
+            total=total.checked_add(source.len()).ok_or("source unit byte overflow")?;
+            if total>64*1024*1024{return Err("held_factored_module_bound".into());}
+            sources.insert(h.clone(),source);
+            nodes.insert(h.clone(),node);
+            order.push(h.clone());
+        }
+        Ok(h)
+    };
+    // Bind exact owner pin in the source, including when the body is unchanged.
+    let base=add(format!("{ORIGINAL_IMPORT}-- original owner {head}\n{SHARED_OPEN}{}{SHARED_END}",
+        shared_base_body(q,rev,raw)?),"shared_import",vec![],Some("SlrGeneratedJmd.sharedRevision"))?;
+    let mut leaves=BTreeMap::new();
+    for (digest,(p,_)) in premises{
+        let part=shared_declaration(q,rev,digest,p)?;
+        let property_name=format!("SlrGeneratedJmd.{}",part.property_id);
+        let prop=add(format!("import Jmd_{base}\n{SHARED_OPEN}{}#print axioms {} \n{SHARED_END}",
+            part.property_body,part.property_id),"property",vec![base.clone()],Some(&property_name))?;
+        let leaf=add(format!("import Jmd_{prop}\n{SHARED_OPEN}{}{SHARED_END}",part.theorem_body),
+            "premise",vec![prop],Some(&part.theorem_name))?;
+        leaves.insert(digest.clone(),json!({"source_sha256":leaf,"theorem":part.theorem_name}));
+    }
+    Ok((sources,json!({"schema":"slr.jmd-factored-source-dag.v1","base":base,"nodes":nodes,
+        "topological_order":order,"statement_leaves":leaves,
+        "generated_source_bytes":total,"checked_declaration_identity_paid":false,
+        "execution_environment_bound":false,"kernel_checked":false})))
 }
 
 #[cfg(test)]
@@ -435,9 +505,23 @@ fn shared_module_keeps_distinct_theorems_and_one_property_check(){
 pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfig,
     c:&str,g:&str,op:&str,q:&str,rev:u64,head:&str,works:&[String])
     ->Result<(std::collections::BTreeMap<String,String>,Value),String>{
+    prepare_indexed_entity_batch_mode(db,c,g,op,q,rev,head,works,false)
+}
+
+/// Same registered producer and readset, opt-in module-granular artifacts.
+pub fn prepare_indexed_entity_batch_factored(db:&sensiblaw_pg_source_store::DatabaseConfig,
+    c:&str,g:&str,op:&str,q:&str,rev:u64,head:&str,works:&[String])
+    ->Result<(std::collections::BTreeMap<String,String>,Value),String>{
+    prepare_indexed_entity_batch_mode(db,c,g,op,q,rev,head,works,true)
+}
+fn prepare_indexed_entity_batch_mode(db:&sensiblaw_pg_source_store::DatabaseConfig,
+    c:&str,g:&str,op:&str,q:&str,rev:u64,head:&str,works:&[String],factored:bool)
+    ->Result<(std::collections::BTreeMap<String,String>,Value),String>{
     use std::collections::{BTreeMap,HashSet};
     use sensiblaw_pg_source_store::{read_indexed_jmd_preparation_snapshot,indexed_jmd_preparation_matches};
-    if !supported_head(head)||!identifier(q,'Q')||rev==0{return Err("invalid exact entity batch".into());}
+    if !supported_head(head)||!identifier(q,'Q')||rev==0||(factored&&head!=GOLDEN_SHARED_IMPORT){
+        return Err("invalid exact entity batch".into());
+    }
     let snapshot=read_indexed_jmd_preparation_snapshot(db,c,g,op,q,rev,head,works)?;
     sensiblaw_wikimedia_candidate_provider::parse_exact_entity_json(q,rev,&snapshot.raw).map_err(|e|format!("{e:?}"))?;
     let input=ExactIndexedInput{pin:snapshot.pin.clone(),raw:snapshot.raw.clone()};
@@ -529,7 +613,25 @@ pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfi
         receipt["execution_dependency_completeness_paid"]=json!(false);
         receipts.insert(id.clone(),json!({"status":"candidate_source_prepared","receipt":receipt}));
     }
-    if shared_import&&!compiled.is_empty(){
+    let mut source_dag=Value::Null;
+    if factored&&!compiled.is_empty(){
+        let (units,dag)=compile_factored_modules(q,rev,&input.raw,head,&compiled)?;
+        total_bytes=units.values().map(String::len).sum();
+        for w in receipts.values_mut(){
+            if w["status"]!="candidate_source_prepared"{continue;}
+            let r=&mut w["receipt"];
+            let digest=r["statement_digest"].as_str().ok_or("missing factored statement digest")?;
+            let leaf=&dag["statement_leaves"][digest];
+            let h=leaf["source_sha256"].as_str().ok_or("missing factored leaf")?;
+            r["schema"]=json!("slr.jmd-demand-source-candidate.v3");
+            r["theorem"]=leaf["theorem"].clone();
+            r["lean_source_sha256"]=json!(h);
+            r["consumer_independent_candidate_source_sha256"]=json!(h);
+            r["shared_import_candidate"]=json!(true);
+            r["source_dependency_dag_required"]=json!(true);
+        }
+        sources=units;source_dag=dag;
+    }else if shared_import&&!compiled.is_empty(){
         let source=compile_shared_module(q,rev,&input.raw,&compiled)?;
         let h=hash(source.as_bytes());
         total_bytes=source.len();
@@ -562,7 +664,8 @@ pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfi
         "report_observed":report_observed,"report_sha256":report_digest,
         "scope_and_nominations_retained_in_work_receipts":true,
         "atomic_snapshot":true,"atomic_publication":false,"execution_dependency_completeness_paid":false});
-    let manifest=json!({"schema":if shared_import{"slr.jmd-entity-candidate-batch.v2"}else{"slr.jmd-entity-candidate-batch.v1"},"shared_import_candidate":shared_import,"consumer_ref":c,
+    let manifest=json!({"schema":if factored{"slr.jmd-entity-candidate-batch.v3"}else if shared_import{"slr.jmd-entity-candidate-batch.v2"}else{"slr.jmd-entity-candidate-batch.v1"},"shared_import_candidate":shared_import,
+        "factored_source_dag":source_dag,"consumer_ref":c,
         "campaign_ref":g,"operation_ref":op,"qid":q,"revision":rev,"golden_head":head,
         "input_sha256":input_digest,"provider_pin":input.pin,
         "all_property_artifact_sha256":report_digest,"report_rows_traversed_for_inverse":report_rows,
@@ -664,5 +767,36 @@ mod product_currentness_tests {
         assert_ne!(a["mathematical_candidate_product_sha256"],b["mathematical_candidate_product_sha256"]);
         b["input_sha256"]=Value::Null;
         assert!(bind_candidate_product(&mut b).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod factored_source_tests{
+    use super::*;
+    use std::collections::BTreeMap;
+    #[test]
+    fn expansion_preserves_all_original_units_and_fine_theorems(){
+        let p=Premise::ItemProperty{qid:"Q1".into(),revision:7,property:"P31".into(),target:"Q5".into()};
+        let y=Premise::QualifiedYear{qid:"Q1".into(),revision:7,property:"P31".into(),target:"Q5".into(),start_year:2000,end_year:2001};
+        let other=Premise::ItemProperty{qid:"Q1".into(),revision:7,property:"P39".into(),target:"Q6".into()};
+        let raw=br#"{"entities":{"Q1":{"id":"Q1","lastrevid":7}}}"#;
+        let mut ps=BTreeMap::from([(p.digest().unwrap(),(p,Value::Null)),(y.digest().unwrap(),(y,Value::Null))]);
+        let (old,old_dag)=compile_factored_modules("Q1",7,raw,GOLDEN_SHARED_IMPORT,&ps).unwrap();
+        assert_eq!(old.len(),4);
+        assert_eq!(old.values().map(|s|s.matches("Json.parse").count()).sum::<usize>(),1);
+        ps.insert(other.digest().unwrap(),(other,Value::Null));
+        let (new,new_dag)=compile_factored_modules("Q1",7,raw,GOLDEN_SHARED_IMPORT,&ps).unwrap();
+        assert_eq!(new.len(),6);
+        for (h,s) in old{assert_eq!(new.get(&h),Some(&s));assert_eq!(old_dag["nodes"][&h],new_dag["nodes"][&h]);}
+        for (statement,leaf) in old_dag["statement_leaves"].as_object().unwrap(){
+            assert_eq!(leaf,&new_dag["statement_leaves"][statement]);
+        }
+        let order=new_dag["topological_order"].as_array().unwrap();
+        for (i,h) in order.iter().enumerate(){
+            for dep in new_dag["nodes"][h.as_str().unwrap()]["requires"].as_array().unwrap(){
+                assert!(order[..i].contains(dep));
+            }
+        }
     }
 }
