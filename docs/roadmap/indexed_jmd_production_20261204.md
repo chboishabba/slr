@@ -128,3 +128,8 @@ relaxation. Require a two-consumer one-entity successor specimen with distinct
 admissions, selective reopening and zero-work exact replay, then Vesper/legal
 generality and the six original acceptance workloads. Existing storage targets
 remain binding. Source-written only; no Rust/Lean/PG execution or CI.
+
+
+## Vesper prover — priority correction (2026-12-04)
+
+See [JMD Vesper original prover acquisition and production weld](jmd_vesper_prover_20261204.md). The target is the original producer, evaluator, proof object and semantic checker, not further Weierstrass or supersingular proof work. The original public Vesper tree exposes examples and documentation only; archived Hesper UI shows structural validation and export controls but not executable implementation. Source acquisition and original proof-object specimen gate native invocation; no invented ABI or proof promotion. Preserve the existing Wikidata producer independently and reuse the formal bridge only after source-specific producer contracts are recovered.
