@@ -768,3 +768,18 @@ persistent dependency closure. Late-registration catchup over already sealed
 entity products and cross-consumer physical sharing remain open. Existing
 schema installation must replace the view/guard; no new table. Source only,
 no Rust/PG/provider/CI run.
+
+## Pre-run A/D: provider-free workset initialization and source lane cutover
+
+The existing seed constructor is now callable as initialize-indexed-retrieval
+... --commit, sharing the exact original render, prepared-source and demand
+inverse with retrieve-indexed. No provider session or request on initialization.
+The existing runner publishes active represented sources through the shared
+native publish-indexed-active-source operation (recover representation, nominate
+registered work, advance source CAS). New sources initialize then publish;
+existing worksets publish without a retrieval drain. Interrupted representation
+and advancement recover via PG; local receipts are projections only. The
+exhaustive native comparator remains explicit, not the ordinary source lane.
+No new store or queue. Deferred reasoning/acquisition dispatch still requires
+integration; source-lane exit 3 is not a paid recurrent loop. Source-written,
+not compiled or executed. Run hold retained.

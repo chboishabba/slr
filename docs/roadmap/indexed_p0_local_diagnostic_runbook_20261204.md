@@ -179,3 +179,16 @@ If focus is empty, retain all unresolved work; do not equate this with no
 missing information. Focus currently covers exact event-linked searches only,
 not their targeted entity follow-up. The existing exhaustive runner is still
 the full campaign publication route. No release acceptance claimed.
+
+## Superseding source-lane instructions (source-written)
+
+The earlier exhaustive runner instructions above are historical. The ordinary
+indexed source runner now initializes the original workset without provider
+I/O, then uses publish-indexed-active-source CONSUMER CAMPAIGN --commit to
+represent and advance the source while retaining discovery debt. Existing
+worksets take this path directly. Exit 3 means continuation, not discovery or
+reasoning completion. Explicit deferred plan/retrieve/publish entrypoints use
+the original OPERATION coordinate; do not recreate the workset or re-adopt.
+Do not launch the integrated campaign until shared residual dispatch, formal
+issuance and the complete acceptance fixture are ready. Exact-head build and
+schema installation remain unexecuted.

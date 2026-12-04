@@ -123,6 +123,25 @@ fn retryable_retrieval(e:&sensiblaw_wikimedia_candidate_provider::ProviderError)
 }
 // Exact direct event incidence from the original live formal frontier,
 // not rank, a lexical heuristic, or a proof of sufficient coverage.
+/// Original source inverse, shared by explicit representation and the existing runner.
+fn ensure_indexed_representation(db:&DatabaseConfig,c:&str,g:&str,active:&Value)->Res<Value>{
+            let op=required(&active,"operation_ref")?;
+            if let Some(mut r)=sensiblaw_pg_source_store::inspect_native_source_representation(db,c,g,op)?{
+                r["registered_source_work"]=sensiblaw_pg_source_store::nominate_native_represented_source_work(db,c,g,op)?;
+                return Ok(r);
+            }
+            let pin=sensiblaw_pg_source_store::inspect_unfinished_native_candidate_acquisition(db,c,g)?
+                .ok_or("missing active source acquisition")?;
+            if pin["operation_ref"]!=op{return Err("active source changed".into());}
+            let bytes:Vec<u8>=serde_json::from_value(pin["selection_bytes"].clone())?;
+            let r=reopen_native_candidate_acquisition(db,c,g,pin["expected_sequence"].as_i64().ok_or("missing sequence")?,
+                required(&pin,"expected_head_ref")?,&bytes)?;
+            let packet:ArticlePacket=serde_json::from_value(r["committed_outcome"]["result"]["Ok"].clone())?;
+            let (_,html)=sensiblaw_pg_source_store::read_native_acquisition_render(db,c,g,op)?.ok_or("missing retained render")?;
+            let b=&active["binding"];
+            Ok(publish_indexed_source_representation(db,&packet,&html,required(b,"source_revision_ref")?,
+                required(b,"parser_run_ref")?,c,g,op,b)?)
+}
 fn focused_search_plan(db:&DatabaseConfig,c:&str,g:&str,active:&Value)->Res<Value>{
     let op=required(active,"operation_ref")?;let binding=&active["binding"];
     let revision=required(binding,"source_revision_ref")?;let parser=required(binding,"parser_run_ref")?;
@@ -640,28 +659,28 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             out["operation_ref"]=json!(&a[4]);out["discovery_publication_paid"]=json!(false);
             emit(out)
         }
+        "publish-indexed-active-source"=>{
+            if a.len()!=5||a[4]!="--commit"{return Err("publish-indexed-active-source CONSUMER CAMPAIGN --commit".into());}
+            let db=load_database_config(None)?;let c=&a[2];let g=&a[3];
+            let Some(active)=sensiblaw_pg_source_store::reopen_active_provider_workset_binding(&db,c,g)? else{
+                return emit(json!({"workset_present":false,"candidate_only":true,"provider_called":false}));
+            };
+            let op=required(&active,"operation_ref")?;
+            let representation=ensure_indexed_representation(&db,c,g,&active)?;
+            let mut result=sensiblaw_pg_source_store::advance_native_represented_source(&db,c,g,op)?;
+            result["representation"]=representation;
+            result["operation_ref"]=json!(op);
+            result["workset_present"]=json!(true);
+            result["provider_called"]=json!(false);
+            emit(result)
+        }
         "represent-indexed-source"=>{
             if a.len()!=5||a[4]!="--commit"{return Err("represent-indexed-source CONSUMER CAMPAIGN --commit".into());}
             let db=load_database_config(None)?;let c=&a[2];let g=&a[3];
             let Some(active)=sensiblaw_pg_source_store::reopen_active_provider_workset_binding(&db,c,g)? else{
                 return emit(json!({"workset_present":false,"candidate_only":true}));
             };
-            let op=required(&active,"operation_ref")?;
-            if let Some(mut r)=sensiblaw_pg_source_store::inspect_native_source_representation(&db,c,g,op)?{
-                r["registered_source_work"]=sensiblaw_pg_source_store::nominate_native_represented_source_work(&db,c,g,op)?;
-                return emit(r);
-            }
-            let pin=sensiblaw_pg_source_store::inspect_unfinished_native_candidate_acquisition(&db,c,g)?
-                .ok_or("missing active source acquisition")?;
-            if pin["operation_ref"]!=op{return Err("active source changed".into());}
-            let bytes:Vec<u8>=serde_json::from_value(pin["selection_bytes"].clone())?;
-            let r=reopen_native_candidate_acquisition(&db,c,g,pin["expected_sequence"].as_i64().ok_or("missing sequence")?,
-                required(&pin,"expected_head_ref")?,&bytes)?;
-            let packet:ArticlePacket=serde_json::from_value(r["committed_outcome"]["result"]["Ok"].clone())?;
-            let (_,html)=sensiblaw_pg_source_store::read_native_acquisition_render(&db,c,g,op)?.ok_or("missing retained render")?;
-            let b=&active["binding"];
-            emit(publish_indexed_source_representation(&db,&packet,&html,required(b,"source_revision_ref")?,
-                required(b,"parser_run_ref")?,c,g,op,b)?)
+            emit(ensure_indexed_representation(&db,c,g,&active)?)
         }
         "plan-indexed-acquisition-focus"|"retrieve-indexed-focus"|"plan-deferred-acquisition-focus"|"retrieve-deferred-focus"=>{
             let deferred=matches!(a[1].as_str(),"plan-deferred-acquisition-focus"|"retrieve-deferred-focus");
@@ -706,8 +725,12 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let (kind,key,limit)=if a.len()==8{(a[5].as_str(),a[6].as_str(),a[7].parse()?)}else{("","",0)};
             emit(sensiblaw_pg_source_store::audit_native_provider_workset(&db,&a[2],&a[3],&a[4],kind,key,limit)?)
         }
-        "retrieve-indexed"=>{
-            if !(a.len()==7||a.len()==9)||a[6]!="--acquire"{return Err("retrieve-indexed PIN_JSON PREPARED_JSON RENDER_HTML LANGUAGE --acquire [MAX_STEPS MAX_SECONDS]".into());}
+        "initialize-indexed-retrieval"|"retrieve-indexed"=>{
+            let initialize_only=a[1]=="initialize-indexed-retrieval";
+            if (initialize_only&&(a.len()!=7||a[6]!="--commit"))
+                ||(!initialize_only&&(!(a.len()==7||a.len()==9)||a[6]!="--acquire")){
+                return Err("initialize-indexed-retrieval PIN_JSON PREPARED_JSON RENDER_HTML LANGUAGE --commit | retrieve-indexed PIN_JSON PREPARED_JSON RENDER_HTML LANGUAGE --acquire [MAX_STEPS MAX_SECONDS]".into());
+            }
             let started=std::time::Instant::now();
             let max_steps:usize=if a.len()==9{a[7].parse()?}else{1};
             let max_seconds:u64=if a.len()==9{a[8].parse()?}else{60};
@@ -756,6 +779,14 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                     pg_stream.inspect()?.ok_or("missing initialized retrieval workset")?
                 }
             };
+            if initialize_only{
+                let mut receipt=progress;
+                receipt["workset_present"]=json!(true);
+                receipt["operation_ref"]=json!(op);
+                receipt["provider_called"]=json!(false);
+                receipt["initialization_only"]=json!(true);
+                return emit(receipt);
+            }
             emit(stream_retrieval(&mut pg_stream,progress,max_steps,max_seconds,started,None)?)
         }
         "resume-indexed-retrieval"=>{

@@ -48,16 +48,18 @@ driver(){ call "$DRIVER" "$root" "$@"; }
 # not this pointer, decides whether provider I/O or publication is required.
 pointer="$root/indexed-active-pin"
 tmp="$root/indexed-operation.json.tmp"
-# Resume existing retrieval directly; full source inverse is a publication gate.
+# The ordinary source lane publishes retained source geometry before discovery.
+# Explicit deferred retrieval remains separately bounded; no exhaustive drain.
 STREAM_SECONDS="${SLR_RETRIEVAL_STREAM_SECONDS:-60}"
 STREAM_STEPS="${SLR_RETRIEVAL_STREAM_STEPS:-128}"
 [[ "$STREAM_SECONDS" =~ ^[0-9]+$ && "$STREAM_STEPS" =~ ^[0-9]+$ ]]
 ((STREAM_SECONDS>=30 && STREAM_SECONDS<=75 && STREAM_SECONDS+5<=LIMIT && STREAM_STEPS>=1 && STREAM_STEPS<=1024))
-driver resume-indexed-retrieval "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" --acquire "$STREAM_STEPS" "$STREAM_SECONDS" >"$tmp"
-if jq -e '.workset_present==true and .source_retrieval_exhausted==false' "$tmp" >/dev/null;then
-  cat "$tmp";exit 3
+driver publish-indexed-active-source "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" --commit >"$tmp"
+if jq -e '.workset_present==true' "$tmp" >/dev/null;then
+  jq -e '.source_publication_paid==true and .discovery_workset_retained==true and .provider_called==false and .candidate_only==true' "$tmp" >/dev/null
+  cat "$tmp";rm -f "$pointer";exit 3
 fi
-jq -e '.workset_present==false or (.workset_present==true and .source_retrieval_exhausted==true)' "$tmp" >/dev/null
+jq -e '.workset_present==false' "$tmp" >/dev/null
 # Always recover from PG; a stale/missing active pointer cannot select work.
 driver recover-indexed "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" >"$tmp"
 if jq -e '.unfinished==false' "$tmp" >/dev/null;then
@@ -121,14 +123,13 @@ fi
 lang="$(jq -er '.projection.site | sub("\\.wikipedia\\.org$";"")' "$dir/prepared.json")"
 # Cached finalizer receipt remains a coordinate guard, not a payment.
 jq -e --arg p "$parser" --arg r "$rev" '.parser_run_ref==$p and .source_revision_ref==$r and .canonical_bytes_reload_identically and .every_region_reloaded and .candidate_pnf_reopen_complete and .candidate_only==true and .creates_semantic_authority==false' "$dir/final.json" >/dev/null
-# Do not rederive and attempt the full source report before every provider key.
-# Stream on the existing PG workset; no reset or new coverage policy.
-driver retrieve-indexed "$pin" "$dir/prepared.json" "$dir/render.html" "$lang" --acquire "$STREAM_STEPS" "$STREAM_SECONDS" >"$tmp"
-if ! jq -e '.source_retrieval_exhausted==true' "$tmp" >/dev/null;then cat "$tmp";exit 3;fi
-driver reenter-indexed "$pin" "$dir/prepared.json" "$dir/render.html" "$lang" --commit >"$dir/published.json.tmp"
-jq -e '.candidate_only==true and (.exact_replay==true or .native_graph_delta.exact_source_delta_readback==true)' "$dir/published.json.tmp" >/dev/null
+# Initialize the complete original demand inventory without external acquisition.
+driver initialize-indexed-retrieval "$pin" "$dir/prepared.json" "$dir/render.html" "$lang" --commit >"$tmp"
+jq -e '.workset_present==true and .initialization_only==true and .provider_called==false' "$tmp" >/dev/null
+driver publish-indexed-active-source "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" --commit >"$dir/published.json.tmp"
+jq -e '.source_publication_paid==true and .discovery_workset_retained==true and .provider_called==false and .candidate_only==true' "$dir/published.json.tmp" >/dev/null
 mv "$dir/published.json.tmp" "$dir/published.json"
 cat "$dir/published.json"
-rm "$pointer"
-# No MP/proof completion implied. Independent golden/coverage runner remains held.
+rm -f "$pointer"
+# Source publication is not discovery or reasoning completion.
 exit 3
