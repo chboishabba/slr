@@ -457,6 +457,28 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             prepared["render_sha256"]=json!(sha(&html));
             emit(prepared)
         }
+        "represent-indexed-source"=>{
+            if a.len()!=5||a[4]!="--commit"{return Err("represent-indexed-source CONSUMER CAMPAIGN --commit".into());}
+            let db=load_database_config(None)?;let c=&a[2];let g=&a[3];
+            let Some(active)=sensiblaw_pg_source_store::reopen_active_provider_workset_binding(&db,c,g)? else{
+                return emit(json!({"workset_present":false,"candidate_only":true}));
+            };
+            let op=required(&active,"operation_ref")?;
+            if let Some(r)=sensiblaw_pg_source_store::inspect_native_source_representation(&db,c,g,op)?{
+                return emit(r);
+            }
+            let pin=sensiblaw_pg_source_store::inspect_unfinished_native_candidate_acquisition(&db,c,g)?
+                .ok_or("missing active source acquisition")?;
+            if pin["operation_ref"]!=op{return Err("active source changed".into());}
+            let bytes:Vec<u8>=serde_json::from_value(pin["selection_bytes"].clone())?;
+            let r=reopen_native_candidate_acquisition(&db,c,g,pin["expected_sequence"].as_i64().ok_or("missing sequence")?,
+                required(&pin,"expected_head_ref")?,&bytes)?;
+            let packet:ArticlePacket=serde_json::from_value(r["committed_outcome"]["result"]["Ok"].clone())?;
+            let (_,html)=sensiblaw_pg_source_store::read_native_acquisition_render(&db,c,g,op)?.ok_or("missing retained render")?;
+            let b=&active["binding"];
+            emit(publish_indexed_source_representation(&db,&packet,&html,required(b,"source_revision_ref")?,
+                required(b,"parser_run_ref")?,c,g,op,b)?)
+        }
         "audit-indexed-mention-geometry"=>{
             if a.len()!=4{return Err("audit-indexed-mention-geometry CONSUMER CAMPAIGN".into());}
             let db=load_database_config(None)?;

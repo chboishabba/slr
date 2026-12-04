@@ -351,6 +351,13 @@ pub(crate) fn publish_on_tx(tx:&mut Transaction<'_>,consumer:&str,revision:&str,
         WHERE consumer_ref=$1 AND delta_ref=$2 AND NOT sealed",&[&consumer,&delta_ref]).map_err(pg)?!=1{
         return Err("candidate delta sealing mismatch".into());
     }
+    let representation=match delta.get("source_representation"){
+        Some(request)=>{
+            if delta.get("campaign_step").is_some(){return Err("source representation cannot advance discovery".into());}
+            Some(crate::source_report_provider_records::bind_source_representation_on_tx(tx,consumer,revision,parser,&delta_ref,request)?)
+        },
+        None=>None,
+    };
     let campaign_step=match delta.get("campaign_step"){
         Some(request)=>{
             if request["consumer_ref"]!=consumer||request["source_revision_ref"]!=revision||request["parser_run_ref"]!=parser{
@@ -381,7 +388,7 @@ pub(crate) fn publish_on_tx(tx:&mut Transaction<'_>,consumer:&str,revision:&str,
         "inventory_sha256":inventory,"article_route":route,"association_count":count,"new_incidence_rows":inserted,
         "new_delta":prior.is_none(),"exact_source_delta_readback":true,"candidate_only":true,
         "world_truth_paid":false,"proof_payment_created":false,"campaign_checkpoint_advanced":advanced,
-        "candidate_campaign_step":campaign_step}))
+        "candidate_campaign_step":campaign_step,"source_representation":representation}))
 }
 
 /// Bounded endpoint lookup. Only sealed historical candidate observations;

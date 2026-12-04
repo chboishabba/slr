@@ -205,6 +205,45 @@ pub fn publish_indexed_article_source_report(db:&DatabaseConfig,packet:&ArticleP
     Ok(local)
 }
 
+/// Publish exact source-local incidence independently of external discovery.
+/// No provider ledger is consumed: missing external keys remain pending in
+/// the original workset; a later full publication adds external incidence.
+pub fn publish_indexed_source_representation(db:&DatabaseConfig,packet:&ArticlePacket,html:&[u8],
+    revision:&str,parser:&str,consumer:&str,campaign:&str,operation:&str,binding:&Value)->Result<Value,String>{
+    let chart=article_chart(packet,html)?;
+    if binding["source_revision_ref"]!=revision||binding["parser_run_ref"]!=parser||binding["render_sha256"]!=digest(html){
+        return Err("foreign source representation binding".into());}
+    let language=string(binding,"language")?;
+    let (_,_,_,pg)=query_native_source_report_with_delta(db,revision,parser,consumer,
+        &digest(chart.canonical_text.as_bytes()),&chart.source_ref,&chart.acquisition_ref,
+        |names,native,moments|{
+            validate_inventory(names,&chart.canonical_text)?;
+            let demands=names["demands"].as_array().ok_or("missing original demands")?;
+            let mut keys=BTreeSet::new();let mut eligible=0usize;
+            for d in demands{
+                if d["page_search_candidate"]==true{
+                    eligible+=1;
+                    keys.insert(serde_json::to_string(&SearchKey{literal:string(d,"candidate_search_literal")?.into(),
+                        language:language.into()}).map_err(|e|e.to_string())?);
+                }
+            }
+            let subjects=sensiblaw_wikimedia_candidate_provider::reopen_discovery_page_subject(&packet.receipt,&packet.discovery)
+                .map_err(|e|e.to_string())?.into_iter().map(|q|serde_json::to_string(&q).map_err(|e|e.to_string()))
+                .collect::<Result<Vec<_>,_>>()?;
+            let (associations,nominations,_)=collect_source_report_delta(packet,html,revision,parser,language,
+                &MentionLedger::default(),names.clone(),native.clone(),moments.clone())?;
+            Ok(Some(json!({"schema":"slr.source-candidate-delta.v1","article_route":packet.receipt["candidate_route"],
+                "associations":associations,"nominations":nominations,"candidate_only":true,
+                "proof_payment_created":false,"world_truth_paid":false,
+                "source_representation":{"schema":"slr.source-representation-binding.v1","campaign_ref":campaign,
+                    "operation_ref":operation,"binding":binding,"search_keys":keys,"subject_keys":subjects,
+                    "original_demands":demands.len(),"eligible_occurrences":eligible,
+                    "mention_inventory_sha256":digest(&serde_json::to_vec(names).map_err(|e|e.to_string())?),
+                    "external_coverage_paid":false,"candidate_only":true}})))
+        }).map_err(|e|e.to_string())?;
+    pg.ok_or("missing committed source representation".into())
+}
+
 fn reenter_checked_source_report(campaign:&mut Campaign,graph:&mut GapWorldGraph,
     packet:&ArticlePacket,html:&[u8],revision:&str,parser_run:&str,language:&str,
     ledger:&MentionLedger,names:Value,native:Value,moments:Value)->Result<Value,String>{

@@ -86,6 +86,21 @@ CREATE TABLE IF NOT EXISTS ingest.source_report_provider_workset_key(
 CREATE INDEX IF NOT EXISTS source_report_provider_workset_pending_idx
  ON ingest.source_report_provider_workset_key(consumer_ref,campaign_ref,operation_ref,kind DESC,record_key COLLATE "C")
  WHERE payload_sha256 IS NULL;
+-- One immutable incidence, not a second source or retrieval store.
+CREATE TABLE IF NOT EXISTS ingest.source_report_source_representation(
+ consumer_ref text NOT NULL,campaign_ref text NOT NULL,operation_ref text NOT NULL,
+ delta_ref text NOT NULL,coverage jsonb NOT NULL,
+ PRIMARY KEY(consumer_ref,campaign_ref,operation_ref),
+ FOREIGN KEY(consumer_ref,campaign_ref,operation_ref)
+ REFERENCES ingest.source_report_provider_workset(consumer_ref,campaign_ref,operation_ref),
+ FOREIGN KEY(consumer_ref,delta_ref) REFERENCES ingest.source_report_candidate_delta(consumer_ref,delta_ref));
+DO $ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_source_representation'::regclass
+  AND tgname='guard_source_representation') THEN
+ CREATE TRIGGER guard_source_representation BEFORE UPDATE OR DELETE ON ingest.source_report_source_representation
+ FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_report_provider_history();
+ END IF;
+END $;
 "#;
 fn pg(e:postgres::Error)->String{format!("{e:?}")}
 fn hash(b:&[u8])->String{format!("{:x}",Sha256::digest(b))}
@@ -721,5 +736,92 @@ pub fn reopen_active_provider_workset_binding(config:&DatabaseConfig,c:&str,g:&s
         }
         Some(json!({"operation_ref":op,"binding":binding,"candidate_only":true}))
     }else{None};
+    tx.rollback().map_err(pg)?;Ok(result)
+}
+
+
+/// Publish the source-local candidate incidence without closing discovery.
+/// The original producer supplied the exact search quotient; bind it to the
+/// immutable initial workset seed, including the directly observed subject.
+pub(crate) fn bind_source_representation_on_tx(tx:&mut Transaction<'_>,c:&str,revision:&str,parser:&str,
+    delta_ref:&str,request:&Value)->Result<Value,String>{
+    let field=|k:&str|request[k].as_str().filter(|s|!s.is_empty()).ok_or_else(||format!("missing source representation {k}"));
+    let g=field("campaign_ref")?;let op=field("operation_ref")?;
+    let binding=&request["binding"];
+    workset_binding(binding)?;
+    if request["schema"]!="slr.source-representation-binding.v1"||request["candidate_only"]!=true
+        ||request["external_coverage_paid"]!=false||binding["source_revision_ref"]!=revision
+        ||binding["parser_run_ref"]!=parser{return Err("foreign source representation".into());}
+    lock_workset_source(tx,c,g,op)?;
+    let row=tx.query_one("SELECT w.binding,w.seed_sha256,w.search_keys,w.total_keys,w.completed_keys,r.payload_sha256
+      FROM ingest.source_report_provider_workset w JOIN ingest.source_report_acquisition_render r USING(consumer_ref,campaign_ref,operation_ref)
+      WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3",
+      &[&c,&g,&op]).map_err(pg)?;
+    if row.get::<_,Value>(0)!=*binding||binding["render_sha256"]!=row.get::<_,String>(5){
+        return Err("foreign represented workset binding".into());}
+    let mut keys=std::collections::BTreeSet::new();
+    for (kind,field) in [("search","search_keys"),("entity","subject_keys")]{
+        let a=request[field].as_array().ok_or("missing original representation seed")?;
+        if a.len()>10000{return Err("representation seed cap".into());}
+        for k in a{
+            let key=k.as_str().ok_or("invalid seed key")?;
+            scope(c,g,kind,key)?;
+            if !keys.insert((kind,key)){return Err("duplicate representation seed".into());}
+        }
+    }
+    let seed=hash(&serde_json::to_vec(&(binding,&keys)).map_err(|e|e.to_string())?);
+    let search_count=keys.iter().filter(|(kind,_)|*kind=="search").count() as i64;
+    if seed!=row.get::<_,String>(1)||search_count!=row.get::<_,i64>(2){
+        return Err("source representation disagrees with original workset seed".into());}
+    let actual=tx.query("SELECT record_key FROM ingest.source_report_provider_workset_key
+      WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND kind='search'",&[&c,&g,&op]).map_err(pg)?;
+    let expected=keys.iter().filter(|(kind,_)|*kind=="search").map(|(_,key)|key.to_string()).collect::<std::collections::BTreeSet<_>>();
+    if actual.into_iter().map(|r|r.get::<_,String>(0)).collect::<std::collections::BTreeSet<_>>()!=expected{
+        return Err("source representation search membership changed".into());}
+    for (_,key) in keys.iter().filter(|(kind,_)|*kind=="entity"){
+        if tx.query_opt("SELECT 1 FROM ingest.source_report_provider_workset_key WHERE consumer_ref=$1 AND campaign_ref=$2
+          AND operation_ref=$3 AND kind='entity' AND record_key=$4",&[&c,&g,&op,key]).map_err(pg)?.is_none(){
+            return Err("missing original subject obligation".into());}
+    }
+    let mention_sha=field("mention_inventory_sha256")?;
+    if mention_sha.len()!=64||!mention_sha.bytes().all(|b|b.is_ascii_hexdigit()){
+        return Err("invalid original mention inventory digest".into());}
+    let demands=request["original_demands"].as_u64().ok_or("missing demand count")?;
+    let eligible=request["eligible_occurrences"].as_u64().ok_or("missing eligible count")?;
+    if eligible>demands||eligible<search_count as u64{return Err("invalid demand quotient count".into());}
+    let coverage=json!({"schema":"slr.source-representation-coverage.v1","binding":binding,"seed_sha256":seed,
+        "mention_inventory_sha256":mention_sha,"original_demands":demands,"eligible_occurrences":eligible,
+        "distinct_search_keys":search_count,"direct_subject_keys":keys.len() as i64-search_count,
+        "source_representation_paid":true,"external_coverage_paid":false,"identity_paid":false,
+        "candidate_only":true,"proof_payment_created":false});
+    let old=tx.query_opt("SELECT delta_ref,coverage FROM ingest.source_report_source_representation
+      WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3",&[&c,&g,&op]).map_err(pg)?;
+    if let Some(old)=&old{
+        if old.get::<_,String>(0)!=delta_ref||old.get::<_,Value>(1)!=coverage{return Err("changed source representation replay".into());}
+    }else{
+        tx.execute("INSERT INTO ingest.source_report_source_representation(consumer_ref,campaign_ref,operation_ref,delta_ref,coverage)
+          VALUES($1,$2,$3,$4,$5)",&[&c,&g,&op,&delta_ref,&coverage]).map_err(pg)?;
+    }
+    Ok(json!({"delta_ref":delta_ref,"coverage":coverage,"exact_replay":old.is_some(),
+        "total_keys":row.get::<_,i64>(3),"completed_keys":row.get::<_,i64>(4),
+        "campaign_checkpoint_advanced":false,"candidate_only":true}))
+}
+
+pub fn inspect_native_source_representation(config:&DatabaseConfig,c:&str,g:&str,op:&str)->Result<Option<Value>,String>{
+    let mut db=workset_tx(config)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let r=tx.query_opt("SELECT r.delta_ref,r.coverage,w.total_keys,w.completed_keys,a.published_step_ref
+      FROM ingest.source_report_source_representation r
+      JOIN ingest.source_report_provider_workset w USING(consumer_ref,campaign_ref,operation_ref)
+      JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+      JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+      WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.operation_ref=$3 AND d.sealed
+        AND r.coverage->'binding'=w.binding AND r.coverage->>'seed_sha256'=w.seed_sha256
+        AND d.source_revision_ref=w.binding->>'source_revision_ref' AND d.parser_run_ref=w.binding->>'parser_run_ref'",
+        &[&c,&g,&op]).map_err(pg)?;
+    let result=r.map(|r|json!({"delta_ref":r.get::<_,String>(0),"coverage":r.get::<_,Value>(1),
+      "total_keys":r.get::<_,i64>(2),"completed_keys":r.get::<_,i64>(3),"published_step_ref":r.get::<_,Option<String>>(4),
+      "exact_replay":true,"candidate_only":true,"provider_called":false}));
     tx.rollback().map_err(pg)?;Ok(result)
 }
