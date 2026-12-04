@@ -398,6 +398,7 @@ struct SharedDeclaration{
     property_body:String,
     theorem_name:String,
     theorem_body:String,
+    theorem_type:String,
 }
 fn shared_declaration(q:&str,rev:u64,digest:&str,p:&Premise)->Result<SharedDeclaration,String>{
     let (pq,pr,prop,target)=p.coordinates();
@@ -413,7 +414,7 @@ fn shared_declaration(q:&str,rev:u64,digest:&str,p:&Premise)->Result<SharedDecla
             format!("recordedQualifiedYearPremiseOfSharedChecks entity {subject} {prop} {target} {rev} {start_year} {end_year} sharedQidGuard sharedKb rfl rfl sharedRevision {property_id} (by decide)")),
     };
     Ok(SharedDeclaration{property_id,property_body,theorem_name:format!("SlrGeneratedJmd.{name}"),
-        theorem_body:format!("theorem {name} : {ty} :=\n  {proof}\n#print axioms {name}\n")})
+        theorem_body:format!("theorem {name} : {ty} :=\n  {proof}\n#print axioms {name}\n"),theorem_type:ty})
 }
 
 /// Historical v2 artifact, unchanged theorem bodies and names.
@@ -701,6 +702,71 @@ pub fn reopen_factored_preparation(db:&sensiblaw_pg_source_store::DatabaseConfig
         "expected_snapshot_sha256":expected,"observed_snapshot_sha256":observed,
         "atomic_observation":true,"atomic_with_admission":false,
         "execution_dependency_completeness_paid":false,"proof_payment_created":false}))
+}
+
+/// Instantiate the original GwbGoldenStatement environment-observation
+/// pattern for exact registered premise leaves. Type ascription elaborates
+/// the expected original proposition in the imported environment.
+/// This producer-side observer is NOT independent referee authority.
+pub fn factored_declaration_observers(manifest:&Value)
+    ->Result<std::collections::BTreeMap<String,(String,String)>,String>{
+    use std::collections::BTreeMap;
+    if manifest["schema"]!="slr.jmd-entity-candidate-batch.v3"{
+        return Err("foreign declaration observation manifest".into());
+    }
+    let q=manifest["qid"].as_str().ok_or("missing entity")?;
+    let rev=manifest["revision"].as_u64().ok_or("missing revision")?;
+    let dag=&manifest["factored_source_dag"];
+    let mut result=BTreeMap::new();
+    for work in manifest["work_receipts"].as_object().ok_or("missing work receipts")?.values(){
+        if work["status"]!="candidate_source_prepared"{continue;}
+        let r=&work["receipt"];
+        let p:Premise=serde_json::from_value(r["statement"].clone()).map_err(|e|e.to_string())?;
+        let digest=p.digest()?;
+        let part=shared_declaration(q,rev,&digest,&p)?;
+        let h=r["lean_source_sha256"].as_str().ok_or("missing premise leaf")?;
+        if h.len()!=64||!h.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+            ||r["statement_digest"]!=digest||r["theorem"]!=part.theorem_name
+            ||dag["statement_leaves"][digest.as_str()]["source_sha256"]!=h
+            ||dag["nodes"][h]["kind"]!="premise"||dag["nodes"][h]["theorem"]!=part.theorem_name{
+            return Err("foreign declaration observation coordinates".into());
+        }
+        let mut expected=r.clone();bind_candidate_product(&mut expected)?;
+        if expected["mathematical_candidate_product_sha256"]!=r["mathematical_candidate_product_sha256"]{
+            return Err("changed candidate product identity".into());
+        }
+        let name=part.theorem_name;
+        let ty=part.theorem_type;
+        let source=format!("import Jmd_{h}\nopen Lean Wikidata Wikidata.Slr.GwbWorldGraph SlrGeneratedJmd\nexample : {ty} := {name}\nrun_cmd do\n  let env ← getEnv\n  let name := `{name}\n  match env.find? name with\n  | some (.thmInfo info) =>\n    let result := Json.mkObj [\n      (\"schema\", toJson (\"slr.jmd-elaborated-theorem.v1\" : String)),\n      (\"declaration\", toJson name.toString),\n      (\"level_params\", toJson (info.levelParams.map Name.toString)),\n      (\"type_expr_repr\", toJson (reprStr info.type))]\n    logInfo m!\"SLR_JMD_ELABORATED_THEOREM {{result.compress}}\"\n  | _ => throwError \"expected theorem not found\"\n#print axioms {name}\n");
+        if let Some(old)=result.insert(h.to_owned(),(source.clone(),name.clone())){
+            if old!=(source,name){return Err("conflicting declaration observer".into());}
+        }
+    }
+    Ok(result)
+}
+
+pub fn decode_factored_declaration_observation(log:&[u8],name:&str)->Result<Value,String>{
+    let text=std::str::from_utf8(log).map_err(|e|e.to_string())?;
+    let mut records=text.lines().filter_map(|l|l.split_once("SLR_JMD_ELABORATED_THEOREM ").map(|(_,v)|v));
+    let value:Value=serde_json::from_str(records.next().ok_or("missing declaration observation")?)
+        .map_err(|e|e.to_string())?;
+    if records.next().is_some()||value["schema"]!="slr.jmd-elaborated-theorem.v1"
+        ||value["declaration"]!=name
+        ||!value["level_params"].as_array().is_some_and(|a|a.iter().all(Value::is_string))
+        ||!value["type_expr_repr"].as_str().is_some_and(|s|!s.is_empty()){
+        return Err("invalid exact declaration observation".into());
+    }
+    Ok(value)
+}
+
+#[cfg(test)]
+#[test]
+fn declaration_observation_requires_one_named_theorem(){
+    let log=br#"info: SLR_JMD_ELABORATED_THEOREM {"schema":"slr.jmd-elaborated-theorem.v1","declaration":"a","level_params":[],"type_expr_repr":"expr"}"#;
+    assert!(decode_factored_declaration_observation(log,"a").is_ok());
+    assert!(decode_factored_declaration_observation(log,"b").is_err());
+    let twice=[log.as_slice(),b"\n",log.as_slice()].concat();
+    assert!(decode_factored_declaration_observation(&twice,"a").is_err());
 }
 
 #[cfg(test)]

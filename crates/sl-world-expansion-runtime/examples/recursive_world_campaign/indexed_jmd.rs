@@ -209,6 +209,7 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
  if order.len()!=sources.len()||nodes.len()!=sources.len()||order.len()>129{
     return Err("invalid bounded source DAG".into());
  }
+ let observers=sensiblaw_world_expansion_runtime::jmd_demand_source::factored_declaration_observers(manifest)?;
  let mut seen=BTreeSet::new();
  for h in order{
     let h=h.as_str().ok_or("missing source digest")?;
@@ -301,8 +302,48 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
     eprintln!("jmd factored execution: {}/{} units, {} completed, {}ms",
         i+1,order.len(),successful.len(),started.elapsed().as_millis());
  }
+ let mut declaration_observations=BTreeMap::<String,Value>::new();
+ for (h,(source,name)) in observers{
+    let remaining=deadline.saturating_sub(started.elapsed());
+    let mut observed=json!({"source_sha256":h,"theorem":name,"candidate_only":true,
+        "independent_referee_paid":false,"axiom_policy_checked":false});
+    if !successful.contains(&h){
+        observed["status"]=json!("held_premise_not_completed");
+    }else if remaining.as_secs()<2{
+        observed["status"]=json!("held_attempt_budget");
+    }else{
+        let path=dir.join(format!("Observe_{h}.lean"));
+        let log=dir.join(format!("Observe_{h}.log"));
+        write_atomic(&path,source.as_bytes())?;
+        let file=fs::File::create(&log)?;
+        let seconds=format!("{}s",remaining.as_secs().saturating_sub(1));
+        let root_arg=format!("--root={}",dir.display());
+        let code=Command::new("timeout").args(["--kill-after=1s",&seconds,"lake","env","env"])
+            .arg(&search_assignment).arg("lean").arg(root_arg).arg(&path)
+            .current_dir(&golden).stdin(Stdio::null()).stdout(Stdio::from(file.try_clone()?))
+            .stderr(Stdio::from(file)).status()?.code().unwrap_or(-1);
+        observed["observer_source_sha256"]=json!(sha(source.as_bytes()));
+        observed["exit_code"]=json!(code);
+        if fs::metadata(&log)?.len()<=BYTE_CAP{
+            let bytes=fs::read(&log)?;
+            observed["log_sha256"]=json!(sha(&bytes));
+            let parsed=sensiblaw_world_expansion_runtime::jmd_demand_source::decode_factored_declaration_observation(&bytes,&name);
+            if let (0,Ok(value))=(code,parsed){
+                observed["status"]=json!("elaborated_theorem_observed_candidate");
+                observed["elaborated_observation_sha256"]=json!(sha(&serde_json::to_vec(&value)?));
+                observed["elaborated_observation"]=value;
+            }else{
+                observed["status"]=json!("held_declaration_observation_failed");
+            }
+        }else{observed["status"]=json!("held_oversized_observation_log");}
+        if fs::read(&path)?!=source.as_bytes(){return Err("declaration observer source changed".into());}
+    }
+    write_atomic(&dir.join(format!("Observe_{h}.receipt.json")),&serde_json::to_vec_pretty(&observed)?)?;
+    declaration_observations.insert(h,observed);
+ }
  check_head(&golden,head)?;
  let receipt=json!({"schema":"slr.jmd-factored-execution-attempt.v1","status":"candidate_attempt_retained",
+    "declaration_observations":declaration_observations,
     "directory":dir,"candidate_directory":batch,"candidate_manifest_sha256":sha(&manifest_bytes),
     "golden_head":head,"elapsed_ms":started.elapsed().as_millis(),
     "source_units":order.len(),"completed_candidate_units":successful.len(),"outcomes":outcomes,

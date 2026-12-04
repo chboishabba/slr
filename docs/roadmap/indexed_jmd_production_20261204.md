@@ -179,3 +179,20 @@ grant is implied. Post-execution PG observation is not yet covered by the
 end-to-end 90s bound. No new tables or dependencies; fixtures source-written,
 not executed. Independent declaration observation and referee remain outstanding.
 Vesper remains a separate original-prover acquisition and downstream producer.
+
+
+## Candidate elaborated declaration observation
+
+Source-written. The existing factored runner generates a separate Lean
+observer per distinct registered premise leaf, adapting the original
+GwbGoldenStatement environment extraction. The observer elaborates an
+expected original typed proposition ascription and extracts the imported
+theorem's name, universe parameters and type expression representation.
+The native receiver requires one correctly named structured observation,
+retains its source, log and observation digests, and retains the original
+axiom-print output. Observers consume the same bounded subprocess budget;
+uncompleted leaves/observers remain held. This is a producer-side candidate
+observation, not independent kernel verification, environment certification
+or an axiom-policy verdict. Independent execution and trusted publication
+still need to use the original formal referee authority. No cache admission,
+new PG schema, dependencies or proof payment. Source fixtures not executed.
