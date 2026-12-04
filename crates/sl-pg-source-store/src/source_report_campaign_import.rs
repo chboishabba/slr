@@ -232,3 +232,16 @@ mod tests{
         changed.entries.push(changed.entries[0].clone());assert!(changed.identity().is_err());
     }
 }
+
+// Common immutable byte inverse, shared by indexed execution and proposition
+// registration. Scope remains consumer-relative until access-aware reuse is paid.
+pub(crate) fn read_bytes(tx:&mut Transaction<'_>,c:&str,h:&str)->Result<Vec<u8>,String>{
+ if !hex(h,64){return Err("invalid checkpoint digest".into());}
+ let b:Vec<u8>=tx.query_one("SELECT bytes FROM ingest.source_report_campaign_import_bytes WHERE consumer_ref=$1 AND payload_sha256=$2 AND byte_count<=$3",&[&c,&h,&(IMPORT_MAX_BYTES as i64)]).map_err(pg)?.get(0);
+ if hash(&b)!=h{return Err("checkpoint digest mismatch".into());}Ok(b)
+}
+pub(crate) fn put_bytes(tx:&mut Transaction<'_>,c:&str,b:&[u8])->Result<String,String>{
+ if b.len()>IMPORT_MAX_BYTES{return Err("JMD byte cap exceeded".into());}
+ let h=hash(b);tx.execute("INSERT INTO ingest.source_report_campaign_import_bytes(consumer_ref,payload_sha256,bytes,byte_count) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",&[&c,&h,&b,&(b.len() as i64)]).map_err(pg)?;
+ if read_bytes(tx,c,&h)?!=b{return Err("checkpoint byte collision".into());}Ok(h)
+}

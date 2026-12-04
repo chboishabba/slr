@@ -112,3 +112,95 @@ mod tests{
   assert!(serde_json::from_str::<Premise>(r#"{"kind":"item_property","qid":"Q1","revision":7,"property":"P31","target":"Q5","extra":true}"#).is_err());
  }
 }
+
+
+/// Existing statement-language owner: the exact inverse must round-trip the
+/// canonical typed encoding, not accept merely equivalent JSON.
+pub fn decode_canonical_premise(bytes:&[u8])->Result<Premise,String>{
+    let p:Premise=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
+    p.validate()?;
+    if serde_json::to_vec(&p).map_err(|e|e.to_string())?!=bytes{
+        return Err("noncanonical JMD premise preimage".into());
+    }
+    Ok(p)
+}
+
+/// Prepare from the original registered plan, not an externally nominated
+/// entity. Legacy supplied JSON is only a hydration input for the same digest.
+/// All semantic ownership remains in the original Lean constructors.
+pub fn prepare_indexed_candidate(db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,work:&str,head:&str,legacy:Option<&[u8]>)->Result<(String,Value),String>{
+    use sensiblaw_pg_source_store::{plan_indexed_jmd_registered_work,read_indexed_jmd_entity,read_indexed_jmd_input,read_indexed_jmd_replay,load_formal_proposition_preimage,retain_formal_proposition_preimage};
+    let plan=plan_indexed_jmd_registered_work(db,c,g,op,head)?;
+    let jobs=plan["jobs"].as_array().ok_or("missing JMD jobs")?;
+    let mut registered:Option<&Value>=None;
+    for job in jobs{
+        for w in job["registered_work"].as_array().ok_or("missing registered work")?{
+            if w["work_ref"]==work{
+                if registered.is_some_and(|previous|previous!=w){return Err("ambiguous registered work".into());}
+                registered=Some(w);
+            }
+        }
+    }
+    let registered=registered.ok_or("foreign registered work")?;
+    let d=&registered["demand"];
+    let demand_ref=d["demand_ref"].as_str().ok_or("missing demand identity")?;
+    let digest=d["statement_digest"].as_str().ok_or("missing statement digest")?;
+    if registered["statement_language"]!=LANGUAGE{return Err("foreign statement language".into());}
+    let stored=load_formal_proposition_preimage(db,c,demand_ref,LANGUAGE,digest)?;
+    let bytes=match (stored,legacy){
+        (Some(b),None)=>b,
+        (Some(b),Some(raw))=>{
+            let p:Premise=serde_json::from_slice(raw).map_err(|e|e.to_string())?;
+            if serde_json::to_vec(&p).map_err(|e|e.to_string())?!=b{return Err("supplied premise differs from registered preimage".into());}
+            b
+        },
+        (None,Some(raw))=>{
+            let p:Premise=serde_json::from_slice(raw).map_err(|e|e.to_string())?;
+            let b=serde_json::to_vec(&p).map_err(|e|e.to_string())?;
+            if p.digest()?!=digest{return Err("foreign supplied statement".into());}
+            b
+        },
+        (None,None)=>return Err("held_missing_registered_statement_preimage".into()),
+    };
+    let spec=decode_canonical_premise(&bytes)?;
+    if spec.digest()?!=digest{return Err("foreign registered statement".into());}
+    let (q,rev,_,_)=spec.coordinates();
+    let job=jobs.iter().find(|j|j["qid"]==q&&j["revision"].as_u64()==Some(rev)&&
+        j["registered_work"].as_array().is_some_and(|ws|ws.iter().any(|w|w==registered)))
+        .ok_or("no exact registered entity job")?;
+    let _=job;
+    let pin=read_indexed_jmd_entity(db,c,g,op,q)?;
+    if pin["revision"].as_u64()!=Some(rev){return Err("foreign sealed source revision".into());}
+    let raw=read_indexed_jmd_input(db,c,q,rev)?.ok_or("missing durable JMD input")?;
+    sensiblaw_wikimedia_candidate_provider::parse_exact_entity_json(q,rev,&raw).map_err(|e|format!("{e:?}"))?;
+    let input_digest=hash(&raw);
+    let (status,report)=read_indexed_jmd_replay(db,c,q,rev,head,&input_digest)?.ok_or("missing original all-property replay")?;
+    let raw_json:Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+    let report_json:Value=serde_json::from_slice(&report).map_err(|e|e.to_string())?;
+    let result=crate::recursive_jmd_replay::validate_report(&raw_json,&report_json,q,rev,&input_digest)?;
+    if !matches!(status,0|3)||(status==0)!=(result["status"]=="checked"){return Err("golden runner status mismatch".into());}
+    let (source,mut receipt)=compile_candidate(&spec,registered,&raw,head)?;
+    // Compatibility hydration only after the complete original source/replay
+    // inverse and candidate compile succeed. Reopen verifies the live demand.
+    if legacy.is_some(){retain_formal_proposition_preimage(db,c,demand_ref,LANGUAGE,digest,&bytes)?;}
+    receipt["provider_pin"]=pin;
+    receipt["all_property_artifact_sha256"]=json!(hash(&report));
+    receipt["statement_preimage_reopened"]=json!(true);
+    Ok((source,receipt))
+}
+
+#[cfg(test)]
+mod canonical_inverse_tests{
+    use super::*;
+    #[test]fn exact_roundtrip_both_premise_families(){
+        for p in [
+            Premise::ItemProperty{qid:"Q1".into(),revision:7,property:"P31".into(),target:"Q5".into()},
+            Premise::QualifiedYear{qid:"Q1".into(),revision:7,property:"P39".into(),target:"Q5".into(),start_year:2000,end_year:2001},
+        ]{
+            let b=serde_json::to_vec(&p).unwrap();
+            assert_eq!(decode_canonical_premise(&b).unwrap(),p);
+            let mut extra=b.clone();extra.push(b' ');
+            assert!(decode_canonical_premise(&extra).is_err());
+        }
+    }
+}

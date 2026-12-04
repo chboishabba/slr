@@ -55,3 +55,12 @@ but retain individual demand, dependencies and independent admission coordinates
 Vesper claim anchors are source coordinates, not a separate proof authority.
 No new proof semantics, storage migration, source omission, kernel receipt or
 production acceptance in this tranche. Native source edits are not compiled or run.
+
+
+## Consolidated formal proposition inverse (2026-12-04)
+
+Source-written; acceptance OPEN. The shared registered demand owns the consumer, proposition, statement language and digest. Canonical raw-SHA-256 statement preimages now reuse the existing immutable consumer-scoped campaign byte owner; no new table, duplicate proposition inventory or new proof authority. `register_formal_proposition_preimage` registers demand and bytes in one serializable transaction through the original bridge; `retain_formal_proposition_preimage` hydrates an existing open demand; `load_formal_proposition_preimage` reopens exact bytes under the live scope. Existing schemas must already be installed. Reviewed-PNF factor digests are excluded from this raw-byte inverse; their own factor inverse remains a separate outstanding weld.
+
+JMD `prepare_indexed_candidate` is now a reusable runtime library function, with the example retaining argument parsing and candidate file publication. `jmd-compile-indexed CONSUMER CAMPAIGN OPERATION WORK_REF GOLDEN_HEAD --commit` can reopen a registered preimage without external JSON. The previous optional STATEMENT_JSON form is a compatibility hydration path only: canonical typed encoding, exact digest and original source/replay inverse are checked before retention. Missing preimages hold; no inference from hashes, no fabricated source or independent proof admission. Initial typed registration from PNF remains open; generic factor-to-proposition decoding, global access-aware product deduplication, exact-head compile/PG tests and referee execution remain unpaid. Candidate files remain individually published, not yet atomically grouped.
+
+Acceptance: exact byte roundtrip; whitespace/key-order tamper; foreign consumer, language, digest, closed demand; transaction rollback and no duplicate byte write; same operation source/replay; typed source-relative kernel and independent admission. No CI or operator run requested.

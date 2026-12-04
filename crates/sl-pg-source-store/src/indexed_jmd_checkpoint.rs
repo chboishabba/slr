@@ -68,16 +68,7 @@ fn decode_entity_pin(raw:&[u8],qid:&str,digest:&str)->Result<Value,String>{
  }
  Ok(json!({"qid":qid,"revision":rev,"provider_sha256":digest,"source_revision_ref":e["source_revision_ref"],"candidate_only":true}))
 }
-fn read_bytes(tx:&mut Transaction<'_>,c:&str,h:&str)->Result<Vec<u8>,String>{
- if !hex(h,64){return Err("invalid checkpoint digest".into());}
- let b:Vec<u8>=tx.query_one("SELECT bytes FROM ingest.source_report_campaign_import_bytes WHERE consumer_ref=$1 AND payload_sha256=$2 AND byte_count<=$3",&[&c,&h,&(CAP as i64)]).map_err(pg)?.get(0);
- if hash(&b)!=h{return Err("checkpoint digest mismatch".into());}Ok(b)
-}
-fn put_bytes(tx:&mut Transaction<'_>,c:&str,b:&[u8])->Result<String,String>{
- if b.len()>CAP{return Err("JMD byte cap exceeded".into());}
- let h=hash(b);tx.execute("INSERT INTO ingest.source_report_campaign_import_bytes(consumer_ref,payload_sha256,bytes,byte_count) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",&[&c,&h,&b,&(b.len() as i64)]).map_err(pg)?;
- if read_bytes(tx,c,&h)?!=b{return Err("checkpoint byte collision".into());}Ok(h)
-}
+use crate::source_report_campaign_import::{read_bytes,put_bytes};
 pub fn read_indexed_jmd_input(db:&DatabaseConfig,c:&str,q:&str,rev:u64)->Result<Option<Vec<u8>>,String>{
  let mut client=connect(db)?;let mut tx=client.build_transaction().read_only(true).start().map_err(pg)?;bound(&mut tx)?;
  let rev=rev.to_string();

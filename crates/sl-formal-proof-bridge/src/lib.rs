@@ -506,7 +506,16 @@ pub fn persist_formal_demand(database_url: &str, demand: &FormalProofDemand) -> 
     let mut client = Client::connect(database_url, NoTls)?;
     let mut tx = client.transaction()?;
     tx.batch_execute(FORMAL_PROOF_BRIDGE_SQL)?;
-    require_existing_inputs(&mut tx, demand)?;
+    persist_formal_demand_tx(&mut tx, demand)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Transactional registration for callers retaining the exact statement preimage
+/// in the existing native byte owner. Schema installation is a separate operation.
+pub fn persist_formal_demand_tx(tx: &mut Transaction<'_>, demand: &FormalProofDemand) -> Result<(), FormalProofBridgeError> {
+    demand.validate()?;
+    require_existing_inputs(tx, demand)?;
     tx.execute(
         r#"INSERT INTO formal_bridge.demand
         (demand_ref,obligation_ref,consumer_ref,pnf_revision_ref,residual_ref,proposition_ref,statement_digest,statement_language,target_prover,da51_address,source_revision_refs,requested_result_kind,dependent_refs,candidate_only,creates_semantic_authority,creates_legal_authority,applicability_promoted,claim_truth_promoted)
@@ -514,11 +523,10 @@ pub fn persist_formal_demand(database_url: &str, demand: &FormalProofDemand) -> 
         ON CONFLICT (demand_ref) DO NOTHING"#,
         &[&demand.demand_ref,&demand.obligation_ref,&demand.consumer_ref,&demand.pnf_revision_ref,&demand.residual_ref,&demand.proposition_ref,&demand.statement_digest,&demand.statement_language,&demand.target_prover,&demand.da51_address,&demand.source_revision_refs,&demand.requested_result_kind,&demand.dependent_refs],
     )?;
-    let loaded = load_demand_tx(&mut tx, &demand.demand_ref)?;
+    let loaded = load_demand_tx(tx, &demand.demand_ref)?;
     if !demand_replay_matches(&loaded, demand) {
         return Err(FormalProofBridgeError::ExistingRowConflict);
     }
-    tx.commit()?;
     Ok(())
 }
 

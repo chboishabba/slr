@@ -135,3 +135,108 @@ pub fn load_mabo_proposition_rows(
 ) -> Result<PropositionRows, SourceStoreError> {
     load_proposition_rows(config, proposition_ref, required_span_ref)
 }
+
+
+// The formal demand already owns the proposition and language coordinates.
+// The canonical byte preimage lives in the existing immutable byte owner,
+// addressed by that demand's SHA-256. No second proposition inventory.
+use postgres::{IsolationLevel, Transaction};
+use sensiblaw_formal_proof_bridge::{FormalProofDemand,load_open_demand_tx,persist_formal_demand_tx};
+use sha2::{Digest,Sha256};
+use crate::source_report_campaign_import::{put_bytes,IMPORT_MAX_BYTES};
+
+const MAX_FORMAL_PREIMAGE: usize = 1024 * 1024;
+
+fn raw_sha256(digest:&str)->Result<&str,String>{
+    let hex=digest.strip_prefix("sha256:").ok_or("non-raw SHA-256 statement coordinate")?;
+    if hex.len()!=64 || !hex.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+        return Err("invalid canonical statement digest".into());
+    }
+    Ok(hex)
+}
+fn check_preimage(digest:&str,bytes:&[u8])->Result<(),String>{
+    let expected=raw_sha256(digest)?;
+    if bytes.is_empty()||bytes.len()>MAX_FORMAL_PREIMAGE||format!("{:x}",Sha256::digest(bytes))!=expected{
+        return Err("missing, oversized or foreign formal statement preimage".into());
+    }
+    Ok(())
+}
+fn check_scope(d:&FormalProofDemand,consumer:&str,language:&str,digest:&str)->Result<(),String>{
+    if consumer.is_empty()||language.is_empty()||d.consumer_ref!=consumer||
+       d.statement_language!=language||d.statement_digest!=digest||d.proposition_ref.as_deref().map_or(true,|p|p.trim().is_empty()){
+        return Err("foreign formal proposition coordinate".into());
+    }
+    // reviewed-pnf is a factor identity, not an asserted raw statement byte encoding.
+    if language=="reviewed-pnf"{return Err("reviewed-pnf requires its original factor inverse".into());}
+    raw_sha256(digest)?;
+    Ok(())
+}
+fn bounded(tx:&mut Transaction<'_>)->Result<(),String>{
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(|e|e.to_string())
+}
+fn retain_tx(tx:&mut Transaction<'_>,d:&FormalProofDemand,bytes:&[u8])->Result<(),String>{
+    check_scope(d,&d.consumer_ref,&d.statement_language,&d.statement_digest)?;
+    check_preimage(&d.statement_digest,bytes)?;
+    put_bytes(tx,&d.consumer_ref,bytes)?;
+    Ok(())
+}
+
+/// Register a new demand and its canonical byte preimage in one transaction.
+/// Both existing schemas must already be installed. Caller owns typed encoding
+/// and source/PNF registration; no statement is inferred from its digest.
+pub fn register_formal_proposition_preimage(config:&DatabaseConfig,d:&FormalProofDemand,bytes:&[u8])->Result<(),String>{
+    check_scope(d,&d.consumer_ref,&d.statement_language,&d.statement_digest)?;
+    check_preimage(&d.statement_digest,bytes)?;
+    let mut client=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+    let mut tx=client.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(|e|e.to_string())?;
+    bounded(&mut tx)?;
+    persist_formal_demand_tx(&mut tx,d).map_err(|e|e.to_string())?;
+    retain_tx(&mut tx,d,bytes)?;
+    tx.commit().map_err(|e|e.to_string())
+}
+
+/// Compatibility hydration of an already registered, open demand. Exact bytes
+/// only; no promotion, no reinterpretation of the original statement language.
+pub fn retain_formal_proposition_preimage(config:&DatabaseConfig,consumer:&str,demand_ref:&str,language:&str,digest:&str,bytes:&[u8])->Result<(),String>{
+    check_preimage(digest,bytes)?;
+    let mut client=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+    let mut tx=client.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(|e|e.to_string())?;
+    bounded(&mut tx)?;
+    let d=load_open_demand_tx(&mut tx,demand_ref).map_err(|e|e.to_string())?;
+    check_scope(&d,consumer,language,digest)?;
+    retain_tx(&mut tx,&d,bytes)?;
+    tx.commit().map_err(|e|e.to_string())
+}
+
+/// Recover only the exact byte preimage of an open demand, in one read snapshot.
+/// None denotes absent bytes, not a disproven proposition. Decoder belongs to
+/// the statement-language owner, not the store.
+pub fn load_formal_proposition_preimage(config:&DatabaseConfig,consumer:&str,demand_ref:&str,language:&str,digest:&str)->Result<Option<Vec<u8>>,String>{
+    let mut client=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+    let mut tx=client.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(|e|e.to_string())?;
+    bounded(&mut tx)?;
+    let d=load_open_demand_tx(&mut tx,demand_ref).map_err(|e|e.to_string())?;
+    check_scope(&d,consumer,language,digest)?;
+    let key=raw_sha256(digest)?;
+    let row=tx.query_opt("SELECT bytes FROM ingest.source_report_campaign_import_bytes WHERE consumer_ref=$1 AND payload_sha256=$2 AND byte_count<=$3",
+        &[&consumer,&key,&(MAX_FORMAL_PREIMAGE.min(IMPORT_MAX_BYTES) as i64)]).map_err(|e|e.to_string())?;
+    let result=match row{
+        Some(r)=>{let b:Vec<u8>=r.get(0);check_preimage(digest,&b)?;Some(b)},
+        None=>None,
+    };
+    tx.rollback().map_err(|e|e.to_string())?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod formal_preimage_tests{
+    use super::*;
+    #[test]fn exact_preimage_not_semantic_equivalence(){
+        let raw=br#"{"kind":"x","value":1}"#;
+        let digest=format!("sha256:{:x}",Sha256::digest(raw));
+        assert!(check_preimage(&digest,raw).is_ok());
+        assert!(check_preimage(&digest,br#"{"value":1,"kind":"x"}"#).is_err());
+        assert!(check_preimage(&digest,b"").is_err());
+        assert!(raw_sha256("sha256:unknown").is_err());
+    }
+}
