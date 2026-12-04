@@ -104,7 +104,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    return emit(json!({"status":"demand_source_candidate","lean_path":lean,"manifest_path":manifest,"receipt":receipt}));
  }
  if a[1]=="jmd-referee-indexed-guarded"{
-   if a.len()!=5||a[4]!="--commit"{return Err("jmd-referee-indexed-guarded CANDIDATE_MANIFEST WORK_REF --commit".into());}
+   if a.len()!=6||a[5]!="--commit"{return Err("jmd-referee-indexed-guarded CANDIDATE_MANIFEST WORK_REF CHECKED_PRODUCT_SHA256 --commit".into());}
    let path=Path::new(&a[2]);
    if fs::metadata(path)?.len()>64*1024*1024{return Err("oversized candidate manifest".into());}
    let manifest:Value=serde_json::from_slice(&fs::read(path)?)?;
@@ -115,13 +115,17 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    let expected=manifest["preparation_dependency_readset"]["work_snapshot_sha256"][&a[3]]
        .as_str().ok_or("missing exact work preparation digest")?;
    let rev=manifest["revision"].as_u64().ok_or("missing revision")?;
-   return emit(sensiblaw_pg_source_store::record_native_registered_jmd_referee_guarded(
+   let candidate=&manifest["work_receipts"][&a[3]]["receipt"]["mathematical_candidate_product_preimage"];
+   return emit(sensiblaw_pg_source_store::record_native_registered_jmd_checked_product(
        &db,required(&manifest,"consumer_ref")?,required(&manifest,"campaign_ref")?,&a[3],
        required(&manifest,"operation_ref")?,required(&manifest,"qid")?,rev,
-       required(&manifest,"golden_head")?,expected)?);
+       required(&manifest,"golden_head")?,expected,candidate,&a[4])?);
  }
  if a[1]=="jmd-referee-indexed"{
-   if a.len()!=6||a[5]!="--commit"{return Err("jmd-referee-indexed CONSUMER CAMPAIGN WORK_REF --commit".into());}
+   return Err("production JMD admission requires jmd-referee-indexed-guarded CANDIDATE_MANIFEST WORK_REF CHECKED_PRODUCT_SHA256 --commit; historical fixtures use jmd-referee-indexed-legacy".into());
+ }
+ if a[1]=="jmd-referee-indexed-legacy"{
+   if a.len()!=6||a[5]!="--commit"{return Err("jmd-referee-indexed-legacy CONSUMER CAMPAIGN WORK_REF --commit".into());}
    return emit(sensiblaw_pg_source_store::record_native_registered_jmd_referee(&db,&a[2],&a[3],&a[4])?);
  }
  if a[1]=="jmd-plan-indexed"{

@@ -182,21 +182,90 @@ fn reopen_sealed_registered_work_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,wor
 /// consumer the referee role. Same sealed nomination, same serializable
 /// payment/wake owner; missing receipt is an explicit hold.
 pub fn record_native_registered_jmd_referee(config:&DatabaseConfig,c:&str,g:&str,work_ref:&str)->Result<Value,String>{
+    // Historical compatibility only; a modern checked product must use
+    // its independently bound application and preparation guard.
     record_native_registered_jmd_referee_inner(config,c,g,work_ref,None)
 }
 
-/// Guard the existing independent payment/wake with the candidate's exact
-/// singleton preparation projection. This digest is a currentness guard,
-/// NOT proof authority or a binding of the executed product to the referee.
-pub fn record_native_registered_jmd_referee_guarded(config:&DatabaseConfig,c:&str,g:&str,work_ref:&str,
-    op:&str,q:&str,rev:u64,head:&str,expected:&str)->Result<Value,String>{
-    if expected.len()!=64||!expected.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
-        return Err("invalid preparation readset digest".into());
+/// Retain the previous API shape without a production bypass.
+pub fn record_native_registered_jmd_referee_guarded(_config:&DatabaseConfig,_c:&str,_g:&str,work_ref:&str,
+    _op:&str,_q:&str,_rev:u64,_head:&str,_expected:&str)->Result<Value,String>{
+    Ok(json!({"status":"held_checked_product_binding_required","work_ref":work_ref,"proof_payment_created":false}))
+}
+fn sha256_coordinate(s:&str)->bool{
+    let s=s.strip_prefix("sha256:").unwrap_or(s);
+    s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+}
+fn bare_sha256(s:&str)->&str{s.strip_prefix("sha256:").unwrap_or(s)}
+
+struct ProductGuard<'a>{
+    op:&'a str,q:&'a str,rev:u64,head:&'a str,expected:&'a str,
+    candidate:&'a Value,checked:&'a str,
+}
+
+/// Production receiver. A candidate cannot grant itself proof authority:
+/// both the independently issued product and its exact application binding
+/// must be reopened from the original protected referee store.
+pub fn record_native_registered_jmd_checked_product(config:&DatabaseConfig,c:&str,g:&str,work_ref:&str,
+    op:&str,q:&str,rev:u64,head:&str,expected:&str,candidate:&Value,checked:&str)->Result<Value,String>{
+    if ![expected,checked,work_ref].iter().all(|s|s.len()==64&&sha256_coordinate(s)){
+        return Err("invalid checked application coordinate".into());
     }
-    record_native_registered_jmd_referee_inner(config,c,g,work_ref,Some((op,q,rev,head,expected)))
+    record_native_registered_jmd_referee_inner(config,c,g,work_ref,Some(ProductGuard{
+        op,q,rev,head,expected,candidate,checked}))
+}
+
+/// Validate only data read from the independent receipt in production.
+/// Pure validation alone confers no authority. The policy admits the
+/// standard Lean classical axioms, never sorryAx or arbitrary axioms.
+fn validate_checked_product(raw:&Value,candidate:&Value,checked:&str,work:&str,
+    expected:&str,demand:&str,statement:&str,artifact:&str)->Result<Value,String>{
+    if candidate["schema"]!="slr.jmd-mathematical-candidate-product.v1"{
+        return Err("foreign mathematical candidate schema".into());
+    }
+    let candidate_sha=hash(candidate)?;
+    let coords=&candidate["coordinates"];
+    if coords["statement_digest"]!=statement{return Err("foreign candidate statement".into());}
+    let binding=&raw["slr_checked_product_binding"];
+    let product=&binding["product"];
+    if binding["schema"]!="slr.checked-product-binding.v1"||binding["checked_product_sha256"]!=checked
+        ||hash(product)?!=checked||product["schema"]!="slr.checked-lean-product.v1"
+        ||product["candidate_product_sha256"]!=candidate_sha
+        ||product["statement_digest"]!=statement||product["theorem"]!=coords["theorem"]
+        ||product["leaf_source_sha256"]!=coords["lean_source_sha256"]
+        ||product["axiom_policy"]!="slr.lean-standard-axioms.v1"
+        ||product["artifact_digest"]!=artifact{
+        return Err("foreign independently checked product".into());
+    }
+    for k in ["candidate_product_sha256","leaf_source_sha256","artifact_digest","checker_digest",
+        "dependency_digest","toolchain_sha256","elaborated_type_sha256","proof_witness_sha256"]{
+        if !sha256_coordinate(field(product,k)?){return Err(format!("invalid checked product {k}"));}
+    }
+    let axioms=product["axioms"].as_array().ok_or("missing independent axiom observation")?;
+    let mut prev=None;
+    for a in axioms{
+        let a=a.as_str().ok_or("invalid axiom name")?;
+        if !matches!(a,"Classical.choice"|"Quot.sound"|"propext")||prev.is_some_and(|p:&str|p>=a){
+            return Err("independent axiom policy rejected product".into());
+        }
+        prev=Some(a);
+    }
+    let handoff=&raw["handoff"];
+    for k in ["artifact_digest","checker_digest","dependency_digest"]{
+        if product[k]!=handoff[k]{return Err(format!("foreign referee handoff {k}"));}
+    }
+    if bare_sha256(field(handoff,"source_digest")?)!=field(product,"leaf_source_sha256")?{
+        return Err("foreign independently checked leaf source".into());
+    }
+    let app=json!({"schema":"slr.jmd-checked-application.v1","work_ref":work,
+        "demand_ref":demand,"preparation_readset_sha256":expected,
+        "candidate_product_sha256":candidate_sha,"checked_product_sha256":checked});
+    if raw["slr_jmd_application_binding"]!=app{return Err("foreign independent preparation/application binding".into());}
+    Ok(json!({"checked_product_sha256":checked,"candidate_product_sha256":candidate_sha,
+        "application":app,"product":product}))
 }
 fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&str,work_ref:&str,
-    guard:Option<(&str,&str,u64,&str,&str)>)->Result<Value,String>{
+    guard:Option<ProductGuard<'_>>)->Result<Value,String>{
     if [c,g,work_ref].iter().any(|s|s.trim().is_empty()){return Err("missing JMD referee work scope".into());}
     let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
@@ -204,10 +273,18 @@ fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&s
     let n=reopen_sealed_registered_work_on_tx(&mut tx,c,g,work_ref)?;
     let d=sensiblaw_formal_proof_bridge::load_open_demand_tx(&mut tx,field(&n,"demand_ref")?).map_err(|e|e.to_string())?;
     if d.target_prover!="jmd"||d.consumer_ref!=c{return Err("foreign JMD referee demand".into());}
-    if let Some((op,q,rev,head,expected))=guard{
+    let candidate_sha=guard.as_ref().map(|g|hash(g.candidate)).transpose()?;
+    if let Some(guard)=guard.as_ref(){
+        let ProductGuard{op,q,rev,head,expected,candidate,..}=*guard;
         if n["operation_ref"]!=op{return Err("foreign guarded preparation operation".into());}
         let snapshot=crate::indexed_jmd_checkpoint::read_indexed_jmd_preparation_snapshot_tx(
             &mut tx,c,g,op,q,rev,head,&[work_ref.to_owned()])?;
+        let coords=&candidate["coordinates"];
+        if coords["golden_head"]!=head||coords["statement_digest"]!=d.statement_digest
+            ||coords["source_revision_ref"]!=format!("wikidata:{q}:oldid:{rev}")
+            ||coords["input_sha256"]!=format!("{:x}",Sha256::digest(&snapshot.raw)){
+            return Err("candidate does not bind the reopened original source and demand".into());
+        }
         let observed=snapshot.work_readset_sha256(work_ref)?;
         if observed!=expected{
             tx.rollback().map_err(pg)?;
@@ -216,10 +293,18 @@ fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&s
                 "proof_payment_created":false}));
         }
     }
-    let Some((evidence,locator))=sensiblaw_formal_proof_bridge::discover_authenticated_formal_evidence_tx(&mut tx,&d.demand_ref).map_err(|e|e.to_string())? else{
+    let selector=guard.as_ref().zip(candidate_sha.as_deref()).map(|(g,s)|(g.checked,s,work_ref,g.expected));
+    let Some((evidence,locator))=sensiblaw_formal_proof_bridge::discover_authenticated_formal_evidence_selected_tx(
+        &mut tx,&d.demand_ref,selector,guard.is_none()).map_err(|e|e.to_string())? else{
         tx.rollback().map_err(pg)?;
         return Ok(json!({"status":"held_missing_independent_referee","work_ref":work_ref,"proof_payment_created":false}));
     };
+    let checked_binding=if let Some(g)=guard.as_ref(){
+        let raw=sensiblaw_formal_proof_bridge::read_source_bound_referee_receipt(&mut tx,&locator)
+            .map_err(|e|e.to_string())?;
+        Some(validate_checked_product(&serde_json::from_str(&raw).map_err(|e|e.to_string())?,
+            g.candidate,g.checked,work_ref,g.expected,&d.demand_ref,&d.statement_digest,&evidence.artifact_digest)?)
+    }else{None};
     // The original receipt is authoritative only for the exact demand.
     // Any changed nomination or wake failure rolls back this entire payment.
     sensiblaw_formal_proof_bridge::persist_authenticated_formal_evidence_tx(&mut tx,&evidence,&locator).map_err(|e|e.to_string())?;
@@ -229,7 +314,8 @@ fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&s
     Ok(json!({"status":"authenticated_formal_wake_recorded","work_ref":work_ref,"wake":wake,
        "independent_referee_paid":true,"numeric_closure_inferred":false,
        "preparation_currentness_guard_in_admission_transaction":guard.is_some(),
-       "execution_product_binding_paid":false}))
+       "execution_product_binding_paid":checked_binding.is_some(),
+       "checked_product_binding":checked_binding}))
 }
 
 #[cfg(test)]
@@ -254,5 +340,38 @@ mod wake_binding_tests{
             wake["formal_premise_observed_authenticated"]=json!(false);
             assert!(check_nomination_matches_wake(&n,&wake).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod checked_product_tests{
+    use super::*;
+    #[test]
+    fn independent_binding_rejects_fresh_readset_and_disallowed_axioms(){
+        let h="a".repeat(64);let p="b".repeat(64);
+        let candidate=json!({"schema":"slr.jmd-mathematical-candidate-product.v1",
+            "coordinates":{"statement_digest":"s","theorem":"T","lean_source_sha256":h}});
+        let c=hash(&candidate).unwrap();
+        let mut product=json!({"schema":"slr.checked-lean-product.v1","candidate_product_sha256":c,
+            "statement_digest":"s","theorem":"T","leaf_source_sha256":h,"artifact_digest":h,
+            "checker_digest":h,"dependency_digest":h,"toolchain_sha256":h,
+            "elaborated_type_sha256":h,"proof_witness_sha256":h,
+            "axiom_policy":"slr.lean-standard-axioms.v1","axioms":["Classical.choice","propext"]});
+        let id=hash(&product).unwrap();
+        let mut raw=json!({"slr_checked_product_binding":{"schema":"slr.checked-product-binding.v1",
+            "checked_product_sha256":id,"product":product},
+            "slr_jmd_application_binding":{"schema":"slr.jmd-checked-application.v1","work_ref":"w",
+              "demand_ref":"d","preparation_readset_sha256":p,"candidate_product_sha256":c,"checked_product_sha256":id},
+            "handoff":{"source_digest":h,"artifact_digest":h,"checker_digest":h,"dependency_digest":h}});
+        assert!(validate_checked_product(&raw,&candidate,&id,"w",&p,"d","s",&h).is_ok());
+        assert!(validate_checked_product(&raw,&candidate,&id,"w",&h,"d","s",&h).is_err());
+        assert!(validate_checked_product(&raw,&candidate,&id,"other",&p,"d","s",&h).is_err());
+        assert!(validate_checked_product(&raw,&candidate,&id,"w",&p,"other","s",&h).is_err());
+        product["axioms"]=json!(["sorryAx"]);
+        let bad=hash(&product).unwrap();
+        raw["slr_checked_product_binding"]["product"]=product;
+        raw["slr_checked_product_binding"]["checked_product_sha256"]=json!(bad);
+        raw["slr_jmd_application_binding"]["checked_product_sha256"]=json!(bad);
+        assert!(validate_checked_product(&raw,&candidate,&bad,"w",&p,"d","s",&h).is_err());
     }
 }

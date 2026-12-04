@@ -699,8 +699,23 @@ impl AuthenticatedFormalEvidencePayment {
 pub fn discover_authenticated_formal_evidence_tx(
     tx:&mut Transaction<'_>,demand_ref:&str,
 )->Result<Option<(FormalEvidenceReceiptInput,RefereeReceiptLocator)>,FormalProofBridgeError>{
+    discover_authenticated_formal_evidence_selected_tx(tx,demand_ref,None,false)
+}
+
+/// Select one independently issued application for an exact checked product.
+/// Selection narrows discovery; the original exact receipt authentication is
+/// still mandatory. Legacy-only is explicit and cannot consume modern rows.
+pub fn discover_authenticated_formal_evidence_selected_tx(
+    tx:&mut Transaction<'_>,demand_ref:&str,
+    product:Option<(&str,&str,&str,&str)>,legacy_only:bool,
+)->Result<Option<(FormalEvidenceReceiptInput,RefereeReceiptLocator)>,FormalProofBridgeError>{
     let isolation:String=tx.query_one("SHOW transaction_isolation",&[])?.get(0);
     if isolation!="serializable"{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    if legacy_only&&product.is_some(){return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    let (checked,candidate,work,preparation)=match product{
+        Some((a,b,c,d))=>(Some(a),Some(b),Some(c),Some(d)),
+        None=>(None,None,None,None),
+    };
     let demand=load_open_demand_tx(tx,demand_ref)?;
     require_read_only_referee_store(tx)?;
     let rows=tx.query("SELECT r.repo,r.sha,r.path,r.canonical_thread_id,
@@ -717,11 +732,20 @@ pub fn discover_authenticated_formal_evidence_tx(
             'statement_language',$11::text,'target_prover',$12::text,'dependent_refs',$13::text[])
           AND r.receipt_json @> '{\"status\":\"verified\",\"kernel_handoff_eligible\":true,
               \"authority_kind\":\"isolated_kernel_check\",\"candidate_only\":false,\"establishes_proof\":true}'::jsonb
+          AND ($14::text IS NULL OR (
+             r.receipt_json->'slr_checked_product_binding'->>'checked_product_sha256'=$14
+             AND r.receipt_json->'slr_jmd_application_binding'->>'checked_product_sha256'=$14
+             AND r.receipt_json->'slr_jmd_application_binding'->>'candidate_product_sha256'=$15
+             AND r.receipt_json->'slr_jmd_application_binding'->>'work_ref'=$16
+             AND r.receipt_json->'slr_jmd_application_binding'->>'preparation_readset_sha256'=$17))
+          AND (NOT $18::boolean OR (NOT (r.receipt_json ? 'slr_checked_product_binding')
+             AND NOT (r.receipt_json ? 'slr_jmd_application_binding')))
         ORDER BY r.repo,r.sha,r.path,r.canonical_thread_id LIMIT 2",
         &[&demand.demand_ref,&demand.obligation_ref,&demand.consumer_ref,&demand.pnf_revision_ref,
           &demand.statement_digest,&demand.requested_result_kind,&demand.source_revision_refs,
           &demand.residual_ref,&demand.proposition_ref,&demand.da51_address,
-          &demand.statement_language,&demand.target_prover,&demand.dependent_refs])?;
+          &demand.statement_language,&demand.target_prover,&demand.dependent_refs,
+          &checked,&candidate,&work,&preparation,&legacy_only])?;
     if rows.is_empty(){return Ok(None);}
     if rows.len()!=1{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
     let row=&rows[0];
