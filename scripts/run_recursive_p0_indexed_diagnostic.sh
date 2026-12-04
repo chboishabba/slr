@@ -11,9 +11,17 @@ mode="${1:---preflight}"
 : "${SLR_P0_OUT:?private diagnostic output directory}"
 [[ "$(git rev-parse HEAD)" == "$SLR_EXPECTED_HEAD" ]]
 [[ -z "$(git status --porcelain --untracked-files=no)" ]]
-DRIVER="${SLR_WORLD_DRIVER:-$PWD/target/debug/examples/recursive_world_campaign}"
-WORKER="${SLR_NATIVE_WORKER:-$PWD/target/debug/examples/scale1_long_document}"
+for c in jq sha256sum;do command -v "$c" >/dev/null;done
+: "${SLR_P0_BUILD_RECEIPT:?local exact-head build observation required}"
+jq -e --arg head "$SLR_EXPECTED_HEAD" --arg lock "$(sha256sum Cargo.lock|cut -d' ' -f1)" '
+  .schema=="slr.indexed-p0-local-build.v1" and .checkout_head==$head and .cargo_lock_sha256==$lock
+  and .offline_locked_build_completed==true' "$SLR_P0_BUILD_RECEIPT" >/dev/null
+DRIVER="$(jq -er '.driver_path' "$SLR_P0_BUILD_RECEIPT")"
+WORKER="$(jq -er '.worker_path' "$SLR_P0_BUILD_RECEIPT")"
 [[ -x "$DRIVER" && -x "$WORKER" ]]
+driver_sha="$(sha256sum "$DRIVER"|cut -d' ' -f1)"
+worker_sha="$(sha256sum "$WORKER"|cut -d' ' -f1)"
+jq -e --arg d "$driver_sha" --arg w "$worker_sha" '.driver_sha256==$d and .worker_sha256==$w' "$SLR_P0_BUILD_RECEIPT" >/dev/null
 for c in jq timeout sha256sum flock realpath mktemp;do command -v "$c" >/dev/null;done
 LIMIT="${SLR_TIMEOUT_SECONDS:-85}"
 [[ "$LIMIT" =~ ^[1-9][0-9]*$ ]] && ((LIMIT<=85))
@@ -24,7 +32,14 @@ mkdir "$scratch/a" "$scratch/b"
 trap 'rm -rf -- "$scratch"' EXIT
 call(){ timeout --kill-after=5s "${LIMIT}s" "$@"; }
 stage(){ local label="$1";shift; printf '[slr-preflight] %s\n' "$label" >&2
-  call "$@" >"$OUT/$label.json.tmp"; mv "$OUT/$label.json.tmp" "$OUT/$label.json"; }
+  local start end rc=0
+  start="$(date +%s%N)"
+  call "$@" >"$OUT/$label.json.tmp" 2>"$OUT/$label.stderr.log" || rc=$?
+  end="$(date +%s%N)"
+  jq -n --arg label "$label" --argjson elapsed "$((end-start))" --argjson status "$rc" \
+    '{stage:$label,elapsed_ns:$elapsed,exit_status:$status}' >"$OUT/$label.timing.json"
+  if ((rc!=0));then cat "$OUT/$label.stderr.log" >&2;return "$rc";fi
+  mv "$OUT/$label.json.tmp" "$OUT/$label.json"; }
 # Fresh observation files only; never consume a stale previous report.
 rm -f "$OUT/diagnostic.json"
 stage scope "$DRIVER" "$scratch/a" inspect-indexed "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF"
@@ -99,12 +114,11 @@ if [[ "$mode" == --warm-commit ]];then
   jq -e --slurpfile before "$OUT/warm-membership.json" '.==$before[0]' "$OUT/warm-membership-after.json" >/dev/null
   warm=true
 fi
-driver_sha="$(sha256sum "$DRIVER"|cut -d' ' -f1)"
-worker_sha="$(sha256sum "$WORKER"|cut -d' ' -f1)"
+[[ "$driver_sha" == "$(sha256sum "$DRIVER"|cut -d' ' -f1)" && "$worker_sha" == "$(sha256sum "$WORKER"|cut -d' ' -f1)" ]]
 jq -n --arg head "$SLR_EXPECTED_HEAD" --arg d "$driver_sha" --arg w "$worker_sha" \
   --arg mode "$mode" --argjson warm "$warm" --argjson unfinished "$unfinished" --argjson render "$render_recovered" --slurpfile scope "$OUT/scope.json" \
   '{schema:"slr.indexed-p0-diagnostic.v1",checkout_head:$head,driver_sha256:$d,worker_sha256:$w,
-   binary_build_head_authenticated:false,mode:$mode,pg_adopted_scope:$scope[0],
+   local_locked_build_receipt_checked:true,binary_build_head_authenticated:false,mode:$mode,pg_adopted_scope:$scope[0],
    fresh_directory_selection_recovery_consistent:true,nonvacuous_unfinished_recovery:$unfinished,retained_render_stale_and_missing_projection_recovery:$render,provider_or_parser_invoked:false,
    warm_reference_selected_counters_match:$warm,full_workload_acceptance_paid:false,
    integrated_release_paid:false,all_cache_loss_paid:false,all_physical_writes_measured:false}' >"$OUT/diagnostic.json.tmp"

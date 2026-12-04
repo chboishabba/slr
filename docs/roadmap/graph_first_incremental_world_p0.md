@@ -601,3 +601,13 @@ prepared/finalizer projection recovery, migration role preflight, historical
 adoption, integrated feedback/issuer/native ITIR execution. Source only;
 no Rust/SQL/kernel execution or CI. The 3741/50200/zero historical baseline
 remains an observation, not a new result.
+
+
+## R6 exact-head local build observation
+
+Source-written: bounded offline locked Cargo build from exact Git source archive,
+head-specific resumable target cache, executable digests checked before and after
+indexed diagnostics, per-stage timing and stderr retained. Not independent build
+attestation. See indexed_p0_local_diagnostic_runbook_20261204.md. Warm finalizer
+cold fallback and DDL, physical PG write attribution, schema/role preflight and
+full acceptance remain unpaid. No compilation, runtime or CI executed.
