@@ -44,6 +44,29 @@ if jq -e '.unfinished==true' "$a" >/dev/null;then
   id="$(jq -er '.selection_ref' "$pa")"; [[ "$id" =~ ^[a-f0-9]{64}$ ]]
   cmp "$scratch/a/route-selections/$id.json" "$scratch/b/route-selections/$id.json"
 fi
+# Empty recovery and a retained operation are distinct acceptance observations.
+unfinished="$(jq -er '.unfinished|tostring' "$a")"
+if [[ "${SLR_REQUIRE_UNFINISHED:-0}" == 1 && "$unfinished" != true ]];then
+  printf '%s\n' 'HOLD: no unfinished canonical acquisition; nonvacuous recovery not exercised' >&2
+  exit 3
+fi
+render_recovered=false
+if [[ "$unfinished" == true && "${SLR_REQUIRE_RETAINED_RENDER:-0}" == 1 ]];then
+  mkdir "$scratch/a/render" "$scratch/b/render"
+  # Deliberately stale exports in B; neither is a canonical input.
+  printf 'stale' >"$scratch/b/render/render.html"
+  printf '{}' >"$scratch/b/render/render-receipt.json"
+  stage render-a "$DRIVER" "$scratch/a" render-indexed "$pa" "$scratch/a/render" --reopen
+  stage render-b "$DRIVER" "$scratch/b" render-indexed "$pb" "$scratch/b/render" --reopen
+  for x in a b;do
+    jq -e '.render_ready==true and .provider_called==false and .pg_render_reopened==true and .candidate_only==true' "$OUT/render-$x.json" >/dev/null
+  done
+  cmp "$scratch/a/render/render.html" "$scratch/b/render/render.html"
+  cmp "$scratch/a/render/render-receipt.json" "$scratch/b/render/render-receipt.json"
+  render_recovered=true
+elif [[ "${SLR_REQUIRE_RETAINED_RENDER:-0}" == 1 ]];then
+  printf '%s\n' 'HOLD: retained rendering requires unfinished acquired operation' >&2; exit 3
+fi
 warm=false
 if [[ "$mode" == --warm-commit ]];then
   : "${SLR_WARM_REFERENCE:?historical native finalizer reference receipt}"
@@ -54,6 +77,10 @@ if [[ "$mode" == --warm-commit ]];then
     and .every_region_reloaded==true and .candidate_pnf_reopen_complete==true and .candidate_only==true
     and .creates_semantic_authority==false and (.total_structural_regions|type)=="number"
     and (.persisted_candidate_factor_count|type)=="number"' "$SLR_WARM_REFERENCE" >/dev/null
+  stage warm-membership "$DRIVER" "$scratch/a" inspect-indexed-parser "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" "$SLR_WARM_SOURCE_REVISION" "$SLR_WARM_PARSER_RUN"
+  jq -e --arg c "$SLR_CONSUMER_REF" --arg g "$SLR_CAMPAIGN_REF" --arg p "$SLR_WARM_PARSER_RUN" --arg r "$SLR_WARM_SOURCE_REVISION" '
+    .member==true and .consumer_ref==$c and .campaign_ref==$g and .parser_run_ref==$p and .source_revision_ref==$r and .candidate_only==true and .creates_semantic_authority==false
+    ' "$OUT/warm-membership.json" >/dev/null
   stage warm-status "$WORKER" status "$SLR_WARM_PARSER_RUN"
   jq -e --arg p "$SLR_WARM_PARSER_RUN" '.parser_run_ref==$p and .queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$OUT/warm-status.json" >/dev/null
   stage warm-finalizer "$WORKER" finalize "$SLR_WARM_PARSER_RUN"
@@ -68,15 +95,17 @@ if [[ "$mode" == --warm-commit ]];then
     and .candidate_only==true and .creates_semantic_authority==false
     and .l2_reconciliation_reused==true and .review_projection_reused==true and .auto_event_projection_reused==true
     ' "$OUT/warm-finalizer.json" >/dev/null
+  stage warm-membership-after "$DRIVER" "$scratch/a" inspect-indexed-parser "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" "$SLR_WARM_SOURCE_REVISION" "$SLR_WARM_PARSER_RUN"
+  jq -e --slurpfile before "$OUT/warm-membership.json" '.==$before[0]' "$OUT/warm-membership-after.json" >/dev/null
   warm=true
 fi
 driver_sha="$(sha256sum "$DRIVER"|cut -d' ' -f1)"
 worker_sha="$(sha256sum "$WORKER"|cut -d' ' -f1)"
 jq -n --arg head "$SLR_EXPECTED_HEAD" --arg d "$driver_sha" --arg w "$worker_sha" \
-  --arg mode "$mode" --argjson warm "$warm" --slurpfile scope "$OUT/scope.json" \
+  --arg mode "$mode" --argjson warm "$warm" --argjson unfinished "$unfinished" --argjson render "$render_recovered" --slurpfile scope "$OUT/scope.json" \
   '{schema:"slr.indexed-p0-diagnostic.v1",checkout_head:$head,driver_sha256:$d,worker_sha256:$w,
    binary_build_head_authenticated:false,mode:$mode,pg_adopted_scope:$scope[0],
-   fresh_directory_selection_recovery_consistent:true,provider_or_parser_invoked:false,
+   fresh_directory_selection_recovery_consistent:true,nonvacuous_unfinished_recovery:$unfinished,retained_render_stale_and_missing_projection_recovery:$render,provider_or_parser_invoked:false,
    warm_reference_selected_counters_match:$warm,full_workload_acceptance_paid:false,
    integrated_release_paid:false,all_cache_loss_paid:false,all_physical_writes_measured:false}' >"$OUT/diagnostic.json.tmp"
 mv "$OUT/diagnostic.json.tmp" "$OUT/diagnostic.json"

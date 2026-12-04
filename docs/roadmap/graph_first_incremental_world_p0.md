@@ -580,3 +580,24 @@ New revision-bound rendering is retained through a single operation incidence in
 ## R6 indexed pre-run diagnostic
 
 Source-written `scripts/run_recursive_p0_indexed_diagnostic.sh`, also reachable via `run_recursive_p0_acceptance.sh --diagnostic`. Default checks exact checkout, executable digests (not build attestation), canonical adopted scope, two independent disposable-directory PG recovery projections and optional parser status. Explicit `--warm-commit` requires exact historical reference receipt coordinates and a completed parser queue, reopens the existing native finalizer without invoking parser or provider, compares source/revision/region/factor coordinates and selected original write counters. Logs and reference receipt are observations, not runtime state. Each subprocess uses at most 85s + 5s termination grace. No fallback to legacy runner, no full acceptance claim, no automatic parsing/acquisition. New read-only inspect-indexed uses existing route workset owner. Retrieval and publication now also reopen retained PG render bytes before work, and render recovery rederives exact original projection. Not executed against operator DB; old render adoption, all-cache-loss proof, build provenance, full R2/R3/R4/R5 and integrated acceptance remain outstanding.
+
+
+## R1/R6 pre-run scope and nonvacuous recovery
+
+Source-written. The indexed diagnostic now distinguishes empty recovery from
+a retained unfinished operation; SLR_REQUIRE_UNFINISHED=1 holds on an empty
+campaign. SLR_REQUIRE_RETAINED_RENDER=1 exercises two disposable render
+projections (one absent, one deliberately stale) using the native
+render-indexed --reopen route, which refuses to call the provider if PG has
+no retained rendering. It compares exact HTML and original receipt bytes.
+Warm finalization requires a canonical scoped parser membership witness
+(sealed published campaign step or current unfinished acquisition with
+exact persisted retrieval binding and render digest) before and after
+execution. A historical unbound parser run is held for explicit adoption;
+a preparation before retrieval binding is not inferred. No semantic
+authority, no new tables, no migration performed. Still outstanding:
+exact build provenance, complete PG physical write attribution,
+prepared/finalizer projection recovery, migration role preflight, historical
+adoption, integrated feedback/issuer/native ITIR execution. Source only;
+no Rust/SQL/kernel execution or CI. The 3741/50200/zero historical baseline
+remains an observation, not a new result.

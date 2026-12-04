@@ -101,6 +101,11 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let db=load_database_config(None)?;
             emit(sensiblaw_pg_source_store::read_native_candidate_route_workset(&db,&a[2],&a[3],1)?)
         }
+        "inspect-indexed-parser"=>{
+            if a.len()!=6{return Err("inspect-indexed-parser CONSUMER CAMPAIGN SOURCE_REVISION PARSER_RUN".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::inspect_native_campaign_parser_membership(&db,&a[2],&a[3],&a[4],&a[5])?)
+        }
         "recover-indexed"=>{
             if a.len()!=4{return Err("recover-indexed CONSUMER CAMPAIGN".into());}
             let db=load_database_config(None)?;
@@ -151,7 +156,8 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                 "legacy_mirror_advanced":false,"acquired":acquired,"candidate_only":true}))
         }
         "render-indexed"=>{
-            if a.len()!=5||a[4]!="--acquire"{return Err("render-indexed PIN_JSON OUTPUT_DIR --acquire".into());}
+            if a.len()!=5||!matches!(a[4].as_str(),"--acquire"|"--reopen"){return Err("render-indexed PIN_JSON OUTPUT_DIR --acquire|--reopen".into());}
+            let reopen_only=a[4]=="--reopen";
             let (pin,bytes,selection)=pinned(root,Path::new(&a[2]))?;
             let db=load_database_config(None)?;
             let c=required(&pin,"consumer_ref")?;let g=required(&pin,"campaign_ref")?;
@@ -174,6 +180,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let (receipt,html,called)=match retained{
                 Some((receipt,html))=>(receipt,html,false),
                 None=>{
+                    if reopen_only{return Err("no canonical PG rendering to reopen; migration or acquisition held".into());}
                     if receipt_path.exists()||html_path.exists(){
                         return Err("unadopted legacy render cache; explicit migration required".into());
                     }

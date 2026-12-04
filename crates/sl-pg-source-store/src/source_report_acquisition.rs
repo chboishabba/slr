@@ -470,3 +470,40 @@ mod render_binding_tests{
         assert!(check_render_binding(&r,&original,&sha).is_err());
     }
 }
+
+
+/** Diagnostic membership only: a sealed publication or an exact retained
+ * retrieval binding at the current acquisition head. No semantic authority,
+ * parser start, lease, migration or write. A preparation which has not yet
+ * persisted its retrieval binding is deliberately not asserted as a member. */
+pub fn inspect_native_campaign_parser_membership(config:&DatabaseConfig,c:&str,g:&str,revision:&str,parser:&str)->Result<Value,String>{
+    if [c,g,revision,parser].iter().any(|x|x.trim().is_empty()){return Err("empty diagnostic scope".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let rows=tx.query("SELECT s.operation_ref,s.step_ref
+      FROM ingest.source_report_candidate_delta d
+      JOIN ingest.source_report_campaign_step s USING(consumer_ref,delta_ref)
+      JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+      WHERE d.consumer_ref=$1 AND s.campaign_ref=$2 AND d.source_revision_ref=$3
+        AND d.parser_run_ref=$4 AND d.sealed AND s.sequence<=h.sequence
+        AND (s.sequence<h.sequence OR s.step_ref=h.head_ref)
+      ORDER BY s.sequence LIMIT 2",&[&c,&g,&revision,&parser]).map_err(pg)?;
+    let pending=tx.query_opt("SELECT w.operation_ref,w.binding->>'render_sha256'
+      FROM ingest.source_report_provider_workset w
+      JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+      JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+      JOIN ingest.source_report_acquisition_render r USING(consumer_ref,campaign_ref,operation_ref)
+      WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.binding->>'source_revision_ref'=$3
+        AND w.binding->>'parser_run_ref'=$4 AND w.binding->>'render_sha256'=r.payload_sha256
+        AND a.published_step_ref IS NULL AND a.outcome->'result' ? 'Ok'
+        AND a.expected_sequence=h.sequence AND a.expected_head_ref=h.head_ref",
+      &[&c,&g,&revision,&parser]).map_err(pg)?;
+    let published=rows.iter().map(|r|json!({"operation_ref":r.get::<_,String>(0),"step_ref":r.get::<_,String>(1)})).collect::<Vec<_>>();
+    let pending=pending.map(|r|json!({"operation_ref":r.get::<_,String>(0),"render_sha256":r.get::<_,String>(1)}));
+    let member=!published.is_empty()||pending.is_some();
+    tx.rollback().map_err(pg)?;
+    Ok(json!({"schema":"slr.indexed-parser-membership.v1","consumer_ref":c,"campaign_ref":g,
+      "source_revision_ref":revision,"parser_run_ref":parser,"member":member,
+      "published_witnesses":published,"pending_witness":pending,"candidate_only":true,"creates_semantic_authority":false}))
+}
