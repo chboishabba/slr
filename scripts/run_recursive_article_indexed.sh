@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${SLR_WORLD_ROOT:?original/adopted campaign artifact root}"
 : "${SLR_CAMPAIGN_REF:?exact adopted PG campaign}"
-: "${SLR_ORIGINAL_RESIDUAL_JSON:?exact adopted residual inventory}"
+: "${SLR_CONSUMER_REF:?exact adopted PG consumer}"
 : "${SLR_PARSER_VERSION:?}"
 : "${SLR_PARSER_MODEL:?}"
 : "${SLR_PARSER_CONFIG_JSON:?}"
@@ -48,19 +48,17 @@ driver(){ call "$DRIVER" "$root" "$@"; }
 # not this pointer, decides whether provider I/O or publication is required.
 pointer="$root/indexed-active-pin"
 tmp="$root/indexed-operation.json.tmp"
-if [[ ! -s "$pointer" ]];then
-  consumer="$(jq -er '.consumer_ref' "$SLR_ORIGINAL_RESIDUAL_JSON")"
-  driver recover-indexed "$consumer" "$SLR_CAMPAIGN_REF" >"$tmp"
-  if jq -e '.unfinished==false' "$tmp" >/dev/null;then
-    driver plan-indexed "$SLR_CAMPAIGN_REF" "$SLR_ORIGINAL_RESIDUAL_JSON" --commit >"$tmp"
-    if jq -e '.held!=null' "$tmp" >/dev/null;then cat "$tmp";exit 4;fi
-    if jq -e '.stop==true' "$tmp" >/dev/null;then cat "$tmp";exit 0;fi
-  fi
-  jq -er '.pin' "$tmp" >"$pointer.tmp"
-  mv "$pointer.tmp" "$pointer"
+# Always recover from PG; a stale/missing active pointer cannot select work.
+driver recover-indexed "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" >"$tmp"
+if jq -e '.unfinished==false' "$tmp" >/dev/null;then
+  driver plan-indexed-pg "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" --commit >"$tmp"
+  if jq -e '.held!=null' "$tmp" >/dev/null;then cat "$tmp";exit 4;fi
+  if jq -e '.stop==true' "$tmp" >/dev/null;then cat "$tmp";exit 0;fi
 fi
-pin="$(cat "$pointer")"
-jq -e --arg c "$SLR_CAMPAIGN_REF" '.campaign_ref==$c' "$pin" >/dev/null
+pin="$(jq -er '.pin' "$tmp")"
+printf '%s\n' "$pin" >"$pointer.tmp"
+mv "$pointer.tmp" "$pointer"
+jq -e --arg c "$SLR_CAMPAIGN_REF" --arg u "$SLR_CONSUMER_REF" '.campaign_ref==$c and .consumer_ref==$u' "$pin" >/dev/null
 id="$(jq -er '.selection_ref' "$pin")"
 [[ "$id" =~ ^[a-f0-9]{64}$ ]]
 dir="$root/indexed-articles/$id"

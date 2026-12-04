@@ -11,14 +11,18 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
         let original=fs::read(root.join("state.json"))?;
         return emit(adopt_native_candidate_campaign(&db,&a[2],&a[3],&a[4],&sha(&original))?);
     }
-    if a.len()!=5||a[1]!="plan-indexed"||a[4]!="--commit"{
-        return Err("plan-indexed CAMPAIGN ORIGINAL_RESIDUAL_JSON --commit".into());
+    if a.len()!=5||!matches!(a[1].as_str(),"plan-indexed"|"plan-indexed-pg")||a[4]!="--commit"{
+        return Err("plan-indexed-pg CONSUMER CAMPAIGN --commit | plan-indexed CAMPAIGN ORIGINAL_RESIDUAL_JSON --commit (historical comparator)".into());
     }
-    let input=value(Path::new(&a[3]))?;
-    let consumer=required(&input,"consumer_ref")?;
-    let residuals:Vec<ProofResidual>=serde_json::from_value(input["residuals"].clone())?;
     let db=load_database_config(None)?;
-    let campaign=&a[2];
+    let (consumer,campaign,residuals):(String,String,Vec<ProofResidual>)=if a[1]=="plan-indexed-pg"{
+        let rows=sensiblaw_pg_source_store::read_native_candidate_adopted_residuals(&db,&a[2],&a[3])?;
+        (a[2].clone(),a[3].clone(),rows.into_iter().map(serde_json::from_value).collect::<Result<_,_>>()?)
+    }else{
+        let input=value(Path::new(&a[3]))?;
+        (required(&input,"consumer_ref")?.to_owned(),a[2].clone(),serde_json::from_value(input["residuals"].clone())?)
+    };
+    let consumer=consumer.as_str();let campaign=campaign.as_str();
     let (receipt,seq,head)=match select_indexed_article_route(&db,consumer,campaign,residuals)?{
         IndexedArticlePlan::Held=>return emit(json!({"held":"unfinished native acquisition","candidate_only":true})),
         IndexedArticlePlan::Exhausted=>return emit(json!({"stop":true,"candidate_only":true,"proof_closure_paid":false})),

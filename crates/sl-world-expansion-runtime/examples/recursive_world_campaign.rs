@@ -253,7 +253,7 @@ fn run()->Res<()>{
     if matches!(op,"pg-import-plan"|"pg-import-batch"|"pg-import-seal"){
         return legacy_import::run(root,&a);
     }
-    if matches!(op,"pg-adopt"|"plan-indexed"){return indexed_select::run(root,&a);}
+    if matches!(op,"pg-adopt"|"plan-indexed"|"plan-indexed-pg"){return indexed_select::run(root,&a);}
     if matches!(op,"next-indexed"|"render-indexed"|"prepare-indexed"|"retrieve-indexed"|"reenter-indexed"|"mp-indexed"|"mp-migrate-indexed"|"mp-panel-indexed"|"mp-audit-indexed"|"seed-indexed"|"bounds-indexed"|"recover-indexed"){return indexed_lifecycle::run(root,&a);}
     if matches!(op,"jmd-install-indexed"|"jmd-replay-indexed"|"jmd-plan-indexed"|"jmd-dispatch-indexed"|"jmd-referee-indexed"|"jmd-referee-indexed-legacy"|"jmd-referee-indexed-guarded"|"jmd-reopen-indexed-checked-product"|"jmd-compile-indexed"|"jmd-compile-indexed-batch"|"jmd-compile-indexed-factored-batch"|"jmd-execute-indexed-factored-batch"){return indexed_jmd::run(root,&a);}
     let mut s=load_state(root)?;
