@@ -79,6 +79,27 @@ fn lock_head(tx:&mut Transaction<'_>,consumer:&str,campaign:&str)->Result<(i64,S
         .ok_or("unknown campaign publication scope")?;
     Ok((row.get(0),row.get(1)))
 }
+/// Called only from the sealed baseline adoption transaction, after exact
+/// historical outcome and packet membership have been checked. No new attempt.
+pub(crate) fn adopt_acquired_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,head:&str,
+    selection:&Value,packet:&Value)->Result<Value,String>{
+    let bytes=serde_json::to_vec(selection).map_err(|e|e.to_string())?;
+    let (route,sel)=check_selection(c,&bytes)?;
+    if selection["historical_continuation"]["manifest_ref"].as_str().is_none()
+        ||packet["receipt"]["candidate_route"]!=route{return Err("foreign historical continuation".into());}
+    let op=digest(&json!(["slr.candidate-acquisition.v1",c,g,0,head,sel]))?;
+    let outcome=json!({"schema":"slr.native-candidate-acquisition-outcome.v1","route":route,
+        "selection_ref":sel,"result":{"Ok":packet},"candidate_only":true,"proof_payment_created":false});
+    let outcome_ref=digest(&outcome)?;
+    tx.execute("INSERT INTO ingest.source_report_acquisition
+        (consumer_ref,campaign_ref,operation_ref,expected_sequence,expected_head_ref,route,selection_ref,
+         selection_bytes,fence,lease_until,outcome,outcome_ref)
+         VALUES($1,$2,$3,0,$4,$5,$6,$7,1,clock_timestamp(),$8,$9)",
+        &[&c,&g,&op,&head,&route,&sel,&bytes,&outcome,&outcome_ref]).map_err(pg)?;
+    Ok(json!({"operation_ref":op,"route":route,"selection_ref":sel,"outcome_ref":outcome_ref,
+        "provider_called":false,"additional_attempts":0,"source_publication_paid":false}))
+}
+
 /// Same selection + head identifies the operation. A live lease is not stolen.
 /// Expired leases can resume with a new fence. A committed result is returned
 /// before checking the live head, and never replaced.

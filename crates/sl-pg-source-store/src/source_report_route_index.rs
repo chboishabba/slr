@@ -71,7 +71,7 @@ fn checked_bounds(v:&Value)->Result<(i64,i64),String>{
 struct Baseline{
     routes:BTreeMap<String,(i64,Option<Value>,Option<String>)>,
     origins:Vec<Value>,article_depths:BTreeMap<String,i64>,edges:Vec<Value>,
-    bounds:Value,attempted:i64,
+    bounds:Value,attempted:i64,active:Option<String>,
 }
 /// Cold reference boundary: original stored shortest depths are validated
 /// against all acquired aliases and every parent witness, including seeds.
@@ -85,7 +85,11 @@ fn compile_baseline(records:Vec<(Value,Value)>)->Result<Baseline,String>{
         let k=key.as_array().filter(|a|a.len()==2).ok_or("invalid archived state key")?;
         match k[0].as_str().ok_or("missing state field")?{
             "bounds"=>b.bounds=v,
-            "active"=>{active_seen=true;if !v.is_null(){return Err("finish original active route before adoption".into());}},
+            "active"=>{
+                if active_seen||!k[1].is_null(){return Err("duplicate or foreign active coordinate".into());}
+                active_seen=true;
+                if !v.is_null(){b.active=Some(v.as_str().filter(|s|!s.trim().is_empty()).ok_or("invalid active route")?.to_owned());}
+            },
             "origins"=>{let r=k[1].as_str().ok_or("invalid route")?.to_owned();if origins.insert(r,v).is_some(){return Err("duplicate route".into());}},
             "outcomes"=>{let r=k[1].as_str().ok_or("invalid outcome route")?.to_owned();if outcomes.insert(r,v).is_some(){return Err("duplicate outcome".into());}},
             "packets"=>{if !packet_keys.insert(article_key(&k[1])?){return Err("duplicate packet key".into());}},
@@ -112,7 +116,9 @@ fn compile_baseline(records:Vec<(Value,Value)>)->Result<Baseline,String>{
             let obj=v.as_object().filter(|x|x.len()==1).ok_or("invalid typed outcome")?;
             if let Some(a)=obj.get("Acquired"){
                 let k=article_key(a)?;
-                if !packet_keys.contains(&k)||!completed.contains(route){return Err("uncompleted original acquired route".into());}
+                if !packet_keys.contains(&k)||(!completed.contains(route)&&b.active.as_ref()!=Some(route)){
+                    return Err("uncompleted non-active original acquired route".into());
+                }
                 b.article_depths.entry(k.clone()).and_modify(|d|*d=(*d).min(depth)).or_insert(depth);
                 key=Some(k);
             }else if obj.get("Failed").and_then(Value::as_str).map_or(true,|s|s.is_empty()){
@@ -124,6 +130,14 @@ fn compile_baseline(records:Vec<(Value,Value)>)->Result<Baseline,String>{
     if !outcomes.is_empty()||b.article_depths.keys().cloned().collect::<BTreeSet<_>>()!=packet_keys
       ||completed.iter().any(|r|b.routes.get(r).and_then(|x|x.2.as_ref()).is_none()){
         return Err("unbound original outcome/packet/completion".into());}
+    if let Some(route)=&b.active{
+        // A completed route being explicitly reopened/upgraded is a
+        // different migration case; do not relabel its historical state.
+        if completed.contains(route)||b.routes.get(route).and_then(|x|x.2.as_ref()).is_none(){
+            return Err("active continuation must be acquired and not completed".into());
+        }
+        if b.routes[route].0>checked_bounds(&b.bounds)?.0{return Err("active route outside historical breadth".into());}
+    }
     for (route,os) in origins{
         let mut seen=BTreeSet::new();
         for o in os.as_array().ok_or("invalid origins")?{
@@ -145,7 +159,8 @@ fn compile_baseline(records:Vec<(Value,Value)>)->Result<Baseline,String>{
     Ok(b)
 }
 
-/// Explicit cold adoption of a sealed, quiescent genesis manifest. No parser
+/// Explicit cold adoption of a sealed genesis manifest, including one exact
+/// acquired but unfinished historical route. No parser
 /// execution or new provider calls. One serializable transaction; if the
 /// bounded cold import is too large it rolls back rather than half activating.
 pub fn adopt_native_candidate_campaign(config:&DatabaseConfig,c:&str,g:&str,manifest:&str,original_state_sha256:&str)->Result<Value,String>{
@@ -221,8 +236,32 @@ pub fn adopt_native_candidate_campaign(config:&DatabaseConfig,c:&str,g:&str,mani
         tx.execute("INSERT INTO ingest.source_report_campaign_baseline_edge(consumer_ref,campaign_ref,manifest_ref,request_ref)
           SELECT $1,$2,$3,unnest($4::text[])",&[&c,&g,&manifest,&refs]).map_err(pg)?;
     }
+    // The baseline has already counted the historical outcome. Install the
+    // existing acquired/unpublished slot directly, without invoking the
+    // fresh reservation/outcome accounting or inventing a provider call.
+    let continuation=if let Some(route)=&b.active{
+        let (depth,outcome,_)=b.routes.get(route).ok_or("missing active route")?;
+        let article=&outcome.as_ref().ok_or("missing active outcome")?["Acquired"];
+        let key=json!(["packets",article]).to_string();
+        let row=tx.query_one("SELECT r.payload_sha256 FROM ingest.source_report_campaign_import_record r
+            WHERE consumer_ref=$1 AND campaign_ref=$2 AND manifest_ref=$3 AND kind='state' AND record_key=$4",
+            &[&c,&g,&manifest,&key]).map_err(pg)?;
+        let packet_sha:String=row.get(0);
+        let packet:Value=serde_json::from_slice(&crate::source_report_campaign_import::read_bytes(&mut tx,c,&packet_sha)?)
+            .map_err(|e|e.to_string())?;
+        if packet_key(&packet)?!=*article||packet["receipt"]["candidate_route"]!=*route{
+            return Err("active alias lacks exact route-specific retained packet".into());
+        }
+        let origins=read_origins_on_tx(&mut tx,c,g,route)?;
+        let selection=json!({"schema":"slr.recursive-route-selection.v2","consumer_ref":c,
+            "bounds":b.bounds,"selection":{"route":route,"depth":depth,"gap_refs":[],"gap_witnesses":[]},
+            "origin_witnesses":origins,"native_route_epoch":0,"candidate_only":true,"proof_payment_created":false,
+            "historical_continuation":{"manifest_ref":manifest,"original_state_sha256":original_state_sha256,
+                "packet_sha256":packet_sha,"original_ranking_recertified":false}});
+        Some(crate::source_report_acquisition::adopt_acquired_on_tx(&mut tx,c,g,&h.get::<_,String>(1),&selection,&packet)?)
+    }else{None};
     tx.commit().map_err(pg)?;
-    Ok(json!({"manifest_ref":manifest,"typed_baseline_adopted":true,"routes":b.routes.len(),
+    Ok(json!({"manifest_ref":manifest,"active_continuation":continuation,"typed_baseline_adopted":true,"routes":b.routes.len(),
         "origins":b.origins.len(),"edges":edges.len(),"attempted":b.attempted,"candidate_only":true,
         "legacy_runtime_retired":false,"registered_dependency_dispatch_paid":false}))
 }
@@ -499,6 +538,11 @@ mod tests{
           (json!(["outcomes","a"]),json!({"Acquired":key})),
           (json!(["completed","a"]),json!("a")),(json!(["discovery_v2_completed","a"]),json!("a"))];
         assert_eq!(compile_baseline(rows.clone()).unwrap().routes["b"].0,1);
+        let mut active=rows.clone();
+        active[1].1=json!("a");active.truncate(6);
+        let b=compile_baseline(active.clone()).unwrap();
+        assert_eq!(b.active.as_deref(),Some("a"));assert_eq!(b.attempted,1);
+        active[1].1=json!("b");assert!(compile_baseline(active).is_err());
         let mut bad=rows;bad[4].1[0]["depth"]=json!(2);assert!(compile_baseline(bad).is_err());
     }
 }
