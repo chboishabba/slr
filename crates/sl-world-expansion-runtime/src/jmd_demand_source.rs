@@ -435,64 +435,46 @@ fn shared_module_keeps_distinct_theorems_and_one_property_check(){
 pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfig,
     c:&str,g:&str,op:&str,q:&str,rev:u64,head:&str,works:&[String])
     ->Result<(std::collections::BTreeMap<String,String>,Value),String>{
-    use std::collections::{BTreeMap,BTreeSet,HashSet};
-    use sensiblaw_pg_source_store::{plan_indexed_jmd_registered_work,load_formal_proposition_preimage,read_indexed_jmd_entity};
-    if !supported_head(head)||!identifier(q,'Q')||rev==0||works.is_empty()||works.len()>64{
-        return Err("invalid or oversized exact entity batch".into());
-    }
-    let keys:BTreeSet<_>=works.iter().collect();
-    if keys.len()!=works.len()||keys.iter().any(|w|w.trim().is_empty()){
-        return Err("duplicate or empty work coordinate".into());
-    }
-    let plan=plan_indexed_jmd_registered_work(db,c,g,op,head)?;
-    let job=plan["jobs"].as_array().ok_or("missing indexed jobs")?.iter()
-        .find(|j|j["qid"]==q&&j["revision"].as_u64()==Some(rev))
-        .ok_or("foreign indexed batch entity")?;
-    let input=load_exact_indexed_input(db,c,g,op,q,rev)?;
+    use std::collections::{BTreeMap,HashSet};
+    use sensiblaw_pg_source_store::{read_indexed_jmd_preparation_snapshot,indexed_jmd_preparation_matches};
+    if !supported_head(head)||!identifier(q,'Q')||rev==0{return Err("invalid exact entity batch".into());}
+    let snapshot=read_indexed_jmd_preparation_snapshot(db,c,g,op,q,rev,head,works)?;
+    sensiblaw_wikimedia_candidate_provider::parse_exact_entity_json(q,rev,&snapshot.raw).map_err(|e|format!("{e:?}"))?;
+    let input=ExactIndexedInput{pin:snapshot.pin.clone(),raw:snapshot.raw.clone()};
     let input_digest=hash(&input.raw);
-    if job["input_sha256"]!=input_digest{return Err("changed batch source digest".into());}
-    let mut selected=BTreeMap::<String,&Value>::new();
-    for w in job["registered_work"].as_array().ok_or("missing registered work")?{
-        let id=w["work_ref"].as_str().ok_or("missing work coordinate")?;
-        if !works.iter().any(|k|k==id){continue;}
-        if let Some(old)=selected.insert(id.to_owned(),w){
-            if old!=w{return Err("conflicting exact work coordinates".into());}
-        }
-    }
-    if selected.len()!=works.len(){return Err("foreign requested batch work".into());}
+    let selected=&snapshot.selected;
     let mut preimages=BTreeMap::<String,Option<Premise>>::new();
     let mut missing=HashSet::new();
-    let mut demand_reads=0usize;
     for w in selected.values(){
-        if w["statement_language"]!=LANGUAGE||w["target_prover"]!="jmd"||w["requested_result_kind"]!="formal-proof"{
-            return Err("foreign batch proof route".into());
-        }
         let d=&w["demand"];
         let id=d["demand_ref"].as_str().ok_or("missing demand identity")?;
         let digest=d["statement_digest"].as_str().ok_or("missing statement digest")?;
         if preimages.contains_key(id){continue;}
-        let p=load_formal_proposition_preimage(db,c,id,LANGUAGE,digest)?
-            .map(|b|decode_canonical_premise(&b)).transpose()?;
+        let p=snapshot.preimages.get(id).ok_or("missing snapshot preimage")?.as_deref()
+            .map(decode_canonical_premise).transpose()?;
         if p.is_none(){missing.insert(digest.to_owned());}
-        preimages.insert(id.to_owned(),p);demand_reads+=1;
+        preimages.insert(id.to_owned(),p);
     }
-    let report_observed=!missing.is_empty();
+    let demand_reads=preimages.len();
+    let report_observed=snapshot.report_observed;
     let mut recovered=std::collections::HashMap::new();
     let mut report_digest=None;
     let mut report_rows=0usize;
-    if !missing.is_empty(){
-        if let Some((report,h))=reopen_checked_report(db,c,q,rev,head,&input)?{
-            report_rows=report["statements"].as_array().ok_or("missing original rows")?.len();
-            recovered=recover_report_batch(&report,q,rev,&missing)?;
-            report_digest=Some(h);
-        }
+    if let Some((status,report_bytes))=&snapshot.report{
+        let raw_json:Value=serde_json::from_slice(&input.raw).map_err(|e|e.to_string())?;
+        let report:Value=serde_json::from_slice(report_bytes).map_err(|e|e.to_string())?;
+        let result=crate::recursive_jmd_replay::validate_report(&raw_json,&report,q,rev,&input_digest)?;
+        if !matches!(*status,0|3)||(*status==0)!=(result["status"]=="checked"){return Err("golden runner status mismatch".into());}
+        report_rows=report["statements"].as_array().ok_or("missing original rows")?.len();
+        recovered=recover_report_batch(&report,q,rev,&missing)?;
+        report_digest=Some(hash(report_bytes));
     }
     let shared_import=head==GOLDEN_SHARED_IMPORT;
     let mut sources=BTreeMap::<String,String>::new();
     let mut compiled=BTreeMap::<String,(Premise,Value)>::new();
     let mut receipts=BTreeMap::<String,Value>::new();
     let mut total_bytes=0usize;
-    for (id,w) in &selected{
+    for (id,w) in selected{
         let d=&w["demand"];
         let demand=d["demand_ref"].as_str().ok_or("missing demand identity")?;
         let digest=d["statement_digest"].as_str().ok_or("missing statement digest")?;
@@ -536,7 +518,7 @@ pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfi
             compiled.insert(digest.to_owned(),(p.clone(),r.clone()));
             r
         };
-        receipt["registered_work"]=(*w).clone();
+        receipt["registered_work"]=w.clone();
         receipt["provider_pin"]=input.pin.clone();
         receipt["all_property_artifact_sha256"]=if origin=="original_report"{json!(report_digest)}else{Value::Null};
         receipt["statement_preimage_origin"]=json!(origin);
@@ -567,47 +549,19 @@ pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfi
     for work in receipts.values_mut(){
         if work["status"]=="candidate_source_prepared"{bind_candidate_product(&mut work["receipt"])?;}
     }
-    // Reopen positive and negative preimage observations. The existing loader
-    // revalidates live demand identity; no new cache or persistence schema.
-    let mut recheck_reads=0usize;
-    for w in selected.values(){
-        let d=&w["demand"];
-        let id=d["demand_ref"].as_str().ok_or("missing demand identity")?;
-        if !preimages.contains_key(id){return Err("missing original preimage observation".into());}
+    // Reopen in a second coherent snapshot after generation. No transaction
+    // spans source generation or a later external kernel invocation.
+    let latest=read_indexed_jmd_preparation_snapshot(db,c,g,op,q,rev,head,works)?;
+    if !indexed_jmd_preparation_matches(&snapshot,&latest){
+        return Err("batch registered preparation readset changed".into());
     }
-    // Each distinct demand is rechecked once, even if multiple nominations
-    // select it. The digest comes from the original registered work.
-    let mut rechecked=BTreeSet::new();
-    for w in selected.values(){
-        let d=&w["demand"];
-        let id=d["demand_ref"].as_str().ok_or("missing demand identity")?;
-        if !rechecked.insert(id){continue;}
-        let digest=d["statement_digest"].as_str().ok_or("missing statement digest")?;
-        let after=load_formal_proposition_preimage(db,c,id,LANGUAGE,digest)?
-            .map(|b|decode_canonical_premise(&b)).transpose()?;
-        if preimages.get(id)!=Some(&after){return Err("batch preimage readset changed".into());}
-        recheck_reads+=1;
-    }
-    // Reopen the exact selected nominations, input and (if read) report
-    // coordinates. No claim of all future/negative dependencies or admission.
-    let latest=plan_indexed_jmd_registered_work(db,c,g,op,head)?;
-    let current=latest["jobs"].as_array().ok_or("missing current jobs")?.iter()
-        .find(|j|j["qid"]==q&&j["revision"].as_u64()==Some(rev))
-        .ok_or("batch entity no longer registered")?;
-    let live=current["registered_work"].as_array().ok_or("missing current work")?;
-    if current["input_sha256"]!=input_digest||selected.values().any(|w|!live.iter().any(|r|r==*w))
-        ||current["phase"]=="held_missing_sealed_entity"
-        ||(report_observed&&(current["artifact_sha256"]!=json!(report_digest)
-            ||current["exit_code"]!=job["exit_code"]))
-        ||read_indexed_jmd_entity(db,c,g,op,q)?!=input.pin{
-        return Err("batch registered readset changed".into());
-    }
+    let recheck_reads=latest.preimages.len();
     let preimage_presence: BTreeMap<_,_>=preimages.iter().map(|(id,p)|(id,p.is_some())).collect();
     let preparation_readset=json!({"schema":"slr.jmd-preparation-readset.v1",
         "stored_preimage_presence_by_demand":preimage_presence,
         "report_observed":report_observed,"report_sha256":report_digest,
         "scope_and_nominations_retained_in_work_receipts":true,
-        "atomic_snapshot":false,"execution_dependency_completeness_paid":false});
+        "atomic_snapshot":true,"atomic_publication":false,"execution_dependency_completeness_paid":false});
     let manifest=json!({"schema":if shared_import{"slr.jmd-entity-candidate-batch.v2"}else{"slr.jmd-entity-candidate-batch.v1"},"shared_import_candidate":shared_import,"consumer_ref":c,
         "campaign_ref":g,"operation_ref":op,"qid":q,"revision":rev,"golden_head":head,
         "input_sha256":input_digest,"provider_pin":input.pin,

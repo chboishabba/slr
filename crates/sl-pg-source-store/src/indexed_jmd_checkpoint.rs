@@ -40,8 +40,12 @@ pub fn install_indexed_jmd_checkpoint(db:&DatabaseConfig)->Result<(),String>{
 }
 /// Only a published, immutable provider readset can nominate an entity.
 pub fn read_indexed_jmd_entity(db:&DatabaseConfig,c:&str,g:&str,op:&str,qid:&str)->Result<Value,String>{
+ let mut client=connect(db)?;let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;bound(&mut tx)?;
+ let pin=read_indexed_jmd_entity_tx(&mut tx,c,g,op,qid)?;
+ tx.rollback().map_err(pg)?;Ok(pin)
+}
+fn read_indexed_jmd_entity_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,qid:&str)->Result<Value,String>{
  let key=serde_json::to_string(qid).map_err(|e|e.to_string())?;
- let mut client=connect(db)?;let mut tx=client.build_transaction().read_only(true).start().map_err(pg)?;bound(&mut tx)?;
  let row=tx.query_opt("SELECT p.payload_sha256,b.bytes FROM ingest.source_report_campaign_step_provider p
  JOIN ingest.source_report_campaign_step s USING(consumer_ref,campaign_ref,operation_ref)
  JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
@@ -51,8 +55,7 @@ pub fn read_indexed_jmd_entity(db:&DatabaseConfig,c:&str,g:&str,op:&str,qid:&str
  &[&c,&g,&op,&key,&(CAP as i64)]).map_err(pg)?.ok_or("no sealed entity provider record")?;
  let digest:String=row.get(0);let raw:Vec<u8>=row.get(1);
  if hash(&raw)!=digest{return Err("sealed entity digest mismatch".into());}
- let pin=decode_entity_pin(&raw,qid,&digest)?;
- tx.rollback().map_err(pg)?;Ok(pin)
+ decode_entity_pin(&raw,qid,&digest)
 }
 fn decode_entity_pin(raw:&[u8],qid:&str,digest:&str)->Result<Value,String>{
  let v:Value=serde_json::from_slice(raw).map_err(|e|e.to_string())?;
@@ -70,11 +73,15 @@ fn decode_entity_pin(raw:&[u8],qid:&str,digest:&str)->Result<Value,String>{
 }
 use crate::source_report_campaign_import::{read_bytes,put_bytes};
 pub fn read_indexed_jmd_input(db:&DatabaseConfig,c:&str,q:&str,rev:u64)->Result<Option<Vec<u8>>,String>{
- let mut client=connect(db)?;let mut tx=client.build_transaction().read_only(true).start().map_err(pg)?;bound(&mut tx)?;
+ let mut client=connect(db)?;let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;bound(&mut tx)?;
+ let out=read_indexed_jmd_input_tx(&mut tx,c,q,rev)?;
+ tx.rollback().map_err(pg)?;Ok(out)
+}
+fn read_indexed_jmd_input_tx(tx:&mut Transaction<'_>,c:&str,q:&str,rev:u64)->Result<Option<Vec<u8>>,String>{
  let rev=rev.to_string();
  let out=match tx.query_opt("SELECT input_sha256 FROM execution.slr_jmd_indexed_input WHERE consumer_ref=$1 AND qid=$2 AND revision=$3",&[&c,&q,&rev]).map_err(pg)?{
- Some(r)=>Some(read_bytes(&mut tx,c,&r.get::<_,String>(0))?),None=>None};
- tx.rollback().map_err(pg)?;Ok(out)
+ Some(r)=>Some(read_bytes(tx,c,&r.get::<_,String>(0))?),None=>None};
+ Ok(out)
 }
 /// Caller must first run the original exact EntityData parser. This is storage,
 /// not proof authority; the runtime rechecks raw bytes on every reopen.
@@ -86,12 +93,16 @@ pub fn record_indexed_jmd_input(db:&DatabaseConfig,c:&str,q:&str,rev:u64,b:&[u8]
  if actual!=h{return Err("conflicting exact EntityData input".into());}tx.commit().map_err(pg)
 }
 pub fn read_indexed_jmd_replay(db:&DatabaseConfig,c:&str,q:&str,rev:u64,head:&str,digest:&str)->Result<Option<(i32,Vec<u8>)>,String>{
+ let mut client=connect(db)?;let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;bound(&mut tx)?;
+ let out=read_indexed_jmd_replay_tx(&mut tx,c,q,rev,head,digest)?;
+ tx.rollback().map_err(pg)?;Ok(out)
+}
+fn read_indexed_jmd_replay_tx(tx:&mut Transaction<'_>,c:&str,q:&str,rev:u64,head:&str,digest:&str)->Result<Option<(i32,Vec<u8>)>,String>{
  if !hex(head,40)||!hex(digest,64){return Err("invalid replay coordinate".into());}
- let mut client=connect(db)?;let mut tx=client.build_transaction().read_only(true).start().map_err(pg)?;bound(&mut tx)?;
  let rev=rev.to_string();
  let out=match tx.query_opt("SELECT exit_code,artifact_sha256 FROM execution.slr_jmd_indexed_replay WHERE consumer_ref=$1 AND qid=$2 AND revision=$3 AND golden_head=$4 AND input_sha256=$5",&[&c,&q,&rev,&head,&digest]).map_err(pg)?{
- Some(r)=>Some((r.get(0),read_bytes(&mut tx,c,&r.get::<_,String>(1))?)),None=>None};
- tx.rollback().map_err(pg)?;Ok(out)
+ Some(r)=>Some((r.get(0),read_bytes(tx,c,&r.get::<_,String>(1))?)),None=>None};
+ Ok(out)
 }
 /// No receipt is authenticated here. Only exact 0/3 report artifacts may be cached.
 pub fn record_indexed_jmd_replay(db:&DatabaseConfig,c:&str,q:&str,rev:u64,head:&str,digest:&str,status:i32,b:&[u8])->Result<(),String>{
@@ -133,11 +144,16 @@ fn retain_nomination(groups:&mut NominationGroups,demand:String,work:String,nomi
 /// the original still-open formal demand before routing. This is a bounded
 /// source-local scheduler observation, not a formal payment or global frontier.
 pub fn plan_indexed_jmd_registered_work(db:&DatabaseConfig,c:&str,g:&str,op:&str,head:&str)->Result<Value,String>{
- use std::collections::{BTreeMap,BTreeSet};
- if !hex(head,40)||[c,g,op].iter().any(|s|s.trim().is_empty()){return Err("invalid JMD scope".into());}
  let mut client=connect(db)?;
  let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
  bound(&mut tx)?;
+ let result=plan_indexed_jmd_registered_work_tx(&mut tx,c,g,op,head)?;
+ tx.rollback().map_err(pg)?;
+ Ok(result)
+}
+fn plan_indexed_jmd_registered_work_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,head:&str)->Result<Value,String>{
+ use std::collections::{BTreeMap,BTreeSet};
+ if !hex(head,40)||[c,g,op].iter().any(|s|s.trim().is_empty()){return Err("invalid JMD scope".into());}
  let rows=tx.query("SELECT w.work_ref,w.nomination,w.demand_ref,w.source_revision_ref,s.step_ref,
  COALESCE(o.is_open,false) FROM execution.slr_source_report_registered_work w
  JOIN ingest.source_report_campaign_step s USING(consumer_ref,campaign_ref,operation_ref)
@@ -162,7 +178,7 @@ pub fn plan_indexed_jmd_registered_work(db:&DatabaseConfig,c:&str,g:&str,op:&str
   else{held.push(json!({"work_ref":work,"status":"held_not_open"}));}
  }
  let ids:Vec<String>=nominations.keys().cloned().collect();
- let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(&mut tx,&ids).map_err(|e|e.to_string())?;
+ let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(tx,&ids).map_err(|e|e.to_string())?;
  let mut jobs:BTreeMap<(String,u64),Vec<Value>>=BTreeMap::new();
  let mut incidences=0usize;
  for d in demands{
@@ -214,10 +230,78 @@ pub fn plan_indexed_jmd_registered_work(db:&DatabaseConfig,c:&str,g:&str,op:&str
   out.push(json!({"qid":q,"revision":rev,"phase":phase,"input_sha256":input,"artifact_sha256":artifact,"exit_code":exit,
     "registered_work":work,"proof_payment_created":false}));
  }
- tx.rollback().map_err(pg)?;
  Ok(json!({"schema":"slr.indexed-jmd-registered-plan.v1","consumer_ref":c,"campaign_ref":g,"operation_ref":op,
    "golden_head":head,"jobs":out,"held":held,"candidate_only":true,"global_frontier_complete":false,
    "independent_referee_paid":false,"proof_payment_created":false}))
+}
+
+/// One coherent preparation readset. No transaction survives the return.
+/// The report is optional and read only when a selected preimage is absent.
+/// Immutable source bytes can be evaluated outside this snapshot.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct IndexedJmdPreparationSnapshot{
+ pub job:Value,
+ pub pin:Value,
+ pub raw:Vec<u8>,
+ pub selected:std::collections::BTreeMap<String,Value>,
+ pub preimages:std::collections::BTreeMap<String,Option<Vec<u8>>>,
+ pub report_observed:bool,
+ pub report:Option<(i32,Vec<u8>)>,
+}
+pub fn read_indexed_jmd_preparation_snapshot(db:&DatabaseConfig,c:&str,g:&str,op:&str,q:&str,rev:u64,head:&str,works:&[String])
+ ->Result<IndexedJmdPreparationSnapshot,String>{
+ use std::collections::{BTreeMap,BTreeSet};
+ if works.is_empty()||works.len()>64||works.iter().collect::<BTreeSet<_>>().len()!=works.len()
+    ||works.iter().any(|s|s.trim().is_empty()){return Err("invalid bounded snapshot work set".into());}
+ let mut client=connect(db)?;
+ let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+ bound(&mut tx)?;
+ let plan=plan_indexed_jmd_registered_work_tx(&mut tx,c,g,op,head)?;
+ let job=plan["jobs"].as_array().ok_or("missing indexed jobs")?.iter()
+    .find(|j|j["qid"]==q&&j["revision"].as_u64()==Some(rev)).ok_or("foreign indexed batch entity")?;
+ let pin=read_indexed_jmd_entity_tx(&mut tx,c,g,op,q)?;
+ if pin["revision"].as_u64()!=Some(rev){return Err("foreign sealed source revision".into());}
+ let raw=read_indexed_jmd_input_tx(&mut tx,c,q,rev)?.ok_or("missing durable JMD input")?;
+ let digest=hash(&raw);
+ if job["input_sha256"]!=digest{return Err("changed batch source digest".into());}
+ let mut selected=BTreeMap::new();
+ let mut demands=BTreeMap::new();
+ for work in job["registered_work"].as_array().ok_or("missing registered work")?{
+    let id=work["work_ref"].as_str().ok_or("missing work coordinate")?;
+    if !works.iter().any(|k|k==id){continue;}
+    if work["statement_language"]!="jmd-recorded-premise-v1"||work["target_prover"]!="jmd"||
+       work["requested_result_kind"]!="formal-proof"{return Err("foreign snapshot proof route".into());}
+    let demand=work["demand"]["demand_ref"].as_str().ok_or("missing demand identity")?;
+    let statement=work["demand"]["statement_digest"].as_str().ok_or("missing statement digest")?;
+    if demands.insert(demand.to_owned(),statement.to_owned()).is_some_and(|old|old!=statement){
+        return Err("conflicting statement coordinate".into());
+    }
+    if selected.insert(id.to_owned(),work.clone()).is_some_and(|old|old!=*work){
+        return Err("conflicting work coordinate".into());
+    }
+ }
+ if selected.len()!=works.len(){return Err("foreign requested batch work".into());}
+ let preimages=crate::proposition_rows::load_formal_proposition_preimages_tx(&mut tx,c,"jmd-recorded-premise-v1",
+    &demands.into_iter().collect::<Vec<_>>())?;
+ let report_observed=preimages.values().any(Option::is_none);
+ let report=if report_observed{read_indexed_jmd_replay_tx(&mut tx,c,q,rev,head,&digest)?}else{None};
+ if report_observed{
+    let artifact=report.as_ref().map(|(_,b)|hash(b));
+    let exit=report.as_ref().map(|(status,_)|*status);
+    if job["artifact_sha256"]!=json!(artifact)||job["exit_code"]!=json!(exit){
+        return Err("snapshot report coordinate mismatch".into());
+    }
+ }
+ let result=IndexedJmdPreparationSnapshot{job:job.clone(),pin,raw,selected,preimages,report_observed,report};
+ tx.rollback().map_err(pg)?;
+ Ok(result)
+}
+
+/// Compare only the actual selected dependencies. Unused report arrival and
+/// unrelated work do not change preparation currentness.
+pub fn indexed_jmd_preparation_matches(before:&IndexedJmdPreparationSnapshot,after:&IndexedJmdPreparationSnapshot)->bool{
+ before.pin==after.pin&&before.raw==after.raw&&before.selected==after.selected&&
+ before.preimages==after.preimages&&before.report_observed==after.report_observed&&before.report==after.report
 }
 
 #[cfg(test)]

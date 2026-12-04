@@ -215,17 +215,45 @@ pub fn load_formal_proposition_preimage(config:&DatabaseConfig,consumer:&str,dem
     let mut client=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
     let mut tx=client.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(|e|e.to_string())?;
     bounded(&mut tx)?;
-    let d=load_open_demand_tx(&mut tx,demand_ref).map_err(|e|e.to_string())?;
-    check_scope(&d,consumer,language,digest)?;
-    let key=raw_sha256(digest)?;
-    let row=tx.query_opt("SELECT bytes FROM ingest.source_report_campaign_import_bytes WHERE consumer_ref=$1 AND payload_sha256=$2 AND byte_count<=$3",
-        &[&consumer,&key,&(MAX_FORMAL_PREIMAGE.min(IMPORT_MAX_BYTES) as i64)]).map_err(|e|e.to_string())?;
-    let result=match row{
-        Some(r)=>{let b:Vec<u8>=r.get(0);check_preimage(digest,&b)?;Some(b)},
-        None=>None,
-    };
+    let result=load_formal_proposition_preimages_tx(&mut tx,consumer,language,
+        &[(demand_ref.to_owned(),digest.to_owned())])?
+        .remove(demand_ref).ok_or("missing preimage observation")?;
     tx.rollback().map_err(|e|e.to_string())?;
     Ok(result)
+}
+
+/// One snapshot, two set-oriented SELECTs regardless of the bounded number
+/// of demands. Missing cache bytes remain preparation absence, not falsity.
+/// The demand and byte owners are unchanged.
+pub(crate) fn load_formal_proposition_preimages_tx(tx:&mut Transaction<'_>,consumer:&str,language:&str,
+    requests:&[(String,String)])->Result<BTreeMap<String,Option<Vec<u8>>>,String>{
+    if requests.len()>64||requests.iter().map(|(id,_)|id).collect::<BTreeSet<_>>().len()!=requests.len(){
+        return Err("invalid bounded formal preimage request".into());
+    }
+    if requests.is_empty(){return Ok(BTreeMap::new());}
+    let ids=requests.iter().map(|(id,_)|id.clone()).collect::<Vec<_>>();
+    let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(tx,&ids).map_err(|e|e.to_string())?;
+    let mut keys=BTreeSet::new();
+    for (d,(id,digest)) in demands.iter().zip(requests){
+        if &d.demand_ref!=id{return Err("foreign preimage demand".into());}
+        check_scope(d,consumer,language,digest)?;
+        keys.insert(raw_sha256(digest)?.to_owned());
+    }
+    let keys=keys.into_iter().collect::<Vec<_>>();
+    // Distinguish oversize from missing; do not read oversized payloads.
+    let rows=tx.query("SELECT payload_sha256, byte_count, CASE WHEN byte_count<=$3 THEN bytes ELSE NULL END
+        FROM ingest.source_report_campaign_import_bytes WHERE consumer_ref=$1 AND payload_sha256=ANY($2::text[])",
+        &[&consumer,&keys,&(MAX_FORMAL_PREIMAGE.min(IMPORT_MAX_BYTES) as i64)]).map_err(|e|e.to_string())?;
+    let mut found=BTreeMap::new();
+    for row in rows{
+        let key:String=row.get(0);
+        let count:i64=row.get(1);
+        let bytes:Vec<u8>=row.get::<_,Option<Vec<u8>>>(2).ok_or("oversized formal preimage")?;
+        if count!=bytes.len() as i64{return Err("formal preimage length mismatch".into());}
+        check_preimage(&format!("sha256:{key}"),&bytes)?;
+        if found.insert(key,bytes).is_some(){return Err("duplicate preimage bytes".into());}
+    }
+    requests.iter().map(|(id,digest)|Ok((id.clone(),found.get(raw_sha256(digest)?).cloned()))).collect()
 }
 
 #[cfg(test)]
