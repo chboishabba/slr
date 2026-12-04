@@ -252,8 +252,9 @@ fn run()->Res<()>{
     let _guard=operator_lock(root)?;
     if op=="install-indexed-pg"{
         let db=load_database_config(None)?;
-        sensiblaw_pg_source_store::install_native_source_candidate_delta(&db)
-            .map_err(|e| e.into())?;
+        if let Err(e) = sensiblaw_pg_source_store::install_native_source_candidate_delta(&db) {
+            return Err(std::io::Error::other(e).into());
+        }
         return emit(json!({"installed":true,"candidate_only":true,"creates_semantic_authority":false}));
     }
     if matches!(op,"pg-import-plan"|"pg-import-batch"|"pg-import-seal"){
