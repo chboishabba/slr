@@ -130,15 +130,24 @@ pub fn decode_canonical_premise(bytes:&[u8])->Result<Premise,String>{
 /// a SHA preimage attack, or a Rust implementation of JMD theorem semantics.
 /// Lean remains the proof owner; only direct recorded rows are considered.
 fn recover_from_report(report:&Value,q:&str,rev:u64,digest:&str)->Result<Option<Premise>,String>{
+    let requested=std::collections::HashSet::from([digest.to_owned()]);
+    Ok(recover_report_batch(report,q,rev,&requested)?.remove(digest))
+}
+
+/// One traversal of the original candidate factors for a retained set of
+/// requested exact digests. This does not invent propositions or pay proofs.
+fn recover_report_batch(report:&Value,q:&str,rev:u64,requested:&std::collections::HashSet<String>)
+    ->Result<std::collections::HashMap<String,Premise>,String>{
     let rows=report["statements"].as_array().ok_or("missing original report rows")?;
     if rows.len()>16384{return Err("held_jmd_inverse_row_bound".into());}
-    let mut found:Option<Premise>=None;
+    let mut found=std::collections::HashMap::new();
     let mut consider=|p:Premise|->Result<(),String>{
-        if p.digest()?==digest{
-            if found.as_ref().is_some_and(|previous|previous!=&p){
+        let digest=p.digest()?;
+        if requested.contains(&digest){
+            if found.get(&digest).is_some_and(|previous|previous!=&p){
                 return Err("ambiguous canonical JMD preimage".into());
             }
-            found=Some(p);
+            found.insert(digest,p);
         }
         Ok(())
     };
@@ -194,15 +203,22 @@ fn load_exact_indexed_input(db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str
     Ok(ExactIndexedInput{pin,raw})
 }
 fn load_checked_indexed_input(db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,q:&str,rev:u64,head:&str)->Result<CheckedIndexedInput,String>{
-    use sensiblaw_pg_source_store::read_indexed_jmd_replay;
     let input=load_exact_indexed_input(db,c,g,op,q,rev)?;
+    let (report,report_digest)=reopen_checked_report(db,c,q,rev,head,&input)?
+        .ok_or("missing original all-property replay")?;
+    Ok(CheckedIndexedInput{input,report,report_digest})
+}
+
+fn reopen_checked_report(db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,q:&str,rev:u64,head:&str,input:&ExactIndexedInput)
+    ->Result<Option<(Value,String)>,String>{
+    use sensiblaw_pg_source_store::read_indexed_jmd_replay;
     let input_digest=hash(&input.raw);
-    let (status,report_bytes)=read_indexed_jmd_replay(db,c,q,rev,head,&input_digest)?.ok_or("missing original all-property replay")?;
+    let Some((status,report_bytes))=read_indexed_jmd_replay(db,c,q,rev,head,&input_digest)? else{return Ok(None);};
     let raw_json:Value=serde_json::from_slice(&input.raw).map_err(|e|e.to_string())?;
     let report:Value=serde_json::from_slice(&report_bytes).map_err(|e|e.to_string())?;
     let result=crate::recursive_jmd_replay::validate_report(&raw_json,&report,q,rev,&input_digest)?;
     if !matches!(status,0|3)||(status==0)!=(result["status"]=="checked"){return Err("golden runner status mismatch".into());}
-    Ok(CheckedIndexedInput{input,report,report_digest:hash(&report_bytes)})
+    Ok(Some((report,hash(&report_bytes))))
 }
 
 /// Prepare from the original registered plan, not an externally nominated
@@ -304,6 +320,144 @@ pub fn prepare_indexed_candidate(db:&sensiblaw_pg_source_store::DatabaseConfig,c
     Ok((source,receipt))
 }
 
+/// Prepare an explicitly bounded fibre of registered work on one sealed
+/// entity. Common input, optional report traversal and identical generated
+/// source products are factored; per-work receipts are not merged.
+/// A held missing preimage remains a residual. No acquisition or proof payment.
+pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfig,
+    c:&str,g:&str,op:&str,q:&str,rev:u64,head:&str,works:&[String])
+    ->Result<(std::collections::BTreeMap<String,String>,Value),String>{
+    use std::collections::{BTreeMap,BTreeSet,HashSet};
+    use sensiblaw_pg_source_store::{plan_indexed_jmd_registered_work,load_formal_proposition_preimage,read_indexed_jmd_entity};
+    if head!=GOLDEN_MINIMUM||!identifier(q,'Q')||rev==0||works.is_empty()||works.len()>64{
+        return Err("invalid or oversized exact entity batch".into());
+    }
+    let keys:BTreeSet<_>=works.iter().collect();
+    if keys.len()!=works.len()||keys.iter().any(|w|w.trim().is_empty()){
+        return Err("duplicate or empty work coordinate".into());
+    }
+    let plan=plan_indexed_jmd_registered_work(db,c,g,op,head)?;
+    let job=plan["jobs"].as_array().ok_or("missing indexed jobs")?.iter()
+        .find(|j|j["qid"]==q&&j["revision"].as_u64()==Some(rev))
+        .ok_or("foreign indexed batch entity")?;
+    let input=load_exact_indexed_input(db,c,g,op,q,rev)?;
+    let input_digest=hash(&input.raw);
+    if job["input_sha256"]!=input_digest{return Err("changed batch source digest".into());}
+    let mut selected=BTreeMap::<String,&Value>::new();
+    for w in job["registered_work"].as_array().ok_or("missing registered work")?{
+        let id=w["work_ref"].as_str().ok_or("missing work coordinate")?;
+        if !works.iter().any(|k|k==id){continue;}
+        if let Some(old)=selected.insert(id.to_owned(),w){
+            if old!=w{return Err("conflicting exact work coordinates".into());}
+        }
+    }
+    if selected.len()!=works.len(){return Err("foreign requested batch work".into());}
+    let mut preimages=BTreeMap::<String,Option<Premise>>::new();
+    let mut missing=HashSet::new();
+    let mut demand_reads=0usize;
+    for w in selected.values(){
+        if w["statement_language"]!=LANGUAGE||w["target_prover"]!="jmd"||w["requested_result_kind"]!="formal-proof"{
+            return Err("foreign batch proof route".into());
+        }
+        let d=&w["demand"];
+        let id=d["demand_ref"].as_str().ok_or("missing demand identity")?;
+        let digest=d["statement_digest"].as_str().ok_or("missing statement digest")?;
+        if preimages.contains_key(id){continue;}
+        let p=load_formal_proposition_preimage(db,c,id,LANGUAGE,digest)?
+            .map(|b|decode_canonical_premise(&b)).transpose()?;
+        if p.is_none(){missing.insert(digest.to_owned());}
+        preimages.insert(id.to_owned(),p);demand_reads+=1;
+    }
+    let mut recovered=std::collections::HashMap::new();
+    let mut report_digest=None;
+    let mut report_rows=0usize;
+    if !missing.is_empty(){
+        if let Some((report,h))=reopen_checked_report(db,c,q,rev,head,&input)?{
+            report_rows=report["statements"].as_array().ok_or("missing original rows")?.len();
+            recovered=recover_report_batch(&report,q,rev,&missing)?;
+            report_digest=Some(h);
+        }
+    }
+    let mut sources=BTreeMap::<String,String>::new();
+    let mut compiled=BTreeMap::<String,(Premise,Value)>::new();
+    let mut receipts=BTreeMap::<String,Value>::new();
+    let mut total_bytes=0usize;
+    for (id,w) in &selected{
+        let d=&w["demand"];
+        let demand=d["demand_ref"].as_str().ok_or("missing demand identity")?;
+        let digest=d["statement_digest"].as_str().ok_or("missing statement digest")?;
+        let stored=preimages.get(demand).ok_or("missing batch preimage lookup")?.as_ref();
+        let (p,origin)=match stored{
+            Some(p)=>(p,"stored"),
+            None=>match recovered.get(digest){
+                Some(p)=>(p,"original_report"),
+                None=>{
+                    receipts.insert(id.clone(),json!({"status":"held_missing_registered_statement_preimage",
+                        "registered_work":w,"proof_payment_created":false}));continue;
+                }
+            }
+        };
+        if p.digest()?!=digest{return Err("foreign batch statement digest".into());}
+        let (pq,pr,_,_)=p.coordinates();
+        if pq!=q||pr!=rev{
+            receipts.insert(id.clone(),json!({"status":"held_other_exact_source_coordinate",
+                "registered_work":w,"proof_payment_created":false}));continue;
+        }
+        let source_ref=format!("wikidata:{q}:oldid:{rev}");
+        if !d["source_revision_refs"].as_array().is_some_and(|a|a.iter().any(|x|x==&source_ref)){
+            return Err("batch demand lacks exact source revision".into());
+        }
+        let mut receipt=if let Some((prior,r))=compiled.get(digest){
+            if prior!=p{return Err("conflicting canonical premise for shared product".into());}
+            r.clone()
+        }else{
+            let (source,r)=compile_candidate(p,w,&input.raw,head)?;
+            let h=hash(source.as_bytes());
+            if let Some(old)=sources.get(&h){
+                if old!=&source{return Err("conflicting generated source product".into());}
+            }else{
+                total_bytes=total_bytes.checked_add(source.len()).ok_or("candidate byte overflow")?;
+                if total_bytes>64*1024*1024{return Err("held_batch_generated_source_bound".into());}
+                sources.insert(h,source);
+            }
+            compiled.insert(digest.to_owned(),(p.clone(),r.clone()));
+            r
+        };
+        receipt["registered_work"]=(*w).clone();
+        receipt["provider_pin"]=input.pin.clone();
+        receipt["all_property_artifact_sha256"]=if origin=="original_report"{json!(report_digest)}else{Value::Null};
+        receipt["statement_preimage_origin"]=json!(origin);
+        receipt["statement_preimage_reopened"]=json!(true);
+        receipt["preparation_strategy"]=json!(if origin=="original_report"{"comprehensive_inverse"}else{"targeted_exact_input"});
+        receipt["comprehensive_replay_required"]=json!(origin=="original_report");
+        receipt["consumer_independent_candidate_source_sha256"]=receipt["lean_source_sha256"].clone();
+        receipt["execution_dependency_completeness_paid"]=json!(false);
+        receipts.insert(id.clone(),json!({"status":"candidate_source_prepared","receipt":receipt}));
+    }
+    // Reopen the exact selected nominations, input and (if read) report
+    // coordinates. No claim of all future/negative dependencies or admission.
+    let latest=plan_indexed_jmd_registered_work(db,c,g,op,head)?;
+    let current=latest["jobs"].as_array().ok_or("missing current jobs")?.iter()
+        .find(|j|j["qid"]==q&&j["revision"].as_u64()==Some(rev))
+        .ok_or("batch entity no longer registered")?;
+    let live=current["registered_work"].as_array().ok_or("missing current work")?;
+    if current["input_sha256"]!=input_digest||selected.values().any(|w|!live.iter().any(|r|r==*w))
+        ||report_digest.as_ref().is_some_and(|h|current["artifact_sha256"]!=h.as_str())
+        ||read_indexed_jmd_entity(db,c,g,op,q)?!=input.pin{
+        return Err("batch registered readset changed".into());
+    }
+    let manifest=json!({"schema":"slr.jmd-entity-candidate-batch.v1","consumer_ref":c,
+        "campaign_ref":g,"operation_ref":op,"qid":q,"revision":rev,"golden_head":head,
+        "input_sha256":input_digest,"provider_pin":input.pin,
+        "all_property_artifact_sha256":report_digest,"report_rows_traversed_for_inverse":report_rows,
+        "distinct_demand_preimage_lookups":demand_reads,"requested_work_count":works.len(),
+        "generated_source_product_count":sources.len(),"generated_source_bytes":total_bytes,
+        "source_product_sha256":sources.keys().collect::<Vec<_>>(),"work_receipts":receipts,
+        "candidate_only":true,"kernel_checked":false,"proof_payment_created":false,
+        "execution_dependency_completeness_paid":false,"formal_frontier_closed":false});
+    Ok((sources,manifest))
+}
+
 #[cfg(test)]
 mod source_derived_inverse_tests{
     use super::*;
@@ -321,6 +475,17 @@ mod source_derived_inverse_tests{
         let report=json!({"statements":[row("P31","Q6",None,None),row("P31","Q5",None,None),row("P31","Q5",None,None)]});
         assert_eq!(recover_from_report(&report,"Q1",7,&p.digest().unwrap()).unwrap(),Some(p.clone()));
         assert_eq!(recover_from_report(&report,"Q1",8,&p.digest().unwrap()).unwrap(),None);
+    }
+    #[test]
+    fn batch_inverse_matches_individual_selection(){
+        let p=Premise::ItemProperty{qid:"Q1".into(),revision:7,property:"P31".into(),target:"Q5".into()};
+        let q=Premise::QualifiedYear{qid:"Q1".into(),revision:7,property:"P39".into(),target:"Q6".into(),start_year:2000,end_year:2001};
+        let report=json!({"statements":[row("P31","Q5",None,None),row("P39","Q6",Some(2000),Some(2001)),
+            row("P31","Q5",None,None),row("P31","Q7",None,None)]});
+        let ids=std::collections::HashSet::from([p.digest().unwrap(),q.digest().unwrap(),"missing".into()]);
+        let result=recover_report_batch(&report,"Q1",7,&ids).unwrap();
+        assert_eq!(result.len(),2);
+        for id in ids{assert_eq!(result.get(&id).cloned(),recover_from_report(&report,"Q1",7,&id).unwrap());}
     }
     #[test]
     fn qualified_inverse_never_crosses_rows(){

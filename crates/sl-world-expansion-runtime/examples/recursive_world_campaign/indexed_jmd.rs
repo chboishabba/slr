@@ -25,6 +25,46 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    if a.len()!=3||a[2]!="--commit"{return Err("jmd-install-indexed --commit".into());}
    install_indexed_jmd_checkpoint(&db)?;return emit(json!({"installed":true,"proof_payment_created":false}));
  }
+ if a[1]=="jmd-compile-indexed-batch"{
+   if a.len()<10||a.last().map(String::as_str)!=Some("--commit"){
+     return Err("jmd-compile-indexed-batch CONSUMER CAMPAIGN OPERATION QID REV GOLDEN_HEAD WORK_REF... --commit".into());
+   }
+   let rev:u64=a[6].parse()?;
+   let (sources,manifest)=sensiblaw_world_expansion_runtime::jmd_demand_source::prepare_indexed_entity_batch(
+       &db,&a[2],&a[3],&a[4],&a[5],rev,&a[7],&a[8..a.len()-1])?;
+   let parent=root.join("jmd-entity-candidate-batches");fs::create_dir_all(&parent)?;
+   let bytes=serde_json::to_vec_pretty(&manifest)?;
+   let dir=parent.join(sha(&bytes));
+   let verify=|path:&Path|->Res<()>{
+     if fs::read(path.join("manifest.json"))?!=bytes{return Err("conflicting batch manifest".into());}
+     for (h,s) in &sources{
+       if fs::read(path.join(format!("{h}.lean")))?!=s.as_bytes(){return Err("conflicting batch source".into());}
+     }
+     if fs::read_dir(path)?.count()!=sources.len()+1{return Err("unexpected batch file".into());}
+     Ok(())
+   };
+   if !dir.exists(){
+     let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+     let stage=parent.join(format!(".stage-{}-{nonce}",std::process::id()));
+     fs::create_dir(&stage)?;
+     let result=(||->Res<()>{
+       for (h,s) in &sources{write_atomic(&stage.join(format!("{h}.lean")),s.as_bytes())?;}
+       write_atomic(&stage.join("manifest.json"),&bytes)?;
+       verify(&stage)?;
+       match fs::rename(&stage,&dir){
+         Ok(())=>(),
+         Err(e)=>{if !dir.exists(){return Err(e.into());}verify(&dir)?;}
+       }
+       fs::File::open(&parent)?.sync_all()?;
+       Ok(())
+     })();
+     if stage.exists(){fs::remove_dir_all(&stage)?;}
+     result?;
+   }
+   verify(&dir)?;
+   return emit(json!({"status":"entity_candidate_batch_published","directory":dir,
+       "manifest":manifest,"proof_payment_created":false}));
+ }
  if a[1]=="jmd-compile-indexed"{
    use sensiblaw_world_expansion_runtime::jmd_demand_source::prepare_indexed_candidate;
    if !matches!(a.len(),8|9)||a.last().map(String::as_str)!=Some("--commit"){
