@@ -351,6 +351,15 @@ pub(crate) fn publish_on_tx(tx:&mut Transaction<'_>,consumer:&str,revision:&str,
         WHERE consumer_ref=$1 AND delta_ref=$2 AND NOT sealed",&[&consumer,&delta_ref]).map_err(pg)?!=1{
         return Err("candidate delta sealing mismatch".into());
     }
+    let enrichment=match delta.get("source_enrichment"){
+        Some(request)=>{
+            if delta.get("source_representation").is_some()||delta.get("campaign_step").is_some(){
+                return Err("enrichment must not advance source history".into());}
+            if request["article_route"]!=route{return Err("foreign enrichment article route".into());}
+            Some(crate::source_report_provider_records::bind_source_enrichment_on_tx(tx,consumer,revision,parser,&delta_ref,request,nominations)?)
+        },
+        None=>None,
+    };
     let representation=match delta.get("source_representation"){
         Some(request)=>{
             if delta.get("campaign_step").is_some(){return Err("source representation cannot advance discovery".into());}
@@ -391,7 +400,7 @@ pub(crate) fn publish_on_tx(tx:&mut Transaction<'_>,consumer:&str,revision:&str,
         "inventory_sha256":inventory,"article_route":route,"association_count":count,"new_incidence_rows":inserted,
         "new_delta":prior.is_none(),"exact_source_delta_readback":true,"candidate_only":true,
         "world_truth_paid":false,"proof_payment_created":false,"campaign_checkpoint_advanced":advanced,
-        "candidate_campaign_step":campaign_step,"source_representation":representation}))
+        "candidate_campaign_step":campaign_step,"source_representation":representation,"source_enrichment":enrichment}))
 }
 
 /// Bounded endpoint lookup. Only sealed historical candidate observations;
@@ -500,6 +509,12 @@ pub fn read_native_candidate_campaign_neighbourhood(config:&DatabaseConfig,consu
             JOIN ingest.source_report_campaign_step s USING(consumer_ref,delta_ref)
             WHERE m.consumer_ref=i.consumer_ref AND m.request_ref=i.request_ref AND d.sealed
               AND s.campaign_ref=$4 AND s.sequence<=$5) OR EXISTS(
+            SELECT 1 FROM ingest.source_report_candidate_delta_member m
+            JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+            JOIN ingest.source_report_discovery_enrichment e USING(consumer_ref,delta_ref)
+            JOIN ingest.source_report_campaign_step s USING(consumer_ref,campaign_ref,operation_ref)
+            WHERE m.consumer_ref=i.consumer_ref AND m.request_ref=i.request_ref AND d.sealed
+              AND e.campaign_ref=$4 AND s.sequence<=$5) OR EXISTS(
             SELECT 1 FROM ingest.source_report_campaign_baseline_edge b WHERE b.consumer_ref=i.consumer_ref
               AND b.campaign_ref=$4 AND b.request_ref=i.request_ref))
           ORDER BY i.request_ref COLLATE \"C\" LIMIT $6",

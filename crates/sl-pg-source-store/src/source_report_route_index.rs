@@ -419,6 +419,13 @@ pub(crate) fn publish_route_nominations_on_tx(tx:&mut Transaction<'_>,c:&str,req
     if request.get("acquisition_operation_ref").is_none(){return Err("adopted scope requires strict native acquisition".into());}
     if step["head_advanced"]!=true{return Ok(());}
     let route=field(request,"active_route")?;
+    publish_acquired_route_nominations_on_tx(tx,c,g,route,nominations)
+}
+
+/// Original route-depth and origin incidence update; source CAS and
+/// independently sealed enrichment both call this under the campaign lock.
+pub(crate) fn publish_acquired_route_nominations_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,route:&str,nominations:&Value)->Result<(),String>{
+    if !adopted(tx,c,g)?{return Ok(());}
     let row=tx.query_opt("SELECT article_key FROM ingest.source_report_campaign_route WHERE consumer_ref=$1 AND campaign_ref=$2 AND route=$3 AND article_key IS NOT NULL",
        &[&c,&g,&route]).map_err(pg)?.ok_or("missing acquired parent in route index")?;
     let key:String=row.get(0);
