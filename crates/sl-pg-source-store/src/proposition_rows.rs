@@ -289,7 +289,7 @@ pub fn reopen_reviewed_factor_proposition(config:&DatabaseConfig,consumer:&str,d
         !e.observation_provenance_refs.contains(&e.exact_span_ref){
         return Err("foreign reviewed evidence coordinates".into());
     }
-    let row=tx.query_opt("SELECT fr.closure_state_ref,fr.factor_sha256,s.start_char,s.end_char
+    let row=tx.query_opt("SELECT DISTINCT fr.closure_state_ref,fr.factor_sha256,s.start_char,s.end_char
         FROM algebra.factor_revision fr
         JOIN algebra.factor f ON f.factor_ref=fr.factor_ref
         JOIN pnf.graph_factor_revision gfr ON gfr.factor_revision_ref=fr.factor_revision_ref

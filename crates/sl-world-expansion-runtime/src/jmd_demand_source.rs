@@ -125,11 +125,81 @@ pub fn decode_canonical_premise(bytes:&[u8])->Result<Premise,String>{
     Ok(p)
 }
 
+/// Bounded typed candidate inverse over an already validated original report.
+/// This is selection against an EXISTING registered digest, not a new demand,
+/// a SHA preimage attack, or a Rust implementation of JMD theorem semantics.
+/// Lean remains the proof owner; only direct recorded rows are considered.
+fn recover_from_report(report:&Value,q:&str,rev:u64,digest:&str)->Result<Option<Premise>,String>{
+    let rows=report["statements"].as_array().ok_or("missing original report rows")?;
+    if rows.len()>16384{return Err("held_jmd_inverse_row_bound".into());}
+    let mut found:Option<Premise>=None;
+    let mut consider=|p:Premise|->Result<(),String>{
+        if p.digest()?==digest{
+            if found.as_ref().is_some_and(|previous|previous!=&p){
+                return Err("ambiguous canonical JMD preimage".into());
+            }
+            found=Some(p);
+        }
+        Ok(())
+    };
+    for r in rows{
+        if r["jmd_item_property_supported"]!=true{continue;}
+        let property=r["property"].as_str().ok_or("missing original property")?;
+        let target=r["item_target"].as_str().ok_or("missing original item target")?;
+        if !identifier(property,'P')||!identifier(target,'Q'){continue;}
+        consider(Premise::ItemProperty{qid:q.into(),revision:rev,property:property.into(),target:target.into()})?;
+        // Only extract candidate year coordinates from the SAME original
+        // statement. Gregorian precision/rank/calendar/property validity is
+        // decided by the existing Lean constructor, never paid here.
+        let row=&r["statement"];
+        if let (Some(start_year),Some(end_year))=(single_year(row,"P580"),single_year(row,"P582")){
+            if start_year<=end_year{
+                consider(Premise::QualifiedYear{qid:q.into(),revision:rev,property:property.into(),
+                    target:target.into(),start_year,end_year})?;
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn single_year(row:&Value,property:&str)->Option<u64>{
+    let values=row["qualifiers"][property].as_array()?;
+    if values.len()!=1{return None;}
+    let text=values[0]["datavalue"]["value"]["time"].as_str()?;
+    let rest=text.strip_prefix('+')?;
+    let (year,_)=rest.split_once('-')?;
+    if year.len()!=4||!year.bytes().all(|b|b.is_ascii_digit()){return None;}
+    let y=year.parse::<u64>().ok()?;
+    (1000..=9999).contains(&y).then_some(y)
+}
+
+struct CheckedIndexedInput{
+    pin:Value,
+    raw:Vec<u8>,
+    report:Value,
+    report_digest:String,
+}
+fn load_checked_indexed_input(db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,q:&str,rev:u64,head:&str)->Result<CheckedIndexedInput,String>{
+    use sensiblaw_pg_source_store::{read_indexed_jmd_entity,read_indexed_jmd_input,read_indexed_jmd_replay};
+    let pin=read_indexed_jmd_entity(db,c,g,op,q)?;
+    if pin["revision"].as_u64()!=Some(rev){return Err("foreign sealed source revision".into());}
+    let raw=read_indexed_jmd_input(db,c,q,rev)?.ok_or("missing durable JMD input")?;
+    sensiblaw_wikimedia_candidate_provider::parse_exact_entity_json(q,rev,&raw).map_err(|e|format!("{e:?}"))?;
+    let input_digest=hash(&raw);
+    let (status,report_bytes)=read_indexed_jmd_replay(db,c,q,rev,head,&input_digest)?.ok_or("missing original all-property replay")?;
+    let raw_json:Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+    let report:Value=serde_json::from_slice(&report_bytes).map_err(|e|e.to_string())?;
+    let result=crate::recursive_jmd_replay::validate_report(&raw_json,&report,q,rev,&input_digest)?;
+    if !matches!(status,0|3)||(status==0)!=(result["status"]=="checked"){return Err("golden runner status mismatch".into());}
+    Ok(CheckedIndexedInput{pin,raw,report,report_digest:hash(&report_bytes)})
+}
+
 /// Prepare from the original registered plan, not an externally nominated
-/// entity. Legacy supplied JSON is only a hydration input for the same digest.
-/// All semantic ownership remains in the original Lean constructors.
+/// entity. Exact stored preimages, compatibility hydration and bounded
+/// source-derived reconstruction all feed the SAME original compiler.
 pub fn prepare_indexed_candidate(db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,work:&str,head:&str,legacy:Option<&[u8]>)->Result<(String,Value),String>{
-    use sensiblaw_pg_source_store::{plan_indexed_jmd_registered_work,read_indexed_jmd_entity,read_indexed_jmd_input,read_indexed_jmd_replay,load_formal_proposition_preimage,retain_formal_proposition_preimage};
+    use sensiblaw_pg_source_store::{plan_indexed_jmd_registered_work,load_formal_proposition_preimage,retain_formal_proposition_preimage};
+    if head!=GOLDEN_MINIMUM{return Err("unreviewed JMD proof-owner head; explicit repin required".into());}
     let plan=plan_indexed_jmd_registered_work(db,c,g,op,head)?;
     let jobs=plan["jobs"].as_array().ok_or("missing JMD jobs")?;
     let mut registered:Option<&Value>=None;
@@ -145,48 +215,97 @@ pub fn prepare_indexed_candidate(db:&sensiblaw_pg_source_store::DatabaseConfig,c
     let d=&registered["demand"];
     let demand_ref=d["demand_ref"].as_str().ok_or("missing demand identity")?;
     let digest=d["statement_digest"].as_str().ok_or("missing statement digest")?;
-    if registered["statement_language"]!=LANGUAGE{return Err("foreign statement language".into());}
+    if registered["statement_language"]!=LANGUAGE||registered["target_prover"]!="jmd"||registered["requested_result_kind"]!="formal-proof"{
+        return Err("foreign statement language or route".into());
+    }
     let stored=load_formal_proposition_preimage(db,c,demand_ref,LANGUAGE,digest)?;
-    let bytes=match (stored,legacy){
-        (Some(b),None)=>b,
+    let matching_jobs:Vec<&Value>=jobs.iter().filter(|j|j["registered_work"].as_array().is_some_and(|ws|ws.iter().any(|w|w==registered))).collect();
+    let mut recovered_input=None;
+    let (bytes,origin)=match (stored,legacy){
+        (Some(b),None)=>(b,"stored"),
         (Some(b),Some(raw))=>{
             let p:Premise=serde_json::from_slice(raw).map_err(|e|e.to_string())?;
             if serde_json::to_vec(&p).map_err(|e|e.to_string())?!=b{return Err("supplied premise differs from registered preimage".into());}
-            b
+            (b,"stored")
         },
         (None,Some(raw))=>{
             let p:Premise=serde_json::from_slice(raw).map_err(|e|e.to_string())?;
             let b=serde_json::to_vec(&p).map_err(|e|e.to_string())?;
             if p.digest()?!=digest{return Err("foreign supplied statement".into());}
-            b
+            (b,"compatibility")
         },
-        (None,None)=>return Err("held_missing_registered_statement_preimage".into()),
+        (None,None)=>{
+            let ready:Vec<_>=matching_jobs.iter().filter(|j|j["phase"]=="reopen").collect();
+            if ready.len()>16{return Err("held_jmd_inverse_entity_bound".into());}
+            let mut found:Option<Premise>=None;
+            let mut total_rows=0usize;
+            for job in ready{
+                let q=job["qid"].as_str().ok_or("missing original entity")?;
+                let rev=job["revision"].as_u64().ok_or("missing original revision")?;
+                let input=load_checked_indexed_input(db,c,g,op,q,rev,head)?;
+                total_rows=total_rows.checked_add(input.report["statements"].as_array().ok_or("missing report rows")?.len()).ok_or("inverse row overflow")?;
+                if total_rows>16384{return Err("held_jmd_inverse_row_bound".into());}
+                if let Some(p)=recover_from_report(&input.report,q,rev,digest)?{
+                    if found.as_ref().is_some_and(|previous|previous!=&p){return Err("ambiguous source-derived preimage".into());}
+                    found=Some(p);
+                    recovered_input=Some(input);
+                }
+            }
+            let p=found.ok_or("held_missing_registered_statement_preimage")?;
+            (serde_json::to_vec(&p).map_err(|e|e.to_string())?,"original_report")
+        },
     };
     let spec=decode_canonical_premise(&bytes)?;
     if spec.digest()?!=digest{return Err("foreign registered statement".into());}
     let (q,rev,_,_)=spec.coordinates();
-    let job=jobs.iter().find(|j|j["qid"]==q&&j["revision"].as_u64()==Some(rev)&&
-        j["registered_work"].as_array().is_some_and(|ws|ws.iter().any(|w|w==registered)))
-        .ok_or("no exact registered entity job")?;
-    let _=job;
-    let pin=read_indexed_jmd_entity(db,c,g,op,q)?;
-    if pin["revision"].as_u64()!=Some(rev){return Err("foreign sealed source revision".into());}
-    let raw=read_indexed_jmd_input(db,c,q,rev)?.ok_or("missing durable JMD input")?;
-    sensiblaw_wikimedia_candidate_provider::parse_exact_entity_json(q,rev,&raw).map_err(|e|format!("{e:?}"))?;
-    let input_digest=hash(&raw);
-    let (status,report)=read_indexed_jmd_replay(db,c,q,rev,head,&input_digest)?.ok_or("missing original all-property replay")?;
-    let raw_json:Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
-    let report_json:Value=serde_json::from_slice(&report).map_err(|e|e.to_string())?;
-    let result=crate::recursive_jmd_replay::validate_report(&raw_json,&report_json,q,rev,&input_digest)?;
-    if !matches!(status,0|3)||(status==0)!=(result["status"]=="checked"){return Err("golden runner status mismatch".into());}
-    let (source,mut receipt)=compile_candidate(&spec,registered,&raw,head)?;
-    // Compatibility hydration only after the complete original source/replay
-    // inverse and candidate compile succeed. Reopen verifies the live demand.
-    if legacy.is_some(){retain_formal_proposition_preimage(db,c,demand_ref,LANGUAGE,digest,&bytes)?;}
-    receipt["provider_pin"]=pin;
-    receipt["all_property_artifact_sha256"]=json!(hash(&report));
+    if !matching_jobs.iter().any(|j|j["qid"]==q&&j["revision"].as_u64()==Some(rev)){
+        return Err("no exact registered entity job".into());
+    }
+    let input=match recovered_input{
+        Some(input)=>input,
+        None=>load_checked_indexed_input(db,c,g,op,q,rev,head)?,
+    };
+    let (source,mut receipt)=compile_candidate(&spec,registered,&input.raw,head)?;
+    // Only compatibility hydration requires another stored byte payload.
+    // A source-derived preimage is reconstructed from the retained report.
+    if origin=="compatibility"{retain_formal_proposition_preimage(db,c,demand_ref,LANGUAGE,digest,&bytes)?;}
+    // Revalidate the same live demand even when no preimage write is needed.
+    // An absent raw-byte cache is allowed on the source-derived path.
+    let live=load_formal_proposition_preimage(db,c,demand_ref,LANGUAGE,digest)?;
+    if live.as_ref().is_some_and(|b|b!=&bytes){return Err("changed registered preimage".into());}
+    receipt["provider_pin"]=input.pin;
+    receipt["all_property_artifact_sha256"]=json!(input.report_digest);
     receipt["statement_preimage_reopened"]=json!(true);
+    receipt["statement_preimage_origin"]=json!(origin);
     Ok((source,receipt))
+}
+
+#[cfg(test)]
+mod source_derived_inverse_tests{
+    use super::*;
+    fn row(property:&str,target:&str,start:Option<u64>,end:Option<u64>)->Value{
+        let mut qualifiers=serde_json::Map::new();
+        for (p,y) in [("P580",start),("P582",end)]{
+            if let Some(y)=y{qualifiers.insert(p.into(),json!([{"datavalue":{"value":{"time":format!("+{y}-01-01T00:00:00Z")}}}]));}
+        }
+        json!({"property":property,"item_target":target,"jmd_item_property_supported":true,
+            "statement":{"qualifiers":qualifiers}})
+    }
+    #[test]
+    fn selects_exact_existing_digest_only(){
+        let p=Premise::ItemProperty{qid:"Q1".into(),revision:7,property:"P31".into(),target:"Q5".into()};
+        let report=json!({"statements":[row("P31","Q6",None,None),row("P31","Q5",None,None),row("P31","Q5",None,None)]});
+        assert_eq!(recover_from_report(&report,"Q1",7,&p.digest().unwrap()).unwrap(),Some(p.clone()));
+        assert_eq!(recover_from_report(&report,"Q1",8,&p.digest().unwrap()).unwrap(),None);
+    }
+    #[test]
+    fn qualified_inverse_never_crosses_rows(){
+        let p=Premise::QualifiedYear{qid:"Q1".into(),revision:7,property:"P39".into(),target:"Q5".into(),start_year:2000,end_year:2001};
+        let mut report=json!({"statements":[row("P39","Q5",Some(2000),None),row("P39","Q5",None,Some(2001))]});
+        assert_eq!(recover_from_report(&report,"Q1",7,&p.digest().unwrap()).unwrap(),None);
+        report["statements"].as_array_mut().unwrap().push(row("P39","Q5",Some(2000),Some(2001)));
+        assert_eq!(recover_from_report(&report,"Q1",7,&p.digest().unwrap()).unwrap(),Some(p));
+    }
 }
 
 #[cfg(test)]

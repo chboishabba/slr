@@ -1399,3 +1399,8 @@ The common product roadmap governs JMD and Vesper, not separate product lifecycl
 ### 2026-12-04 — reviewed factor identity inverse
 
 The historical reviewed-PNF statement digest is a framed factor revision identity, not a theorem serialization. Its writer and inverse share one encoding. Existing reviewed-evidence, source statement and shared candidate batch owners are reopened under the original registered obligation; no new persisted proposition copy. This is one concrete factor-derived inverse family; typed semantic reconstruction across arbitrary native and external sources remains unpaid. See the [producer ledger](indexed_jmd_production_20261204.md#historical-reviewed-pnf-inverse-common-producer-cut). Source-written, acceptance open.
+
+
+### 2026-12-04 — source-derived JMD preimage selection
+
+For the two existing typed JMD premise families the producer can now reconstruct a missing preimage directly from the validated original replay, against the already registered exact digest. This is a restricted candidate inverse from original structured source factors, not a general PNF semantic reconstruction or new statement admission. It avoids an extra materialized preimage payload. The common lifecycle and original Lean ownership remain unchanged. Source-written; bounded recovery and no cross-row qualifier fixture retained, acceptance unpaid.
