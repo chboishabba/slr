@@ -22,9 +22,10 @@ pub use investigation_graph_binding_store::*;
 mod mabo_proof_search_graph;
 pub use mabo_proof_search_graph::*;
 
-#[path = "reviewed_evidence.rs"]
-mod reviewed_evidence;
-pub use reviewed_evidence::*;
+// `reviewed_evidence` is the canonical crate-level owner.  Recompiling the
+// same file as a child module here creates distinct Rust types and ambiguous
+// glob exports, which breaks consumers that cross the workbench boundary.
+pub use crate::reviewed_evidence::*;
 
 #[path = "legal_source_manifestation.rs"]
 mod legal_source_manifestation;
@@ -98,9 +99,9 @@ pub use reviewed_legal_evidence_decision_request::*;
 mod real_matter_review_resume;
 pub use real_matter_review_resume::*;
 
-#[path = "legal_controversy_store.rs"]
-mod legal_controversy_store;
-pub use legal_controversy_store::*;
+// The legal controversy store is owned by the crate root below.  Do not
+// compile it a second time inside this projection module: that produces
+// duplicate symbols and distinct error/type identities for callers.
 
 #[path = "legal_controversy_strict_store.rs"]
 mod legal_controversy_strict_store;

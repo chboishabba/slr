@@ -236,7 +236,7 @@ mod tests{
 // Common immutable byte inverse, shared by indexed execution and proposition
 // registration. Scope remains consumer-relative until access-aware reuse is paid.
 pub(crate) fn read_bytes(tx:&mut Transaction<'_>,c:&str,h:&str)->Result<Vec<u8>,String>{
- if !hex(h,64){return Err("invalid checkpoint digest".into());}
+ if !hex(h){return Err("invalid checkpoint digest".into());}
  let b:Vec<u8>=tx.query_one("SELECT bytes FROM ingest.source_report_campaign_import_bytes WHERE consumer_ref=$1 AND payload_sha256=$2 AND byte_count<=$3",&[&c,&h,&(IMPORT_MAX_BYTES as i64)]).map_err(pg)?.get(0);
  if hash(&b)!=h{return Err("checkpoint digest mismatch".into());}Ok(b)
 }
