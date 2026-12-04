@@ -250,6 +250,12 @@ fn run()->Res<()>{
     // filename is not a live lease. Linux native host, no extra dependency.
     // Do not concurrently run the historical create_new-lock executable.
     let _guard=operator_lock(root)?;
+    if op=="install-indexed-pg"{
+        let db=load_database_config(None)?;
+        sensiblaw_pg_source_store::install_native_source_candidate_delta(&db)
+            .map_err(|e| e.into())?;
+        return emit(json!({"installed":true,"candidate_only":true,"creates_semantic_authority":false}));
+    }
     if matches!(op,"pg-import-plan"|"pg-import-batch"|"pg-import-seal"){
         return legacy_import::run(root,&a);
     }
