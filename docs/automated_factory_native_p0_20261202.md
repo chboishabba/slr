@@ -1,0 +1,70 @@
+# Automated factory native P0 — proof -> dev -> run
+
+2026-12-02. Production owner SLR/Rust only; ITIR-suite glue only. Worked objective: finish SMII against its original corpus, including actual CAD/3D observation and correction, not a software ticket. Canonical general factory phases: [ITIR #75](https://github.com/chboishabba/ITIR-suite/pull/75). Golden first: [Agda #1566](https://github.com/chboishabba/dashi_agda/pull/1566), commit 07ac637753896b3caaa33cb59c214c52d560a258, AutomatedFactoryAttemptWeldExact. No new axioms, source-written, kernel check pending.
+
+## Reused owners and delivered native slice
+
+- Existing sl-proof-search-loop frontier selector, CandidateMove and apply_assessments are reused; no replacement scheduler. Existing world_expansion_runner demonstrates prepare / execute / commit against the acquisition-specific state. Factory cycle is the multidomain specialization, not an authorization to replace legal acquisition.
+- `crates/sl-proof-search-loop/src/factory_cycle.rs`: bounded recurrence, source/proof/context refs and retained residual coverage, exact action coordinate and trusted admission, durable fresh CAS before new effect, pending/held read-only reconciliation, actual artifact/observation and independently configured scoped verification, refuted repair and retained feedback, re-entry into existing candidate frontier. Accepted means the supplied trusted scoped check passed, not theorem payment or automatic merge. Candidate payments remain experimental_candidate_only; no global completeness claim. Verified checks without satisfied targets may count as scoped observations, NOT as verified progress for five-cycle acceptance.
+- Existing scheduler/frontier types are now serializable for exact native replay. Scheduler reuses already-workspace-locked serde; Cargo.lock updated only for this direct dependency edge, not a new package/version.
+- `crates/sl-world-store/src/factory_journal.rs`: explicit migration in the existing PG WorldStore, objective-keyed state and append transition rows, atomic exact bytes+sequence CAS. No new database, SQLite, file ledger or automatic migration. The first native cut stores full snapshots to preserve restart fidelity; later optimize sparse transition/delta retention only after actual P0 evidence. Administrator-owned schema/role, actor roles must not write; role provisioning and acceptance not yet executed.
+- `crates/sl-world-expansion-runtime/src/factory_runtime.rs`: canonical versioned snapshot encoding and journal adapter; immutable objective and policy, no overwrite. `factory_ports.rs`: bounded native configured child-process transport, distinct orient/admit/dispatch/reconcile/verify profiles, no shell or actor-selected executable, environment allowlist, typed result; timeout/error on effects => unknown, never resend. Configured programs and verifier principals are trusted deployment boundary, not authenticated merely by a string; no general sandbox or child-descendant cancellation guarantee. Actual source-bound formal receipt payment remains the existing sl-formal-proof-bridge owner's responsibility.
+- `sl-factory` native operator CLI: explicit install-schema, init, status and run; no schema/write or effect on status. run bounded to 100 steps; each configured port call <=90s. Whole-run elapsed/progress and resource scheduling not yet bound. Configure local serialized coordinator, not parallel effects.
+- ITIR #75 adds read-only `itir.ao.factory_status` invoking this native binary, operator-configured single objective. No new Python production logic or remote mutation endpoint.
+
+## Exact correspondence and remaining P0
+
+| Weld | Written now | Actual missing composition |
+|---|---|---|
+| W0 objective/frontier | typed campaign + existing candidate frontier/selector | real complete SMII source inventory, original intent and current frontier producer |
+| W1 context | source/proof/reopen refs + retained residual coverage gate | native SLR/PG materializer, revision and source digest validation, actual provider window reconstruction |
+| W2 action | native admitted attempt + exact durable CAS; bounded external tool ports | bind to real T3/ChatGPT operation IDs, existing #64 queue/event source, migrate provisional Python ACP/AO lifecycle into Rust, bind actual CAD execution tools and protected profiles |
+| W3 observation | exact attempt/artifact/environment + separate scoped check interface | real independently authenticated verifier receipt, formal proof bridge payment, actual SMII rendered/mesh comparison and existing gates |
+| W4 continuation | native recurrence, failure feedback, candidate frontier transition, PG history | actual producer/reopen dependency cone, new residual creation/reopening, live recovery and no blind resend across real provider, five actual verified advances |
+
+The original CAD goblin diagnosis remains a withheld target for the actual acceptance agent, not a hardcoded planner. Reuse SMII's existing renderer/lineage scripts and receipt readers. Do not ask operator to run an incomplete campaign; complete the real source, action and referee adapters before end-to-end invocation. Existing Python ACP and AO launch prototypes remain provisional and are NOT approved production paths. No need to expand Karp or any other independent maths programme.
+
+## Written local acceptance instructions (not request to execute now)
+
+After the above real adapters and authorized deployment profiles are complete, use the existing Agda sanctioned `scripts/run_agda29_parallel_check.sh` entrypoint against the exact golden module/head (consult repository script options; no bare agda). In SLR:
+
+```sh
+cargo test --locked -p sensiblaw-proof-search-loop factory_cycle
+cargo test --locked -p sensiblaw-world-store factory_journal
+# Explicit isolated DB only, never the user's production corpus:
+cargo test --locked -p sensiblaw-world-store factory_journal_exact_cas_two_connections -- --ignored
+cargo build --locked -p sensiblaw-world-expansion-runtime --bin sl-factory
+```
+
+The ignored live PG test requires SLR_FACTORY_TEST_DATABASE_URL explicitly pointed at a disposable database. It uses two independent connections and tests exact-byte/sequence CAS, no overwrite, stale writer rejection and append history. Source-written tests cover five candidate advances plus rejected repair, stale artifact, actor self-check, dropped context, unknown effect reconciliation, failed before/after-effect CAS and serialization authority boundary. Test port fixtures are not real SMII results.
+
+Native CLI contract (operator-owned environment and profile, not agent payload):
+
+- `sl-factory install-schema` explicit migration, SLR_FACTORY_ENABLE=1, approved coordinator DB role. Do not run on existing production schema until owner approval.
+- `sl-factory init OBJECTIVE` reads one typed Campaign JSON from stdin, initial Ready sequence 0; source inventory/frontier produced by actual SLR intake, not fabricated from fixture.
+- `sl-factory status OBJECTIVE` read-only, no implicit create; expose in ITIR with ITIR_SLR_FACTORY_BIN and ITIR_SLR_FACTORY_OBJECTIVE.
+- `sl-factory run OBJECTIVE STEPS` SLR_FACTORY_ENABLE=1 and SLR_FACTORY_PORT_PROFILE absolute protected JSON path. Profile defines orient, admit, dispatch, reconcile, verify, verifier_ref. Each command port: absolute executable, fixed args, cwd, timeout_seconds (1..90), explicit env_passthrough. Request JSON `{"schema":"slr.factory_port.v1","kind":"...","input":...}` on stdin; one typed JSON response on stdout. Orient returns WorkProposal array, admit exact key/admission_ref, dispatch/reconcile EffectResult, verify ScopedCheck. No actor DB credentials, no actor write to profiles/independent verifier/journal. Local configured program is not sandboxed by cwd; real physical effects require separate approval and safety.
+- Unknown outcomes hold and reconcile read-only; never delete rows to retry. No actual ports supplied yet for SMII, T3 or authenticated referee. Do not treat fixture candidate payments as proof.
+
+Execution status: exact-head Rust/Agda/PG/ITIR tests not executed here (no compiler or live PG/ITIR/T3 access). GitHub source commits only, no CI, no schema applied, no effect invoked. No five-cycle or physical acceptance claimed.
+
+
+## One-lead operational cut (supersedes earlier orchestration expansion)
+
+Reference: https://claude.dev/blog/safely-scaling-multi-agent-teams-with-fable-5-2/ (2026-11-09), a reproduction of an existing Fermat formalization using supplied definitions/statements and lemmas, shared PostgreSQL, isolated Git workers and independent grading. Use the simple coordination pattern, not the agent count. One lead makes and revises the plan; workers can propose subdivisions; existing shared state holds assignments, discoveries and verified results. Serialized per objective until measured concurrency needs. No new scheduler/task database or Karp dependency. Proof leads dev; dev leads run.
+
+Golden #1566 updated to d715fd96e4d425f0797554f91f3dad831a5d3b46 (LeadContract, StartedOperation, BoundObservation, non-transferability and launch-not-acceptance). Kernel check pending. Native #83 now adds factory_lead.rs and sl-factory-lead-port to the existing factory_cycle/PG journal; a lead's protected Git plan is pinned to its actual commit and exact frontier, materialized into a WorkProposal, rechecked at admission and dispatch. A task supplies instructions, deliverable, acceptance and exact allowed base commit. The T3 CLI launches on that commit and a deterministic attempt-specific branch. The full project/thread/run operation binding is persisted in the existing Held state; later reconcile calls only thread show. Lost launch identity holds, with no title-based recovery or resend. Unknown reads and mismatched runs preserve known operation. Terminal T3 report is a *candidate report observation*, not actual artifact verification. No claim of full worktree ancestry proof, provider isolation, independent referee payment or remote completion from a status flag. Current T3 source inspected: apps/server/src/cli/thread.ts blob 537973b2954a0c8d06845c899dbd53c72062b497, packages/contracts/src/orchestratorMcp.ts blob f1c071a5269762392709a23c6ccfab07c4765884. Verify installed release and CLI shape before deployment.
+
+### Lead's initial contract
+
+Give the lead the original SeaMeInIt objective, original README/ROADMAP history, full accessible corpus including archived discussions, current repository and PRs, existing golden owners, actual artifact manifests and measurements. Recover intent and whole-system frontier; use existing tools, prior results and proofs. Do not give the goblin diagnosis in the active worker prompt. Make bounded tasks with exact objective, source/proof references, scope, base, deliverable and protected acceptance; ask workers to propose sub-tasks if too large. Keep plan current against real independent outcomes and never self-promote. CAD/3D observations are work in their own right. No new production code outside SLR Rust, no binary commits in SMII, no auto-merge or physical actuation. Keep full product objective across small contracts.
+
+### Native wiring (source-written, not request to run now)
+
+Build both native commands in the existing runtime package. Configure protected lead plan repository/branch/path, work project and permitted base ref, T3 project/provider/model, actor/executor/scope/acceptance refs, plus absolute Git and T3 CommandPort configurations. The lead's published JSON document has objective_ref, policy_ref, frontier_ref and proposals (existing WorkProposal shape, with lead_contract {plan_revision: "", base_revision: exact authorized commit, instructions, deliverable, acceptance}). Rust resolves the plan commit, adds its exact Git source reference, and checks the task against it; the blank plan_revision avoids self-referential Git hash. Read current frontier via sl-factory status before publishing the next plan. No task selected from stale frontier. Workers must not have write access to protected lead plan, config, verifier or canonical journal.
+
+Set SLR_FACTORY_LEAD_CONFIG to absolute operator-owned JSON matching LeadConfig. Existing SLR_FACTORY_PORT_PROFILE uses sl-factory-lead-port with fixed args orient/admit/dispatch/reconcile; pass SLR_FACTORY_LEAD_CONFIG and, for dispatch, explicit SLR_FACTORY_ENABLE. CommandPort executable, cwd and environment passthrough belong to trusted operator. Configure a distinct protected verify port for actual artifact checks; no automatic accept from thread show. Coordinator and port executables must not be directly callable by untrusted workers; local env opt-in is not a sandbox or security credential. The lead plan is allowed only within operator-configured scope, not a permission expansion. Continue using the single coordinator and exact PG CAS; don't run parallel coordinators before an actual lease/fence test.
+
+Remaining critical path (do not expand abstractions): actual corpus/frontier materializer, live lead agent publishing/revising contracts and automatically continuing after worker observations, native ChatGPT ACP lifecycle, actual SMII CAD execution/observation and independently authenticated checks against the real artifact, local exact-head tests, then five genuine verified advances. A new plan is needed after frontier changes; current bounded runner returns Held on async work and NoEligibleWork on stale plan, so the live lead must wake it, not an invented poller or a human repeatedly prompting. Multi-worker self-claim remains deferred until lead bottleneck, not implemented. Actual authorization, run identity, source availability and isolation must be checked in deployment. Generic command port is not an authorization token. No new CI, schema application, runtime, actual T3 or CAD call performed in this author environment.
+
+Test source added for started operation retained across serialization, unknown read and mismatched run (no second dispatch), followed by exact observation and candidate payment. No test execution asserted.
