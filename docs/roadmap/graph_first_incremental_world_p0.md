@@ -18,6 +18,26 @@ Baseline: SLR main `bc4aae10cb603d0ed1928d76e435193ce70b50c9`; detailed active i
 PostgreSQL economy, not checkout size, is primary storage target. Default progress plus performance/PG allocation observations are binding runtime behaviour. Expensive full reference audits remain explicit; unavailable metrics stay unknown. See newest dated checkpoints below for actual source commits and execution boundaries. All gates remain open; no native acceptance inferred.
 
 
+
+## Binding storage-ratio scope correction — 2026-12-04
+
+User clarification: the primary compression score is the complete PNF/schema representation **excluding separately retained fulltext**, not a conflation of both. Track source retention and total system economy independently; retain the historical combined below-source target as an ambitious additional objective, not the sole measure of representation compression.
+
+Existing owners: `generic_source_content_store.rs` and `storage_core.rs` persist identity-normalized UTF-8 bytes in `corpus.canonical_content` (explicit compression_ref NULL on the inspected write path; physical PostgreSQL/TOAST compression and deduplication savings must be measured). `native_lexical_storage_audit.rs` already reports selected relation allocations and logical lexical/product counts; its database-wide selected numerator cannot be divided by one parser run's source bytes to claim compression.
+
+| Measure | Numerator (physical bytes, non-overlapping accounting) | Target / disposition |
+|---|---|---|
+| R_PNF = B_PNF / B_input | All source-derived structured representation required for exact reopen and use: parser payloads/roots/aliases, annotations/residuals, PNF factors/roles/products, symbol/morph dictionaries, required occurrence/coordinate/inverse tables and their indexes/TOAST; include legacy expanded rows still retained | Primary target <1, unmeasured |
+| R_text = B_text / B_input | Retained canonical fulltext payload owner, required content addressing/indexes/TOAST; count each stored root once; independently retained raw source archives separately itemized | Desired <1, unmeasured |
+| R_other = B_other / B_input | Remaining graph, MP, review, dependency/work, acquisition, proof, history and other retained PG allocations not already counted above | Report and minimize without weakening coverage or authority |
+| R_PG = (B_PNF+B_text+B_other) / B_input | All in-scope persistent PostgreSQL relation allocations, each physical relation charged once | Preserve historical <1 whole-system objective as additional ambitious target; report independently, never infer from R_PNF |
+| R_system | R_PG numerator plus independently retained external raw archives, proof artifacts, exports, etc., over the same denominator | Explicit complete retention budget; WAL/transient space and replication reported separately |
+
+B_input is a pinned corpus's original input bytes before SLR transforms (record source artifact format and revision/duplicate policy). Also report canonical UTF-8 occurrence bytes and unique canonical root bytes and ratios against each, since compressed PDFs/archives and shared revisions change the baseline. Never silently substitute canonical UTF-8 bytes for raw input bytes. Scope numerator and denominator to the same corpus, versions, retention and producer head. Use isolated corpus databases or controlled marginal snapshots for physical attribution; shared or mixed-use allocations must be counted once, separately declared if unassignable, and cannot be silently excluded from a claimed complete ratio. Unknown input bytes or incomplete owner coverage mean held ratio. Fulltext embedded in structured rows is charged to that representation unless an audited non-overlapping split exists; do not remove retained bytes from the numerator by relabelling them. Report dictionary amortization and cold/replay/edit/same-domain marginal ratios as well as aggregate ratios. TOAST is a subset of table allocation; no double counting. Logical payload/row estimates and actual allocated bytes remain distinct.
+
+G0-T2 / G5-T3 / C01 implementation: extend existing audit/observer and corpus budget receiver, classify installed owners by actual storage role (including JMD checkpoints and new selection history), enumerate physical partition descendants, preserve original source inverse and all raw readers; cheap default stage allocation and normalized ratios only when denominator and coverage are already available, expensive complete audits explicit. No parallel store or destructive compression migration. Source-level contract clarification only; implementation and physical PostgreSQL acceptance OPEN. Does not change the signed successor/H3/H6/JMD controlling functional P0.
+
+
 ## Binding consolidation and default PostgreSQL economy — 2026-12-03
 
 User-directed requirements, in addition to G0–G5; no release or acceptance implied. Source checkpoint [03dfe4c9](https://github.com/chboishabba/slr/commit/03dfe4c99550890a4ea9b6422f5bfddca3be715e) on PR #80.
