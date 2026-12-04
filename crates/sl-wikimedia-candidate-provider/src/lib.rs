@@ -510,7 +510,11 @@ pub fn emit_candidates_from_rdf<R: Read, W: Write>(root_qid: &str, mut rdf: R, w
 }
 
 fn fetch_entity_rdf_at_url(url: &str) -> Result<Vec<u8>, ProviderError> {
-    let response = ureq::get(url)
+    let agent=ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(30)).build();
+    fetch_entity_rdf_at_url_on(&agent,url)
+}
+fn fetch_entity_rdf_at_url_on(agent:&ureq::Agent,url:&str)->Result<Vec<u8>,ProviderError>{
+    let response = agent.get(url)
         .set("Accept", "application/rdf+xml")
         .set("User-Agent", "SensibLaw-SLR/0.1 (typed RDF route candidate provider)")
         .call()?;
@@ -581,3 +585,23 @@ mod original_entity_json_tests{
         assert!(parse_exact_entity_json("Q2",7,raw).is_err());
     }
 }
+
+
+/// One bounded, sequential acquisition stream; pooled HTTP connections, exact
+/// original provider parsers. No implicit retry or candidate-rank change.
+pub struct WikimediaRetrievalSession{agent:ureq::Agent}
+impl WikimediaRetrievalSession{
+    pub const REQUEST_TIMEOUT_SECONDS:u64=12;
+    pub fn new()->Self{
+        Self{agent:ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(Self::REQUEST_TIMEOUT_SECONDS)).build()}
+    }
+    pub fn search(&self,literal:&str,language:&str,offset:Option<u64>)->Result<(serde_json::Value,Vec<u8>),ProviderError>{
+        name_candidates::fetch_name_search_candidates_page_on(&self.agent,literal,language,offset)
+    }
+    pub fn entity(&self,qid:&str)->Result<AcquiredEntityRdf,ProviderError>{
+        let rev=latest_revision::fetch_latest_revision_id_on(&self.agent,qid)?;
+        let raw=fetch_entity_rdf_at_url_on(&self.agent,&entity_data_rdf_revision_url(qid,rev)?)?;
+        entity_revision_receipt_from_rdf(qid,rev,raw)
+    }
+}
+impl Default for WikimediaRetrievalSession{fn default()->Self{Self::new()}}

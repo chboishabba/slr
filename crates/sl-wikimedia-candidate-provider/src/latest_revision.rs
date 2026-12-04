@@ -63,8 +63,13 @@ pub fn latest_revision_api_url(qid: &str) -> Result<String, ProviderError> {
 }
 
 pub fn fetch_latest_revision_id(qid: &str) -> Result<u64, ProviderError> {
+    let agent=ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(30)).build();
+    fetch_latest_revision_id_on(&agent,qid)
+}
+
+pub(crate) fn fetch_latest_revision_id_on(agent:&ureq::Agent,qid:&str)->Result<u64,ProviderError>{
     let url = latest_revision_api_url(qid)?;
-    let response = ureq::get(&url)
+    let response = agent.get(&url)
         .set("Accept", "application/json")
         .set(
             "User-Agent",

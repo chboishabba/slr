@@ -44,17 +44,22 @@ pub fn fetch_name_search_candidates(literal:&str,language:&str)->Result<(Value,V
 /// Caller retains and validates the request offset and original response.
 pub fn fetch_name_search_candidates_page(literal:&str,language:&str,offset:Option<u64>)
     ->Result<(Value,Vec<u8>),ProviderError>{
+    let agent=ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(30)).build();
+    fetch_name_search_candidates_page_on(&agent,literal,language,offset)
+}
+
+pub(crate) fn fetch_name_search_candidates_page_on(agent:&ureq::Agent,literal:&str,language:&str,offset:Option<u64>)
+    ->Result<(Value,Vec<u8>),ProviderError>{
     if literal.trim().is_empty()||literal.chars().count()>256||
         language.is_empty()||language.len()>20||
         !language.bytes().all(|b|b.is_ascii_lowercase()||b==b'-'){
         return Err(ProviderError::InvalidInput("invalid name search coordinate".into()));
     }
-    let mut request=ureq::get("https://www.wikidata.org/w/api.php")
+    let mut request=agent.get("https://www.wikidata.org/w/api.php")
         .query("action","wbsearchentities").query("search",literal)
         .query("language",language).query("uselang",language)
         .query("type","item").query("limit","10").query("format","json")
-        .set("User-Agent","SensibLaw-SLR/0.1 (bounded candidate identity research)")
-        .timeout(std::time::Duration::from_secs(30));
+        .set("User-Agent","SensibLaw-SLR/0.1 (bounded candidate identity research)");
     if let Some(n)=offset{
         if n==0{return Err(ProviderError::InvalidInput("invalid continuation offset".into()));}
         request=request.query("continue",&n.to_string());

@@ -399,6 +399,39 @@ impl MentionLedger{
         }
         Ok(())
     }
+    /// Streaming equivalent: transient transport failures leave the original
+    /// key/prefix pending, rather than permanently exhausting the obligation.
+    /// A retry-after response stops the caller's bounded stream.
+    pub fn search_stream(&mut self,key:SearchKey,session:&sensiblaw_wikimedia_candidate_provider::WikimediaRetrievalSession)
+        ->Result<Option<String>,String>{
+        use sensiblaw_wikimedia_candidate_provider::ProviderError;
+        let offset=match self.searches.get(&key){
+            None=>None,
+            Some(Ok(s)) if s.needs_page()=>{s.checked_pages(&key)?;s.next_offset()},
+            _=>return Ok(None)
+        };
+        let result=session.search(&key.literal,&key.language,offset);
+        let transient=|e:&ProviderError|e.network_is_retryable()||matches!(e,ProviderError::Io(_))
+            ||matches!(e.network_status_code(),Some(408|429|500));
+        if let Err(e)=&result{
+            if transient(e){return Ok(Some(format!("{}; retry_after_seconds={:?}",e,e.network_retry_after_seconds())));}
+        }
+        if let Some(n)=offset{
+            let s=self.searches.get_mut(&key).ok_or("missing original search")?.as_mut().map_err(|e|e.clone())?;
+            match result{
+                Ok((receipt,raw))=>{
+                    if receipt["provider_continuation"].as_u64().is_some_and(|x|x<=n){
+                        s.continuation_error=Some("nonadvancing provider continuation".into());
+                    }else{s.continuation_pages.push(MentionSearchPage{offset:n,receipt,raw});}
+                },
+                Err(e)=>s.continuation_error=Some(e.to_string())
+            }
+        }else{
+            self.searches.insert(key,result.map(|(receipt,raw)|MentionSearch{receipt,raw,
+                continuation_pages:vec![],continuation_error:None}).map_err(|e|e.to_string()));
+        }
+        Ok(None)
+    }
     /// Every retrieved QID alternative remains eligible; no first-hit choice.
     pub fn fetch_entity(&mut self,key:&SearchKey,qid:&str,authorized:bool)->Result<(),String>{
         if !authorized{return Err("entity acquisition not authorized".into());}

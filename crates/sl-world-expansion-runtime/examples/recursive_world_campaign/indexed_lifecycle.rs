@@ -293,7 +293,15 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             emit(prepared)
         }
         "retrieve-indexed"=>{
-            if a.len()!=7||a[6]!="--acquire"{return Err("retrieve-indexed PIN_JSON PREPARED_JSON RENDER_HTML LANGUAGE --acquire".into());}
+            if !(a.len()==7||a.len()==9)||a[6]!="--acquire"{return Err("retrieve-indexed PIN_JSON PREPARED_JSON RENDER_HTML LANGUAGE --acquire [MAX_STEPS MAX_SECONDS]".into());}
+            let started=std::time::Instant::now();
+            let max_steps:usize=if a.len()==9{a[7].parse()?}else{1};
+            let max_seconds:u64=if a.len()==9{a[8].parse()?}else{60};
+            if !(1..=1024).contains(&max_steps)||!(30..=75).contains(&max_seconds){return Err("invalid retrieval stream bounds".into());}
+            let session=sensiblaw_wikimedia_candidate_provider::WikimediaRetrievalSession::new();
+            let mut steps=0usize;let mut calls=0usize;let mut cache=0usize;
+            let mut success=0usize;let mut failures=0usize;let mut partial=0usize;
+            let mut held:Option<String>=None;
             let (pin,bytes,selection)=pinned(root,Path::new(&a[2]))?;
             let c=required(&pin,"consumer_ref")?;let g=required(&pin,"campaign_ref")?;
             let db=load_database_config(None)?;
@@ -317,7 +325,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             }
             let binding=json!({"source_revision_ref":revision,"parser_run_ref":parser,
                 "render_sha256":sha(&html),"language":a[5]});
-            let progress=match inspect_native_provider_workset(&db,c,g,op,&binding)?{
+            let mut progress=match inspect_native_provider_workset(&db,c,g,op,&binding)?{
                 Some(progress)=>progress,
                 None=>{
                     // Original source demand enumeration is performed once.
@@ -338,7 +346,12 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                     inspect_native_provider_workset(&db,c,g,op,&binding)?.ok_or("missing initialized retrieval workset")?
                 }
             };
-            if progress["source_retrieval_exhausted"]==true{return emit(progress);}
+            let initial_done=progress["completed_keys"].as_u64().ok_or("missing completed key count")?;
+            // Every operation retains the original CAS and key checkpoint.
+            // No DB transaction is held during HTTP. Reserve two request
+            // timeouts plus checkpoint margin before starting more work.
+            while progress["source_retrieval_exhausted"]!=true && steps<max_steps{
+            if started.elapsed().as_secs().saturating_add(30)>max_seconds{break;}
             let kind=required(&progress["next"],"kind")?;
             let key=required(&progress["next"],"key")?;
             let prior=read_native_candidate_provider_record(&db,c,g,kind,key)?;
@@ -356,7 +369,9 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                     ledger.searches.insert(key.clone(),result);
                 }
                 if match ledger.searches.get(&key){None=>true,Some(Ok(s))=>s.needs_page(),Some(Err(_))=>false}{
-                    ledger.search(key.clone(),true)?;
+                    if let Some(reason)=ledger.search_stream(key.clone(),&session)?{
+                        calls+=1;held=Some(reason);break;
+                    }
                     called=true;
                 }
                 let result=ledger.searches.get(&key).ok_or("missing original search outcome")?;
@@ -379,21 +394,47 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                     bytes.clone()
                 }else{
                     called=true;
-                    let result:Result<EntityCheckpoint,String>=fetch_latest_entity_rdf_revision_receipt(&qid)
-                        .map(EntityCheckpoint::from).map_err(|e|e.to_string());
+                    let result=match session.entity(&qid){
+                        Ok(v)=>Ok(EntityCheckpoint::from(v)),
+                        Err(e) if e.network_is_retryable()||matches!(&e,sensiblaw_wikimedia_candidate_provider::ProviderError::Io(_))
+                            ||matches!(e.network_status_code(),Some(408|429|500))=>{
+                            calls+=1;held=Some(format!("{}; retry_after_seconds={:?}",e,e.network_retry_after_seconds()));break;
+                        },
+                        Err(e)=>Err(e.to_string())
+                    };
                     serde_json::to_vec(&(&qid,&result))?
                 }
             }else{return Err("foreign retrieval key kind".into());};
             if called{
                 record_native_candidate_provider_record(&db,c,g,op,kind,key,prior_sha.as_deref(),&payload)?;
             }
+            if called{calls+=1;}else{cache+=1;}
+            let result:Value=serde_json::from_slice(&payload)?;
+            let failed=result[1].get("Err").is_some()||result[1]["Ok"]["continuation_error"].is_string();
             if terminal{
+                if failed{failures+=1;}else{success+=1;}
                 complete_native_provider_workset_key(&db,c,g,op,&binding,kind,key,&sha(&payload),
                     &entities.into_iter().collect::<Vec<_>>())?;
             }
-            let mut progress=inspect_native_provider_workset(&db,c,g,op,&binding)?.ok_or("lost retrieval workset")?;
-            progress["processed_kind"]=json!(kind);progress["processed_key"]=json!(key);
-            progress["provider_called"]=json!(called);progress["terminal_key"]=json!(terminal);
+            else{partial+=1;}
+            let processed_kind=kind.to_owned();let processed_key=key.to_owned();
+            progress=inspect_native_provider_workset(&db,c,g,op,&binding)?.ok_or("lost retrieval workset")?;
+            steps+=1;
+            progress["processed_kind"]=json!(processed_kind);progress["processed_key"]=json!(processed_key);
+            progress["terminal_key"]=json!(terminal);
+            eprintln!("[slr-stage-metrics] retrieval steps={} completed={} remaining={} provider_operations={} cache_steps={} failures={} partial_pages={}",
+                steps,progress["completed_keys"],progress["remaining_known_keys"],calls,cache,failures,partial);
+            }
+            let elapsed=started.elapsed().as_secs_f64();
+            let advanced=progress["completed_keys"].as_u64().ok_or("missing completed count")?.saturating_sub(initial_done);
+            let rate=if elapsed>0.0&&advanced>0{Some(advanced as f64/elapsed)}else{None};
+            progress["provider_called"]=json!(calls>0);
+            progress["stream"]=json!({"steps":steps,"provider_operations":calls,"cache_steps":cache,
+                "successful_terminal_steps":success,"failed_terminal_steps":failures,"partial_page_steps":partial,
+                "completed_delta":advanced,"elapsed_seconds":elapsed,"keys_per_second":rate,
+                "eta_known_keys_seconds":rate.and_then(|v|progress["remaining_known_keys"].as_f64().map(|n|n/v)),
+                "held_retryable_provider":held,"exact_http_request_count_measured":false,
+                "coverage_reduced":false,"checkpoint_per_key":true});
             emit(progress)
         }
         "reenter-indexed"=>{

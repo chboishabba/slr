@@ -112,7 +112,12 @@ lang="$(jq -er '.projection.site | sub("\\.wikipedia\\.org$";"")' "$dir/prepared
 # Cached finalizer receipt remains a coordinate guard, not a payment.
 jq -e --arg p "$parser" --arg r "$rev" '.parser_run_ref==$p and .source_revision_ref==$r and .canonical_bytes_reload_identically and .every_region_reloaded and .candidate_pnf_reopen_complete and .candidate_only==true and .creates_semantic_authority==false' "$dir/final.json" >/dev/null
 # Do not rederive and attempt the full source report before every provider key.
-driver retrieve-indexed "$pin" "$dir/prepared.json" "$dir/render.html" "$lang" --acquire >"$tmp"
+# Stream on the existing PG workset; no reset or new coverage policy.
+STREAM_SECONDS="${SLR_RETRIEVAL_STREAM_SECONDS:-60}"
+STREAM_STEPS="${SLR_RETRIEVAL_STREAM_STEPS:-128}"
+[[ "$STREAM_SECONDS" =~ ^[0-9]+$ && "$STREAM_STEPS" =~ ^[0-9]+$ ]]
+((STREAM_SECONDS>=30 && STREAM_SECONDS<=75 && STREAM_SECONDS+5<=LIMIT && STREAM_STEPS>=1 && STREAM_STEPS<=1024))
+driver retrieve-indexed "$pin" "$dir/prepared.json" "$dir/render.html" "$lang" --acquire "$STREAM_STEPS" "$STREAM_SECONDS" >"$tmp"
 if ! jq -e '.source_retrieval_exhausted==true' "$tmp" >/dev/null;then cat "$tmp";exit 3;fi
 driver reenter-indexed "$pin" "$dir/prepared.json" "$dir/render.html" "$lang" --commit >"$dir/published.json.tmp"
 jq -e '.candidate_only==true and (.exact_replay==true or .native_graph_delta.exact_source_delta_readback==true)' "$dir/published.json.tmp" >/dev/null
