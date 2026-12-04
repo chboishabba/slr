@@ -308,8 +308,9 @@ fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&s
     // The original receipt is authoritative only for the exact demand.
     // Any changed nomination or wake failure rolls back this entire payment.
     sensiblaw_formal_proof_bridge::persist_authenticated_formal_evidence_tx(&mut tx,&evidence,&locator).map_err(|e|e.to_string())?;
-    let wake=crate::source_report_routing_store::record_recursive_formal_wake_checked_on_tx(
-        &mut tx,c,field(&n,"residual_ref")?,field(&n,"proposition_ref")?,&evidence.evidence_ref,&locator,None,Some(&n))?;
+    let wake=crate::source_report_routing_store::record_recursive_formal_wake_product_on_tx(
+        &mut tx,c,field(&n,"residual_ref")?,field(&n,"proposition_ref")?,&evidence.evidence_ref,&locator,
+        None,Some(&n),None,checked_binding.as_ref())?;
     tx.commit().map_err(pg)?;
     Ok(json!({"status":"authenticated_formal_wake_recorded","work_ref":work_ref,"wake":wake,
        "independent_referee_paid":true,"numeric_closure_inferred":false,

@@ -788,7 +788,14 @@ pub fn commit_scoped_source_selection(config:&DatabaseConfig,request:&ScopedSour
     let retired=crate::source_report_routing_store::withdraw_nonselected_source_licences_tx(
         &mut tx,&request.consumer_ref,&request.query_ref,&request.policy_ref,
         &request.source_ref,&request.provider_ref,&request.next_revision_ref)?;
+    // Already authenticated notifications may outlive an open obligation.
+    // Keep their checked product historical and derive signed application
+    // nominations from the exact persisted query/policy/source incidence.
+    let checked_applications=crate::source_report_routing_store::checked_product_selection_incidence_tx(
+        &mut tx,&request.consumer_ref,&request.query_ref,&request.policy_ref,
+        before.as_deref(),&request.next_revision_ref)?;
     let receipt=json!({"schema":"slr.scoped-source-selection.v1","scope_ref":scope,"transition_ref":transition,
+        "checked_product_application_incidence":checked_applications,
         "sequence":sequence,"request":request,"before_revision_ref":before,"after_revision_ref":request.next_revision_ref,
         "review_command_ref":review_command_ref,"direct_formal_incidence":formal,
         "registered_numeric_work_keys":matched,"queue_rows_written":written,"registered_numeric_workset":workset,

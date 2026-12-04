@@ -793,6 +793,16 @@ pub(crate) fn record_recursive_formal_wake_context_on_tx(tx:&mut Transaction<'_>
     residual:&str,proposition:&str,evidence:&str,locator:&crate::RefereeReceiptLocator,
     checker:Option<&dyn Fn(&Value)->Result<Value,String>>,nomination:Option<&Value>,
     selection:Option<&Value>)->Result<Value,String>{
+    record_recursive_formal_wake_product_on_tx(tx,consumer,residual,proposition,evidence,locator,
+        checker,nomination,selection,None)
+}
+
+/// A checked-product application is a compact causal coordinate in the
+/// existing wake owner. The independent receipt remains the product store.
+pub(crate) fn record_recursive_formal_wake_product_on_tx(tx:&mut Transaction<'_>,consumer:&str,
+    residual:&str,proposition:&str,evidence:&str,locator:&crate::RefereeReceiptLocator,
+    checker:Option<&dyn Fn(&Value)->Result<Value,String>>,nomination:Option<&Value>,
+    selection:Option<&Value>,checked_binding:Option<&Value>)->Result<Value,String>{
     let mut wake=authenticated_consumer_formal_payment_tx(tx,consumer,residual,proposition,evidence,locator)?;
     if let Some(nomination)=nomination{
         crate::source_report_registered_work::check_nomination_matches_wake(nomination,&wake)?;
@@ -806,10 +816,50 @@ pub(crate) fn record_recursive_formal_wake_context_on_tx(tx:&mut Transaction<'_>
         }
         wake["scoped_source_selection"]=selection.clone();
     }
-    let wake_ref=digest(&wake)?;
     let raw=sensiblaw_formal_proof_bridge::read_source_bound_referee_receipt(tx,locator)
         .map_err(|e|e.to_string())?;
     let referee:Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
+    let modern=referee.get("slr_checked_product_binding").is_some()||referee.get("slr_jmd_application_binding").is_some();
+    if modern!=checked_binding.is_some(){return Err("checked product requires original guarded application receiver".into());}
+    if let Some(binding)=checked_binding{
+        if referee["slr_jmd_application_binding"]!=binding["application"]||
+            referee["slr_checked_product_binding"]["product"]!=binding["product"]||
+            referee["slr_checked_product_binding"]["checked_product_sha256"]!=binding["checked_product_sha256"]||
+            binding["application"]["demand_ref"]!=wake["demand_ref"]{
+            return Err("foreign checked product wake binding".into());
+        }
+        // Do not duplicate the proof artifact or full independent product.
+        wake["checked_product_application"]=binding["application"].clone();
+        // Query/policy is a separate, independently nominated application
+        // coordinate. Missing/invalid numeric scope stays explicitly absent.
+        if let Some(b)=referee.get("slr_numeric_query_binding"){
+            if numeric_probe_coordinates(b,&wake).is_ok(){
+                wake["checked_product_numeric_scope"]=json!({"query_ref":b["query_ref"],
+                    "policy_ref":b["policy_ref"],"source_revision_ref":b["source_revision_ref"]});
+            }
+        }
+    }
+    let wake_ref=digest(&wake)?;
+    if modern{
+        let installed:bool=tx.query_one("SELECT to_regclass('execution.slr_recursive_formal_wake') IS NOT NULL",&[]).map_err(pg)?.get(0);
+        if installed{
+            // This is replay of the immutable notification only, not a
+            // declaration that the earlier domain probe remains current.
+            if let Some(row)=tx.query_opt("SELECT observation,attempt_id FROM execution.slr_recursive_formal_wake
+                WHERE consumer_ref=$1 AND wake_ref=$2 ORDER BY attempt_id DESC LIMIT 1",&[&consumer,&wake_ref]).map_err(pg)?{
+                let mut previous:Value=row.get(0);
+                if previous["checked_product_application"]!=wake["checked_product_application"]||
+                    previous["referee_locator"]!=wake["referee_locator"]||previous["evidence_ref"]!=evidence{
+                    return Err("conflicting checked product wake replay".into());
+                }
+                previous["attempt_id"]=json!(row.get::<_,i64>(1));
+                previous["historical_notification_replay"]=json!(true);
+                previous["consumer_re_evaluation_required"]=json!(true);
+                previous["domain_observation_currentness_paid"]=json!(false);
+                return Ok(previous);
+            }
+        }
+    }
     let outcome=match referee.get("slr_numeric_query_binding"){
         None=>json!({"status":"held_missing_numeric_domain_binding"}),
         Some(binding) if selection.is_some_and(|s|binding["query_ref"]!=s["query_ref"]
@@ -1870,4 +1920,38 @@ mod weighted_delta_tests{
         assert!(audit_weighted_route_delta(&a,&b,&[(0,0),(1,0)]).is_err());
         assert!(audit_weighted_route_delta(&a,&b,&[(2,0)]).is_err());
     }
+}
+
+/// Direct signed incidence for independently bound, historically retained
+/// checked-product notifications, including notifications of closed demands.
+/// No unscoped proof is guessed to apply to a reviewed query/policy.
+pub(crate) fn checked_product_selection_incidence_tx(tx:&mut Transaction<'_>,
+    consumer:&str,query:&str,policy:&str,before:Option<&str>,after:&str)->Result<Value,String>{
+    let installed:bool=tx.query_one("SELECT to_regclass('execution.slr_recursive_formal_wake') IS NOT NULL",&[])
+        .map_err(pg)?.get(0);
+    if !installed{return Ok(json!({"status":"held_checked_wake_owner_absent","applications":[]}));}
+    let rows=tx.query("SELECT DISTINCT ON (wake_ref) wake_ref,observation
+        FROM execution.slr_recursive_formal_wake WHERE consumer_ref=$1
+          AND observation ? 'checked_product_application'
+          AND observation->'checked_product_numeric_scope'->>'query_ref'=$2
+          AND observation->'checked_product_numeric_scope'->>'policy_ref'=$3
+          AND (observation->'checked_product_numeric_scope'->>'source_revision_ref'=$4
+            OR observation->'checked_product_numeric_scope'->>'source_revision_ref'=$5)
+        ORDER BY wake_ref,attempt_id DESC LIMIT 4097",
+        &[&consumer,&query,&policy,&before,&after]).map_err(pg)?;
+    if rows.len()>4096{return Err("checked application incidence exceeds bound".into());}
+    let mut applications=Vec::new();
+    for row in rows{
+        let wake_ref:String=row.get(0);let v:Value=row.get(1);
+        let source=field(&v["checked_product_numeric_scope"],"source_revision_ref")?;
+        let old=before==Some(source);let new=after==source;
+        if !old&&!new{return Err("foreign checked application incidence".into());}
+        applications.push(json!({"wake_ref":wake_ref,"application":v["checked_product_application"],
+            "source_revision_ref":source,"before_member":old,"after_member":new,
+            "dependent_refs":v["dependent_refs"],"reopen_refs":v["reopen_refs"],
+            "withdrawal_nominated":old&&!new,"successor_reentry_nominated":new,
+            "historical_product_retained":true,"consumer_re_evaluation_required":true}));
+    }
+    Ok(json!({"status":"direct_checked_application_incidence","applications":applications,
+        "transitive_affected_closure_paid":false,"consumer_convergence_paid":false}))
 }
