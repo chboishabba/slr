@@ -519,7 +519,15 @@ pub fn inspect_native_indexed_pg_preflight(config:&DatabaseConfig)->Result<Value
       "ingest.source_report_candidate_delta","ingest.source_report_campaign_adoption",
       "ingest.source_report_campaign_route","ingest.source_report_acquisition",
       "ingest.source_report_acquisition_render","ingest.source_report_campaign_import_bytes",
-      "ingest.source_report_provider_workset","ingest.parser_run","ingest.parser_job"];
+      "ingest.source_report_provider_workset","ingest.parser_run","ingest.parser_job",
+      "ingest.parser_token_effective","ingest.long_document_region","ingest.long_document_partition_head",
+      "ingest.region_compilation_assignment","ingest.lossless_compilation_receipt",
+      "ingest.partition_region_compilation_assignment","ingest.partition_lossless_compilation_receipt",
+      "ingest.generic_source_revision","corpus.document","corpus.canonical_content","corpus.source_statement",
+      "pnf.candidate_persistence_stage_receipt","pnf.statement_candidate_batch","pnf.statement_candidate_factor",
+      "pnf.candidate_semantic_product","pnf.candidate_semantic_product_factor",
+      "semantic.corpus_reconciliation_stage_receipt","semantic.reconciliation_review_projection_stage_receipt_v2",
+      "semantic.scale1_auto_event_stage_receipt","semantic.event_join_proposal","semantic.review_item"];
     let mut relations=Vec::new();
     let mut readable=true;
     for name in names{

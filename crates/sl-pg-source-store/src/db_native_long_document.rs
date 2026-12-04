@@ -776,6 +776,14 @@ pub fn finalize_db_native_long_document_with_candidate_commit_batch_size(
     })
 }
 
+// Match the original lossless compiler's retained error representation,
+// not the bare parser job error. No candidate compiler call is needed.
+fn retained_parser_residual_error(region:&str,error:Option<&str>)->String{
+    GenericSourceCompilerError::from(StatementPnfSpineError::CandidatePnf(
+        CandidatePnfError::PersistedParserResidual{span_ref:region.to_owned(),
+            error_ref:error.unwrap_or("parser-residual:unspecified").to_owned()})).to_string()
+}
+
 /// Strict historical product reopening. All reads share one MVCC snapshot;
 /// no installer, completion update, compiler, producer or repair fallback.
 /// This is not an assertion of current consumer semantic authority.
@@ -867,7 +875,7 @@ pub fn reopen_db_native_long_document_read_only(
             },
             (D::ParserResidual{parser_receipt_ref,error_ref},"residual")=>{
                 // Preserve the original recorded residual rather than invent a candidate.
-                if parser_receipt_ref!=&parser_receipt||error.as_deref().unwrap_or("parser-residual:unspecified")!=error_ref.as_str(){
+                if parser_receipt_ref!=&parser_receipt||retained_parser_residual_error(&region.region_ref,error.as_deref())!=*error_ref{
                     return Err(held("changed parser residual"));
                 }
                 residual+=1;
@@ -919,8 +927,15 @@ pub fn reopen_db_native_long_document_read_only(
         .ok_or_else(||held("missing or incompatible retained review projection"))?;
     let auto=crate::scale1_auto_event_store::reopen_default_auto_stage(&mut tx,&revision,parser_run_ref)?
         .ok_or_else(||held("missing or incompatible retained automatic event projection"))?;
-    // The same snapshot and transaction-enforced write prohibition are the
-    // contract; global database stats are not exact worker write attribution.
+    // Transaction-local user-table tuple counters are distinct from global
+    // cumulative stats and from physical WAL/page/index allocation.
+    let stats=tx.query_one("SELECT COALESCE(sum(n_tup_ins),0)::bigint,
+        COALESCE(sum(n_tup_upd),0)::bigint,COALESCE(sum(n_tup_del),0)::bigint,
+        COALESCE(sum(seq_tup_read),0)::bigint,COALESCE(sum(idx_tup_fetch),0)::bigint
+        FROM pg_stat_xact_user_tables",&[]).map_err(DbNativeParserError::from)?;
+    let ins:i64=stats.get(0);let upd:i64=stats.get(1);let del:i64=stats.get(2);
+    let seq:i64=stats.get(3);let idx:i64=stats.get(4);
+    if ins!=0||upd!=0||del!=0{return Err(held("read-only transaction observed tuple mutations"));}
     tx.rollback().map_err(DbNativeParserError::from)?;
     Ok(json!({"schema":"slr.strict-warm-reopen.v1","parser_run_ref":parser_run_ref,
         "source_revision_ref":revision,"content_digest_ref":source.content_digest_ref,
@@ -935,6 +950,8 @@ pub fn reopen_db_native_long_document_read_only(
         "review_projection_reused":review.stage_reused,"auto_event_projection_reused":auto.stage_reused,
         "historical_stage_receipts_reopened":true,"current_consumer_authority_paid":false,
         "strict_read_only_transaction":true,"repair_invoked":false,"writes_database":false,
+        "transaction_user_table_stats":{"inserted":ins,"updated":upd,"deleted":del,"seq_tuples_read":seq,"index_tuples_fetched":idx,
+            "physical_wal_or_page_write_attribution":false},
         "candidate_only":true,"creates_semantic_authority":false,
         "timing_reopen_total_ns":started.elapsed().as_nanos()}))
 }
@@ -942,6 +959,18 @@ pub fn reopen_db_native_long_document_read_only(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warm_residual_matches_original_typed_error(){
+        let original=GenericSourceCompilerError::StatementPnf(StatementPnfSpineError::CandidatePnf(
+            CandidatePnfError::PersistedParserResidual{span_ref:"r".into(),error_ref:"original-failure".into()}));
+        let expected=retained_parser_residual_error("r",Some("original-failure"));
+        assert_eq!(expected,original.to_string());
+        assert_ne!(expected,"original-failure");
+        assert_ne!(expected,retained_parser_residual_error("r2",Some("original-failure")));
+        assert_eq!(retained_parser_residual_error("r",None),
+            retained_parser_residual_error("r",Some("parser-residual:unspecified")));
+    }
 
     #[test]
     fn bounded_commit_count_is_ceiling_division() {

@@ -33,15 +33,20 @@ Use distinct output directories for each specimen. The latter two commands
 require real unfinished retained work; the third also requires already-retained
 render bytes. An empty campaign does not pay nonvacuous recovery.
 
-## Warm retained-world specimen — held pending warm-only guard
+## Warm retained-world specimen — strict read-only diagnostic
 
 Set SLR_WARM_REFERENCE, SLR_WARM_PARSER_RUN and SLR_WARM_SOURCE_REVISION
 from the exact historical receipt and canonical campaign membership.
 Historical unbound products require reviewed adoption. The prior 3741
 regions / 50200 factors / selected zero writes are historical, not a new
-result. The existing finalizer can install schema or fall back to cold
-computation when a retained stage is missing. Do not run until the warm-only
-guard is completed.
+result. Use only the strict warm path below; the old finalizer is explicitly
+repair-capable and is not a substitute. If any retained receipt or exact
+membership is missing, stop and report the hold; do not rerun the parser.
+
+```sh
+bash scripts/run_recursive_p0_acceptance.sh --diagnostic --warm-read-only
+```
+The former --warm-commit spelling is a read-only alias.
 
 Each diagnostic stage retains timing and stderr observations and exact
 executable digests. PostgreSQL schema/role checks, physical write
@@ -65,11 +70,11 @@ and the exact runtime role's table privileges without migrations. Missing
 relations/read access hold. Database-global cumulative insert/update/delete
 observations before and after the diagnostic are recorded, but may lag and
 include unrelated sessions; never treat these as worker write attribution.
-Parser status now runs read-only and rejects unknown runs. Warm commit is
-held unless explicitly invoking the historical repair-capable comparator;
-that opt-in is NOT strict warm acceptance and should not be used for the
-next diagnostic. Full migration, permissions and RLS validation, exact
-worker write attribution and warm-only finalizer remain open.
+Parser status and strict warm reopen now run read-only. Schema inventory
+includes the original retained stage owners. The warm transaction records
+its own user-table tuple mutation and fetch counters; physical WAL/page
+writes, RLS validation, historical migration and live acceptance remain
+open. Missing relations/permissions are a hold, not automatic DDL.
 
 
 ## Strict warm reopening — source-written

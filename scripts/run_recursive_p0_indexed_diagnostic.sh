@@ -4,7 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode="${1:---preflight}"
-[[ "$#" -le 1 && ( "$mode" == --preflight || "$mode" == --warm-commit ) ]] || exit 2
+[[ "$#" -le 1 && ( "$mode" == --preflight || "$mode" == --warm-commit || "$mode" == --warm-read-only ) ]] || exit 2
+# Backward compatible historical name; both warm modes are read-only.
+if [[ "$mode" == --warm-commit ]];then mode=--warm-read-only;fi
 : "${SLR_EXPECTED_HEAD:?pin SLR checkout}"
 : "${SLR_CONSUMER_REF:?exact adopted PG consumer}"
 : "${SLR_CAMPAIGN_REF:?exact adopted PG campaign}"
@@ -85,7 +87,7 @@ elif [[ "${SLR_REQUIRE_RETAINED_RENDER:-0}" == 1 ]];then
   printf '%s\n' 'HOLD: retained rendering requires unfinished acquired operation' >&2; exit 3
 fi
 warm=false
-if [[ "$mode" == --warm-commit ]];then
+if [[ "$mode" == --warm-read-only ]];then
   # Strict warm reopening cannot invoke the repair-capable finalizer.
   : "${SLR_WARM_REFERENCE:?historical native finalizer reference receipt}"
   : "${SLR_WARM_PARSER_RUN:?exact retained parser run}"
@@ -105,6 +107,9 @@ if [[ "$mode" == --warm-commit ]];then
   jq -e --slurpfile ref "$SLR_WARM_REFERENCE" '
     .schema=="slr.strict-warm-reopen.v1" and .strict_read_only_transaction==true
     and .repair_invoked==false and .writes_database==false
+    and .transaction_user_table_stats.inserted==0
+    and .transaction_user_table_stats.updated==0
+    and .transaction_user_table_stats.deleted==0
     and .parser_run_ref==$ref[0].parser_run_ref and .source_revision_ref==$ref[0].source_revision_ref
     and .content_digest_ref==$ref[0].content_digest_ref and .total_structural_regions==$ref[0].total_structural_regions
     and .persisted_candidate_factor_count==$ref[0].persisted_candidate_factor_count
