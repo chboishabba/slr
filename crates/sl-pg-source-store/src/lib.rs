@@ -1,3 +1,7 @@
+mod official_primary_manifestation_document_pnf_overlap;
+pub use official_primary_manifestation_document_pnf_overlap::*;
+mod official_primary_manifestation_coverage_domain;
+pub use official_primary_manifestation_coverage_domain::*;
 mod workbench_projection;
 pub use workbench_projection::*;
 mod cache_first;
@@ -7,6 +11,8 @@ mod chronology_contestation_store;
 mod candidate_pnf;
 mod relational_interlingua;
 mod relational_interlingua_store;
+mod relational_family;
+pub use relational_family::*;
 mod scoped_soft_type;
 mod bounded_repair_assessment;
 mod runtime_witness_certificate;
@@ -59,6 +65,23 @@ mod transcript_chat_correspondence;
 mod mixed_source_review;
 mod correspondence_review_store;
 mod wikidata_ontology_review;
+mod epistemic_deliberation;
+mod epistemic_deliberation_store;
+pub use epistemic_deliberation_store::{
+    DeliberationSourceSeal, DeliberationEventAnchor, DeliberationSourceInput, PersistedDeliberation, DeliberationStoreError,
+    DELIBERATION_SIDECAR_SQL, validate_deliberation_source_seals,
+    validate_deliberation_event_anchors,
+    persist_deliberation_diagnostic, persist_deliberation_from_source_inputs,
+    persist_deliberation_source_replay_json,
+    load_deliberation_diagnostic_scoped,
+    apply_deliberation_diagnostic_review,
+};
+pub use epistemic_deliberation::{
+    assess_deliberation, project_s29_diagnostic_review_item,
+    DeliberationAssessment, DeliberationError, DeliberationEvent,
+    DeliberationHold, DeliberationJudgement, DeliberationKind,
+    DeliberationPacket, DELIBERATION_SCHEMA,
+};
 mod jmail_adapter;
 mod plain_text_document_adapter;
 mod long_document_ingest_store;
@@ -93,7 +116,7 @@ pub use cache_first::{
 pub use investigation_acquisition_store::{
     INVESTIGATION_ACQUISITION_SQL, DurableAcquisitionQueue,
     InvestigationStoreError, persist_acquisition_queue,
-    load_acquisition_queue, persist_acquisition_update,
+    load_acquisition_queue, persist_acquisition_update, AcquisitionLifecycle, load_acquisition_lifecycle,
 };
 pub use investigation_acquisition::{
     RecordAvailability, AccessDisposition, EvidenceIndependence,
@@ -127,14 +150,14 @@ pub use relational_interlingua_store::{
     load_relational_comparison,
 };
 pub use relational_interlingua::{
-    RELATIONAL_INTERLINGUA_SCHEMA, SourceFamily as RelationalSourceFamily, RelationalObservation,
+    RELATIONAL_INTERLINGUA_SCHEMA, STRICT_RELATIONAL_INTERLINGUA_SCHEMA, SourceFamily as RelationalSourceFamily, RelationalObservation,
     RoleBinding, RoleTypeHypothesis, RoleTypeDemand, ObservationContext,
     Polarity, RelationalConsumer,
     LicensedAlignment, AlignmentDirection, ComparisonFinding,
     ResidualKind, ComparisonResidual, RelationalComparison,
     RelationalComparisonError, observation_from_candidate_pnf,
     observation_from_native_wikidata,
-    compare_relational_observations,
+    compare_relational_observations, compare_relational_observations_strict,
 };
 pub use candidate_pnf::{
     CandidatePnfBatch, CandidatePnfError, CandidatePnfFactor, CandidatePnfProducer,
@@ -259,7 +282,7 @@ pub use numeric_pnf_parser_store::{
 pub use numeric_pnf_identity_audit::{
     audit_original_numeric_identity_for_source_answer, certify_original_focus_identity, NativeFocusIdentityCertification,
     reuse_original_binding_and_identity_owners, OriginalOwnerReuseReceipt,
-    reopen_native_original_relation_packet, reopen_native_original_relation_packet_with_focus, compare_native_original_relation_reference,
+    reopen_native_original_relation_packet, reopen_native_original_relation_packet_with_focus, compare_native_original_relation_reference, query_native_original_relations, query_native_recorded_factor_consumer, query_native_demand_fibre, probe_authenticated_native_query_admission,
     NativeNumericAuditError, NativeNumericIdentityAudit,
     NumericDemandWorldStatus, NativeNumericRetractionReceipt,
     retract_original_numeric_identity_for_source_answer,
@@ -513,3 +536,6 @@ mod public_gwb_capstone_manifest_api_tests {
         let _ = std::any::TypeId::of::<GwbTemporalForm>();
     }
 }
+
+/// Independent referee coordinate used by the native query admission endpoint.
+pub use sensiblaw_formal_proof_bridge::RefereeReceiptLocator;

@@ -4142,6 +4142,468 @@ fn validate_reopened_relation_packet(
     Ok(())
 }
 
+/// Query the original numeric relation packet, with every source role,
+/// alternative, factor and constraint retained. Query "all" or an exact
+/// original relation type; no lexical matching, new parser, or semantic
+/// interpretation is introduced. Only the selected recorded prefix is
+/// exhaustive; all surviving semantic readings remain an open obligation.
+pub fn query_native_original_relations(
+    url:&str,run:&str,doc:&str,snapshot:&str,digest:&str,kind:&str,
+)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::{Value,json};
+    if kind.trim().is_empty(){return Err(NativeNumericAuditError::SourcePolicy);}
+    let native=reopen_native_original_relation_packet(url,run,doc,snapshot,digest)?;
+    let packet=&native["packet"];
+    let c=&packet["comparison"];
+    let bundle=&c["bundle"];
+    let reduction=&c["reduction_projection"];
+    let atoms=bundle["atoms"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?;
+    let relations=bundle["relations"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?;
+    let factors=reduction["factors"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?;
+    let constraints=reduction["constraints"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?;
+    let required=|v:&Value| -> Result<String,NativeNumericAuditError>{
+        v.as_str().filter(|s|!s.is_empty()).map(str::to_owned).ok_or(NativeNumericAuditError::ForeignSource)
+    };
+    let atom_index=atoms.iter().map(|a|Ok((required(&a["id"])?,a)))
+        .collect::<Result<BTreeMap<_,_>,NativeNumericAuditError>>()?;
+    let mut factor_index=BTreeMap::<String,Vec<&Value>>::new();
+    let mut factor_owner=BTreeMap::<String,String>::new();
+    for f in factors{
+        let owner=required(&f["metadata"]["relation_ref"])?;
+        let factor=required(&f["factor_ref"])?;
+        if factor_owner.insert(factor,owner.clone()).is_some(){return Err(NativeNumericAuditError::ForeignSource);}
+        factor_index.entry(owner).or_default().push(f);
+    }
+    let mut constraint_index=BTreeMap::<String,Vec<&Value>>::new();
+    for constraint in constraints{
+        let mut owners=BTreeSet::new();
+        for key in ["source_factor_refs","target_factor_refs"]{
+            for endpoint in constraint[key].as_array().ok_or(NativeNumericAuditError::ForeignSource)?{
+                let owner=factor_owner.get(&required(endpoint)?).ok_or(NativeNumericAuditError::ForeignSource)?;
+                owners.insert(owner.clone());
+            }
+        }
+        for owner in owners{constraint_index.entry(owner).or_default().push(constraint);}
+    }
+    let mut rows=Vec::new();
+    let mut inventory=BTreeMap::<String,usize>::new();
+    let mut accounted=BTreeSet::new();
+    for relation in relations{
+        let relation_kind=required(&relation["type"])?;
+        *inventory.entry(relation_kind.clone()).or_default()+=1;
+        let relation_ref=format!("semantic-relation:{}",original_relation_digest(&json!({"document_ref":doc,"relation":relation}))?);
+        if !accounted.insert(relation_ref.clone()){return Err(NativeNumericAuditError::ForeignSource);}
+        let owned=factor_index.get(&relation_ref).ok_or(NativeNumericAuditError::ForeignSource)?;
+        if kind!="all"&&kind!=relation_kind{continue;}
+        let mut roles=Vec::new();
+        for (ordinal,role) in relation["roles"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?.iter().enumerate(){
+            let (atom,token)=if let Some(id)=role.get("atom"){
+                let id=required(id)?;
+                let atom=atom_index.get(&id).ok_or(NativeNumericAuditError::ForeignSource)?;
+                let token=packet["atom_token_inverse"][&id].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?;
+                (json!(atom),json!(token))
+            }else{(Value::Null,Value::Null)};
+            roles.push(json!({"ordinal":ordinal,"original_role":role,"original_atom":atom,"numeric_token_id":token}));
+        }
+        let debt=owned.iter().flat_map(|f|f["residuals"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str).collect::<BTreeSet<_>>();
+        rows.push(json!({"relation_ref":relation_ref,"original_relation":relation,
+            "role_inverse":roles,"original_factors":owned,
+            "original_constraints":constraint_index.get(&relation_ref).cloned().unwrap_or_default(),
+            "recorded_residuals":debt,"semantic_coverage_paid":false}));
+    }
+    if factor_index.keys().any(|r|!accounted.contains(r))
+        ||accounted.len()!=relations.len(){return Err(NativeNumericAuditError::ForeignSource);}
+    Ok(json!({"schema":"slr.original-relation-query.v1",
+        "numeric_run_ref":run,"document_ref":doc,"snapshot_ref":snapshot,
+        "packet_sha256":digest,"source_sha256":c["source_sha256"],
+        "source_revision_ref":c["source_revision_ref"],"parser_run_ref":c["parser_run_ref"],
+        "scope":c["scope"],"prefix_end_char":c["prefix_end_char"],
+        "missing_original_tags":packet["missing_original_tags"],
+        "prefix_uncovered_nonwhitespace":packet["prefix_uncovered_nonwhitespace"],
+        "query_relation_type":kind,"relation_type_inventory":inventory,
+        "recorded_relation_count":relations.len(),"answer_count":rows.len(),"answers":rows,
+        "exact_persisted_packet_readback":true,"complete_recorded_query":true,
+        "all_live_semantic_readings_covered":false,"outside_model_possible":true,
+        "governed_identity_paid":false,"level_three_paid":false,"world_truth_paid":false}))
+}
+
+/// Generic pre-admission demand witness input, using the existing numeric
+/// H3/H6/H9 state owners (not the GWB named-topic policy). Includes the
+/// entire represented universe, even deferred, neutral and refuted members.
+/// A current refutation's provenance is not itself a semantic proof.
+/// Read-only, one MVCC snapshot; no admission or frontier mutation.
+pub fn query_native_demand_fibre(url:&str,run:&str,doc:&str,source_sha:&str,demand_id:i64)
+    ->Result<serde_json::Value,NativeNumericAuditError>{
+    let mut db=Client::connect(url,NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let packet=query_native_demand_fibre_tx(&mut tx,run,doc,source_sha,demand_id)?;
+    tx.commit()?;
+    Ok(packet)
+}
+
+/// Exact proof-to-original-query-owner rollback probe. No persistent
+/// certificate is published here: the existing durable withdrawal owner
+/// must also invalidate referee-bound certificates when their source or
+/// independent proof changes before persistent publication is enabled.
+/// The independent referee must issue BOTH the formal premise binding and
+/// this exact domain binding; neither the caller nor packet JSON is authority.
+pub fn probe_authenticated_native_query_admission(
+    url:&str,run:&str,doc:&str,source_sha:&str,demand_id:i64,
+    consumer:&str,query:&str,horizon:i16,evidence_ref:&str,
+    locator:&sensiblaw_formal_proof_bridge::RefereeReceiptLocator,
+)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::{json,Value};
+    use sensiblaw_formal_proof_bridge::{
+        reopen_authenticated_formal_evidence_tx,read_source_bound_referee_receipt,
+    };
+    if consumer.trim().is_empty()||query.trim().is_empty()
+        ||!matches!(horizon,3|6|9)||evidence_ref.trim().is_empty(){
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
+    let mut db=Client::connect(url,NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'")?;
+    let packet=query_native_demand_fibre_tx(&mut tx,run,doc,source_sha,demand_id)?;
+    let binding=&packet["original_source_binding"];
+    let revision=binding["source_revision_ref"].as_str().filter(|s|!s.is_empty())
+        .ok_or(NativeNumericAuditError::ForeignSource)?;
+    let packet_digest=packet["packet_sha256"].as_str().ok_or(NativeNumericAuditError::ForeignSource)?;
+    let relation_digest=binding["packet_sha256"].as_str().ok_or(NativeNumericAuditError::ForeignSource)?;
+    if packet["current_authority_view_installed"]!=true||packet["current_authority_guard_usable"]!=true{
+        return Err(NativeNumericAuditError::WitnessNotCurrent);
+    }
+    let authenticated=reopen_authenticated_formal_evidence_tx(&mut tx,evidence_ref,locator)
+        .map_err(|_|NativeNumericAuditError::WitnessNotCurrent)?;
+    let payment=authenticated.payment();
+    let expected=json!({
+        "schema":"slr-native-query-sufficiency-binding-v1",
+        "numeric_run_ref":run,"document_ref":doc,"source_sha256":source_sha,
+        "source_revision_ref":revision,"relation_packet_sha256":relation_digest,
+        "demand_id":demand_id,"demand_packet_sha256":packet_digest,
+        "consumer_ref":consumer,"query_ref":query,"policy_ref":"",
+        "horizon":horizon,"certificate_kind":1,"residual_required":true,
+        "formal_demand_ref":payment.demand_ref,"obligation_ref":payment.obligation_ref,
+        "evidence_ref":evidence_ref,"statement_digest":payment.statement_digest
+    });
+    let raw=read_source_bound_referee_receipt(&mut tx,locator)
+        .map_err(|_|NativeNumericAuditError::WitnessNotCurrent)?;
+    let referee:Value=serde_json::from_str(&raw).map_err(|_|NativeNumericAuditError::ForeignSource)?;
+    if referee.get("slr_numeric_query_binding")!=Some(&expected)
+        ||!payment.formal_premise_paid||payment.creates_legal_authority
+        ||payment.applicability_promoted||payment.claim_truth_promoted{
+        return Err(NativeNumericAuditError::WitnessNotCurrent);
+    }
+    // Refuse foreign consumer scopes even if the referee binding matched.
+    let registered:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM
+        execution.semantic_pnf_consumer_horizon_work_queue WHERE demand_id=$1
+        AND consumer_ref=$2 AND query_ref=$3 AND policy_ref='' AND horizon=$4)",
+        &[&demand_id,&consumer,&query,&horizon])?.get(0);
+    if !registered{return Err(NativeNumericAuditError::ForeignSource);}
+    let before:bool=tx.query_one("SELECT execution.numeric_pnf_consumer_stop_at_horizon($1,$2,$3,'',$4)",
+        &[&demand_id,&consumer,&query,&horizon])?.get(0);
+    if before{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    let next_revision:i64=tx.query_one("SELECT COALESCE(max(revision),0)+1
+        FROM execution.semantic_pnf_consumer_sufficiency_certificate
+        WHERE demand_id=$1 AND consumer_ref=$2 AND query_ref=$3 AND policy_ref=''
+        AND certificate_kind=1",&[&demand_id,&consumer,&query])?.get(0);
+    let cert_ref=format!("authenticated-native-query:{}:{}",evidence_ref,packet_digest);
+    let certificate_id:i64=tx.query_one("SELECT execution.record_numeric_pnf_consumer_sufficiency(
+        $1,$2,$3,''::text,$4,1::smallint,true,$5,$6,1::smallint)",
+        &[&demand_id,&consumer,&query,&horizon,&cert_ref,&next_revision])?.get(0);
+    let stopped:bool=tx.query_one("SELECT execution.numeric_pnf_consumer_stop_at_horizon($1,$2,$3,'',$4)",
+        &[&demand_id,&consumer,&query,&horizon])?.get(0);
+    if !stopped{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    let withdrawal_revision=next_revision.checked_add(1).ok_or(NativeNumericAuditError::AdmissionProbeInvariant)?;
+    let withdrawal_id:i64=tx.query_one("SELECT execution.record_numeric_pnf_consumer_sufficiency(
+        $1,$2,$3,''::text,$4,1::smallint,true,$5,$6,2::smallint)",
+        &[&demand_id,&consumer,&query,&horizon,&cert_ref,&withdrawal_revision])?.get(0);
+    let after:bool=tx.query_one("SELECT execution.numeric_pnf_consumer_stop_at_horizon($1,$2,$3,'',$4)",
+        &[&demand_id,&consumer,&query,&horizon])?.get(0);
+    if after{return Err(NativeNumericAuditError::RetractionInvariant);}
+    tx.rollback()?;
+    Ok(json!({"schema":"slr-authenticated-native-query-admission-probe-v1",
+        "binding":expected,"formal_premise_authenticated":true,
+        "original_sql_stop_observed":stopped,"original_sql_withdrawal_observed":!after,
+        "rollback_certificate_id":certificate_id,"rollback_withdrawal_id":withdrawal_id,
+        "committed":false,"governed_identity_paid":false,"level_three_paid":false,
+        "policy_authority_paid":false,"world_truth_paid":false}))
+}
+
+/// Reopen the exact original fibre inside an existing admission transaction.
+/// This is an observation, never a proof of coverage or admission authority.
+pub fn query_native_demand_fibre_tx(tx:&mut postgres::Transaction<'_>,run:&str,doc:&str,source_sha:&str,demand_id:i64)
+    ->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::{Value,json};
+    if demand_id<=0||run.trim().is_empty()||doc.trim().is_empty()||source_sha.len()!=64{
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
+
+    let source=tx.query_one("SELECT locator,encode(content_sha256,'hex') FROM execution.semantic_parser_source WHERE run_ref=$1 AND document_ref=$2",&[&run,&doc])?;
+    let locator:String=source.get(0);let actual_sha:String=source.get(1);
+    let bytes=std::fs::read(&locator).map_err(|_|NativeNumericAuditError::ForeignSource)?;
+    if actual_sha!=source_sha||hex(&Sha256::digest(&bytes))!=source_sha{
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
+    let row=tx.query_one("SELECT to_jsonb(d),to_jsonb(r) FROM execution.semantic_pnf_demand d
+        JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+        WHERE d.demand_id=$1 AND r.run_ref=$2 AND r.document_ref=$3",&[&demand_id,&run,&doc])?;
+    let demand:Value=row.get(0);let region:Value=row.get(1);
+    // Table names below are fixed existing owner names, never input.
+    let read=|tx:&mut postgres::Transaction<'_>,sql:&str|->Result<Vec<Value>,NativeNumericAuditError>{
+        Ok(tx.query(sql,&[&demand_id])?.iter().map(|r|r.get::<_,Value>(0)).collect())
+    };
+    let universe=read(tx,"SELECT to_jsonb(u) FROM execution.semantic_pnf_candidate_universe u WHERE demand_id=$1 ORDER BY target_kind,target_id")?;
+    let states=read(tx,"SELECT to_jsonb(s) FROM execution.semantic_pnf_candidate_state_v1 s WHERE demand_id=$1 ORDER BY target_kind,target_id")?;
+    let key=|v:&Value|->Result<(i64,i64),NativeNumericAuditError>{
+        Ok((v["target_kind"].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?,
+            v["target_id"].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?))
+    };
+    let universe_keys=universe.iter().map(key).collect::<Result<BTreeSet<_>,_>>()?;
+    let state_keys=states.iter().map(key).collect::<Result<BTreeSet<_>,_>>()?;
+    if universe_keys!=state_keys||universe_keys.len()!=universe.len()||state_keys.len()!=states.len(){
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
+    let constraints=read(tx,"SELECT to_jsonb(c) FROM execution.semantic_pnf_demand_constraint c WHERE demand_id=$1 ORDER BY ordinal")?;
+    let evidence=read(tx,"SELECT to_jsonb(e) FROM execution.semantic_pnf_candidate_evidence e WHERE demand_id=$1 ORDER BY evidence_id")?;
+    let current_installed:bool=tx.query_one("SELECT to_regclass('execution.slr_native_current_candidate_evidence_v1') IS NOT NULL AND to_regprocedure('execution.slr_native_current_authority_usable(bigint)') IS NOT NULL",&[])?.get(0);
+    let (current,authority_usable)=if current_installed{
+        (read(tx,"SELECT to_jsonb(e) FROM execution.slr_native_current_candidate_evidence_v1 e WHERE demand_id=$1 ORDER BY evidence_id")?,
+         tx.query_one("SELECT execution.slr_native_current_authority_usable($1)",&[&demand_id])?.get::<_,bool>(0))
+    }else{(Vec::new(),false)};
+    // Demand-level/other neutral atoms may not carry a candidate key.
+    // Preserve those atoms; only use an exact matching key for candidate
+    // refutation provenance. Do not erase the zero/unknown carrier.
+    let evidence_ids=current.iter().map(|e|{
+        Ok((e["evidence_id"].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?,
+            e["target_kind"].as_i64().zip(e["target_id"].as_i64())))
+    }).collect::<Result<BTreeMap<_,_>,NativeNumericAuditError>>()?;
+    if evidence_ids.len()!=current.len(){return Err(NativeNumericAuditError::ForeignSource);}
+    let mut candidates=Vec::new();
+    for s in &states{
+        let k=key(s)?;
+        let refuted=s["refuted"].as_bool().ok_or(NativeNumericAuditError::ForeignSource)?;
+        let same_current=s["admissibility_evidence_id"].as_i64().and_then(|id|evidence_ids.get(&id)).is_some_and(|e|*e==Some(k));
+        candidates.push(json!({"target_kind":k.0,"target_id":k.1,"state":s,
+            "reported_refuted":refuted,"same_candidate_current_evidence":same_current,
+            "refutation_requires_semantic_validation":refuted,
+            "retained_in_conservative_envelope":true}));
+    }
+    let open=read(tx,"SELECT to_jsonb(o) FROM execution.semantic_pnf_demand_open_world_state o WHERE demand_id=$1")?;
+    let frontier=read(tx,"SELECT to_jsonb(f) FROM execution.semantic_pnf_frontier_resolution f WHERE demand_id=$1 ORDER BY interface_id")?;
+    let horizon=read(tx,"SELECT to_jsonb(h) FROM execution.semantic_pnf_candidate_evidence_horizon_v1 h WHERE demand_id=$1 ORDER BY target_kind,target_id,horizon")?;
+    let work=read(tx,"SELECT to_jsonb(w) FROM execution.semantic_pnf_consumer_horizon_work_queue w WHERE demand_id=$1 ORDER BY consumer_ref,query_ref,policy_ref,horizon")?;
+    let sufficiency=read(tx,"SELECT to_jsonb(s) FROM execution.semantic_pnf_consumer_sufficiency_current_v1 s WHERE demand_id=$1 ORDER BY consumer_ref,query_ref,policy_ref,horizon")?;
+    let support=read(tx,"WITH objects AS (
+        SELECT source_object_id AS object_id FROM execution.semantic_pnf_demand WHERE demand_id=$1 AND source_object_id IS NOT NULL
+        UNION SELECT target_id FROM execution.semantic_pnf_candidate_universe WHERE demand_id=$1 AND target_kind=1)
+        SELECT jsonb_build_object('object',to_jsonb(o),'region',to_jsonb(r),'token_support',
+          COALESCE((SELECT jsonb_agg(jsonb_build_object('support',to_jsonb(s),'token',to_jsonb(t)) ORDER BY s.token_id)
+            FROM execution.semantic_pnf_object_token_support s LEFT JOIN execution.semantic_parser_token t ON t.token_id=s.token_id
+            WHERE s.object_id=o.object_id),'[]'::jsonb))
+        FROM objects k JOIN execution.semantic_pnf_object o ON o.object_id=k.object_id
+        JOIN execution.semantic_pnf_region r ON r.region_id=o.region_id ORDER BY o.object_id")?;
+    let expected_objects=universe_keys.iter().filter(|k|k.0==1).map(|k|k.1)
+        .chain(demand["source_object_id"].as_i64()).collect::<BTreeSet<_>>();
+    let actual_objects=support.iter().map(|o|o["object"]["object_id"].as_i64().ok_or(NativeNumericAuditError::ForeignSource))
+        .collect::<Result<BTreeSet<_>,_>>()?;
+    if actual_objects!=expected_objects||support.iter().any(|o|
+        o["token_support"].as_array().is_none_or(|rows|rows.iter().any(|s|
+            s["token"].is_null()||s["support"]["token_id"]!=s["token"]["token_id"]))){
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
+    // Bind the original source revision and parser run where the existing
+    // active relation packet supplies them; absence remains explicit.
+    let binding_installed:bool=tx.query_one("SELECT to_regclass('execution.slr_native_binding_anchor_projection') IS NOT NULL
+        AND to_regclass('execution.slr_native_relation_reduction') IS NOT NULL",&[])?.get(0);
+    let mut original_source_binding=Value::Null;
+    if binding_installed{
+        let snapshots=tx.query("SELECT DISTINCT snapshot_ref FROM execution.slr_native_binding_anchor_projection
+            WHERE run_ref=$1 AND document_ref=$2 AND active ORDER BY snapshot_ref",&[&run,&doc])?;
+        if snapshots.len()==1{
+            let snapshot:String=snapshots[0].get(0);
+            let packets=tx.query("SELECT relation_ref,payload FROM execution.slr_native_relation_reduction
+                WHERE run_ref=$1 AND document_ref=$2 AND snapshot_ref=$3
+                AND relation_ref LIKE 'native-original-relation-packet:%'",&[&run,&doc,&snapshot])?;
+            if packets.len()==1{
+                let ref_key:String=packets[0].get(0);let relation:Value=packets[0].get(1);
+                let digest=original_relation_digest(&relation)?;
+                if ref_key!=format!("native-original-relation-packet:{digest}"){
+                    return Err(NativeNumericAuditError::ForeignSource);
+                }
+                validate_reopened_relation_packet(&relation,doc,source_sha,&bytes)?;
+                original_source_binding=json!({"snapshot_ref":snapshot,"packet_sha256":digest,
+                    "source_revision_ref":relation["comparison"]["source_revision_ref"],
+                    "parser_run_ref":relation["comparison"]["parser_run_ref"],
+                    "relation_prefix_end_char":relation["comparison"]["prefix_end_char"],
+                    "demand_relation_factor_correspondence_paid":false});
+            }
+        }
+    }
+    let overflow=read(tx,"SELECT to_jsonb(o) FROM execution.semantic_pnf_proper_name_evidence_overflow o
+        JOIN execution.semantic_pnf_demand d ON d.source_object_id=o.source_object_id
+        JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id AND r.run_id=o.run_id AND r.document_id=o.document_id
+        WHERE d.demand_id=$1 ORDER BY o.source_token_id,o.family_lemma_symbol_id")?;
+    // The original owner may use other overflow/debt channels. This field
+    // is specifically the proper-name carrier, never an exhaustive absence proof.
+    let mut packet=json!({"schema":"slr.native-demand-fibre.v1","numeric_run_ref":run,"document_ref":doc,
+        "source_sha256":source_sha,"demand_id":demand_id,"original_demand":demand,"original_region":region,
+        "represented_universe":universe,"candidates":candidates,"constraints":constraints,
+        "historical_evidence":evidence,"current_evidence":current,"current_authority_view_installed":current_installed,
+        "current_authority_guard_usable":authority_usable,"open_world_state":open,
+        "frontier_resolution":frontier,"signed_horizon_tallies":horizon,"consumer_work":work,
+        "consumer_sufficiency_records":sufficiency,"object_token_inverse":support,
+        "proper_name_overflow":overflow,"original_source_binding":original_source_binding,"recorded_universe_exact":true,
+        "semantic_coverage_paid":false,"source_meaning_correspondence_paid":false,
+        "governed_identity_paid":false,"level_three_paid":false,"world_truth_paid":false,
+        "outside_model_discharge_paid":false});
+    // Database JSON may contain non-integer numerics/timestamps. Bind the
+    // exact serialized packet instead of pretending it uses the typed
+    // original-relation digest contract.
+    let digest=hex(&Sha256::digest(serde_json::to_vec(&packet).map_err(|_|NativeNumericAuditError::ForeignSource)?));
+    packet["packet_sha256"]=json!(digest);
+    Ok(packet)
+}
+
+/// Exact projection of the *represented* candidate product. Structural
+/// edges are preserved as obligations, not interpreted as refutations.
+/// The full product is a conservative upper envelope of any later
+/// admissible subset of these recorded alternatives. No semantic claim
+/// about omitted readings, existence of admissible readings or world truth.
+fn recorded_factor_consumer_projection(native:&serde_json::Value,axis:&str)
+    ->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::{Value,json};
+    if !matches!(axis,"type_ref"|"referential_type"|"role"|"value"){
+        return Err(NativeNumericAuditError::SourcePolicy);
+    }
+    let packet=&native["packet"];
+    if native["schema"]!="slr-reopened-original-relation-packet-v1"
+        ||native["exact_persisted_packet_readback"]!=true
+        ||native["packet_sha256"].as_str()!=Some(original_relation_digest(packet)?.as_str()){
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
+    let c=&packet["comparison"];
+    let projection=&c["reduction_projection"];
+    let factors=projection["factors"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?;
+    let constraints=projection["constraints"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?;
+    let required=|v:&Value|v.as_str().filter(|s|!s.is_empty()).map(str::to_owned)
+        .ok_or(NativeNumericAuditError::ForeignSource);
+    let mut by_ref=BTreeMap::new();
+    let mut alternatives_seen=BTreeSet::new();
+    for f in factors{
+        let key=required(&f["factor_ref"])?;
+        if by_ref.insert(key,f).is_some(){return Err(NativeNumericAuditError::ForeignSource);}
+    }
+    let mut incidence=BTreeMap::<String,BTreeSet<String>>::new();
+    let mut constraints_seen=BTreeSet::new();
+    for edge in constraints{
+        let key=required(&edge["constraint_ref"])?;
+        // The original reduction can retain repeated constraint occurrences.
+        // Index by ref for navigation; retain every occurrence in the packet.
+        constraints_seen.insert(key.clone());
+        for axis in ["source_factor_refs","target_factor_refs"]{
+            for endpoint in edge[axis].as_array().ok_or(NativeNumericAuditError::ForeignSource)?{
+                let id=required(endpoint)?;
+                if !by_ref.contains_key(&id){return Err(NativeNumericAuditError::ForeignSource);}
+                incidence.entry(id).or_default().insert(key.clone());
+            }
+        }
+    }
+    let mut rows=Vec::with_capacity(factors.len());
+    let mut widths=BTreeMap::<usize,usize>::new();
+    for f in factors{
+        let id=required(&f["factor_ref"])?;
+        let alts=f["alternatives"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?;
+        if alts.is_empty(){return Err(NativeNumericAuditError::ForeignSource);}
+        *widths.entry(alts.len()).or_default()+=1;
+        let mut choices=Vec::with_capacity(alts.len());
+        let mut outcomes=Vec::<Value>::new();
+        for a in alts{
+            let alternative_ref=required(&a["alternative_ref"])?;
+            if !alternatives_seen.insert(alternative_ref.clone()){
+                return Err(NativeNumericAuditError::ForeignSource);
+            }
+            let selected=match axis{
+                "type_ref"=>a.get("type_ref"),
+                "value"=>a.get("value"),
+                _=>a.get("value").and_then(|v|v.get(axis)),
+            };
+            // Missing coordinate and explicit null are distinct.
+            let outcome=match selected{
+                Some(value)=>json!({"present":true,"value":value}),
+                None=>json!({"present":false,"value":Value::Null}),
+            };
+            if !outcomes.contains(&outcome){outcomes.push(outcome.clone());}
+            choices.push(json!({"alternative_ref":alternative_ref,"outcome":outcome}));
+        }
+        let first=&choices[0];
+        let separator=choices.iter().find(|a|a["outcome"]!=first["outcome"])
+            .map(|other|json!({"left":first,"right":other})).unwrap_or(Value::Null);
+        rows.push(json!({
+            "factor_ref":id,"factor_type":f["factor_type"],"closure_state":f["closure_state"],
+            "source_metadata":f["metadata"],"choices":choices,"outcomes":outcomes,
+            "recorded_product_constant":outcomes.len()==1,"represented_separator":separator,
+            "incident_constraint_refs":incidence.get(&id).cloned().unwrap_or_default(),
+            "embedded_constraints":f["constraints"],"residuals":f["residuals"],
+            "admissible_separator_proven":false
+        }));
+    }
+    Ok(json!({"schema":"slr.recorded-factor-consumer.v1","numeric_run_ref":native["numeric_run_ref"],
+        "document_ref":native["document_ref"],"snapshot_ref":native["snapshot_ref"],
+        "packet_sha256":native["packet_sha256"],"source_revision_ref":c["source_revision_ref"],
+        "parser_run_ref":c["parser_run_ref"],"consumer_axis":axis,
+        "factor_count":rows.len(),"alternative_width_histogram":widths,
+        "constraint_occurrence_count":constraints.len(),"distinct_constraint_count":constraints_seen.len(),
+        "rows":rows,"missing_original_tags":packet["missing_original_tags"],
+        "prefix_uncovered_nonwhitespace":packet["prefix_uncovered_nonwhitespace"],
+        "represented_product_projection_exact":true,"outside_model_possible":true,
+        "semantic_coverage_paid":false,"source_meaning_correspondence_paid":false,
+        "governed_identity_paid":false,"level_three_paid":false,"world_truth_paid":false}))
+}
+
+pub fn query_native_recorded_factor_consumer(
+    url:&str,run:&str,doc:&str,snapshot:&str,digest:&str,axis:&str,
+)->Result<serde_json::Value,NativeNumericAuditError>{
+    let native=reopen_native_original_relation_packet(url,run,doc,snapshot,digest)?;
+    recorded_factor_consumer_projection(&native,axis)
+}
+
+#[cfg(test)]
+mod recorded_factor_consumer_tests{
+    use super::*;
+    use serde_json::json;
+    fn packet()->serde_json::Value{
+        let p=json!({"comparison":{"source_revision_ref":"r","parser_run_ref":"p",
+            "reduction_projection":{"factors":[{"factor_ref":"f","factor_type":"argument",
+            "closure_state":"requires_external_resolution","metadata":{},"constraints":[],"residuals":["scope"],
+            "alternatives":[{"alternative_ref":"a","type_ref":"reference","value":{"role":"subject"}},
+                {"alternative_ref":"b","type_ref":"reference","value":{"role":"subject","referential_type":null}}]}],
+            "constraints":[]}},"missing_original_tags":1,"prefix_uncovered_nonwhitespace":0});
+        let digest=original_relation_digest(&p).unwrap();
+        json!({"schema":"slr-reopened-original-relation-packet-v1","exact_persisted_packet_readback":true,
+            "packet_sha256":digest,"packet":p,"numeric_run_ref":"n","document_ref":"d","snapshot_ref":"s"})
+    }
+    #[test]
+    fn recorded_factor_consumer_constant_and_missing_vs_null(){
+        let native=packet();
+        let constant=recorded_factor_consumer_projection(&native,"role").unwrap();
+        assert_eq!(constant["rows"][0]["recorded_product_constant"],true);
+        let varying=recorded_factor_consumer_projection(&native,"referential_type").unwrap();
+        assert_eq!(varying["rows"][0]["recorded_product_constant"],false);
+        assert_eq!(varying["rows"][0]["represented_separator"]["left"]["outcome"]["present"],false);
+        assert_eq!(varying["rows"][0]["represented_separator"]["right"]["outcome"]["present"],true);
+        assert_eq!(varying["rows"][0]["admissible_separator_proven"],false);
+        assert_eq!(varying["semantic_coverage_paid"],false);
+    }
+    #[test]
+    fn recorded_factor_consumer_rejects_changed_original(){
+        let mut native=packet();
+        native["packet"]["comparison"]["reduction_projection"]["factors"][0]["alternatives"][0]["type_ref"]=json!("forged");
+        assert!(recorded_factor_consumer_projection(&native,"type_ref").is_err());
+    }
+}
+
 /// Exact structural comparison against a separately supplied reference.
 /// The comparison input is untrusted: equality does not authenticate its
 /// producer. Ordered arrays retain their order. JSON pointer coordinates

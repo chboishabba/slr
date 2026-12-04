@@ -10,6 +10,7 @@ mod waltons;
 mod waltons_live;
 mod pnf_candidate;
 mod pnf_db_checked;
+mod relational_family;
 mod native_antecedent_review;
 mod numeric_pnf_native_cli;
 mod timeline_candidates;
@@ -25,6 +26,13 @@ fn usage() {
 USAGE:
   sensiblaw pnf-candidate TSV_PATH SPAN_REF START_CHAR END_CHAR
   sensiblaw pnf-db-checked PARSER_RUN STATEMENT_REF DOCUMENT_REF SOURCE_REV REGION_REF START_CHAR END_CHAR LITERAL_FILE
+  sensiblaw relational-family CONSUMER_REF ACCESS_CONSTRAINT_REF SELECTOR_REF SELECTOR_REF [SELECTOR_REF ...]
+  sensiblaw relational-family acceptance-corpus CORPUS_REF ACCESS_CONSTRAINT_REF
+  sensiblaw relational-family inspect FAMILY_REF
+  sensiblaw relational-family prepare-revision FAMILY_REF OLD_SELECTOR NEW_SELECTOR
+  sensiblaw relational-family inspect-revision TRANSITION_REF
+  sensiblaw relational-family review-revision TRANSITION_REF COMMAND_REF REVIEWER_REF accept|reject|abstain
+  sensiblaw relational-family publish-revision TRANSITION_REF
   sensiblaw native-antecedent-review prepare ORIGINAL_C410_RECEIPT.json
   sensiblaw native-antecedent-review inspect REVIEW_ITEM_REF
   sensiblaw native-antecedent-review runs REVIEW_ITEM_REF
@@ -32,6 +40,9 @@ USAGE:
   sensiblaw native-antecedent-review derive REVIEW_ITEM_REF [PARSER_RUN_REF]
   sensiblaw native-antecedent-review answer REVIEW_ITEM_REF [PARSER_RUN_REF]
   sensiblaw native-antecedent-review replay REVIEW_ITEM_REF ANSWER.json [PARSER_RUN_REF]
+  sensiblaw numeric-pnf-native demand-fibre RUN DOC SOURCE_SHA256 DEMAND_ID
+  sensiblaw numeric-pnf-native factor-consumer RUN DOC SNAPSHOT PACKET_SHA256 type_ref|referential_type|role|value
+  sensiblaw numeric-pnf-native relation-query RUN DOC SNAPSHOT PACKET_SHA256 RELATION_TYPE_OR_all
   sensiblaw numeric-pnf-native inspect ORIGINAL_SOURCE_REV ORIGINAL_SLR_PARSER_RUN
   sensiblaw numeric-pnf-native plan ORIGINAL_SOURCE_REV ORIGINAL_SLR_PARSER_RUN
   sensiblaw numeric-pnf-native compile ORIGINAL_SOURCE_REV ORIGINAL_SLR_PARSER_RUN MAX_SENTENCES --commit
@@ -197,6 +208,9 @@ fn run() -> Result<(), String> {
     match args.as_slice() {
         [command, rest @ ..] if command == "pnf-candidate" => {
             pnf_candidate::run(rest)
+        }
+        [command, rest @ ..] if command == "relational-family" => {
+            relational_family::run(rest)
         }
         [command, rest @ ..] if command == "pnf-db-checked" => {
             pnf_db_checked::run(rest)
