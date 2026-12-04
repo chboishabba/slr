@@ -177,6 +177,21 @@ fn focused_search_plan(db:&DatabaseConfig,c:&str,g:&str,active:&Value)->Res<Valu
         "deferred_not_completed":true,"candidate_only":true,"proof_payment_created":false}))
 }
 
+fn focused_terminal_entities(key:&str,bytes:&[u8])->Res<BTreeSet<String>>{
+    let expected:SearchKey=serde_json::from_str(key)?;
+    let (actual,result):(SearchKey,Result<MentionSearch,String>)=serde_json::from_slice(bytes)?;
+    if actual!=expected{return Err("foreign focused search record".into());}
+    let mut entities=BTreeSet::new();
+    if let Ok(search)=result{
+        if search.needs_page(){return Err("completed focused search still has pending page".into());}
+        for (page,_) in search.checked_pages(&expected)?{
+            for hit in page["candidates"].as_array().ok_or("missing focused hits")?{
+                entities.insert(serde_json::to_string(required(hit,"qid_candidate")?)?);
+            }
+        }
+    }
+    Ok(entities)
+}
 fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWorksetSession<'_>,
     mut progress:Value,max_steps:usize,max_seconds:u64,started:std::time::Instant,
     focus:Option<&[String]>)->Res<Value>{
@@ -187,16 +202,29 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
             let mut revision_coordinates=BTreeMap::<String,u64>::new();
             let mut revision_batch_requests=0usize;let mut revision_batch_coordinates=0usize;
             let mut compatible_entity_reuses=0usize;let mut batch_disabled=false;
+            let mut focused_entities=BTreeSet::new();
+            if let Some(keys)=focus{
+                for (key,bytes) in pg_stream.completed_focused_searches(keys)?{
+                    focused_entities.extend(focused_terminal_entities(&key,&bytes)?);
+                }
+            }
             let initial_done=progress["completed_keys"].as_u64().ok_or("missing completed key count")?;
             // Every operation retains the original CAS and key checkpoint.
             // No DB transaction is held during HTTP. Reserve two request
             // timeouts plus checkpoint margin before starting more work.
             while progress["source_retrieval_exhausted"]!=true && steps<max_steps{
             if started.elapsed().as_secs().saturating_add(30)>max_seconds{break;}
-            let focused_next=if let Some(keys)=focus{pg_stream.pending_focused_search_keys(keys)?.into_iter().next()}else{None};
+            let focused_next=if let Some(keys)=focus{
+                if let Some(key)=pg_stream.pending_focused_search_keys(keys)?.into_iter().next(){
+                    Some(("search",key))
+                }else{
+                    let entities=focused_entities.iter().cloned().collect::<Vec<_>>();
+                    pg_stream.pending_focused_keys("entity",&entities)?.into_iter().next().map(|key|("entity",key))
+                }
+            }else{None};
             if focus.is_some()&&focused_next.is_none(){break;}
-            let kind=if focus.is_some(){"search"}else{required(&progress["next"],"kind")?};
-            let key=if let Some(k)=focused_next.as_deref(){k}else{required(&progress["next"],"key")?};
+            let (kind,key)=if let Some((kind,key))=&focused_next{(*kind,key.as_str())}
+                else{(required(&progress["next"],"kind")?,required(&progress["next"],"key")?)};
             let prior=pg_stream.read(kind,key)?;
             let prior_sha=prior.as_ref().map(|b|sha(b));
             let mut called=false;
@@ -244,7 +272,15 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
                     if !batch_disabled && !revision_coordinates.contains_key(&qid)
                         && revision_coordinates.is_empty() && max_steps.saturating_sub(steps)>1{
                         let limit=max_steps.saturating_sub(steps).min(8) as i64;
-                        let keys=pg_stream.missing_entity_keys(limit)?;
+                        let keys=if focus.is_some(){
+                            // Never read ahead into unrelated deferred entities.
+                            let pending=pg_stream.pending_focused_keys("entity",&focused_entities.iter().cloned().collect::<Vec<_>>())?;
+                            let mut missing=Vec::new();
+                            for k in pending.into_iter().take(limit as usize){
+                                if pg_stream.read("entity",&k)?.is_none(){missing.push(k);}
+                            }
+                            missing
+                        }else{pg_stream.missing_entity_keys(limit)?};
                         let qids=keys.iter().map(|k|serde_json::from_str::<String>(k)).collect::<Result<Vec<_>,_>>()?;
                         if qids.len()>1 && qids.contains(&qid){
                             revision_batch_requests+=1;
@@ -294,7 +330,8 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
             if terminal{
                 if failed{failures+=1;}else{success+=1;}
                 pg_stream.complete(kind,key,&sha(&payload),
-                    &entities.into_iter().collect::<Vec<_>>())?;
+                    &entities.iter().cloned().collect::<Vec<_>>())?;
+                if focus.is_some()&&kind=="search"{focused_entities.extend(entities);}
             }
             else{partial+=1;}
             let processed_kind=kind.to_owned();let processed_key=key.to_owned();
@@ -323,7 +360,13 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
         let pending=pg_stream.pending_focused_search_keys(keys)?.len();
         progress["focused_search_remaining"]=json!(pending);
         progress["focused_search_exhausted"]=json!(pending==0);
-        progress["entity_followup_required"]=json!(true);
+        let entities=focused_entities.into_iter().collect::<Vec<_>>();
+        let entity_pending=pg_stream.pending_focused_keys("entity",&entities)?.len();
+        progress["focused_entity_keys"]=json!(entities.len());
+        progress["focused_entity_remaining"]=json!(entity_pending);
+        progress["entity_followup_required"]=json!(pending>0||entity_pending>0);
+        progress["focused_frontier_exhausted"]=json!(pending==0&&entity_pending==0);
+        progress["focused_acquisition_sufficiency_paid"]=json!(false);
         progress["outside_focus_deferred_not_completed"]=json!(true);
     }
     Ok(progress)

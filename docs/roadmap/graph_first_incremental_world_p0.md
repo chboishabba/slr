@@ -697,3 +697,17 @@ Source-written `represent-indexed-source CONSUMER CAMPAIGN --commit` reopens can
 ## P0.2 exact formal-event acquisition focus
 
 `plan-indexed-acquisition-focus CONSUMER CAMPAIGN` derives an explicit read-only search frontier through original open formal demand/event dependencies, the sealed source-local participant/name inverse, and exact original mention inventory digest and seed membership. `retrieve-indexed-focus CONSUMER CAMPAIGN --acquire MAX_STEPS MAX_SECONDS` executes only those pending search keys through the same bounded stream/CAS and retains original entity nominations; unselected keys remain pending, never completed. No lexical exclusion or inferred identity. Empty/unanchored focus is not closure. This is direct event-incidence focus against adopted residuals intersected with live formal demands, not universal residual sufficiency; missing anchor, late formal registration, dynamic residual inventory and targeted entity follow-up remain open. The plan is rederived per focused slice, not yet an incremental persisted dependency index. Existing full exhaustive runner remains available; no automatic narrowing. No local execution or CI. Source-only publication does not yet advance campaign head or trigger sealed registered formal work. Next weld: separate active discovery from source-step head and durable scoped revision acquisition.
+
+
+## Focused acquisition closure (source written)
+
+Extend the existing exact formal-event search focus by reopening completed
+focused searches from their original immutable PG completion digest and
+checking every original page through MentionSearch::checked_pages. Nominate
+only their QID candidates, reuse the existing entity workset membership and
+per-key CAS. Resume reconstructs the focus closure without any new provider
+calls. Scope revision batching to missing entities in this closure, not the
+unrelated pending inventory. Partial pages remain pending until terminal;
+terminal failures remain failures and do not pay acquisition sufficiency.
+Focused frontier exhaustion is distinct from exhaustive discovery and
+consumer completeness. No new tables; no Rust/PG/provider execution.

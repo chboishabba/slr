@@ -629,7 +629,10 @@ impl<'a> NativeProviderWorksetSession<'a>{
     /// Select only exact nominated pending search keys, never mark the
     /// complement completed. Key membership remains in the original owner.
     pub fn pending_focused_search_keys(&mut self,keys:&[String])->Result<Vec<String>,String>{
-        if keys.len()>10000{return Err("focus key bound".into());}
+        self.pending_focused_keys("search",keys)
+    }
+    pub fn pending_focused_keys(&mut self,kind:&str,keys:&[String])->Result<Vec<String>,String>{
+        if keys.len()>10000||!matches!(kind,"search"|"entity"){return Err("focus key bound".into());}
         let mut tx=self.db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
         tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
         let rows=tx.query("SELECT k.record_key,k.payload_sha256 IS NULL
@@ -638,13 +641,42 @@ impl<'a> NativeProviderWorksetSession<'a>{
           JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
           JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
           WHERE k.consumer_ref=$1 AND k.campaign_ref=$2 AND k.operation_ref=$3 AND w.binding=$4
-            AND k.kind='search' AND k.record_key=ANY($5) AND a.published_step_ref IS NULL
+            AND k.kind=$6 AND k.record_key=ANY($5) AND a.published_step_ref IS NULL
             AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref
           ORDER BY k.record_key COLLATE \"C\"",
-          &[&self.consumer,&self.campaign,&self.operation,self.binding,&keys]).map_err(pg)?;
+          &[&self.consumer,&self.campaign,&self.operation,self.binding,&keys,&kind]).map_err(pg)?;
         if rows.len()!=keys.len(){return Err("focus membership changed or duplicate key".into());}
         let pending=rows.into_iter().filter(|r|r.get::<_,bool>(1)).map(|r|r.get::<_,String>(0)).collect();
         tx.rollback().map_err(pg)?;Ok(pending)
+    }
+    /// Reopen only the completed focused searches and their pinned payloads.
+    /// Current pointer and immutable completion digest must agree.
+    pub fn completed_focused_searches(&mut self,keys:&[String])->Result<Vec<(String,Vec<u8>)>,String>{
+        if keys.len()>10000{return Err("focus search bound".into());}
+        let mut tx=self.db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+        tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+        let rows=tx.query("SELECT k.record_key,k.payload_sha256,b.byte_count FROM ingest.source_report_provider_workset_key k
+          JOIN ingest.source_report_provider_workset w USING(consumer_ref,campaign_ref,operation_ref)
+          JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+          JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+          LEFT JOIN ingest.source_report_campaign_import_bytes b ON b.consumer_ref=k.consumer_ref AND b.payload_sha256=k.payload_sha256
+          WHERE k.consumer_ref=$1 AND k.campaign_ref=$2 AND k.operation_ref=$3 AND w.binding=$4
+            AND k.kind='search' AND k.record_key=ANY($5) AND a.published_step_ref IS NULL
+            AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref",
+          &[&self.consumer,&self.campaign,&self.operation,self.binding,&keys]).map_err(pg)?;
+        if rows.len()!=keys.len(){return Err("focused search membership changed".into());}
+        let mut total=0usize;let mut out=Vec::new();
+        for row in rows{
+            let key:String=row.get(0);
+            let Some(expected)=row.get::<_,Option<String>>(1) else{continue;};
+            let size=usize::try_from(row.get::<_,Option<i64>>(2).ok_or("missing completed search bytes")?).map_err(|_|"invalid search size")?;
+            total=total.checked_add(size).ok_or("focus size overflow")?;
+            if total>64*1024*1024{return Err("focused search payload bound; hold".into());}
+            let (_,sha,bytes)=read_on_tx(&mut tx,self.consumer,self.campaign,"search",&key)?.ok_or("missing completed search")?;
+            if sha!=expected||bytes.len()!=size{return Err("focused completed search changed".into());}
+            out.push((key,bytes));
+        }
+        tx.rollback().map_err(pg)?;Ok(out)
     }
     pub fn missing_entity_keys(&mut self,limit:i64)->Result<Vec<String>,String>{
         if !(1..=16).contains(&limit){return Err("invalid entity batch bound".into());}
