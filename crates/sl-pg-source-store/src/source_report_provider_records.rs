@@ -501,6 +501,11 @@ fn complete_workset_on_client(db:&mut Client,c:&str,g:&str,op:&str,binding:&Valu
     if tx.execute("UPDATE ingest.source_report_provider_workset SET total_keys=$4,completed_keys=completed_keys+1
         WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3",&[&c,&g,&op,&total]).map_err(pg)?!=1{
         return Err("lost retrieval workset header".into());}
+    if kind=="entity"{
+        // A successful exact entity product is a real source-arrival atom.
+        // Registered formal demand lookup, not graph adjacency, owns wake nomination.
+        crate::source_report_registered_work::nominate_completed_entity_work_on_tx(&mut tx,c,g,op,key,sha,&current.2)?;
+    }
     tx.commit().map_err(pg)
 }
 /// Pin the exact provider records used for this source. New publication must
@@ -1090,10 +1095,20 @@ pub(crate) fn bind_source_enrichment_on_tx(tx:&mut Transaction<'_>,c:&str,revisi
               VALUES($1,$2,$3,$4,$5,$6,$7)",&[&c,&g,&op,&key,&sha,entities,&delta_ref]).map_err(pg)?;
         }
     }
+    let mut formal_arrivals=Vec::new();
     if inserted>0{
         crate::source_report_route_index::publish_acquired_route_nominations_on_tx(tx,c,g,&route,nominations)?;
+        // Catch up pre-representation completions through the same original
+        // registered owner. Scope is the bounded sealed enrichment readset.
+        for ((kind,key),sha) in &expected{
+            if kind!="entity"{continue;}
+            let bytes=crate::source_report_campaign_import::read_bytes(tx,c,sha)?;
+            let result=crate::source_report_registered_work::nominate_completed_entity_work_on_tx(tx,c,g,op,key,sha,&bytes)?;
+            formal_arrivals.push(result);
+        }
     }
     Ok(json!({"operation_ref":op,"delta_ref":delta_ref,"new_search_contributions":inserted,
+      "registered_exact_entity_arrivals":formal_arrivals,
       "exact_readset":true,"source_head_advanced":false,"exhaustive_discovery_paid":false,"candidate_only":true,
       "proof_payment_created":false,"changed_output_dispatch_paid":false}))
 }

@@ -749,3 +749,22 @@ No new scheduler, store, queue or policy. Remaining: route actual acquisition
 through the existing producer/physical plan, shared public product reuse,
 actual registered dependency joins on enrichment, signed successor/withdrawal
 and output-sensitive dispatch. No native compilation, live PG or CI.
+
+
+## G4/M7 exact positive source arrival through original registered work
+
+New successful entity completion reuses the sealed provider inverse and
+original formal_bridge registered-source index in the same serializable key
+checkpoint. Nominate only demands actually registered against the exact
+wikidata:Q:oldid:R source revision (not matching labels, candidate adjacency,
+or unrelated article source). Reuse the existing registered work table and
+PK; retain provider key/digest and representation anchor, validate original
+RDF receipt and revision at nomination and generic wake/JMD planning readback.
+Enrichment catches up original completed entities in its bounded readset;
+no duplicate nomination on replay, no proof authority, no changed-output or
+negative/absence/withdrawal payment inferred. Missing representation or failed
+provider response holds. This is positive source arrival only, not a complete
+persistent dependency closure. Late-registration catchup over already sealed
+entity products and cross-consumer physical sharing remain open. Existing
+schema installation must replace the view/guard; no new table. Source only,
+no Rust/PG/provider/CI run.

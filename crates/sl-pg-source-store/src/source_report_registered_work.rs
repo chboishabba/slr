@@ -42,7 +42,13 @@ BEGIN
        JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
        WHERE r.consumer_ref=NEW.consumer_ref AND r.campaign_ref=NEW.campaign_ref
          AND r.operation_ref=NEW.operation_ref AND r.delta_ref=NEW.nomination->>'representation_delta_ref'
-         AND d.sealed AND d.source_revision_ref=NEW.source_revision_ref
+         AND d.sealed AND ((d.source_revision_ref=NEW.source_revision_ref AND NOT (NEW.nomination ? 'provider_entity_key'))
+           OR (NEW.nomination ? 'provider_entity_key' AND EXISTS(
+             SELECT 1 FROM ingest.source_report_sealed_entity_provider p
+             WHERE p.consumer_ref=NEW.consumer_ref AND p.campaign_ref=NEW.campaign_ref
+               AND p.operation_ref=NEW.operation_ref
+               AND p.record_key=NEW.nomination->>'provider_entity_key'
+               AND p.payload_sha256=NEW.nomination->>'provider_sha256')))
          AND EXISTS(SELECT 1 FROM ingest.source_report_discovery_scope ds
            WHERE ds.consumer_ref=a.consumer_ref AND ds.campaign_ref=a.campaign_ref AND ds.operation_ref=a.operation_ref))
        THEN RETURN NEW; END IF;
@@ -81,7 +87,13 @@ CREATE OR REPLACE VIEW execution.slr_source_report_registered_work_sealed AS
  LEFT JOIN ingest.source_report_candidate_delta sd ON sd.consumer_ref=w.consumer_ref AND sd.delta_ref=s.delta_ref
  WHERE (w.nomination->>'representation_delta_ref' IS NOT NULL
    AND w.nomination->>'representation_delta_ref'=r.delta_ref AND rd.sealed
-   AND rd.source_revision_ref=w.source_revision_ref)
+   AND ((rd.source_revision_ref=w.source_revision_ref AND NOT (w.nomination ? 'provider_entity_key'))
+     OR (w.nomination ? 'provider_entity_key' AND EXISTS(
+       SELECT 1 FROM ingest.source_report_sealed_entity_provider p
+       WHERE p.consumer_ref=w.consumer_ref AND p.campaign_ref=w.campaign_ref
+         AND p.operation_ref=w.operation_ref
+         AND p.record_key=w.nomination->>'provider_entity_key'
+         AND p.payload_sha256=w.nomination->>'provider_sha256'))))
  OR (w.nomination->>'representation_delta_ref' IS NULL
    AND w.nomination->>'step_ref'=s.step_ref AND sd.sealed
    AND sd.source_revision_ref=w.source_revision_ref AND a.published_step_ref=s.step_ref);
@@ -103,6 +115,7 @@ fn reopen_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str)->Result<Vec<Value
         let id:String=r.get(0);let v:Value=r.get(1);
         if hash(&v)?!=id||v["consumer_ref"]!=c||v["campaign_ref"]!=g||v["operation_ref"]!=op{
             return Err("registered source work inverse mismatch".into());}
+        verify_registered_entity_anchor_on_tx(tx,&v)?;
         result.push(json!({"work_ref":id,"nomination":v}));
     }Ok(result)
 }
@@ -115,14 +128,14 @@ pub(crate) fn nominate_registered_source_work_on_tx(tx:&mut Transaction<'_>,cons
     if step["head_advanced"]!=true{
         return Ok(json!({"status":"historical_readback","work":reopen_on_tx(tx,consumer,g,op)?,"candidate_only":true}));
     }
-    nominate_on_anchor(tx,consumer,revision,g,op,&step["step_ref"],None)
+    nominate_on_anchor(tx,consumer,revision,g,op,&step["step_ref"],None,None)
 }
 pub(crate) fn nominate_represented_source_work_on_tx(tx:&mut Transaction<'_>,consumer:&str,
     revision:&str,g:&str,op:&str,delta:&str)->Result<Value,String>{
-    nominate_on_anchor(tx,consumer,revision,g,op,&Value::Null,Some(delta))
+    nominate_on_anchor(tx,consumer,revision,g,op,&Value::Null,Some(delta),None)
 }
 fn nominate_on_anchor(tx:&mut Transaction<'_>,consumer:&str,revision:&str,g:&str,op:&str,
-    step:&Value,representation:Option<&str>)->Result<Value,String>{
+    step:&Value,representation:Option<&str>,provider:Option<(&str,&str)>)->Result<Value,String>{
     let present=tx.query_one("SELECT to_regclass('formal_bridge.demand') IS NOT NULL,
       to_regclass('legal_controversy.proof_obligation') IS NOT NULL",&[]).map_err(pg)?;
     if !present.get::<_,bool>(0){
@@ -145,6 +158,10 @@ fn nominate_on_anchor(tx:&mut Transaction<'_>,consumer:&str,revision:&str,g:&str
             "candidate_only":true,"consumer_re_evaluation_required":true,"proof_payment_created":false,
             "revision_invalidation_paid":false,"same_snapshot_consumer_admission_paid":false});
         if let Some(delta)=representation{v["representation_delta_ref"]=json!(delta);}
+        if let Some((key,sha))=provider{
+            v["provider_entity_key"]=json!(key);
+            v["provider_sha256"]=json!(sha);
+        }
         payload.push(json!({"demand_ref":id,"work_ref":hash(&v)?,"nomination":v}));
     }
     let count=tx.execute("INSERT INTO execution.slr_source_report_registered_work
@@ -158,6 +175,51 @@ fn nominate_on_anchor(tx:&mut Transaction<'_>,consumer:&str,revision:&str,g:&str
         "already_nominated":payload.len() as u64-count,"representation_anchor":representation,"candidate_only":true,
         "revision_invalidation_paid":false,"consumer_re_evaluation_paid":false,"proof_payment_created":false}))
 }
+/// Exact positive physical-source arrival, not a candidate-edge dependency.
+    /// Reuse the existing registered formal source index and immutable work owner.
+    /// The completed key must already be sealed by the original representation.
+pub(crate) fn nominate_completed_entity_work_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,
+    key:&str,sha:&str,bytes:&[u8])->Result<Value,String>{
+    let Some(row)=tx.query_opt("SELECT r.delta_ref FROM ingest.source_report_source_representation r
+      JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+      JOIN ingest.source_report_sealed_entity_provider p USING(consumer_ref,campaign_ref,operation_ref)
+      WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.operation_ref=$3 AND d.sealed
+        AND p.record_key=$4 AND p.payload_sha256=$5",&[&c,&g,&op,&key,&sha]).map_err(pg)? else{
+        return Ok(json!({"status":"held_missing_representation_anchor","candidate_only":true}));
+    };
+    let qid:String=serde_json::from_str(key).map_err(|e|e.to_string())?;
+    if format!("{:x}",Sha256::digest(bytes))!=sha{return Err("changed entity payload".into());}
+    let wire:Value=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
+    if wire[0]!=qid{return Err("foreign completed entity key".into());}
+    if wire[1].get("Err").and_then(Value::as_str).is_some(){
+        return Ok(json!({"status":"held_provider_failure","candidate_only":true}));
+    }
+    let pin=crate::indexed_jmd_checkpoint::decode_entity_pin(bytes,&qid,sha)?;
+    let revision=field(&pin,"source_revision_ref")?;
+    let delta:String=row.get(0);
+    nominate_on_anchor(tx,c,revision,g,op,&Value::Null,Some(&delta),Some((key,sha)))
+}
+
+/// The sealed view checks incidence; the existing original typed byte
+/// inverse checks the actual revision before an authenticated wake or JMD plan.
+pub(crate) fn verify_registered_entity_anchor_on_tx(tx:&mut Transaction<'_>,n:&Value)->Result<(),String>{
+    if n.get("provider_entity_key").is_none(){
+        if n.get("provider_sha256").is_some(){return Err("incomplete registered provider anchor".into());}
+        return Ok(());
+    }
+    let c=field(n,"consumer_ref")?;let g=field(n,"campaign_ref")?;let op=field(n,"operation_ref")?;
+    let key=field(n,"provider_entity_key")?;let sha=field(n,"provider_sha256")?;
+    let qid:String=serde_json::from_str(key).map_err(|e|e.to_string())?;
+    let found:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM ingest.source_report_sealed_entity_provider
+      WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND record_key=$4 AND payload_sha256=$5)",
+      &[&c,&g,&op,&key,&sha]).map_err(pg)?.get(0);
+    if !found{return Err("registered entity no longer sealed".into());}
+    let bytes=crate::source_report_campaign_import::read_bytes(tx,c,sha)?;
+    let pin=crate::indexed_jmd_checkpoint::decode_entity_pin(&bytes,&qid,sha)?;
+    if pin["source_revision_ref"]!=n["source_revision_ref"]{return Err("foreign registered entity revision".into());}
+    Ok(())
+}
+
 /// Explicit catch-up for late registration while this source is active.
 pub fn nominate_native_represented_source_work(config:&DatabaseConfig,c:&str,g:&str,op:&str)->Result<Value,String>{
     let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
@@ -246,6 +308,7 @@ fn reopen_sealed_registered_work_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,wor
           else{n["step_ref"]!=json!(row.get::<_,Option<String>>(4))}{
         return Err("registered work inverse mismatch".into());
     }
+    verify_registered_entity_anchor_on_tx(tx,&n)?;
     Ok(n)
 }
 

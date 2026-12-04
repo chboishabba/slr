@@ -75,7 +75,7 @@ fn read_indexed_jmd_entity_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,qid:
  }
  Ok(pin)
 }
-fn decode_entity_pin(raw:&[u8],qid:&str,digest:&str)->Result<Value,String>{
+pub(crate) fn decode_entity_pin(raw:&[u8],qid:&str,digest:&str)->Result<Value,String>{
  let v:Value=serde_json::from_slice(raw).map_err(|e|e.to_string())?;
  let a=v.as_array().ok_or("invalid entity record")?;
  if a.len()!=2||a[0]!=qid{return Err("foreign entity record".into());}
@@ -190,7 +190,10 @@ fn plan_indexed_jmd_registered_work_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:
      else{n["step_ref"]!=json!(step)}{
    return Err("registered JMD nomination inverse mismatch".into());
   }
-  if row.get::<_,bool>(5){retain_nomination(&mut nominations,id,work,n)?;}
+  if row.get::<_,bool>(5){
+    crate::source_report_registered_work::verify_registered_entity_anchor_on_tx(tx,&n)?;
+    retain_nomination(&mut nominations,id,work,n)?;
+  }
   else{held.push(json!({"work_ref":work,"status":"held_not_open"}));}
  }
  let ids:Vec<String>=nominations.keys().cloned().collect();
