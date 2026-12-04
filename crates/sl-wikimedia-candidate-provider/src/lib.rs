@@ -633,12 +633,23 @@ impl WikimediaRetrievalSession{
         self.dispatch();
         name_candidates::fetch_name_search_candidates_page_on(&self.agent,literal,language,offset)
     }
-    pub fn entity(&self,qid:&str)->Result<AcquiredEntityRdf,ProviderError>{
+    pub fn latest_revisions(&self,qids:&[String])->Result<std::collections::BTreeMap<String,u64>,ProviderError>{
         self.dispatch();
-        let rev=latest_revision::fetch_latest_revision_id_on(&self.agent,qid)?;
+        latest_revision::fetch_latest_revision_batch_on(&self.agent,qids)
+    }
+    pub fn latest_revision(&self,qid:&str)->Result<u64,ProviderError>{
         self.dispatch();
-        let raw=fetch_entity_rdf_at_url_on(&self.agent,&entity_data_rdf_revision_url(qid,rev)?)?;
+        latest_revision::fetch_latest_revision_id_on(&self.agent,qid)
+    }
+    pub fn entity_at_revision(&self,qid:&str,rev:u64)->Result<AcquiredEntityRdf,ProviderError>{
+        let url=entity_data_rdf_revision_url(qid,rev)?;
+        self.dispatch();
+        let raw=fetch_entity_rdf_at_url_on(&self.agent,&url)?;
         entity_revision_receipt_from_rdf(qid,rev,raw)
+    }
+    pub fn entity(&self,qid:&str)->Result<AcquiredEntityRdf,ProviderError>{
+        let rev=self.latest_revision(qid)?;
+        self.entity_at_revision(qid,rev)
     }
 }
 impl Default for WikimediaRetrievalSession{fn default()->Self{Self::new()}}

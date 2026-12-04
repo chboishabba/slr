@@ -652,3 +652,16 @@ Native retrieval slice now reuses one PostgreSQL connection for current record r
 Already initialized active workset resumes directly by canonical consumer/campaign, revalidating active predecessor, original render digest/projection identity, canonical source revision and completed candidate-only parser membership. No whole-document factor read, render/prepare export or packet reconstruction on fast path. Full warm inverse retained for historical initialization and publication; final report independently checks completed readset. No reset, new schema or authority payment. Incompatible binding holds. Source-written only; live fast-resume/kill/replay acceptance and provider-limited throughput comparison unexecuted. Cross-campaign reuse and direct-link/mention geometry coverage transport remain outstanding, along with R2–R5.
 
 Provider stream follows Wikimedia published API guidance (https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits and https://www.mediawiki.org/wiki/API:Etiquette): meaningful project URL in User-Agent, one sequential pooled lane, 500ms minimum per-session dispatch interval (~120/min), maxlag=5 for Action API calls, HTTP-success rate/lag deferrals typed as retryable and reported Retry-After (at least 5s for explicit API deferral). No global operator quota or automatic retries claimed. Request dispatch attempts counted separately from key/provider operations (redirects/transport retries not measured). This is a conservative policy, not a throughput measurement. Multi-title revision lookup is supported by MediaWiki API but batching exact revision receipt/freshness and RDF recovery remain outstanding. Source tests written only; no execution.
+
+
+## R1 acquisition geometry: batch exact revision coordinates
+
+Source-written provider primitive: MediaWiki action=query prop=revisions with
+multiple titles and rvprop=ids (no single-page-only rvlimit), exact requested
+QID set, duplicate/foreign/continuation rejection, bounded response, missing
+pages unresolved. Separate latest coordinate lookup from pinned RDF fetch;
+retain existing throttling and deferral. Original workset coverage unchanged.
+Provider docs: https://www.mediawiki.org/wiki/API:Revisions . Batch parser
+fixtures source-written; no HTTP, Rust compilation, PG or CI execution.
+Next weld: bounded pending entity inventory, exact-revision compatible retained
+payload reuse and existing durable per-key CAS. No search pruning by label/QID.
