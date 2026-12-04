@@ -596,3 +596,57 @@ impl<'a> NativeProviderWorksetSession<'a>{
         complete_workset_on_client(&mut self.db,self.consumer,self.campaign,self.operation,self.binding,kind,key,sha,entities)
     }
 }
+
+
+/// Resume the existing workset through its exact current PG binding. The
+/// original producer and final publication still pay full demand coverage.
+pub fn reopen_active_provider_workset_binding(config:&DatabaseConfig,c:&str,g:&str)->Result<Option<Value>,String>{
+    if c.trim().is_empty()||g.trim().is_empty(){return Err("invalid retrieval scope".into());}
+    let mut db=workset_tx(config)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let row=tx.query_opt("SELECT w.operation_ref,w.binding,r.payload_sha256,r.receipt,
+        s.source_ref,s.provider_ref,s.acquisition_receipt_ref,s.content_digest_ref,s.media_type_ref,
+        COALESCE(p.status='complete' AND p.completed_at IS NOT NULL AND p.candidate_only
+          AND NOT p.creates_semantic_authority AND NOT p.applicability_promoted AND NOT p.claim_truth_promoted
+          AND s.candidate_only AND NOT s.creates_semantic_authority AND NOT s.applicability_promoted AND NOT s.claim_truth_promoted,false),
+        a.outcome->'result'->'Ok'->'receipt'->>'original_revision_ref'
+      FROM ingest.source_report_provider_workset w
+      JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+      JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+      LEFT JOIN ingest.source_report_acquisition_render r USING(consumer_ref,campaign_ref,operation_ref)
+      LEFT JOIN ingest.generic_source_revision s ON s.source_revision_ref=w.binding->>'source_revision_ref'
+      LEFT JOIN ingest.parser_run p ON p.parser_run_ref=w.binding->>'parser_run_ref' AND p.source_revision_ref=s.source_revision_ref
+      WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND a.published_step_ref IS NULL
+        AND a.outcome->'result' ? 'Ok' AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref",
+        &[&c,&g]).map_err(pg)?;
+    let result=if let Some(row)=row{
+        let op:String=row.get(0);let binding:Value=row.get(1);workset_binding(&binding)?;
+        let render:String=row.get::<_,Option<String>>(2).ok_or("missing retained render")?;
+        let receipt:Value=row.get::<_,Option<Value>>(3).ok_or("missing render receipt")?;
+        let source:String=row.get::<_,Option<String>>(4).ok_or("missing retained source")?;
+        let provider:String=row.get::<_,Option<String>>(5).ok_or("missing provider")?;
+        let acquisition:String=row.get::<_,Option<String>>(6).ok_or("missing source acquisition")?;
+        let content:String=row.get::<_,Option<String>>(7).ok_or("missing source digest")?;
+        let media:String=row.get::<_,Option<String>>(8).ok_or("missing source media")?;
+        let original:Option<String>=row.get(10);
+        let prose=content.strip_prefix("sha256:").ok_or("invalid source digest")?;
+        let revision=crate::canonical_generic_source_revision_ref(&source,&provider,&acquisition,prose,&media);
+        let mut projection=serde_json::Map::new();
+        for key in ["schema","candidate_route","site","page_id","revision_id","title","original_revision_ref",
+            "original_wikitext_digest_ref","rendered_html_digest_ref","canonical_prose_digest_ref","projection_policy",
+            "source_region_mapping","candidate_only","identity_paid","canonical_prose_paid","source_independence_paid","world_truth_paid"]{
+            projection.insert(key.to_owned(),receipt.get(key).ok_or("missing original render projection field")?.clone());
+        }
+        let expected_acquisition=format!("wikipedia-projection:sha256:{}",hash(&serde_json::to_vec(&Value::Object(projection)).map_err(|e|e.to_string())?));
+        if !row.get::<_,bool>(9)||original.as_deref()!=Some(source.as_str())||receipt["original_revision_ref"]!=source
+            ||provider!="wikimedia"||media!="text/plain"||acquisition!=expected_acquisition
+            ||receipt["canonical_prose_digest_ref"]!=content||receipt["rendered_html_digest_ref"]!=format!("sha256:{render}")
+            ||binding["render_sha256"]!=render||binding["source_revision_ref"]!=revision
+            ||receipt["site"].as_str().and_then(|s|s.strip_suffix(".wikipedia.org"))!=binding["language"].as_str(){
+            return Err("active retrieval binding no longer compatible; hold".into());
+        }
+        Some(json!({"operation_ref":op,"binding":binding,"candidate_only":true}))
+    }else{None};
+    tx.rollback().map_err(pg)?;Ok(result)
+}

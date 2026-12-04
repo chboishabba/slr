@@ -98,6 +98,107 @@ fn source_ledger(db:&DatabaseConfig,c:&str,g:&str,packet:&ArticlePacket,html:&[u
     }
     Ok(SourceLedger{ledger,keys,qids,refs})
 }
+fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWorksetSession<'_>,
+    mut progress:Value,max_steps:usize,max_seconds:u64,started:std::time::Instant)->Res<Value>{
+            let session=sensiblaw_wikimedia_candidate_provider::WikimediaRetrievalSession::new();
+            let mut steps=0usize;let mut calls=0usize;let mut cache=0usize;
+            let mut success=0usize;let mut failures=0usize;let mut partial=0usize;
+            let mut held:Option<String>=None;
+            let initial_done=progress["completed_keys"].as_u64().ok_or("missing completed key count")?;
+            // Every operation retains the original CAS and key checkpoint.
+            // No DB transaction is held during HTTP. Reserve two request
+            // timeouts plus checkpoint margin before starting more work.
+            while progress["source_retrieval_exhausted"]!=true && steps<max_steps{
+            if started.elapsed().as_secs().saturating_add(30)>max_seconds{break;}
+            let kind=required(&progress["next"],"kind")?;
+            let key=required(&progress["next"],"key")?;
+            let prior=pg_stream.read(kind,key)?;
+            let prior_sha=prior.as_ref().map(|b|sha(b));
+            let mut called=false;
+            let mut terminal=true;
+            let mut entities=BTreeSet::new();
+            let failed:bool;
+            let payload=if kind=="search"{
+                let key:SearchKey=serde_json::from_str(key)?;
+                let mut ledger=MentionLedger::default();
+                if let Some(bytes)=&prior{
+                    let (actual,result):(SearchKey,Result<MentionSearch,String>)=serde_json::from_slice(bytes)?;
+                    if actual!=key{return Err("foreign persisted search key".into());}
+                    if let Ok(s)=&result{s.checked_pages(&key)?;}
+                    ledger.searches.insert(key.clone(),result);
+                }
+                if match ledger.searches.get(&key){None=>true,Some(Ok(s))=>s.needs_page(),Some(Err(_))=>false}{
+                    if let Some(reason)=ledger.search_stream(key.clone(),&session)?{
+                        calls+=1;held=Some(reason);break;
+                    }
+                    called=true;
+                }
+                let result=ledger.searches.get(&key).ok_or("missing original search outcome")?;
+                failed=match result{Ok(s)=>s.continuation_error.is_some(),Err(_)=>true};
+                if let Ok(s)=result{
+                    terminal=!s.needs_page();
+                    if terminal{
+                        for (page,_) in s.checked_pages(&key)?{
+                            for hit in page["candidates"].as_array().ok_or("missing checked hits")?{
+                                entities.insert(serde_json::to_string(required(hit,"qid_candidate")?)?);
+                            }
+                        }
+                    }else{s.checked_pages(&key)?;}
+                }
+                if called{serde_json::to_vec(&(&key,result))?}else{prior.clone().ok_or("missing persisted search")?}
+            }else if kind=="entity"{
+                let qid:String=serde_json::from_str(key)?;
+                if let Some(bytes)=&prior{
+                    let (actual,result):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(bytes)?;
+                    if actual!=qid{return Err("foreign persisted entity key".into());}
+                    failed=result.is_err();
+                    bytes.clone()
+                }else{
+                    called=true;
+                    let result=match session.entity(&qid){
+                        Ok(v)=>Ok(EntityCheckpoint::from(v)),
+                        Err(e) if e.network_is_retryable()||matches!(&e,sensiblaw_wikimedia_candidate_provider::ProviderError::Io(_))
+                            ||matches!(e.network_status_code(),Some(408|429|500))=>{
+                            calls+=1;held=Some(format!("{}; retry_after_seconds={:?}",e,e.network_retry_after_seconds()));break;
+                        },
+                        Err(e)=>Err(e.to_string())
+                    };
+                    failed=result.is_err();
+                    serde_json::to_vec(&(&qid,&result))?
+                }
+            }else{return Err("foreign retrieval key kind".into());};
+            if called{
+                pg_stream.record(kind,key,prior_sha.as_deref(),&payload)?;
+            }
+            if called{calls+=1;}else{cache+=1;}
+            if terminal{
+                if failed{failures+=1;}else{success+=1;}
+                pg_stream.complete(kind,key,&sha(&payload),
+                    &entities.into_iter().collect::<Vec<_>>())?;
+            }
+            else{partial+=1;}
+            let processed_kind=kind.to_owned();let processed_key=key.to_owned();
+            progress=pg_stream.inspect()?.ok_or("lost retrieval workset")?;
+            steps+=1;
+            progress["processed_kind"]=json!(processed_kind);progress["processed_key"]=json!(processed_key);
+            progress["terminal_key"]=json!(terminal);
+            eprintln!("[slr-stage-metrics] retrieval steps={} completed={} remaining={} provider_operations={} cache_steps={} failures={} partial_pages={}",
+                steps,progress["completed_keys"],progress["remaining_known_keys"],calls,cache,failures,partial);
+            }
+            let elapsed=started.elapsed().as_secs_f64();
+            let advanced=progress["completed_keys"].as_u64().ok_or("missing completed count")?.saturating_sub(initial_done);
+            let rate=if elapsed>0.0&&advanced>0{Some(advanced as f64/elapsed)}else{None};
+            progress["provider_called"]=json!(calls>0);
+            progress["stream"]=json!({"steps":steps,"provider_operations":calls,"cache_steps":cache,
+                "successful_terminal_steps":success,"failed_terminal_steps":failures,"partial_page_steps":partial,
+                "completed_delta":advanced,"elapsed_seconds":elapsed,"keys_per_second":rate,
+                "eta_known_keys_seconds":rate.and_then(|v|progress["remaining_known_keys"].as_f64().map(|n|n/v)),
+                "held_retryable_provider":held,"exact_http_request_count_measured":false,
+                "coverage_reduced":false,"checkpoint_per_key":true,"reused_pg_connection":true});
+
+    Ok(progress)
+}
+
 pub(super) fn run(root:&Path,a:&[String])->Res<()>{
     match a[1].as_str(){
         "mp-migrate-indexed"=>{
@@ -304,10 +405,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let max_steps:usize=if a.len()==9{a[7].parse()?}else{1};
             let max_seconds:u64=if a.len()==9{a[8].parse()?}else{60};
             if !(1..=1024).contains(&max_steps)||!(30..=75).contains(&max_seconds){return Err("invalid retrieval stream bounds".into());}
-            let session=sensiblaw_wikimedia_candidate_provider::WikimediaRetrievalSession::new();
-            let mut steps=0usize;let mut calls=0usize;let mut cache=0usize;
-            let mut success=0usize;let mut failures=0usize;let mut partial=0usize;
-            let mut held:Option<String>=None;
+
             let (pin,bytes,selection)=pinned(root,Path::new(&a[2]))?;
             let c=required(&pin,"consumer_ref")?;let g=required(&pin,"campaign_ref")?;
             let db=load_database_config(None)?;
@@ -330,7 +428,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let binding=json!({"source_revision_ref":revision,"parser_run_ref":parser,
                 "render_sha256":sha(&html),"language":a[5]});
             let mut pg_stream=NativeProviderWorksetSession::open(&db,c,g,op,&binding)?;
-            let mut progress=match pg_stream.inspect()?{
+            let progress=match pg_stream.inspect()?{
                 Some(progress)=>progress,
                 None=>{
                     // Original source demand enumeration is performed once.
@@ -351,97 +449,24 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                     pg_stream.inspect()?.ok_or("missing initialized retrieval workset")?
                 }
             };
-            let initial_done=progress["completed_keys"].as_u64().ok_or("missing completed key count")?;
-            // Every operation retains the original CAS and key checkpoint.
-            // No DB transaction is held during HTTP. Reserve two request
-            // timeouts plus checkpoint margin before starting more work.
-            while progress["source_retrieval_exhausted"]!=true && steps<max_steps{
-            if started.elapsed().as_secs().saturating_add(30)>max_seconds{break;}
-            let kind=required(&progress["next"],"kind")?;
-            let key=required(&progress["next"],"key")?;
-            let prior=pg_stream.read(kind,key)?;
-            let prior_sha=prior.as_ref().map(|b|sha(b));
-            let mut called=false;
-            let mut terminal=true;
-            let mut entities=BTreeSet::new();
-            let failed:bool;
-            let payload=if kind=="search"{
-                let key:SearchKey=serde_json::from_str(key)?;
-                let mut ledger=MentionLedger::default();
-                if let Some(bytes)=&prior{
-                    let (actual,result):(SearchKey,Result<MentionSearch,String>)=serde_json::from_slice(bytes)?;
-                    if actual!=key{return Err("foreign persisted search key".into());}
-                    if let Ok(s)=&result{s.checked_pages(&key)?;}
-                    ledger.searches.insert(key.clone(),result);
-                }
-                if match ledger.searches.get(&key){None=>true,Some(Ok(s))=>s.needs_page(),Some(Err(_))=>false}{
-                    if let Some(reason)=ledger.search_stream(key.clone(),&session)?{
-                        calls+=1;held=Some(reason);break;
-                    }
-                    called=true;
-                }
-                let result=ledger.searches.get(&key).ok_or("missing original search outcome")?;
-                failed=match result{Ok(s)=>s.continuation_error.is_some(),Err(_)=>true};
-                if let Ok(s)=result{
-                    terminal=!s.needs_page();
-                    if terminal{
-                        for (page,_) in s.checked_pages(&key)?{
-                            for hit in page["candidates"].as_array().ok_or("missing checked hits")?{
-                                entities.insert(serde_json::to_string(required(hit,"qid_candidate")?)?);
-                            }
-                        }
-                    }else{s.checked_pages(&key)?;}
-                }
-                if called{serde_json::to_vec(&(&key,result))?}else{prior.clone().ok_or("missing persisted search")?}
-            }else if kind=="entity"{
-                let qid:String=serde_json::from_str(key)?;
-                if let Some(bytes)=&prior{
-                    let (actual,result):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(bytes)?;
-                    if actual!=qid{return Err("foreign persisted entity key".into());}
-                    failed=result.is_err();
-                    bytes.clone()
-                }else{
-                    called=true;
-                    let result=match session.entity(&qid){
-                        Ok(v)=>Ok(EntityCheckpoint::from(v)),
-                        Err(e) if e.network_is_retryable()||matches!(&e,sensiblaw_wikimedia_candidate_provider::ProviderError::Io(_))
-                            ||matches!(e.network_status_code(),Some(408|429|500))=>{
-                            calls+=1;held=Some(format!("{}; retry_after_seconds={:?}",e,e.network_retry_after_seconds()));break;
-                        },
-                        Err(e)=>Err(e.to_string())
-                    };
-                    failed=result.is_err();
-                    serde_json::to_vec(&(&qid,&result))?
-                }
-            }else{return Err("foreign retrieval key kind".into());};
-            if called{
-                pg_stream.record(kind,key,prior_sha.as_deref(),&payload)?;
-            }
-            if called{calls+=1;}else{cache+=1;}
-            if terminal{
-                if failed{failures+=1;}else{success+=1;}
-                pg_stream.complete(kind,key,&sha(&payload),
-                    &entities.into_iter().collect::<Vec<_>>())?;
-            }
-            else{partial+=1;}
-            let processed_kind=kind.to_owned();let processed_key=key.to_owned();
-            progress=pg_stream.inspect()?.ok_or("lost retrieval workset")?;
-            steps+=1;
-            progress["processed_kind"]=json!(processed_kind);progress["processed_key"]=json!(processed_key);
-            progress["terminal_key"]=json!(terminal);
-            eprintln!("[slr-stage-metrics] retrieval steps={} completed={} remaining={} provider_operations={} cache_steps={} failures={} partial_pages={}",
-                steps,progress["completed_keys"],progress["remaining_known_keys"],calls,cache,failures,partial);
-            }
-            let elapsed=started.elapsed().as_secs_f64();
-            let advanced=progress["completed_keys"].as_u64().ok_or("missing completed count")?.saturating_sub(initial_done);
-            let rate=if elapsed>0.0&&advanced>0{Some(advanced as f64/elapsed)}else{None};
-            progress["provider_called"]=json!(calls>0);
-            progress["stream"]=json!({"steps":steps,"provider_operations":calls,"cache_steps":cache,
-                "successful_terminal_steps":success,"failed_terminal_steps":failures,"partial_page_steps":partial,
-                "completed_delta":advanced,"elapsed_seconds":elapsed,"keys_per_second":rate,
-                "eta_known_keys_seconds":rate.and_then(|v|progress["remaining_known_keys"].as_f64().map(|n|n/v)),
-                "held_retryable_provider":held,"exact_http_request_count_measured":false,
-                "coverage_reduced":false,"checkpoint_per_key":true,"reused_pg_connection":true});
+            emit(stream_retrieval(&mut pg_stream,progress,max_steps,max_seconds,started)?)
+        }
+        "resume-indexed-retrieval"=>{
+            if a.len()!=7||a[4]!="--acquire"{return Err("resume-indexed-retrieval CONSUMER CAMPAIGN --acquire MAX_STEPS MAX_SECONDS".into());}
+            let started=std::time::Instant::now();
+            let max_steps:usize=a[5].parse()?;let max_seconds:u64=a[6].parse()?;
+            if !(1..=1024).contains(&max_steps)||!(30..=75).contains(&max_seconds){return Err("invalid retrieval stream bounds".into());}
+            let db=load_database_config(None)?;
+            let Some(active)=sensiblaw_pg_source_store::reopen_active_provider_workset_binding(&db,&a[2],&a[3])? else{
+                return emit(json!({"workset_present":false,"candidate_only":true}));
+            };
+            let op=required(&active,"operation_ref")?;
+            let mut pg_stream=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(&db,&a[2],&a[3],op,&active["binding"])?;
+            let progress=pg_stream.inspect()?.ok_or("lost active workset during resume")?;
+            let mut progress=stream_retrieval(&mut pg_stream,progress,max_steps,max_seconds,started)?;
+            progress["workset_present"]=json!(true);
+            progress["operation_ref"]=json!(op);
+            progress["full_document_reopened"]=json!(false);
             emit(progress)
         }
         "reenter-indexed"=>{
