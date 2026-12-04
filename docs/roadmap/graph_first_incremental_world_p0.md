@@ -357,3 +357,32 @@ Scope clarification: storage means the actual PostgreSQL physical and logical co
 [3f6016e2](https://github.com/chboishabba/slr/commit/3f6016e2868beecd8b8f9b6fac673d0dc1d42301): actual PG hot-path economy cut in existing formal_bridge owner: common row decoder; bounded ordered exact open-demand batch receiver uses one SQL statement over requested IDs with original open obligation and factor revision existence plus unchanged Rust demand validation. Source-publication positive registered work and indexed routing demand checks consume it. Replaces prior three SELECT statements per demand with one for nonempty batch (not wall-time claim); original selection and writes additional. Duplicate/missing/foreign IDs and closed/missing inputs fail closed. Source-written ignored local PG single/batch parity test, no native execution. Positive source-work nomination and independent authenticated wake remain the only paid implementation boundaries; not automatic general revision invalidation.
 
 Current controlling goals, in parallel only where independent: A persistent producer-owned signed source/review revision/absence/discovery change -> scoped existing registered dependency closure -> durable affected demand/work -> successor evaluation and per-axis retained receipts; B complete native lifecycle incl historical adoption, JMD, MP catchup/score, review and remaining donor reconciliation; C recover parser persistence/L2/candidate and auto-event economy with default stage observations and original exact cold/replay/edit/domain gates; D PG physical optimization and below-source-corpus budget with exact inverse and all storage consumers (no activation/deletion without actual measured parity); E indexed acceptance runner using authoritative PG readsets/steps/MP/JMD proof and independent source workloads. Preserve original 10% full post-parser/actual parser-process target; historical 5.20564/3.63438/5.47611x remain failures, runtime_head null; no improved ratio until measured. Separate source-written, static/mock, native PG, formal-kernel and production acceptance. No CI, Cargo.lock, large campaign restart, runtime merge or native acceptance claim.
+
+
+## Shared proof-bearing JMD importer — 2026-12-04
+
+Original JMD importer and property semantics retained. DASHI Lean #125
+a475ce57cab069f624d07d9f6cf4ef07bfd71d2b factors the original property constructor through an explicit
+imported PKB and QID guard, with definitional equality and source-bound
+transport back to the original RecordedItemPremise and RecordedQualifiedYearPremise.
+The latter retains an original matching statement and the exact property witness.
+SLR accepts the historical pin and this reviewed source pin; at the latter,
+the existing entity batch emits one candidate module with one original JSON
+literal, one named imported KB, one revision check, one property-check theorem
+per distinct property/target and one named original proposition theorem per
+distinct digest. Individual registered work receipts retain distinct theorem
+names, source digest and demand coordinates. v2 is a candidate format only;
+no independent verifier or receipt issuer is implied. A failing theorem may
+hold the whole module; targeted single candidates remain available. Single
+candidate validation still generates transient source per premise; no claim
+of actual Lean reduction sharing or runtime improvement.
+
+Next closed-loop cut: reuse the original dependency-derived minimal invalidation
+and Pareto truth-maintenance owners; bind exact source/negative/discovery/coverage/
+formal and authority readsets to compatible execution products, then integrate
+the existing durable queue and independent referee. Historical mathematical
+validity is not current consumer applicability; no cross-consumer access
+relaxation. Require a two-consumer one-entity successor specimen with distinct
+admissions, selective reopening and zero-work exact replay, then Vesper/legal
+generality and the six original acceptance workloads. Existing storage targets
+remain binding. Source-written only; no Rust/Lean/PG execution or CI.

@@ -99,3 +99,32 @@ Known canonical typed premises now generate from the sealed original EntityData 
 ### 2026-12-04 — operation-local entity fibre preparation
 
 The native JMD owner now exposes a bounded one-entity batch of exact registered work references. One sealed original EntityData reopen; one preimage lookup per distinct demand; one optional validated comprehensive replay; one hash-indexed traversal of the requested missing premise digests (same candidate extraction as the historical single inverse); at most one generated Lean source per distinct canonical premise, content-addressed source bytes and separate work receipts. No report required when all typed preimages exist; missing/other-source premises remain held. Recheck original provider, nomination, input/report identities before returning. The existing campaign wrapper exposes jmd-compile-indexed-batch and atomically publishes the immutable directory via staged rename and exact replay verification. Operational limits: 64 work references, 16384 inverse rows, 64 MiB generated-source total. This is consumer-scoped preparation, not cross-consumer cache or kernel sharing. Distinct generated theorems still embed original EntityData and may independently reduce it; actual timing/storage economy, kernel/referee, scheduler dispatch, complete dependency currentness, persistent signed withdrawal and full acceptance remain open. No new tables or lockfile. Source-written regression compares batch and single inverse, not executed.
+
+
+## Shared proof-bearing JMD importer — 2026-12-04
+
+Original JMD importer and property semantics retained. DASHI Lean #125
+a475ce57cab069f624d07d9f6cf4ef07bfd71d2b factors the original property constructor through an explicit
+imported PKB and QID guard, with definitional equality and source-bound
+transport back to the original RecordedItemPremise and RecordedQualifiedYearPremise.
+The latter retains an original matching statement and the exact property witness.
+SLR accepts the historical pin and this reviewed source pin; at the latter,
+the existing entity batch emits one candidate module with one original JSON
+literal, one named imported KB, one revision check, one property-check theorem
+per distinct property/target and one named original proposition theorem per
+distinct digest. Individual registered work receipts retain distinct theorem
+names, source digest and demand coordinates. v2 is a candidate format only;
+no independent verifier or receipt issuer is implied. A failing theorem may
+hold the whole module; targeted single candidates remain available. Single
+candidate validation still generates transient source per premise; no claim
+of actual Lean reduction sharing or runtime improvement.
+
+Next closed-loop cut: reuse the original dependency-derived minimal invalidation
+and Pareto truth-maintenance owners; bind exact source/negative/discovery/coverage/
+formal and authority readsets to compatible execution products, then integrate
+the existing durable queue and independent referee. Historical mathematical
+validity is not current consumer applicability; no cross-consumer access
+relaxation. Require a two-consumer one-entity successor specimen with distinct
+admissions, selective reopening and zero-work exact replay, then Vesper/legal
+generality and the six original acceptance workloads. Existing storage targets
+remain binding. Source-written only; no Rust/Lean/PG execution or CI.

@@ -6,6 +6,8 @@ use serde_json::{json,Value};
 
 pub const LANGUAGE:&str="jmd-recorded-premise-v1";
 pub const GOLDEN_MINIMUM:&str="3fd59cb6536490370b36e669236a90f1417755c4";
+pub const GOLDEN_SHARED_IMPORT:&str="a475ce57cab069f624d07d9f6cf4ef07bfd71d2b";
+fn supported_head(head:&str)->bool{head==GOLDEN_MINIMUM||head==GOLDEN_SHARED_IMPORT}
 #[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
 pub enum Premise {
@@ -61,7 +63,7 @@ pub fn compile_candidate(p:&Premise,registered:&Value,raw:&[u8],head:&str)->Resu
  if !demand["source_revision_refs"].as_array().is_some_and(|a|a.iter().any(|v|v==&src)){
   return Err("registered demand lacks exact JMD source revision".into());
  }
- if head!=GOLDEN_MINIMUM{return Err("unreviewed JMD proof-owner head; explicit repin required".into());}
+ if !supported_head(head){return Err("unreviewed JMD proof-owner head; explicit repin required".into());}
  if raw.len()>16*1024*1024{return Err("JMD proof source exceeds generation bound".into());}
  let raw_text=std::str::from_utf8(raw).map_err(|e|e.to_string())?;
  let parsed:Value=serde_json::from_slice(raw).map_err(|e|e.to_string())?;
@@ -226,7 +228,7 @@ fn reopen_checked_report(db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,q:
 /// source-derived reconstruction all feed the SAME original compiler.
 pub fn prepare_indexed_candidate(db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,work:&str,head:&str,legacy:Option<&[u8]>)->Result<(String,Value),String>{
     use sensiblaw_pg_source_store::{plan_indexed_jmd_registered_work,load_formal_proposition_preimage,retain_formal_proposition_preimage};
-    if head!=GOLDEN_MINIMUM{return Err("unreviewed JMD proof-owner head; explicit repin required".into());}
+    if !supported_head(head){return Err("unreviewed JMD proof-owner head; explicit repin required".into());}
     let plan=plan_indexed_jmd_registered_work(db,c,g,op,head)?;
     let jobs=plan["jobs"].as_array().ok_or("missing JMD jobs")?;
     let mut registered:Option<&Value>=None;
@@ -320,6 +322,57 @@ pub fn prepare_indexed_candidate(db:&sensiblaw_pg_source_store::DatabaseConfig,c
     Ok((source,receipt))
 }
 
+/// One candidate module for one exact entity. Original JMD checks remain
+/// proof-relevant; the shared importer binding is definitional, not a
+/// claim that the kernel memoizes reductions. No authority is granted here.
+fn compile_shared_module(q:&str,rev:u64,raw:&[u8],
+    premises:&std::collections::BTreeMap<String,(Premise,Value)>)
+    ->Result<String,String>{
+    use std::collections::BTreeSet;
+    if premises.is_empty()||!identifier(q,'Q')||rev==0||raw.len()>16*1024*1024{
+        return Err("invalid shared module input".into());
+    }
+    let data=literal(std::str::from_utf8(raw).map_err(|e|e.to_string())?)?;
+    let subject=literal(q)?;
+    let mut out=format!("import RequestProject.Slr.GwbWorldGraphProof\nopen Lean Wikidata Wikidata.Slr.GwbWorldGraph\nnamespace SlrGeneratedJmd\nset_option maxRecDepth 10000\nset_option maxHeartbeats 2000000\ndef entity : Json := (Json.parse {data}).toOption.getD Json.null\ndef sharedQidGuard : Bool := jsonEntityMatchesQid {subject} entity\ndef sharedKb := pkbFromImportedEntities (Cli.entitiesOfJson entity)\ntheorem sharedRevision : exactEntityRevision entity {subject} {rev} = true := by decide\n");
+    let mut properties=BTreeSet::new();
+    for (digest,(p,_)) in premises{
+        let (pq,pr,prop,target)=p.coordinates();
+        if pq!=q||pr!=rev||p.digest()?!=*digest{return Err("foreign shared module premise".into());}
+        let property_id=format!("propertyCheck_{prop}_{target}");
+        let prop=literal(prop)?;let target=literal(target)?;
+        if properties.insert(property_id.clone()){
+            out.push_str(&format!("theorem {property_id} : (importedEntityPropertyProof? sharedQidGuard sharedKb {subject} {prop} {target}).isSome = true := by decide\n"));
+        }
+        let name=format!("demand_{}",digest.strip_prefix("sha256:").ok_or("foreign digest")?);
+        let (ty,proof)=match p{
+            Premise::ItemProperty{..}=>(format!("RecordedItemPremise entity {subject} {prop} {target} {rev}"),
+                format!("recordedItemPremiseOfSharedChecks entity {subject} {prop} {target} {rev} sharedQidGuard sharedKb rfl rfl sharedRevision {property_id}")),
+            Premise::QualifiedYear{start_year,end_year,..}=>(format!("RecordedQualifiedYearPremise entity {subject} {prop} {target} {rev} {start_year} {end_year}"),
+                format!("recordedQualifiedYearPremiseOfSharedChecks entity {subject} {prop} {target} {rev} {start_year} {end_year} sharedQidGuard sharedKb rfl rfl sharedRevision {property_id} (by decide)")),
+        };
+        out.push_str(&format!("theorem {name} : {ty} :=\n  {proof}\n#print axioms {name}\n"));
+    }
+    out.push_str("end SlrGeneratedJmd\n");
+    if out.len()>64*1024*1024{return Err("held_shared_module_bound".into());}
+    Ok(out)
+}
+
+#[cfg(test)]
+#[test]
+fn shared_module_keeps_distinct_theorems_and_one_property_check(){
+    use std::collections::BTreeMap;
+    let p=Premise::ItemProperty{qid:"Q1".into(),revision:7,property:"P31".into(),target:"Q5".into()};
+    let y=Premise::QualifiedYear{qid:"Q1".into(),revision:7,property:"P31".into(),target:"Q5".into(),start_year:2000,end_year:2001};
+    let ps=BTreeMap::from([(p.digest().unwrap(),(p,Value::Null)),(y.digest().unwrap(),(y,Value::Null))]);
+    let source=compile_shared_module("Q1",7,br#"{"entities":{"Q1":{"id":"Q1","lastrevid":7}}}"#,&ps).unwrap();
+    assert_eq!(source.matches("Json.parse").count(),1);
+    assert_eq!(source.matches("theorem propertyCheck_").count(),1);
+    assert_eq!(source.matches("theorem demand_").count(),2);
+    assert!(source.contains("recordedQualifiedYearPremiseOfSharedChecks"));
+    assert!(!source.contains("native_decide"));
+}
+
 /// Prepare an explicitly bounded fibre of registered work on one sealed
 /// entity. Common input, optional report traversal and identical generated
 /// source products are factored; per-work receipts are not merged.
@@ -329,7 +382,7 @@ pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfi
     ->Result<(std::collections::BTreeMap<String,String>,Value),String>{
     use std::collections::{BTreeMap,BTreeSet,HashSet};
     use sensiblaw_pg_source_store::{plan_indexed_jmd_registered_work,load_formal_proposition_preimage,read_indexed_jmd_entity};
-    if head!=GOLDEN_MINIMUM||!identifier(q,'Q')||rev==0||works.is_empty()||works.len()>64{
+    if !supported_head(head)||!identifier(q,'Q')||rev==0||works.is_empty()||works.len()>64{
         return Err("invalid or oversized exact entity batch".into());
     }
     let keys:BTreeSet<_>=works.iter().collect();
@@ -378,6 +431,7 @@ pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfi
             report_digest=Some(h);
         }
     }
+    let shared_import=head==GOLDEN_SHARED_IMPORT;
     let mut sources=BTreeMap::<String,String>::new();
     let mut compiled=BTreeMap::<String,(Premise,Value)>::new();
     let mut receipts=BTreeMap::<String,Value>::new();
@@ -413,7 +467,10 @@ pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfi
         }else{
             let (source,r)=compile_candidate(p,w,&input.raw,head)?;
             let h=hash(source.as_bytes());
-            if let Some(old)=sources.get(&h){
+            if shared_import {
+                // Per-premise candidate validation above retains the original digest/route checks.
+                // Do not retain its repeated source; the common module is emitted below.
+            }else if let Some(old)=sources.get(&h){
                 if old!=&source{return Err("conflicting generated source product".into());}
             }else{
                 total_bytes=total_bytes.checked_add(source.len()).ok_or("candidate byte overflow")?;
@@ -434,6 +491,23 @@ pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfi
         receipt["execution_dependency_completeness_paid"]=json!(false);
         receipts.insert(id.clone(),json!({"status":"candidate_source_prepared","receipt":receipt}));
     }
+    if shared_import&&!compiled.is_empty(){
+        let source=compile_shared_module(q,rev,&input.raw,&compiled)?;
+        let h=hash(source.as_bytes());
+        total_bytes=source.len();
+        for w in receipts.values_mut(){
+            if w["status"]!="candidate_source_prepared"{continue;}
+            let r=&mut w["receipt"];
+            let digest=r["statement_digest"].as_str().ok_or("missing shared statement digest")?;
+            let name=format!("SlrGeneratedJmd.demand_{}",digest.strip_prefix("sha256:").ok_or("foreign statement digest")?);
+            r["schema"]=json!("slr.jmd-demand-source-candidate.v2");
+            r["theorem"]=json!(name);
+            r["lean_source_sha256"]=json!(h);
+            r["consumer_independent_candidate_source_sha256"]=json!(h);
+            r["shared_import_candidate"]=json!(true);
+        }
+        sources.insert(h,source);
+    }
     // Reopen the exact selected nominations, input and (if read) report
     // coordinates. No claim of all future/negative dependencies or admission.
     let latest=plan_indexed_jmd_registered_work(db,c,g,op,head)?;
@@ -446,7 +520,7 @@ pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfi
         ||read_indexed_jmd_entity(db,c,g,op,q)?!=input.pin{
         return Err("batch registered readset changed".into());
     }
-    let manifest=json!({"schema":"slr.jmd-entity-candidate-batch.v1","consumer_ref":c,
+    let manifest=json!({"schema":if shared_import{"slr.jmd-entity-candidate-batch.v2"}else{"slr.jmd-entity-candidate-batch.v1"},"shared_import_candidate":shared_import,"consumer_ref":c,
         "campaign_ref":g,"operation_ref":op,"qid":q,"revision":rev,"golden_head":head,
         "input_sha256":input_digest,"provider_pin":input.pin,
         "all_property_artifact_sha256":report_digest,"report_rows_traversed_for_inverse":report_rows,
