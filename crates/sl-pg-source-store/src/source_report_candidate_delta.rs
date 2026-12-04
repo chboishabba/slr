@@ -555,11 +555,16 @@ pub fn reopen_native_candidate_campaign_step(config:&DatabaseConfig,consumer:&st
       &[&consumer,&campaign,&operation]).map_err(pg)?.into_iter()
       .map(|r|json!({"kind":r.get::<_,String>(0),"record_key":r.get::<_,String>(1),
           "payload_sha256":r.get::<_,String>(2)})).collect::<Vec<_>>();
+    let source_only:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM ingest.source_report_provider_workset
+      WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND source_only_step_ref=$4)",
+      &[&consumer,&campaign,&operation,&step]).map_err(pg)?.get(0);
+    if source_only&&!provider_refs.is_empty(){return Err("source-only step has foreign exhaustive readset".into());}
     tx.rollback().map_err(pg)?;
     Ok(json!({"schema":"slr.candidate-campaign-step-reopen.v1","consumer_ref":consumer,"campaign_ref":campaign,
       "operation_ref":operation,"sequence":seq,"prior_ref":prior,"step_ref":step,"delta_ref":delta,
       "active_route":active,"selection_ref":selection,"nominations":nominations,
-      "provider_record_refs":provider_refs,"current_sequence":current,"current_head_ref":current_ref,"candidate_only":true,"legacy_migration_paid":false,
+      "provider_record_refs":provider_refs,"source_only_publication":source_only,
+      "exhaustive_provider_readset_sealed":!source_only&&!provider_refs.is_empty(),"current_sequence":current,"current_head_ref":current_ref,"candidate_only":true,"legacy_migration_paid":false,
       "registered_dependency_dispatch_paid":false}))
 }
 
@@ -711,13 +716,12 @@ pub fn advance_native_represented_source(config:&DatabaseConfig,c:&str,g:&str,op
     crate::source_report_acquisition::verify_acquisition_on_tx(&mut tx,c,&revision,&request)?;
     // The source-local delta already paid exact checked_rows at sealing;
     // check event coordinates again for old representation anchors.
-    let malformed:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM ingest.source_report_candidate_delta_member m
+    let events=tx.query("SELECT i.association FROM ingest.source_report_candidate_delta_member m
       JOIN ingest.source_report_candidate_incidence i USING(consumer_ref,request_ref)
       WHERE m.consumer_ref=$1 AND m.delta_ref=$2 AND
-       ((i.association->'left'->>'kind'='Event' AND jsonb_array_length((i.association->'left'->>'reference')::jsonb)<>2)
-        OR (i.association->'right'->>'kind'='Event' AND jsonb_array_length((i.association->'right'->>'reference')::jsonb)<>2)))",
-       &[&c,&delta]).map_err(pg)?.get(0);
-    if malformed{return Err("malformed represented event".into());}
+        (i.association->'left'->>'kind'='Event' OR i.association->'right'->>'kind'='Event')",
+       &[&c,&delta]).map_err(pg)?.into_iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>();
+    crate::source_report_route_index::validate_event_coordinates(&json!({"associations":events}))?;
     let step=advance_campaign_on_tx(&mut tx,c,&delta,&request,&nominations)?;
     if step["head_advanced"]==true{
         crate::source_report_route_index::publish_route_nominations_on_tx(&mut tx,c,&request,&nominations,&step)?;

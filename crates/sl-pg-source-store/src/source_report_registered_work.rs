@@ -43,8 +43,8 @@ BEGIN
        WHERE r.consumer_ref=NEW.consumer_ref AND r.campaign_ref=NEW.campaign_ref
          AND r.operation_ref=NEW.operation_ref AND r.delta_ref=NEW.nomination->>'representation_delta_ref'
          AND d.sealed AND d.source_revision_ref=NEW.source_revision_ref
-         AND a.published_step_ref IS NULL AND a.outcome->'result' ? 'Ok'
-         AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref)
+         AND EXISTS(SELECT 1 FROM ingest.source_report_discovery_scope ds
+           WHERE ds.consumer_ref=a.consumer_ref AND ds.campaign_ref=a.campaign_ref AND ds.operation_ref=a.operation_ref))
        THEN RETURN NEW; END IF;
      RAISE EXCEPTION 'foreign source representation nomination';
    END IF;
@@ -169,8 +169,8 @@ pub fn nominate_native_represented_source_work(config:&DatabaseConfig,c:&str,g:&
       JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
       JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
       WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.operation_ref=$3 AND d.sealed
-        AND a.published_step_ref IS NULL AND a.outcome->'result' ? 'Ok'
-        AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref FOR UPDATE OF h",
+        AND EXISTS(SELECT 1 FROM ingest.source_report_discovery_scope ds
+          WHERE ds.consumer_ref=a.consumer_ref AND ds.campaign_ref=a.campaign_ref AND ds.operation_ref=a.operation_ref) FOR UPDATE OF h",
       &[&c,&g,&op]).map_err(pg)?.ok_or("no current sealed source representation")?;
     let delta:String=row.get(0);let revision:String=row.get(1);
     let result=nominate_represented_source_work_on_tx(&mut tx,c,&revision,g,op,&delta)?;

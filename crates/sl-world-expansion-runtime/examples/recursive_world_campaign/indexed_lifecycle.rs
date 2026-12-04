@@ -566,6 +566,11 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             prepared["render_sha256"]=json!(sha(&html));
             emit(prepared)
         }
+        "nominate-represented-source-work"=>{
+            if a.len()!=6||a[5]!="--commit"{return Err("nominate-represented-source-work CONSUMER CAMPAIGN OPERATION --commit".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::nominate_native_represented_source_work(&db,&a[2],&a[3],&a[4])?)
+        }
         "advance-indexed-source"=>{
             if a.len()!=6||a[5]!="--commit"{return Err("advance-indexed-source CONSUMER CAMPAIGN OPERATION --commit".into());}
             let db=load_database_config(None)?;
@@ -613,17 +618,19 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             emit(publish_indexed_source_representation(&db,&packet,&html,required(b,"source_revision_ref")?,
                 required(b,"parser_run_ref")?,c,g,op,b)?)
         }
-        "plan-indexed-acquisition-focus"|"retrieve-indexed-focus"=>{
-            let execute=a[1]=="retrieve-indexed-focus";
-            if (!execute&&a.len()!=4)||(execute&&(a.len()!=7||a[4]!="--acquire")){
-                return Err("plan-indexed-acquisition-focus CONSUMER CAMPAIGN | retrieve-indexed-focus CONSUMER CAMPAIGN --acquire MAX_STEPS MAX_SECONDS".into());
+        "plan-indexed-acquisition-focus"|"retrieve-indexed-focus"|"plan-deferred-acquisition-focus"|"retrieve-deferred-focus"=>{
+            let deferred=matches!(a[1].as_str(),"plan-deferred-acquisition-focus"|"retrieve-deferred-focus");
+            let execute=matches!(a[1].as_str(),"retrieve-indexed-focus"|"retrieve-deferred-focus");
+            let offset=usize::from(deferred);
+            if (!execute&&a.len()!=4+offset)||(execute&&(a.len()!=7+offset||a[4+offset]!="--acquire")){
+                return Err("plan-indexed-acquisition-focus CONSUMER CAMPAIGN | retrieve-indexed-focus CONSUMER CAMPAIGN --acquire MAX_STEPS MAX_SECONDS | deferred variants add OPERATION after CAMPAIGN".into());
             }
             let started=std::time::Instant::now();
             let db=load_database_config(None)?;let c=&a[2];let g=&a[3];
-            let active=sensiblaw_pg_source_store::reopen_active_provider_workset_binding(&db,c,g)?.ok_or("no current workset")?;
+            let active=sensiblaw_pg_source_store::reopen_provider_workset_binding(&db,c,g,if deferred{Some(a[4].as_str())}else{None})?.ok_or("no compatible workset")?;
             let plan=focused_search_plan(&db,c,g,&active)?;
             if !execute{return emit(plan);}
-            let steps:usize=a[5].parse()?;let seconds:u64=a[6].parse()?;
+            let steps:usize=a[5+offset].parse()?;let seconds:u64=a[6+offset].parse()?;
             if !(1..=1024).contains(&steps)||!(30..=75).contains(&seconds){return Err("invalid focus bounds".into());}
             let keys:Vec<String>=serde_json::from_value(plan["focused_keys"].clone())?;
             let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(&db,c,g,required(&active,"operation_ref")?,&active["binding"])?;
@@ -748,9 +755,9 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                 let delta=reopen_native_source_candidate_delta(&db,c,required(&step,"delta_ref")?)?;
                 if delta["source_revision_ref"]!=revision||delta["parser_run_ref"]!=parser{
                     return Err("changed historical source scope".into());}
-                let source_only=sensiblaw_pg_source_store::reopen_provider_workset_binding(&db,c,g,Some(op))?.is_some();
+                let source_only=step["source_only_publication"]==true;
                 return emit(json!({"exact_replay":true,"step":step,"delta":delta,"provider_called":false,
-                    "source_only_publication":source_only,"external_discovery_paid":!source_only,
+                    "source_only_publication":source_only,"exhaustive_provider_readset_sealed":step["exhaustive_provider_readset_sealed"],
                     "source_report_regenerated":false,"candidate_only":true}));
             }
             let (_,retained)=sensiblaw_pg_source_store::read_native_acquisition_render(&db,c,g,op)?

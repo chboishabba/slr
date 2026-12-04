@@ -94,14 +94,14 @@ CREATE TABLE IF NOT EXISTS ingest.source_report_source_representation(
  FOREIGN KEY(consumer_ref,campaign_ref,operation_ref)
  REFERENCES ingest.source_report_provider_workset(consumer_ref,campaign_ref,operation_ref),
  FOREIGN KEY(consumer_ref,delta_ref) REFERENCES ingest.source_report_candidate_delta(consumer_ref,delta_ref));
-DO $ BEGIN
+DO $$ BEGIN
  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_source_representation'::regclass
   AND tgname='guard_source_representation') THEN
  CREATE TRIGGER guard_source_representation BEFORE UPDATE OR DELETE ON ingest.source_report_source_representation
  FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_report_provider_history();
  END IF;
-END $;
-CREATE OR REPLACE FUNCTION ingest.guard_source_report_workset_key_completion() RETURNS trigger LANGUAGE plpgsql AS $
+END; $$;
+CREATE OR REPLACE FUNCTION ingest.guard_source_report_workset_key_completion() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='INSERT' THEN
    IF NEW.payload_sha256 IS NULL THEN RETURN NEW; END IF;
@@ -119,19 +119,28 @@ BEGIN
  END IF;
  RAISE EXCEPTION 'workset key membership and completed payload are immutable';
 END;
-$;
-DO $ BEGIN
+$$;
+DO $$ BEGIN
  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_provider_workset_key'::regclass
    AND tgname='guard_source_report_workset_key_completion') THEN
  CREATE TRIGGER guard_source_report_workset_key_completion BEFORE INSERT OR UPDATE OR DELETE
  ON ingest.source_report_provider_workset_key FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_report_workset_key_completion();
  END IF;
-END $;
+END; $$;
 -- Source publication releases the acquisition slot, not discovery debt.
 ALTER TABLE ingest.source_report_provider_workset ADD COLUMN IF NOT EXISTS source_only_step_ref text;
-CREATE OR REPLACE FUNCTION ingest.guard_source_only_workset_step() RETURNS trigger LANGUAGE plpgsql AS $
+CREATE OR REPLACE FUNCTION ingest.guard_source_only_workset_step() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
- IF NEW.source_only_step_ref IS NOT DISTINCT FROM OLD.source_only_step_ref THEN RETURN NEW; END IF;
+ IF TG_OP='INSERT' THEN
+   IF NEW.source_only_step_ref IS NULL THEN RETURN NEW; END IF;
+   RAISE EXCEPTION 'new workset cannot claim source publication';
+ END IF;
+ IF NEW.source_only_step_ref IS NOT DISTINCT FROM OLD.source_only_step_ref THEN
+   IF (to_jsonb(OLD)-ARRAY['total_keys','completed_keys'])=(to_jsonb(NEW)-ARRAY['total_keys','completed_keys'])
+     AND NEW.total_keys>=OLD.total_keys AND NEW.completed_keys>=OLD.completed_keys
+     AND NEW.completed_keys<=NEW.total_keys THEN RETURN NEW; END IF;
+   RAISE EXCEPTION 'invalid workset identity or count mutation';
+ END IF;
  IF OLD.source_only_step_ref IS NULL AND NEW.source_only_step_ref IS NOT NULL
    AND (to_jsonb(OLD)-'source_only_step_ref')=(to_jsonb(NEW)-'source_only_step_ref')
    AND EXISTS(SELECT 1 FROM ingest.source_report_source_representation r
@@ -145,14 +154,14 @@ BEGIN
  THEN RETURN NEW; END IF;
  RAISE EXCEPTION 'invalid source-only workset publication transition';
 END;
-$;
-DO $ BEGIN
+$$;
+DO $$ BEGIN
  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_provider_workset'::regclass
   AND tgname='guard_source_only_workset_step') THEN
- CREATE TRIGGER guard_source_only_workset_step BEFORE UPDATE ON ingest.source_report_provider_workset
+ CREATE TRIGGER guard_source_only_workset_step BEFORE INSERT OR UPDATE ON ingest.source_report_provider_workset
  FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_only_workset_step();
  END IF;
-END $;
+END; $$;
 CREATE OR REPLACE VIEW ingest.source_report_discovery_scope AS
  SELECT a.consumer_ref,a.campaign_ref,a.operation_ref,false AS source_published
  FROM ingest.source_report_acquisition a JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
