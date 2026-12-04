@@ -626,6 +626,26 @@ impl<'a> NativeProviderWorksetSession<'a>{
         let keys=rows.into_iter().map(|r|r.get::<_,String>(0)).collect::<Vec<_>>();
         tx.rollback().map_err(pg)?;Ok(keys)
     }
+    /// Select only exact nominated pending search keys, never mark the
+    /// complement completed. Key membership remains in the original owner.
+    pub fn pending_focused_search_keys(&mut self,keys:&[String])->Result<Vec<String>,String>{
+        if keys.len()>10000{return Err("focus key bound".into());}
+        let mut tx=self.db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+        tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+        let rows=tx.query("SELECT k.record_key,k.payload_sha256 IS NULL
+          FROM ingest.source_report_provider_workset_key k
+          JOIN ingest.source_report_provider_workset w USING(consumer_ref,campaign_ref,operation_ref)
+          JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+          JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+          WHERE k.consumer_ref=$1 AND k.campaign_ref=$2 AND k.operation_ref=$3 AND w.binding=$4
+            AND k.kind='search' AND k.record_key=ANY($5) AND a.published_step_ref IS NULL
+            AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref
+          ORDER BY k.record_key COLLATE \"C\"",
+          &[&self.consumer,&self.campaign,&self.operation,self.binding,&keys]).map_err(pg)?;
+        if rows.len()!=keys.len(){return Err("focus membership changed or duplicate key".into());}
+        let pending=rows.into_iter().filter(|r|r.get::<_,bool>(1)).map(|r|r.get::<_,String>(0)).collect();
+        tx.rollback().map_err(pg)?;Ok(pending)
+    }
     pub fn missing_entity_keys(&mut self,limit:i64)->Result<Vec<String>,String>{
         if !(1..=16).contains(&limit){return Err("invalid entity batch bound".into());}
         let mut tx=self.db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;

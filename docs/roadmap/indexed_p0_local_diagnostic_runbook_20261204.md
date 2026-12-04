@@ -152,3 +152,30 @@ A retryable provider hold leaves the current key pending; honor reported
 retry-after before explicitly resuming. Do not treat failed terminal keys
 as acquired evidence. No claim of full source publication or full P0
 acceptance.
+
+
+## P0.2 exact formal-event acquisition focus
+
+`plan-indexed-acquisition-focus CONSUMER CAMPAIGN` derives an explicit read-only search frontier through original open formal demand/event dependencies, the sealed source-local participant/name inverse, and exact original mention inventory digest and seed membership. `retrieve-indexed-focus CONSUMER CAMPAIGN --acquire MAX_STEPS MAX_SECONDS` executes only those pending search keys through the same bounded stream/CAS and retains original entity nominations; unselected keys remain pending, never completed. No lexical exclusion or inferred identity. Empty/unanchored focus is not closure. This is direct event-incidence focus against adopted residuals intersected with live formal demands, not universal residual sufficiency; missing anchor, late formal registration, dynamic residual inventory and targeted entity follow-up remain open. The plan is rederived per focused slice, not yet an incremental persisted dependency index. Existing full exhaustive runner remains available; no automatic narrowing. No local execution or CI. Source-only publication does not yet advance campaign head or trigger sealed registered formal work. Next weld: separate active discovery from source-step head and durable scoped revision acquisition.
+
+### Source-local publication and explicit focus (source-written)
+
+After exact-head build, explicitly apply the existing `install-indexed-pg`
+migration (one new immutable representation incidence; do not re-adopt).
+Use the same existing consumer/campaign coordinates and workset.
+
+```bash
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" install-indexed-pg --commit
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  represent-indexed-source "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" --commit
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  plan-indexed-acquisition-focus "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF"
+# Explicit opt-in; does not drain the complement or pay discovery:
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  retrieve-indexed-focus "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" --acquire 128 60
+```
+
+If focus is empty, retain all unresolved work; do not equate this with no
+missing information. Focus currently covers exact event-linked searches only,
+not their targeted entity follow-up. The existing exhaustive runner is still
+the full campaign publication route. No release acceptance claimed.

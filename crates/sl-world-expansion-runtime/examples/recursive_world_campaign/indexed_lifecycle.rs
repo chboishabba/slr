@@ -121,8 +121,65 @@ fn retryable_retrieval(e:&sensiblaw_wikimedia_candidate_provider::ProviderError)
     e.network_is_retryable()||matches!(e,sensiblaw_wikimedia_candidate_provider::ProviderError::Io(_))
         ||matches!(e.network_status_code(),Some(408|429|500))
 }
+// Exact direct event incidence from the original live formal frontier,
+// not rank, a lexical heuristic, or a proof of sufficient coverage.
+fn focused_search_plan(db:&DatabaseConfig,c:&str,g:&str,active:&Value)->Res<Value>{
+    let op=required(active,"operation_ref")?;let binding=&active["binding"];
+    let revision=required(binding,"source_revision_ref")?;let parser=required(binding,"parser_run_ref")?;
+    let representation=sensiblaw_pg_source_store::inspect_native_source_representation(db,c,g,op)?
+        .ok_or("publish source-local representation before deriving focused acquisition")?;
+    let delta=reopen_native_source_candidate_delta(db,c,required(&representation,"delta_ref")?)?;
+    let associations:Vec<Association>=serde_json::from_value(delta["delta"]["associations"].clone())?;
+    let graph=GapWorldGraph::from_associations(associations.clone()).map_err(|e|format!("{e:?}"))?;
+    let rows=sensiblaw_pg_source_store::read_native_candidate_adopted_residuals(db,c,g)?;
+    let residuals:Vec<ProofResidual>=rows.into_iter().map(serde_json::from_value).collect::<Result<_,_>>()?;
+    let formal=sensiblaw_pg_source_store::inspect_consumer_formal_frontier(db,c)?;
+    let (_,witness)=bind_original_event_dependencies(&residuals,&graph,c,&formal).map_err(|e|format!("{e:?}"))?;
+    let mut event_residuals=BTreeMap::<String,BTreeSet<String>>::new();
+    for b in witness["bindings"].as_array().ok_or("missing formal event bindings")?{
+        if b["source_revision_ref"]==revision{
+            event_residuals.entry(required(b,"event_coordinate")?.into()).or_default().insert(required(b,"residual_ref")?.into());
+        }
+    }
+    let panel=sensiblaw_pg_source_store::inspect_original_source_page_demands(db,revision,parser,c)?;
+    if sha(&serde_json::to_vec(&panel)?)!=representation["coverage"]["mention_inventory_sha256"].as_str().ok_or("missing retained mention digest")?{
+        return Err("original mention inventory changed; focus held".into());
+    }
+    let mut by_id=BTreeMap::new();
+    for d in panel["demands"].as_array().ok_or("missing original demands")?{
+        if by_id.insert(required(d,"demand_ref")?,d).is_some(){return Err("duplicate mention demand".into());}
+    }
+    let language=required(binding,"language")?;
+    let mut focus=BTreeMap::<String,BTreeSet<(String,String,String)>>::new();
+    for a in &associations{
+        if a.observation.relation_ref!="candidate:participant-name-incidence"||a.left.kind!=NodeKind::Event||a.right.kind!=NodeKind::Mention{continue;}
+        let Some(rs)=event_residuals.get(&a.left.coordinate()) else{continue;};
+        let d=by_id.get(a.right.reference.as_str()).ok_or("missing original mention witness")?;
+        if d["page_search_candidate"]!=true{continue;}
+        let key=serde_json::to_string(&SearchKey{literal:required(d,"candidate_search_literal")?.into(),language:language.into()})?;
+        for residual in rs{
+            focus.entry(key.clone()).or_default().insert((residual.clone(),a.right.reference.clone(),a.observation.request_ref.clone()));
+        }
+    }
+    let mut session=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(db,c,g,op,binding)?;
+    let seed=session.exact_seed_search_keys()?.into_iter().collect::<BTreeSet<_>>();
+    if focus.keys().any(|k|!seed.contains(k)){return Err("focused acquisition outside original seed".into());}
+    let keys=focus.keys().cloned().collect::<Vec<_>>();
+    let pending=session.pending_focused_search_keys(&keys)?;
+    let mut retained=Vec::new();
+    for (key,w) in focus{
+        retained.push(json!({"key":key,"witnesses":w.into_iter().map(|(r,d,a)|json!({"residual_ref":r,"mention_demand_ref":d,"association_ref":a})).collect::<Vec<_>>()}));
+    }
+    Ok(json!({"schema":"slr.formal-event-acquisition-focus.v1","consumer_ref":c,"campaign_ref":g,"operation_ref":op,
+        "delta_ref":representation["delta_ref"],"binding":binding,"focused_keys":keys,"pending_focused_keys":pending,
+        "witnesses":retained,"original_search_keys":seed.len(),"unfocused_search_keys":seed.len()-keys.len(),
+        "formal_event_bindings":witness,"formal_frontier_complete":false,"acquisition_sufficiency_paid":false,
+        "deferred_not_completed":true,"candidate_only":true,"proof_payment_created":false}))
+}
+
 fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWorksetSession<'_>,
-    mut progress:Value,max_steps:usize,max_seconds:u64,started:std::time::Instant)->Res<Value>{
+    mut progress:Value,max_steps:usize,max_seconds:u64,started:std::time::Instant,
+    focus:Option<&[String]>)->Res<Value>{
             let session=sensiblaw_wikimedia_candidate_provider::WikimediaRetrievalSession::new();
             let mut steps=0usize;let mut calls=0usize;let mut cache=0usize;
             let mut success=0usize;let mut failures=0usize;let mut partial=0usize;
@@ -136,8 +193,10 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
             // timeouts plus checkpoint margin before starting more work.
             while progress["source_retrieval_exhausted"]!=true && steps<max_steps{
             if started.elapsed().as_secs().saturating_add(30)>max_seconds{break;}
-            let kind=required(&progress["next"],"kind")?;
-            let key=required(&progress["next"],"key")?;
+            let focused_next=if let Some(keys)=focus{pg_stream.pending_focused_search_keys(keys)?.into_iter().next()}else{None};
+            if focus.is_some()&&focused_next.is_none(){break;}
+            let kind=if focus.is_some(){"search"}else{required(&progress["next"],"kind")?};
+            let key=if let Some(k)=focused_next.as_deref(){k}else{required(&progress["next"],"key")?};
             let prior=pg_stream.read(kind,key)?;
             let prior_sha=prior.as_ref().map(|b|sha(b));
             let mut called=false;
@@ -260,6 +319,13 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
                 "exact_http_request_count_measured":false,
                 "coverage_reduced":false,"checkpoint_per_key":true,"reused_pg_connection":true});
 
+    if let Some(keys)=focus{
+        let pending=pg_stream.pending_focused_search_keys(keys)?.len();
+        progress["focused_search_remaining"]=json!(pending);
+        progress["focused_search_exhausted"]=json!(pending==0);
+        progress["entity_followup_required"]=json!(true);
+        progress["outside_focus_deferred_not_completed"]=json!(true);
+    }
     Ok(progress)
 }
 
@@ -479,6 +545,26 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             emit(publish_indexed_source_representation(&db,&packet,&html,required(b,"source_revision_ref")?,
                 required(b,"parser_run_ref")?,c,g,op,b)?)
         }
+        "plan-indexed-acquisition-focus"|"retrieve-indexed-focus"=>{
+            let execute=a[1]=="retrieve-indexed-focus";
+            if (!execute&&a.len()!=4)||(execute&&(a.len()!=7||a[4]!="--acquire")){
+                return Err("plan-indexed-acquisition-focus CONSUMER CAMPAIGN | retrieve-indexed-focus CONSUMER CAMPAIGN --acquire MAX_STEPS MAX_SECONDS".into());
+            }
+            let started=std::time::Instant::now();
+            let db=load_database_config(None)?;let c=&a[2];let g=&a[3];
+            let active=sensiblaw_pg_source_store::reopen_active_provider_workset_binding(&db,c,g)?.ok_or("no current workset")?;
+            let plan=focused_search_plan(&db,c,g,&active)?;
+            if !execute{return emit(plan);}
+            let steps:usize=a[5].parse()?;let seconds:u64=a[6].parse()?;
+            if !(1..=1024).contains(&steps)||!(30..=75).contains(&seconds){return Err("invalid focus bounds".into());}
+            let keys:Vec<String>=serde_json::from_value(plan["focused_keys"].clone())?;
+            let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(&db,c,g,required(&active,"operation_ref")?,&active["binding"])?;
+            let progress=pg.inspect()?.ok_or("lost focus workset")?;
+            let mut progress=stream_retrieval(&mut pg,progress,steps,seconds,started,Some(&keys))?;
+            progress["focus_plan_sha256"]=json!(sha(&serde_json::to_vec(&plan)?));
+            progress["focused_keys"]=json!(keys.len());
+            emit(progress)
+        }
         "audit-indexed-mention-geometry"=>{
             if a.len()!=4{return Err("audit-indexed-mention-geometry CONSUMER CAMPAIGN".into());}
             let db=load_database_config(None)?;
@@ -550,7 +636,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                     pg_stream.inspect()?.ok_or("missing initialized retrieval workset")?
                 }
             };
-            emit(stream_retrieval(&mut pg_stream,progress,max_steps,max_seconds,started)?)
+            emit(stream_retrieval(&mut pg_stream,progress,max_steps,max_seconds,started,None)?)
         }
         "resume-indexed-retrieval"=>{
             if a.len()!=7||a[4]!="--acquire"{return Err("resume-indexed-retrieval CONSUMER CAMPAIGN --acquire MAX_STEPS MAX_SECONDS".into());}
@@ -564,7 +650,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let op=required(&active,"operation_ref")?;
             let mut pg_stream=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(&db,&a[2],&a[3],op,&active["binding"])?;
             let progress=pg_stream.inspect()?.ok_or("lost active workset during resume")?;
-            let mut progress=stream_retrieval(&mut pg_stream,progress,max_steps,max_seconds,started)?;
+            let mut progress=stream_retrieval(&mut pg_stream,progress,max_steps,max_seconds,started,None)?;
             progress["workset_present"]=json!(true);
             progress["operation_ref"]=json!(op);
             progress["full_document_reopened"]=json!(false);
