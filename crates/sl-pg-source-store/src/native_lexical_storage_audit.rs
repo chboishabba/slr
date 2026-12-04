@@ -386,7 +386,7 @@ pub(crate) fn read_pg_allocation_rows(db:&mut impl postgres::GenericClient,nativ
         AND n.nspname NOT IN ('pg_catalog','information_schema')
         AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
         AND (NOT $1::boolean OR n.nspname IN ('corpus','ingest','pnf','execution',
-             'algebra','legal_ir','legal_controversy','formal_bridge','semantic'))
+             'algebra','legal_ir','legal_controversy','formal','formal_bridge','semantic'))
       ORDER BY n.nspname,c.relname LIMIT CASE WHEN $1 THEN 2049 ELSE NULL END
     )
     SELECT nspname,relname,pg_relation_size(oid),pg_indexes_size(oid),
