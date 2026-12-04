@@ -51,13 +51,21 @@ pub fn read_indexed_jmd_entity(db:&DatabaseConfig,c:&str,g:&str,op:&str,qid:&str
  &[&c,&g,&op,&key,&(CAP as i64)]).map_err(pg)?.ok_or("no sealed entity provider record")?;
  let digest:String=row.get(0);let raw:Vec<u8>=row.get(1);
  if hash(&raw)!=digest{return Err("sealed entity digest mismatch".into());}
- let v:Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+ let pin=decode_entity_pin(&raw,qid,&digest)?;
+ tx.rollback().map_err(pg)?;Ok(pin)
+}
+fn decode_entity_pin(raw:&[u8],qid:&str,digest:&str)->Result<Value,String>{
+ let v:Value=serde_json::from_slice(raw).map_err(|e|e.to_string())?;
  let a=v.as_array().ok_or("invalid entity record")?;
  if a.len()!=2||a[0]!=qid{return Err("foreign entity record".into());}
  let e=a[1].get("Ok").ok_or("entity retrieval held")?;
  let rev=e["revision_id"].as_u64().filter(|n|*n>0).ok_or("missing positive entity revision")?;
  if e["qid"]!=qid||e["candidate_only"]!=true||e["semantic_promotion"]!=false{return Err("invalid entity candidate scope".into());}
- tx.rollback().map_err(pg)?;
+ let rdf:Vec<u8>=serde_json::from_value(e["rdf_bytes"].clone()).map_err(|e|e.to_string())?;
+ if e["source_revision_ref"]!=format!("wikidata:{qid}:oldid:{rev}")||
+    e["content_digest_ref"]!=format!("sha256:{}",hash(&rdf)){
+    return Err("foreign RDF revision or digest".into());
+ }
  Ok(json!({"qid":qid,"revision":rev,"provider_sha256":digest,"source_revision_ref":e["source_revision_ref"],"candidate_only":true}))
 }
 fn read_bytes(tx:&mut Transaction<'_>,c:&str,h:&str)->Result<Vec<u8>,String>{
@@ -106,4 +114,25 @@ pub fn record_indexed_jmd_replay(db:&DatabaseConfig,c:&str,q:&str,rev:u64,head:&
  let row=tx.query_one("SELECT exit_code,artifact_sha256 FROM execution.slr_jmd_indexed_replay WHERE consumer_ref=$1 AND qid=$2 AND revision=$3 AND golden_head=$4 AND input_sha256=$5",&[&c,&q,&rev,&head,&digest]).map_err(pg)?;
  if row.get::<_,i32>(0)!=status||row.get::<_,String>(1)!=h{return Err("conflicting replay artifact".into());}
  tx.commit().map_err(pg)
+}
+
+#[cfg(test)]
+mod tests{
+ use super::*;
+ #[test]
+ fn exact_entity_pin_rejects_foreign_revision_and_rdf(){
+  let mut v=json!(["Q1",{"Ok":{"qid":"Q1","revision_id":7,
+    "source_revision_ref":"wikidata:Q1:oldid:7","rdf_bytes":[97,98],
+    "content_digest_ref":format!("sha256:{}",hash(b"ab")),
+    "candidate_only":true,"semantic_promotion":false}}]);
+  let pin=|v:&Value,q:&str|{let b=serde_json::to_vec(v).unwrap();decode_entity_pin(&b,q,&hash(&b))};
+  assert_eq!(pin(&v,"Q1").unwrap()["revision"],7);
+  assert!(pin(&v,"Q2").is_err());
+  v[1]["Ok"]["revision_id"]=json!(8);assert!(pin(&v,"Q1").is_err());
+  v[1]["Ok"]["revision_id"]=json!(7);
+  v[1]["Ok"]["rdf_bytes"]=json!([97,99]);assert!(pin(&v,"Q1").is_err());
+  v[1]["Ok"]["rdf_bytes"]=json!([97,98]);
+  v[1]["Ok"]["semantic_promotion"]=json!(true);assert!(pin(&v,"Q1").is_err());
+  assert!(pin(&json!(["Q1",{"Err":"failed"}]),"Q1").is_err());
+ }
 }
