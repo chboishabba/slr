@@ -70,3 +70,8 @@ held unless explicitly invoking the historical repair-capable comparator;
 that opt-in is NOT strict warm acceptance and should not be used for the
 next diagnostic. Full migration, permissions and RLS validation, exact
 worker write attribution and warm-only finalizer remain open.
+
+
+## Strict warm reopening — source-written
+
+`scale1_long_document reopen-warm PARSER_RUN_REF` uses one repeatable-read, read-only PostgreSQL transaction. Original source digest, structural partition and parser job coverage, canonical statement identity, actual candidate factor inverse, retained reconciliation receipt and original review/automatic-event handles are reopened; missing or incompatible required data holds. No DDL, completion, M12, repair or producer call. `--diagnostic --warm-commit` now invokes only this path (historical option name retained; no commit/repair). This checks historical retained products, not current consumer authority or independent proof issuance; reconciliation/event stage receipts are not a fresh semantic recomputation. Global tuple stats remain nonexclusive. No local build or PG execution performed. Live acceptance, old render adoption, complete cache-loss, R2/R3/R4/R5 and full release remain open.

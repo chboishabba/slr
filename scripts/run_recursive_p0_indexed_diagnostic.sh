@@ -86,12 +86,7 @@ elif [[ "${SLR_REQUIRE_RETAINED_RENDER:-0}" == 1 ]];then
 fi
 warm=false
 if [[ "$mode" == --warm-commit ]];then
-  # The existing finalizer can migrate or compile missing products; this is
-  # not strict warm recovery. Hold until the native warm-only path is welded.
-  if [[ "${SLR_P0_EXPLICIT_WARM_REPAIR_COMPARATOR:-0}" != 1 ]];then
-    printf '%s\n' 'HOLD: strict warm-only finalizer not implemented; legacy warm comparator requires explicit repair authorization' >&2
-    exit 3
-  fi
+  # Strict warm reopening cannot invoke the repair-capable finalizer.
   : "${SLR_WARM_REFERENCE:?historical native finalizer reference receipt}"
   : "${SLR_WARM_PARSER_RUN:?exact retained parser run}"
   : "${SLR_WARM_SOURCE_REVISION:?exact retained source revision}"
@@ -106,9 +101,11 @@ if [[ "$mode" == --warm-commit ]];then
     ' "$OUT/warm-membership.json" >/dev/null
   stage warm-status "$WORKER" status "$SLR_WARM_PARSER_RUN"
   jq -e --arg p "$SLR_WARM_PARSER_RUN" '.parser_run_ref==$p and .queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$OUT/warm-status.json" >/dev/null
-  stage warm-finalizer "$WORKER" finalize "$SLR_WARM_PARSER_RUN"
+  stage warm-finalizer "$WORKER" reopen-warm "$SLR_WARM_PARSER_RUN"
   jq -e --slurpfile ref "$SLR_WARM_REFERENCE" '
-    .parser_run_ref==$ref[0].parser_run_ref and .source_revision_ref==$ref[0].source_revision_ref
+    .schema=="slr.strict-warm-reopen.v1" and .strict_read_only_transaction==true
+    and .repair_invoked==false and .writes_database==false
+    and .parser_run_ref==$ref[0].parser_run_ref and .source_revision_ref==$ref[0].source_revision_ref
     and .content_digest_ref==$ref[0].content_digest_ref and .total_structural_regions==$ref[0].total_structural_regions
     and .persisted_candidate_factor_count==$ref[0].persisted_candidate_factor_count
     and .canonical_bytes_reload_identically==true and .every_region_reloaded==true
@@ -140,7 +137,7 @@ jq -n --arg head "$SLR_EXPECTED_HEAD" --arg d "$driver_sha" --arg w "$worker_sha
   '{schema:"slr.indexed-p0-diagnostic.v1",checkout_head:$head,driver_sha256:$d,worker_sha256:$w,
    local_locked_build_receipt_checked:true,binary_build_head_authenticated:false,mode:$mode,pg_adopted_scope:$scope[0],
    fresh_directory_selection_recovery_consistent:true,nonvacuous_unfinished_recovery:$unfinished,retained_render_stale_and_missing_projection_recovery:$render,provider_or_parser_invoked:false,
-   warm_reference_selected_counters_match:$warm,warm_strict_read_only_paid:false,full_workload_acceptance_paid:false,
+   warm_reference_selected_counters_match:$warm,warm_strict_read_only_paid:$warm,full_workload_acceptance_paid:false,
    integrated_release_paid:false,all_cache_loss_paid:false,all_physical_writes_measured:false}' >"$OUT/diagnostic.json.tmp"
 mv "$OUT/diagnostic.json.tmp" "$OUT/diagnostic.json"
 cat "$OUT/diagnostic.json"

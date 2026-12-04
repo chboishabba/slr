@@ -1812,6 +1812,13 @@ fn run_command() -> Result<(), Box<dyn Error>> {
         "status" => status(&args),
         "worker" => worker(&args),
         "finalize" => finalize(&args),
+        "reopen-warm" => {
+            if args.len()!=3{return Err("reopen-warm <parser-run-ref>".into());}
+            let config=load_database_config(None)?;
+            let r=sensiblaw_pg_source_store::reopen_db_native_long_document_read_only(&config,&args[2])?;
+            println!("{}",serde_json::to_string_pretty(&r)?);
+            Ok(())
+        },
         "review" => apply_review(&args),
         "materialize-event" => materialize_event(&args),
         "materialize-proposition" => materialize_proposition(&args),
