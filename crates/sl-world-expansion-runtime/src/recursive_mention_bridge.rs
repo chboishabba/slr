@@ -619,3 +619,54 @@ mod tests{
         assert!(ledger.searches.is_empty()&&ledger.entities.is_empty());
     }
 }
+
+
+/// Exact acquisition quotient audit, not a new eligibility policy. Retain
+/// every source occurrence; group only identical literal/language requests.
+/// A lexical-only witness is not evidence that the mention is irrelevant.
+pub fn audit_original_page_search_geometry(panel:&Value,language:&str,seed_keys:&[String])->Result<Value,String>{
+    let demands=panel["demands"].as_array().ok_or("missing original demand inventory")?;
+    if panel["candidate_only"]!=true||panel["identity_paid"]!=false||panel["world_truth_paid"]!=false
+        ||panel["full_document_parser_coverage"]!=true||panel["lexical_noun_page_candidates_included"]!=true{
+        return Err("incomplete original page demand coverage".into());
+    }
+    let mut fibres=BTreeMap::<String,(usize,usize,usize,usize)>::new();
+    let mut ids=BTreeSet::new();let mut eligible=0usize;
+    for d in demands{
+        let id=string(d,"demand_ref")?;
+        if !ids.insert(id){return Err("duplicate original demand".into());}
+        let page=d["page_search_candidate"].as_bool().ok_or("missing page eligibility")?;
+        if !page{continue;}
+        eligible+=1;
+        let literal=string(d,"candidate_search_literal")?;
+        if d["original_coordinate"]["literal"]!=literal{return Err("foreign literal".into());}
+        let witnesses=d["mention_witnesses"].as_array().ok_or("missing original witnesses")?;
+        let lexical_only=!witnesses.is_empty()&&witnesses.iter().all(|w|
+            w["kind"]=="original_nominal_span"&&w["licenses"].as_array().is_some_and(|ls|
+                !ls.is_empty()&&ls.iter().all(|v|v=="lexical_token")));
+        let parser_entity=witnesses.iter().any(|w|w["kind"]=="original_parser_entity");
+        let named_shape=witnesses.iter().any(|w|w["licenses"].as_array().is_some_and(|ls|ls.iter().any(|v|v=="named_entity_shape")));
+        let key=serde_json::to_string(&SearchKey{literal:literal.to_owned(),language:language.to_owned()}).map_err(|e|e.to_string())?;
+        let f=fibres.entry(key).or_default();
+        f.0+=1;f.1+=usize::from(lexical_only);f.2+=usize::from(parser_entity);f.3+=usize::from(named_shape);
+    }
+    let expected:BTreeSet<_>=fibres.keys().cloned().collect();
+    let retained:BTreeSet<_>=seed_keys.iter().cloned().collect();
+    if retained.len()!=seed_keys.len(){return Err("duplicate retained search seed".into());}
+    let lexical_only_keys=fibres.values().filter(|f|f.0==f.1).count();
+    let parser_keys=fibres.values().filter(|f|f.2>0).count();
+    let named_keys=fibres.values().filter(|f|f.3>0).count();
+    Ok(json!({"schema":"slr.original-page-search-geometry-audit.v1",
+        "source_revision_ref":panel["source_revision_ref"],"parser_run_ref":panel["parser_run_ref"],
+        "consumer_ref":panel["consumer_ref"],"language":language,
+        "original_demands":demands.len(),"eligible_occurrences":eligible,
+        "distinct_exact_search_keys":expected.len(),"repeated_exact_occurrences":eligible-expected.len(),
+        "lexical_only_witness_occurrences":fibres.values().map(|f|f.1).sum::<usize>(),
+        "keys_all_occurrences_lexical_only":lexical_only_keys,
+        "keys_with_parser_entity_witness":parser_keys,"keys_with_named_shape_witness":named_keys,
+        "retained_seed_keys":retained.len(),"exact_seed_parity":expected==retained,
+        "missing_seed_key_count":expected.difference(&retained).count(),
+        "extra_seed_key_count":retained.difference(&expected).count(),
+        "lexical_only_keys_are_not_omission_authority":true,
+        "coverage_reduced":false,"candidate_only":true,"identity_paid":false,"writes_database":false}))
+}

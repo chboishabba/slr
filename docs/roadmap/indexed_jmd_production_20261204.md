@@ -389,3 +389,18 @@ Native retrieval slice now reuses one PostgreSQL connection for current record r
 Already initialized active workset resumes directly by canonical consumer/campaign, revalidating active predecessor, original render digest/projection identity, canonical source revision and completed candidate-only parser membership. No whole-document factor read, render/prepare export or packet reconstruction on fast path. Full warm inverse retained for historical initialization and publication; final report independently checks completed readset. No reset, new schema or authority payment. Incompatible binding holds. Source-written only; live fast-resume/kill/replay acceptance and provider-limited throughput comparison unexecuted. Cross-campaign reuse and direct-link/mention geometry coverage transport remain outstanding, along with R2–R5.
 
 Provider stream follows Wikimedia published API guidance (https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits and https://www.mediawiki.org/wiki/API:Etiquette): meaningful project URL in User-Agent, one sequential pooled lane, 500ms minimum per-session dispatch interval (~120/min), maxlag=5 for Action API calls, HTTP-success rate/lag deferrals typed as retryable and reported Retry-After (at least 5s for explicit API deferral). No global operator quota or automatic retries claimed. Request dispatch attempts counted separately from key/provider operations (redirects/transport retries not measured). This is a conservative policy, not a throughput measurement. Multi-title revision lookup is supported by MediaWiki API but batching exact revision receipt/freshness and RDF recovery remain outstanding. Source tests written only; no execution.
+
+
+## R1 source acquisition geometry audit
+
+Source-written: audit-indexed-mention-geometry CONSUMER CAMPAIGN reopens the
+current scoped PG workset and the original full page-demand producer, groups
+exact literal/language keys, compares the complete immutable search seed and
+reports repeated occurrences, lexical-only witness keys, parser entity and
+named shape incidences. Categories can overlap; lexical-only is a witness
+classification, not proof of irrelevance. No provider, no writes, no workset
+reset, no omission authority. Original nominal span producer deliberately
+includes lexical nouns; do not silently replace its exhaustive candidate
+search coverage with a named-entity-only policy. Need explicit alternative
+coverage and retained unresolved residuals before any such scheduling change.
+Current-head compile, PG audit and retrieval benchmark not executed.

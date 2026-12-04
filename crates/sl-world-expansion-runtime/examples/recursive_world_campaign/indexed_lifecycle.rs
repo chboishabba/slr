@@ -457,6 +457,21 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             prepared["render_sha256"]=json!(sha(&html));
             emit(prepared)
         }
+        "audit-indexed-mention-geometry"=>{
+            if a.len()!=4{return Err("audit-indexed-mention-geometry CONSUMER CAMPAIGN".into());}
+            let db=load_database_config(None)?;
+            let active=sensiblaw_pg_source_store::reopen_active_provider_workset_binding(&db,&a[2],&a[3])?
+                .ok_or("no initialized current retrieval workset")?;
+            let op=required(&active,"operation_ref")?;
+            let binding=&active["binding"];
+            let panel=sensiblaw_pg_source_store::inspect_original_source_page_demands(&db,
+                required(binding,"source_revision_ref")?,required(binding,"parser_run_ref")?,&a[2])?;
+            let mut session=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(&db,&a[2],&a[3],op,binding)?;
+            let keys=session.exact_seed_search_keys()?;
+            let mut result=audit_original_page_search_geometry(&panel,required(binding,"language")?,&keys)?;
+            result["campaign_ref"]=json!(&a[3]);result["operation_ref"]=json!(op);
+            emit(result)
+        }
         "audit-indexed-retrieval"=>{
             if !(a.len()==5||a.len()==8){return Err("audit-indexed-retrieval CONSUMER CAMPAIGN OPERATION [AFTER_KIND AFTER_KEY LIMIT]".into());}
             let db=load_database_config(None)?;

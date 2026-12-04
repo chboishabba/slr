@@ -591,6 +591,26 @@ impl<'a> NativeProviderWorksetSession<'a>{
     }
     /// Bounded exact pending entity keys with no existing campaign record.
     /// The original workset order, coverage and per-key CAS remain authoritative.
+    pub fn exact_seed_search_keys(&mut self)->Result<Vec<String>,String>{
+        let mut tx=self.db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+        tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+        let row=tx.query_opt("SELECT w.search_keys FROM ingest.source_report_provider_workset w
+          JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+          JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+          WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3 AND w.binding=$4
+            AND a.published_step_ref IS NULL AND a.outcome->'result' ? 'Ok'
+            AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref",
+          &[&self.consumer,&self.campaign,&self.operation,self.binding]).map_err(pg)?.ok_or("missing current workset")?;
+        let count:i64=row.get(0);
+        if !(0..=10000).contains(&count){return Err("invalid search seed bound".into());}
+        let rows=tx.query("SELECT record_key FROM ingest.source_report_provider_workset_key
+          WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND kind='search'
+          ORDER BY record_key COLLATE \"C\" LIMIT 10001",
+          &[&self.consumer,&self.campaign,&self.operation]).map_err(pg)?;
+        if rows.len() as i64!=count{return Err("search seed count mismatch".into());}
+        let keys=rows.into_iter().map(|r|r.get::<_,String>(0)).collect::<Vec<_>>();
+        tx.rollback().map_err(pg)?;Ok(keys)
+    }
     pub fn missing_entity_keys(&mut self,limit:i64)->Result<Vec<String>,String>{
         if !(1..=16).contains(&limit){return Err("invalid entity batch bound".into());}
         let mut tx=self.db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
