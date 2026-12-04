@@ -250,18 +250,26 @@ pub struct IndexedJmdPreparationSnapshot{
 }
 pub fn read_indexed_jmd_preparation_snapshot(db:&DatabaseConfig,c:&str,g:&str,op:&str,q:&str,rev:u64,head:&str,works:&[String])
  ->Result<IndexedJmdPreparationSnapshot,String>{
- use std::collections::{BTreeMap,BTreeSet};
- if works.is_empty()||works.len()>64||works.iter().collect::<BTreeSet<_>>().len()!=works.len()
-    ||works.iter().any(|s|s.trim().is_empty()){return Err("invalid bounded snapshot work set".into());}
  let mut client=connect(db)?;
  let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
  bound(&mut tx)?;
- let plan=plan_indexed_jmd_registered_work_tx(&mut tx,c,g,op,head)?;
+ let result=read_indexed_jmd_preparation_snapshot_tx(&mut tx,c,g,op,q,rev,head,works)?;
+ tx.rollback().map_err(pg)?;
+ Ok(result)
+}
+
+/// Same observation owner for short read snapshots and serializable admission.
+pub(crate) fn read_indexed_jmd_preparation_snapshot_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,q:&str,rev:u64,head:&str,works:&[String])
+ ->Result<IndexedJmdPreparationSnapshot,String>{
+ use std::collections::{BTreeMap,BTreeSet};
+ if works.is_empty()||works.len()>64||works.iter().collect::<BTreeSet<_>>().len()!=works.len()
+    ||works.iter().any(|s|s.trim().is_empty()){return Err("invalid bounded snapshot work set".into());}
+ let plan=plan_indexed_jmd_registered_work_tx(tx,c,g,op,head)?;
  let job=plan["jobs"].as_array().ok_or("missing indexed jobs")?.iter()
     .find(|j|j["qid"]==q&&j["revision"].as_u64()==Some(rev)).ok_or("foreign indexed batch entity")?;
- let pin=read_indexed_jmd_entity_tx(&mut tx,c,g,op,q)?;
+ let pin=read_indexed_jmd_entity_tx(tx,c,g,op,q)?;
  if pin["revision"].as_u64()!=Some(rev){return Err("foreign sealed source revision".into());}
- let raw=read_indexed_jmd_input_tx(&mut tx,c,q,rev)?.ok_or("missing durable JMD input")?;
+ let raw=read_indexed_jmd_input_tx(tx,c,q,rev)?.ok_or("missing durable JMD input")?;
  let digest=hash(&raw);
  if job["input_sha256"]!=digest{return Err("changed batch source digest".into());}
  let mut selected=BTreeMap::new();
@@ -281,10 +289,10 @@ pub fn read_indexed_jmd_preparation_snapshot(db:&DatabaseConfig,c:&str,g:&str,op
     }
  }
  if selected.len()!=works.len(){return Err("foreign requested batch work".into());}
- let preimages=crate::proposition_rows::load_formal_proposition_preimages_tx(&mut tx,c,"jmd-recorded-premise-v1",
+ let preimages=crate::proposition_rows::load_formal_proposition_preimages_tx(tx,c,"jmd-recorded-premise-v1",
     &demands.into_iter().collect::<Vec<_>>())?;
  let report_observed=preimages.values().any(Option::is_none);
- let report=if report_observed{read_indexed_jmd_replay_tx(&mut tx,c,q,rev,head,&digest)?}else{None};
+ let report=if report_observed{read_indexed_jmd_replay_tx(tx,c,q,rev,head,&digest)?}else{None};
  if report_observed{
     let artifact=report.as_ref().map(|(_,b)|hash(b));
     let exit=report.as_ref().map(|(status,_)|*status);
@@ -292,12 +300,28 @@ pub fn read_indexed_jmd_preparation_snapshot(db:&DatabaseConfig,c:&str,g:&str,op
         return Err("snapshot report coordinate mismatch".into());
     }
  }
- let result=IndexedJmdPreparationSnapshot{job:job.clone(),pin,raw,selected,preimages,report_observed,report};
- tx.rollback().map_err(pg)?;
- Ok(result)
+ Ok(IndexedJmdPreparationSnapshot{job:job.clone(),pin,raw,selected,preimages,report_observed,report})
 }
 
 impl IndexedJmdPreparationSnapshot {
+ /// Project the actual observations for one nomination. A targeted premise
+ /// has no dependency on a comprehensive report used only by another work.
+ /// Exactly the same digest is produced by a standalone singleton snapshot.
+ pub fn work_readset_sha256(&self,work:&str)->Result<String,String>{
+    let selected=self.selected.get(work).ok_or("missing selected work")?;
+    let demand=selected["demand"]["demand_ref"].as_str().ok_or("missing selected demand")?;
+    let preimage=self.preimages.get(demand).ok_or("missing selected preimage observation")?;
+    let observes_report=preimage.is_none();
+    if observes_report&&!self.report_observed{return Err("missing required report observation".into());}
+    // Hash precisely the projection, without copying the shared input or report bytes.
+    let preimages=std::collections::BTreeMap::from([(demand,preimage.as_ref().map(|b|hash(b)))]);
+    let selected=std::collections::BTreeMap::from([(work,selected)]);
+    let report=if observes_report{self.report.as_ref().map(|(status,b)|json!({"exit_code":status,"sha256":hash(b)}))}else{None};
+    let value=json!({"schema":"slr.indexed-jmd-preparation-digest.v1",
+        "pin":self.pin,"input_sha256":hash(&self.raw),"selected":selected,
+        "preimages":preimages,"report_observed":observes_report,"report":report});
+    Ok(hash(&serde_json::to_vec(&value).map_err(|e|e.to_string())?))
+ }
  /// Versioned digest of the same actual observation projection as the
  /// bytewise comparator below. Unused job/report state is not included.
  pub fn readset_sha256(&self)->Result<String,String>{
@@ -390,5 +414,34 @@ mod preparation_snapshot_tests{
     after=before.clone();
     after.report=Some((0,vec![3]));
     assert!(!indexed_jmd_preparation_matches(&before,&after));
+ }
+}
+
+#[cfg(test)]
+mod work_projection_tests {
+ use super::*;
+ use std::collections::BTreeMap;
+ #[test]
+ fn work_projection_matches_singleton_and_ignores_other_consumer_work(){
+    let a=json!({"demand":{"demand_ref":"a"}});
+    let b=json!({"demand":{"demand_ref":"b"}});
+    let mut batch=IndexedJmdPreparationSnapshot{job:json!({}),pin:json!({"revision":7}),raw:vec![1],
+       selected:BTreeMap::from([("wa".into(),a.clone()),("wb".into(),b.clone())]),
+       preimages:BTreeMap::from([("a".into(),Some(vec![2])),("b".into(),None)]),
+       report_observed:true,report:Some((0,vec![3]))};
+    let singleton=IndexedJmdPreparationSnapshot{job:json!({}),pin:batch.pin.clone(),raw:batch.raw.clone(),
+       selected:BTreeMap::from([("wa".into(),a)]),preimages:BTreeMap::from([("a".into(),Some(vec![2]))]),
+       report_observed:false,report:None};
+    let da=batch.work_readset_sha256("wa").unwrap();
+    let db=batch.work_readset_sha256("wb").unwrap();
+    assert_eq!(da,singleton.readset_sha256().unwrap());
+    batch.report=Some((0,vec![4]));
+    assert_eq!(da,batch.work_readset_sha256("wa").unwrap());
+    assert_ne!(db,batch.work_readset_sha256("wb").unwrap());
+    batch.selected.remove("wb");batch.preimages.remove("b");
+    assert_eq!(da,batch.work_readset_sha256("wa").unwrap());
+    batch.preimages.insert("a".into(),None);
+    assert_ne!(da,batch.work_readset_sha256("wa").unwrap());
+    assert!(batch.work_readset_sha256("unknown").is_err());
  }
 }

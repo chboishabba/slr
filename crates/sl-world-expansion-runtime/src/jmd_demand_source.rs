@@ -660,7 +660,10 @@ fn prepare_indexed_entity_batch_mode(db:&sensiblaw_pg_source_store::DatabaseConf
     }
     let recheck_reads=latest.preimages.len();
     let preimage_presence: BTreeMap<_,_>=preimages.iter().map(|(id,p)|(id,p.is_some())).collect();
+    let work_readsets=works.iter().map(|w|Ok((w.clone(),snapshot.work_readset_sha256(w)?)))
+        .collect::<Result<BTreeMap<String,String>,String>>()?;
     let preparation_readset=json!({"schema":"slr.jmd-preparation-readset.v1",
+        "work_snapshot_sha256":work_readsets,
         "snapshot_sha256":snapshot.readset_sha256()?,
         "stored_preimage_presence_by_demand":preimage_presence,
         "report_observed":report_observed,"report_sha256":report_digest,

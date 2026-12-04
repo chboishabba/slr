@@ -182,6 +182,21 @@ fn reopen_sealed_registered_work_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,wor
 /// consumer the referee role. Same sealed nomination, same serializable
 /// payment/wake owner; missing receipt is an explicit hold.
 pub fn record_native_registered_jmd_referee(config:&DatabaseConfig,c:&str,g:&str,work_ref:&str)->Result<Value,String>{
+    record_native_registered_jmd_referee_inner(config,c,g,work_ref,None)
+}
+
+/// Guard the existing independent payment/wake with the candidate's exact
+/// singleton preparation projection. This digest is a currentness guard,
+/// NOT proof authority or a binding of the executed product to the referee.
+pub fn record_native_registered_jmd_referee_guarded(config:&DatabaseConfig,c:&str,g:&str,work_ref:&str,
+    op:&str,q:&str,rev:u64,head:&str,expected:&str)->Result<Value,String>{
+    if expected.len()!=64||!expected.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+        return Err("invalid preparation readset digest".into());
+    }
+    record_native_registered_jmd_referee_inner(config,c,g,work_ref,Some((op,q,rev,head,expected)))
+}
+fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&str,work_ref:&str,
+    guard:Option<(&str,&str,u64,&str,&str)>)->Result<Value,String>{
     if [c,g,work_ref].iter().any(|s|s.trim().is_empty()){return Err("missing JMD referee work scope".into());}
     let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
@@ -189,6 +204,18 @@ pub fn record_native_registered_jmd_referee(config:&DatabaseConfig,c:&str,g:&str
     let n=reopen_sealed_registered_work_on_tx(&mut tx,c,g,work_ref)?;
     let d=sensiblaw_formal_proof_bridge::load_open_demand_tx(&mut tx,field(&n,"demand_ref")?).map_err(|e|e.to_string())?;
     if d.target_prover!="jmd"||d.consumer_ref!=c{return Err("foreign JMD referee demand".into());}
+    if let Some((op,q,rev,head,expected))=guard{
+        if n["operation_ref"]!=op{return Err("foreign guarded preparation operation".into());}
+        let snapshot=crate::indexed_jmd_checkpoint::read_indexed_jmd_preparation_snapshot_tx(
+            &mut tx,c,g,op,q,rev,head,&[work_ref.to_owned()])?;
+        let observed=snapshot.work_readset_sha256(work_ref)?;
+        if observed!=expected{
+            tx.rollback().map_err(pg)?;
+            return Ok(json!({"status":"held_changed_preparation","work_ref":work_ref,
+                "expected_snapshot_sha256":expected,"observed_snapshot_sha256":observed,
+                "proof_payment_created":false}));
+        }
+    }
     let Some((evidence,locator))=sensiblaw_formal_proof_bridge::discover_authenticated_formal_evidence_tx(&mut tx,&d.demand_ref).map_err(|e|e.to_string())? else{
         tx.rollback().map_err(pg)?;
         return Ok(json!({"status":"held_missing_independent_referee","work_ref":work_ref,"proof_payment_created":false}));
@@ -200,7 +227,9 @@ pub fn record_native_registered_jmd_referee(config:&DatabaseConfig,c:&str,g:&str
         &mut tx,c,field(&n,"residual_ref")?,field(&n,"proposition_ref")?,&evidence.evidence_ref,&locator,None,Some(&n))?;
     tx.commit().map_err(pg)?;
     Ok(json!({"status":"authenticated_formal_wake_recorded","work_ref":work_ref,"wake":wake,
-       "independent_referee_paid":true,"numeric_closure_inferred":false}))
+       "independent_referee_paid":true,"numeric_closure_inferred":false,
+       "preparation_currentness_guard_in_admission_transaction":guard.is_some(),
+       "execution_product_binding_paid":false}))
 }
 
 #[cfg(test)]
