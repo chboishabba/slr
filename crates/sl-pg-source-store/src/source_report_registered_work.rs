@@ -14,13 +14,40 @@ CREATE TABLE IF NOT EXISTS execution.slr_source_report_registered_work(
  nomination jsonb NOT NULL,
  PRIMARY KEY(consumer_ref,campaign_ref,operation_ref,demand_ref),
  UNIQUE(work_ref),
+ CONSTRAINT slr_registered_work_acquisition_fk FOREIGN KEY(consumer_ref,campaign_ref,operation_ref)
+ REFERENCES ingest.source_report_acquisition(consumer_ref,campaign_ref,operation_ref));
+-- Explicit migration of the old step-only anchor. Old rows were guarded by
+-- the same acquisition relation; any orphan fails migration, not silently dropped.
+DO $ DECLARE old_fk text; BEGIN
+ FOR old_fk IN SELECT conname FROM pg_constraint
+   WHERE conrelid='execution.slr_source_report_registered_work'::regclass
+     AND contype='f' AND confrelid='ingest.source_report_campaign_step'::regclass
+ LOOP EXECUTE format('ALTER TABLE execution.slr_source_report_registered_work DROP CONSTRAINT %I',old_fk); END LOOP;
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='execution.slr_source_report_registered_work'::regclass
+   AND conname='slr_registered_work_acquisition_fk') THEN
+ ALTER TABLE execution.slr_source_report_registered_work ADD CONSTRAINT slr_registered_work_acquisition_fk
  FOREIGN KEY(consumer_ref,campaign_ref,operation_ref)
- REFERENCES ingest.source_report_campaign_step(consumer_ref,campaign_ref,operation_ref));
+ REFERENCES ingest.source_report_acquisition(consumer_ref,campaign_ref,operation_ref);
+ END IF;
+END; $;
 CREATE INDEX IF NOT EXISTS slr_source_report_registered_work_demand_idx
  ON execution.slr_source_report_registered_work(consumer_ref,demand_ref,operation_ref);
 CREATE OR REPLACE FUNCTION execution.guard_slr_source_report_registered_work() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='INSERT' THEN
+   IF NEW.nomination->>'representation_delta_ref' IS NOT NULL THEN
+     IF EXISTS(SELECT 1 FROM ingest.source_report_source_representation r
+       JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+       JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+       JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+       WHERE r.consumer_ref=NEW.consumer_ref AND r.campaign_ref=NEW.campaign_ref
+         AND r.operation_ref=NEW.operation_ref AND r.delta_ref=NEW.nomination->>'representation_delta_ref'
+         AND d.sealed AND d.source_revision_ref=NEW.source_revision_ref
+         AND a.published_step_ref IS NULL AND a.outcome->'result' ? 'Ok'
+         AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref)
+       THEN RETURN NEW; END IF;
+     RAISE EXCEPTION 'foreign source representation nomination';
+   END IF;
    IF EXISTS(SELECT 1 FROM ingest.source_report_campaign_step s
        JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
        JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
@@ -41,7 +68,23 @@ BEGIN
  EXECUTE FUNCTION execution.guard_slr_source_report_registered_work();
  END IF;
 END;
-$$;
+$;
+-- Original step anchors and independent source-local anchors share the
+-- immutable registered work owner. No synthetic campaign step is created.
+CREATE OR REPLACE VIEW execution.slr_source_report_registered_work_sealed AS
+ SELECT w.*,s.step_ref AS published_step_ref,r.delta_ref AS representation_delta_ref
+ FROM execution.slr_source_report_registered_work w
+ JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+ LEFT JOIN ingest.source_report_campaign_step s USING(consumer_ref,campaign_ref,operation_ref)
+ LEFT JOIN ingest.source_report_source_representation r USING(consumer_ref,campaign_ref,operation_ref)
+ LEFT JOIN ingest.source_report_candidate_delta rd ON rd.consumer_ref=w.consumer_ref AND rd.delta_ref=r.delta_ref
+ LEFT JOIN ingest.source_report_candidate_delta sd ON sd.consumer_ref=w.consumer_ref AND sd.delta_ref=s.delta_ref
+ WHERE (w.nomination->>'representation_delta_ref' IS NOT NULL
+   AND w.nomination->>'representation_delta_ref'=r.delta_ref AND rd.sealed
+   AND rd.source_revision_ref=w.source_revision_ref)
+ OR (w.nomination->>'representation_delta_ref' IS NULL
+   AND w.nomination->>'step_ref'=s.step_ref AND sd.sealed
+   AND sd.source_revision_ref=w.source_revision_ref AND a.published_step_ref=s.step_ref);
 "#;
 fn pg(e:postgres::Error)->String{format!("{e:?}")}
 fn field<'a>(v:&'a Value,k:&str)->Result<&'a str,String>{
@@ -72,6 +115,14 @@ pub(crate) fn nominate_registered_source_work_on_tx(tx:&mut Transaction<'_>,cons
     if step["head_advanced"]!=true{
         return Ok(json!({"status":"historical_readback","work":reopen_on_tx(tx,consumer,g,op)?,"candidate_only":true}));
     }
+    nominate_on_anchor(tx,consumer,revision,g,op,&step["step_ref"],None)
+}
+pub(crate) fn nominate_represented_source_work_on_tx(tx:&mut Transaction<'_>,consumer:&str,
+    revision:&str,g:&str,op:&str,delta:&str)->Result<Value,String>{
+    nominate_on_anchor(tx,consumer,revision,g,op,&Value::Null,Some(delta))
+}
+fn nominate_on_anchor(tx:&mut Transaction<'_>,consumer:&str,revision:&str,g:&str,op:&str,
+    step:&Value,representation:Option<&str>)->Result<Value,String>{
     let present=tx.query_one("SELECT to_regclass('formal_bridge.demand') IS NOT NULL,
       to_regclass('legal_controversy.proof_obligation') IS NOT NULL",&[]).map_err(pg)?;
     if !present.get::<_,bool>(0){
@@ -85,22 +136,44 @@ pub(crate) fn nominate_registered_source_work_on_tx(tx:&mut Transaction<'_>,cons
     let mut payload=Vec::new();
     for d in demands{
         let id=d.demand_ref.clone();
-        let v=json!({"schema":"slr.registered-source-publication-work.v1","consumer_ref":consumer,
-            "campaign_ref":g,"operation_ref":op,"step_ref":step["step_ref"],"source_revision_ref":revision,
+        let mut v=json!({"schema":"slr.registered-source-publication-work.v1","consumer_ref":consumer,
+            "campaign_ref":g,"operation_ref":op,"step_ref":step,"source_revision_ref":revision,
             "demand_ref":d.demand_ref,"obligation_ref":d.obligation_ref,"pnf_revision_ref":d.pnf_revision_ref,
             "residual_ref":d.residual_ref,"proposition_ref":d.proposition_ref,"statement_digest":d.statement_digest,
             "source_revision_refs":d.source_revision_refs,"dependent_refs":d.dependent_refs,
             "candidate_only":true,"consumer_re_evaluation_required":true,"proof_payment_created":false,
             "revision_invalidation_paid":false,"same_snapshot_consumer_admission_paid":false});
+        if let Some(delta)=representation{v["representation_delta_ref"]=json!(delta);}
         payload.push(json!({"demand_ref":id,"work_ref":hash(&v)?,"nomination":v}));
     }
     let count=tx.execute("INSERT INTO execution.slr_source_report_registered_work
         (consumer_ref,campaign_ref,operation_ref,source_revision_ref,demand_ref,work_ref,nomination)
-        SELECT $1,$2,$3,$4,x.* FROM jsonb_to_recordset($5::jsonb) AS x(demand_ref text,work_ref text,nomination jsonb)",
+        SELECT $1,$2,$3,$4,x.* FROM jsonb_to_recordset($5::jsonb) AS x(demand_ref text,work_ref text,nomination jsonb)
+        WHERE NOT EXISTS(SELECT 1 FROM execution.slr_source_report_registered_work w
+          WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3 AND w.demand_ref=x.demand_ref)
+        ON CONFLICT(consumer_ref,campaign_ref,operation_ref,demand_ref) DO NOTHING",
         &[&consumer,&g,&op,&revision,&json!(payload)]).map_err(pg)?;
-    if count!=payload.len() as u64{return Err("registered work count mismatch".into());}
-    Ok(json!({"status":"registered_source_work_nominated","count":count,"candidate_only":true,
+    Ok(json!({"status":"registered_source_work_nominated","count":count,
+        "already_nominated":payload.len() as u64-count,"representation_anchor":representation,"candidate_only":true,
         "revision_invalidation_paid":false,"consumer_re_evaluation_paid":false,"proof_payment_created":false}))
+}
+/// Explicit catch-up for late registration while this source is active.
+pub fn nominate_native_represented_source_work(config:&DatabaseConfig,c:&str,g:&str,op:&str)->Result<Value,String>{
+    let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    let row=tx.query_opt("SELECT r.delta_ref,d.source_revision_ref
+      FROM ingest.source_report_source_representation r
+      JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+      JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+      JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+      WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.operation_ref=$3 AND d.sealed
+        AND a.published_step_ref IS NULL AND a.outcome->'result' ? 'Ok'
+        AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref FOR UPDATE OF h",
+      &[&c,&g,&op]).map_err(pg)?.ok_or("no current sealed source representation")?;
+    let delta:String=row.get(0);let revision:String=row.get(1);
+    let result=nominate_represented_source_work_on_tx(&mut tx,c,&revision,g,op,&delta)?;
+    tx.commit().map_err(pg)?;Ok(result)
 }
 /// Exact historical nomination readback only. Consumers must reopen the
 /// original live demand and use the existing authenticated wake/coverage
@@ -159,19 +232,17 @@ pub fn record_native_registered_source_work_wake(config:&DatabaseConfig,c:&str,g
 
 
 fn reopen_sealed_registered_work_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,work_ref:&str)->Result<Value,String>{
-    let row=tx.query_opt("SELECT w.nomination,w.demand_ref,w.operation_ref,w.source_revision_ref,s.step_ref
-        FROM execution.slr_source_report_registered_work w
-        JOIN ingest.source_report_campaign_step s USING(consumer_ref,campaign_ref,operation_ref)
-        JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
-        JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
-        WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.work_ref=$3
-            AND d.sealed AND d.source_revision_ref=w.source_revision_ref
-            AND a.published_step_ref=s.step_ref",
+    let row=tx.query_opt("SELECT w.nomination,w.demand_ref,w.operation_ref,w.source_revision_ref,
+          w.published_step_ref,w.representation_delta_ref
+        FROM execution.slr_source_report_registered_work_sealed w
+        WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.work_ref=$3",
         &[&c,&g,&work_ref]).map_err(pg)?.ok_or("unknown sealed registered source work")?;
     let n:Value=row.get(0);
     if hash(&n)?!=work_ref||n["consumer_ref"]!=c||n["campaign_ref"]!=g
         ||n["demand_ref"]!=row.get::<_,String>(1)||n["operation_ref"]!=row.get::<_,String>(2)
-        ||n["source_revision_ref"]!=row.get::<_,String>(3)||n["step_ref"]!=row.get::<_,String>(4){
+        ||n["source_revision_ref"]!=row.get::<_,String>(3)
+        ||if n.get("representation_delta_ref").is_some(){n["representation_delta_ref"]!=json!(row.get::<_,Option<String>>(5))}
+          else{n["step_ref"]!=json!(row.get::<_,Option<String>>(4))}{
         return Err("registered work inverse mismatch".into());
     }
     Ok(n)

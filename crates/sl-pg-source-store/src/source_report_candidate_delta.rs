@@ -354,7 +354,10 @@ pub(crate) fn publish_on_tx(tx:&mut Transaction<'_>,consumer:&str,revision:&str,
     let representation=match delta.get("source_representation"){
         Some(request)=>{
             if delta.get("campaign_step").is_some(){return Err("source representation cannot advance discovery".into());}
-            Some(crate::source_report_provider_records::bind_source_representation_on_tx(tx,consumer,revision,parser,&delta_ref,request)?)
+            let mut bound=crate::source_report_provider_records::bind_source_representation_on_tx(tx,consumer,revision,parser,&delta_ref,request)?;
+            bound["registered_source_work"]=crate::source_report_registered_work::nominate_represented_source_work_on_tx(
+                tx,consumer,revision,field(request,"campaign_ref")?,field(request,"operation_ref")?,&delta_ref)?;
+            Some(bound)
         },
         None=>None,
     };

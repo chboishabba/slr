@@ -573,7 +573,8 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                 return emit(json!({"workset_present":false,"candidate_only":true}));
             };
             let op=required(&active,"operation_ref")?;
-            if let Some(r)=sensiblaw_pg_source_store::inspect_native_source_representation(&db,c,g,op)?{
+            if let Some(mut r)=sensiblaw_pg_source_store::inspect_native_source_representation(&db,c,g,op)?{
+                r["registered_source_work"]=sensiblaw_pg_source_store::nominate_native_represented_source_work(&db,c,g,op)?;
                 return emit(r);
             }
             let pin=sensiblaw_pg_source_store::inspect_unfinished_native_candidate_acquisition(&db,c,g)?

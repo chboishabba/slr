@@ -154,24 +154,22 @@ pub fn plan_indexed_jmd_registered_work(db:&DatabaseConfig,c:&str,g:&str,op:&str
 fn plan_indexed_jmd_registered_work_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,head:&str)->Result<Value,String>{
  use std::collections::{BTreeMap,BTreeSet};
  if !hex(head,40)||[c,g,op].iter().any(|s|s.trim().is_empty()){return Err("invalid JMD scope".into());}
- let rows=tx.query("SELECT w.work_ref,w.nomination,w.demand_ref,w.source_revision_ref,s.step_ref,
- COALESCE(o.is_open,false) FROM execution.slr_source_report_registered_work w
- JOIN ingest.source_report_campaign_step s USING(consumer_ref,campaign_ref,operation_ref)
- JOIN ingest.source_report_candidate_delta delta USING(consumer_ref,delta_ref)
- JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+ let rows=tx.query("SELECT w.work_ref,w.nomination,w.demand_ref,w.source_revision_ref,w.published_step_ref,
+ COALESCE(o.is_open,false),w.representation_delta_ref FROM execution.slr_source_report_registered_work_sealed w
  LEFT JOIN formal_bridge.demand d ON d.demand_ref=w.demand_ref
  LEFT JOIN legal_controversy.proof_obligation o ON o.obligation_ref=d.obligation_ref
  WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3
- AND delta.sealed AND delta.source_revision_ref=w.source_revision_ref AND a.published_step_ref=s.step_ref
  ORDER BY w.demand_ref COLLATE \"C\",w.work_ref COLLATE \"C\" LIMIT 4097",&[&c,&g,&op]).map_err(pg)?;
  if rows.len()>4096{return Err("registered JMD work bound exceeded".into());}
  let mut nominations=NominationGroups::new();let mut held=Vec::new();
  for row in rows{
   let work:String=row.get(0);let n:Value=row.get(1);let id:String=row.get(2);
-  let src:String=row.get(3);let step:String=row.get(4);
+  let src:String=row.get(3);let step:Option<String>=row.get(4);
   if hash(&serde_json::to_vec(&n).map_err(|e|e.to_string())?)!=work||
      n["consumer_ref"]!=c||n["campaign_ref"]!=g||n["operation_ref"]!=op||
-     n["demand_ref"]!=id||n["source_revision_ref"]!=src||n["step_ref"]!=step{
+     n["demand_ref"]!=id||n["source_revision_ref"]!=src||
+     if n.get("representation_delta_ref").is_some(){n["representation_delta_ref"]!=json!(row.get::<_,Option<String>>(6))}
+     else{n["step_ref"]!=json!(step)}{
    return Err("registered JMD nomination inverse mismatch".into());
   }
   if row.get::<_,bool>(5){retain_nomination(&mut nominations,id,work,n)?;}

@@ -414,3 +414,20 @@ Source-written `represent-indexed-source CONSUMER CAMPAIGN --commit` reopens can
 ## P0.2 exact formal-event acquisition focus
 
 `plan-indexed-acquisition-focus CONSUMER CAMPAIGN` derives an explicit read-only search frontier through original open formal demand/event dependencies, the sealed source-local participant/name inverse, and exact original mention inventory digest and seed membership. `retrieve-indexed-focus CONSUMER CAMPAIGN --acquire MAX_STEPS MAX_SECONDS` executes only those pending search keys through the same bounded stream/CAS and retains original entity nominations; unselected keys remain pending, never completed. No lexical exclusion or inferred identity. Empty/unanchored focus is not closure. This is direct event-incidence focus against adopted residuals intersected with live formal demands, not universal residual sufficiency; missing anchor, late formal registration, dynamic residual inventory and targeted entity follow-up remain open. The plan is rederived per focused slice, not yet an incremental persisted dependency index. Existing full exhaustive runner remains available; no automatic narrowing. No local execution or CI. Source-only publication does not yet advance campaign head or trigger sealed registered formal work. Next weld: separate active discovery from source-step head and durable scoped revision acquisition.
+
+
+## Source-local registered formal work (source written)
+
+Migrate the existing immutable registered-work FK from the campaign step to
+its acquisition, guarded by either the original sealed published step or the
+new sealed source representation with current acquisition/head binding at
+insertion. Existing work identities survive final discovery publication;
+new demand rows only are inserted. Source representation transaction nominates
+open registered demands; explicit represent-indexed-source replay performs
+late-registration catch-up while active. The shared sealed-anchor view is
+used by generic wake and JMD planning; independent authenticated live-demand
+checks remain unchanged. JMD entity preparation still needs the original
+sealed step-provider readset: no early proof execution or payment inferred.
+Explicit schema migration required. Full independent campaign advancement,
+post-publication enrichment, durable changed-output propagation and global
+late-registration scheduling remain outstanding. No Rust/PG/CI execution.
