@@ -676,3 +676,58 @@ mod tests{
         }
     }
 }
+
+
+/// Advance canonical source history from its already sealed representation.
+/// No provider references are sealed as exhaustive; the original workset
+/// receives a distinct durable source-publication anchor in the same CAS.
+pub fn advance_native_represented_source(config:&DatabaseConfig,c:&str,g:&str,op:&str)->Result<Value,String>{
+    if [c,g,op].iter().any(|v|v.trim().is_empty()){return Err("invalid represented source scope".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtextextended($1,13))",&[&c]).map_err(pg)?;
+    tx.query_one("SELECT 1 FROM ingest.source_report_campaign_head WHERE consumer_ref=$1 AND campaign_ref=$2 FOR UPDATE",&[&c,&g]).map_err(pg)?;
+    let row=tx.query_one("SELECT r.delta_ref,d.source_revision_ref,d.parser_run_ref,d.nominations,d.article_route,
+        a.expected_sequence,a.expected_head_ref,a.route,a.selection_ref,a.published_step_ref,
+        w.source_only_step_ref,w.total_keys,w.completed_keys
+      FROM ingest.source_report_source_representation r
+      JOIN ingest.source_report_provider_workset w USING(consumer_ref,campaign_ref,operation_ref)
+      JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+      JOIN ingest.source_report_candidate_delta d ON d.consumer_ref=r.consumer_ref AND d.delta_ref=r.delta_ref
+      WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.operation_ref=$3 AND d.sealed
+        AND r.coverage->'binding'=w.binding AND r.coverage->>'seed_sha256'=w.seed_sha256
+        AND d.source_revision_ref=w.binding->>'source_revision_ref' AND d.parser_run_ref=w.binding->>'parser_run_ref",
+       &[&c,&g,&op]).map_err(pg)?;
+    let delta:String=row.get(0);let revision:String=row.get(1);let parser:String=row.get(2);
+    let nominations:Value=row.get(3);let route:String=row.get(7);
+    if route!=row.get::<_,String>(4){return Err("foreign represented article route".into());}
+    let published:Option<String>=row.get(9);let early:Option<String>=row.get(10);
+    if published!=early{return Err("operation already published through a different lifecycle".into());}
+    let request=json!({"schema":"slr.candidate-campaign-step.v1","consumer_ref":c,"campaign_ref":g,
+        "operation_ref":op,"acquisition_operation_ref":op,"expected_sequence":row.get::<_,i64>(5),
+        "expected_head_ref":row.get::<_,String>(6),"active_route":route,"selection_ref":row.get::<_,String>(8),
+        "source_revision_ref":revision,"parser_run_ref":parser});
+    crate::source_report_acquisition::verify_acquisition_on_tx(&mut tx,c,&revision,&request)?;
+    // The source-local delta already paid exact checked_rows at sealing;
+    // check event coordinates again for old representation anchors.
+    let malformed:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM ingest.source_report_candidate_delta_member m
+      JOIN ingest.source_report_candidate_incidence i USING(consumer_ref,request_ref)
+      WHERE m.consumer_ref=$1 AND m.delta_ref=$2 AND
+       ((i.association->'left'->>'kind'='Event' AND jsonb_array_length((i.association->'left'->>'reference')::jsonb)<>2)
+        OR (i.association->'right'->>'kind'='Event' AND jsonb_array_length((i.association->'right'->>'reference')::jsonb)<>2)))",
+       &[&c,&delta]).map_err(pg)?.get(0);
+    if malformed{return Err("malformed represented event".into());}
+    let step=advance_campaign_on_tx(&mut tx,c,&delta,&request,&nominations)?;
+    if step["head_advanced"]==true{
+        crate::source_report_route_index::publish_route_nominations_on_tx(&mut tx,c,&request,&nominations,&step)?;
+        crate::source_report_acquisition::mark_acquisition_published_on_tx(&mut tx,c,&request,&step)?;
+        let s=field(&step,"step_ref")?;
+        if tx.execute("UPDATE ingest.source_report_provider_workset SET source_only_step_ref=$4
+          WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND source_only_step_ref IS NULL",
+          &[&c,&g,&op,&s]).map_err(pg)?!=1{return Err("lost independent discovery anchor".into());}
+    }else if early.as_deref()!=step["step_ref"].as_str(){return Err("changed source-only replay".into());}
+    tx.commit().map_err(pg)?;
+    Ok(json!({"step":step,"source_publication_paid":true,"external_discovery_paid":false,"discovery_workset_retained":true,
+      "total_keys":row.get::<_,i64>(11),"completed_keys":row.get::<_,i64>(12),"candidate_only":true,"proof_payment_created":false}))
+}

@@ -566,6 +566,30 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             prepared["render_sha256"]=json!(sha(&html));
             emit(prepared)
         }
+        "advance-indexed-source"=>{
+            if a.len()!=6||a[5]!="--commit"{return Err("advance-indexed-source CONSUMER CAMPAIGN OPERATION --commit".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::advance_native_represented_source(&db,&a[2],&a[3],&a[4])?)
+        }
+        "inspect-deferred-discovery"=>{
+            if a.len()!=4{return Err("inspect-deferred-discovery CONSUMER CAMPAIGN".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::inspect_deferred_provider_worksets(&db,&a[2],&a[3])?)
+        }
+        "resume-deferred-discovery"=>{
+            if a.len()!=8||a[5]!="--acquire"{return Err("resume-deferred-discovery CONSUMER CAMPAIGN OPERATION --acquire MAX_STEPS MAX_SECONDS".into());}
+            let started=std::time::Instant::now();
+            let steps:usize=a[6].parse()?;let seconds:u64=a[7].parse()?;
+            if !(1..=1024).contains(&steps)||!(30..=75).contains(&seconds){return Err("invalid deferred stream bounds".into());}
+            let db=load_database_config(None)?;
+            let active=sensiblaw_pg_source_store::reopen_provider_workset_binding(&db,&a[2],&a[3],Some(&a[4]))?
+                .ok_or("no compatible discovery workset")?;
+            let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(&db,&a[2],&a[3],&a[4],&active["binding"])?;
+            let progress=pg.inspect()?.ok_or("lost deferred workset")?;
+            let mut out=stream_retrieval(&mut pg,progress,steps,seconds,started,None)?;
+            out["operation_ref"]=json!(&a[4]);out["discovery_publication_paid"]=json!(false);
+            emit(out)
+        }
         "represent-indexed-source"=>{
             if a.len()!=5||a[4]!="--commit"{return Err("represent-indexed-source CONSUMER CAMPAIGN --commit".into());}
             let db=load_database_config(None)?;let c=&a[2];let g=&a[3];
@@ -724,7 +748,9 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                 let delta=reopen_native_source_candidate_delta(&db,c,required(&step,"delta_ref")?)?;
                 if delta["source_revision_ref"]!=revision||delta["parser_run_ref"]!=parser{
                     return Err("changed historical source scope".into());}
+                let source_only=sensiblaw_pg_source_store::reopen_provider_workset_binding(&db,c,g,Some(op))?.is_some();
                 return emit(json!({"exact_replay":true,"step":step,"delta":delta,"provider_called":false,
+                    "source_only_publication":source_only,"external_discovery_paid":!source_only,
                     "source_report_regenerated":false,"candidate_only":true}));
             }
             let (_,retained)=sensiblaw_pg_source_store::read_native_acquisition_render(&db,c,g,op)?

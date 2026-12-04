@@ -127,6 +127,48 @@ DO $ BEGIN
  ON ingest.source_report_provider_workset_key FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_report_workset_key_completion();
  END IF;
 END $;
+-- Source publication releases the acquisition slot, not discovery debt.
+ALTER TABLE ingest.source_report_provider_workset ADD COLUMN IF NOT EXISTS source_only_step_ref text;
+CREATE OR REPLACE FUNCTION ingest.guard_source_only_workset_step() RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+ IF NEW.source_only_step_ref IS NOT DISTINCT FROM OLD.source_only_step_ref THEN RETURN NEW; END IF;
+ IF OLD.source_only_step_ref IS NULL AND NEW.source_only_step_ref IS NOT NULL
+   AND (to_jsonb(OLD)-'source_only_step_ref')=(to_jsonb(NEW)-'source_only_step_ref')
+   AND EXISTS(SELECT 1 FROM ingest.source_report_source_representation r
+     JOIN ingest.source_report_campaign_step s USING(consumer_ref,campaign_ref,operation_ref)
+     JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+     JOIN ingest.source_report_candidate_delta d ON d.consumer_ref=r.consumer_ref AND d.delta_ref=r.delta_ref
+     WHERE r.consumer_ref=NEW.consumer_ref AND r.campaign_ref=NEW.campaign_ref AND r.operation_ref=NEW.operation_ref
+       AND r.delta_ref=s.delta_ref AND d.sealed AND r.coverage->'binding'=NEW.binding
+       AND r.coverage->>'seed_sha256'=NEW.seed_sha256 AND a.published_step_ref=s.step_ref
+       AND s.step_ref=NEW.source_only_step_ref)
+ THEN RETURN NEW; END IF;
+ RAISE EXCEPTION 'invalid source-only workset publication transition';
+END;
+$;
+DO $ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_provider_workset'::regclass
+  AND tgname='guard_source_only_workset_step') THEN
+ CREATE TRIGGER guard_source_only_workset_step BEFORE UPDATE ON ingest.source_report_provider_workset
+ FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_only_workset_step();
+ END IF;
+END $;
+CREATE OR REPLACE VIEW ingest.source_report_discovery_scope AS
+ SELECT a.consumer_ref,a.campaign_ref,a.operation_ref,false AS source_published
+ FROM ingest.source_report_acquisition a JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+ WHERE a.outcome->'result' ? 'Ok' AND a.published_step_ref IS NULL
+   AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref
+ UNION ALL
+ SELECT a.consumer_ref,a.campaign_ref,a.operation_ref,true AS source_published
+ FROM ingest.source_report_acquisition a
+ JOIN ingest.source_report_provider_workset w USING(consumer_ref,campaign_ref,operation_ref)
+ JOIN ingest.source_report_source_representation r USING(consumer_ref,campaign_ref,operation_ref)
+ JOIN ingest.source_report_campaign_step s USING(consumer_ref,campaign_ref,operation_ref)
+ JOIN ingest.source_report_candidate_delta d ON d.consumer_ref=r.consumer_ref AND d.delta_ref=r.delta_ref
+ WHERE a.outcome->'result' ? 'Ok' AND a.published_step_ref=s.step_ref AND w.source_only_step_ref=s.step_ref
+   AND s.delta_ref=r.delta_ref AND d.sealed AND r.coverage->'binding'=w.binding
+   AND r.coverage->>'seed_sha256'=w.seed_sha256
+   AND d.source_revision_ref=w.binding->>'source_revision_ref' AND d.parser_run_ref=w.binding->>'parser_run_ref';
 -- Existing completed key, not another provider store.
 CREATE OR REPLACE VIEW ingest.source_report_sealed_entity_provider AS
  SELECT p.consumer_ref,p.campaign_ref,p.operation_ref,p.record_key,p.payload_sha256
@@ -255,14 +297,7 @@ fn record_provider_on_client(db:&mut Client,c:&str,g:&str,operation:&str,
     let sha=hash(bytes);let size=i64::try_from(bytes.len()).map_err(|_|"provider byte count overflow")?;
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
-    let active=tx.query_opt("SELECT h.sequence,h.head_ref,a.expected_sequence,a.expected_head_ref
-      FROM ingest.source_report_campaign_head h JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref)
-      JOIN ingest.source_report_campaign_adoption d USING(consumer_ref,campaign_ref)
-      WHERE h.consumer_ref=$1 AND h.campaign_ref=$2 AND a.operation_ref=$3
-        AND a.outcome->'result' ? 'Ok' AND a.published_step_ref IS NULL FOR UPDATE OF h",
-      &[&c,&g,&operation]).map_err(pg)?.ok_or("no active acquired source for provider work")?;
-    if active.get::<_,i64>(0)!=active.get::<_,i64>(2)||active.get::<_,String>(1)!=active.get::<_,String>(3){
-        return Err("stale source provider operation".into());}
+    lock_workset_source(&mut tx,c,g,operation)?;
     let old=read_on_tx(&mut tx,c,g,kind,key)?;
     if old.as_ref().is_some_and(|(_,h,b)|h==&sha&&b==bytes){
         tx.rollback().map_err(pg)?;
@@ -313,14 +348,10 @@ fn record_provider_on_client(db:&mut Client,c:&str,g:&str,operation:&str,
 /// Exact active acquisition fence shared with the provider record writer.
 /// A successful source publication and any stale predecessor both hold work.
 fn lock_workset_source(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str)->Result<(),String>{
-    let row=tx.query_opt("SELECT h.sequence,h.head_ref,a.expected_sequence,a.expected_head_ref
-      FROM ingest.source_report_campaign_head h JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref)
-      WHERE h.consumer_ref=$1 AND h.campaign_ref=$2 AND a.operation_ref=$3
-        AND a.outcome->'result' ? 'Ok' AND a.published_step_ref IS NULL FOR UPDATE OF h",
-        &[&c,&g,&op]).map_err(pg)?.ok_or("no active source for retrieval workset")?;
-    if row.get::<_,i64>(0)!=row.get::<_,i64>(2)||row.get::<_,String>(1)!=row.get::<_,String>(3){
-        return Err("stale retrieval workset source".into());
-    }
+    tx.query_opt("SELECT 1 FROM ingest.source_report_campaign_head WHERE consumer_ref=$1 AND campaign_ref=$2 FOR UPDATE",
+       &[&c,&g]).map_err(pg)?.ok_or("missing campaign head")?;
+    tx.query_opt("SELECT 1 FROM ingest.source_report_discovery_scope WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3",
+       &[&c,&g,&op]).map_err(pg)?.ok_or("no compatible source discovery scope")?;
     Ok(())
 }
 fn workset_binding(binding:&Value)->Result<(),String>{
@@ -383,8 +414,8 @@ fn inspect_workset_on_client(db:&mut Client,c:&str,g:&str,op:&str,binding:&Value
       JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
       JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
       WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3
-        AND a.published_step_ref IS NULL AND a.outcome->'result' ? 'Ok'
-        AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref",
+        AND EXISTS(SELECT 1 FROM ingest.source_report_discovery_scope ds
+              WHERE ds.consumer_ref=a.consumer_ref AND ds.campaign_ref=a.campaign_ref AND ds.operation_ref=a.operation_ref)",
         &[&c,&g,&op]).map_err(pg)? else{tx.rollback().map_err(pg)?;return Ok(None);};
     if r.get::<_,Value>(0)!=*binding{return Err("foreign retrieval workset binding".into());}
     let total:i64=r.get(1);let done:i64=r.get(2);let seconds:f64=r.get(3);
@@ -655,8 +686,8 @@ impl<'a> NativeProviderWorksetSession<'a>{
           JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
           JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
           WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3 AND w.binding=$4
-            AND a.published_step_ref IS NULL AND a.outcome->'result' ? 'Ok'
-            AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref",
+            AND EXISTS(SELECT 1 FROM ingest.source_report_discovery_scope ds
+              WHERE ds.consumer_ref=a.consumer_ref AND ds.campaign_ref=a.campaign_ref AND ds.operation_ref=a.operation_ref)",
           &[&self.consumer,&self.campaign,&self.operation,self.binding]).map_err(pg)?.ok_or("missing current workset")?;
         let count:i64=row.get(0);
         if !(0..=10000).contains(&count){return Err("invalid search seed bound".into());}
@@ -683,8 +714,8 @@ impl<'a> NativeProviderWorksetSession<'a>{
           JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
           JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
           WHERE k.consumer_ref=$1 AND k.campaign_ref=$2 AND k.operation_ref=$3 AND w.binding=$4
-            AND k.kind=$6 AND k.record_key=ANY($5) AND a.published_step_ref IS NULL
-            AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref
+            AND k.kind=$6 AND k.record_key=ANY($5) AND EXISTS(SELECT 1 FROM ingest.source_report_discovery_scope ds
+              WHERE ds.consumer_ref=a.consumer_ref AND ds.campaign_ref=a.campaign_ref AND ds.operation_ref=a.operation_ref)
           ORDER BY k.record_key COLLATE \"C\"",
           &[&self.consumer,&self.campaign,&self.operation,self.binding,&keys,&kind]).map_err(pg)?;
         if rows.len()!=keys.len(){return Err("focus membership changed or duplicate key".into());}
@@ -703,8 +734,8 @@ impl<'a> NativeProviderWorksetSession<'a>{
           JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
           LEFT JOIN ingest.source_report_campaign_import_bytes b ON b.consumer_ref=k.consumer_ref AND b.payload_sha256=k.payload_sha256
           WHERE k.consumer_ref=$1 AND k.campaign_ref=$2 AND k.operation_ref=$3 AND w.binding=$4
-            AND k.kind='search' AND k.record_key=ANY($5) AND a.published_step_ref IS NULL
-            AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref",
+            AND k.kind='search' AND k.record_key=ANY($5) AND EXISTS(SELECT 1 FROM ingest.source_report_discovery_scope ds
+              WHERE ds.consumer_ref=a.consumer_ref AND ds.campaign_ref=a.campaign_ref AND ds.operation_ref=a.operation_ref)",
           &[&self.consumer,&self.campaign,&self.operation,self.binding,&keys]).map_err(pg)?;
         if rows.len()!=keys.len(){return Err("focused search membership changed".into());}
         let mut total=0usize;let mut out=Vec::new();
@@ -734,8 +765,8 @@ impl<'a> NativeProviderWorksetSession<'a>{
           LEFT JOIN ingest.source_report_campaign_import_record i ON i.consumer_ref=k.consumer_ref AND i.campaign_ref=k.campaign_ref
             AND i.manifest_ref=d.manifest_ref AND i.kind=k.kind AND i.record_key=k.record_key
           WHERE k.consumer_ref=$1 AND k.campaign_ref=$2 AND k.operation_ref=$3 AND w.binding=$4
-            AND a.published_step_ref IS NULL AND a.outcome->'result' ? 'Ok'
-            AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref
+            AND EXISTS(SELECT 1 FROM ingest.source_report_discovery_scope ds
+              WHERE ds.consumer_ref=a.consumer_ref AND ds.campaign_ref=a.campaign_ref AND ds.operation_ref=a.operation_ref)
             AND k.kind='entity' AND k.payload_sha256 IS NULL AND r.payload_sha256 IS NULL AND i.payload_sha256 IS NULL
           ORDER BY k.record_key COLLATE \"C\" LIMIT $5",
           &[&self.consumer,&self.campaign,&self.operation,self.binding,&limit]).map_err(pg)?;
@@ -783,6 +814,9 @@ impl<'a> NativeProviderWorksetSession<'a>{
 /// Resume the existing workset through its exact current PG binding. The
 /// original producer and final publication still pay full demand coverage.
 pub fn reopen_active_provider_workset_binding(config:&DatabaseConfig,c:&str,g:&str)->Result<Option<Value>,String>{
+    reopen_provider_workset_binding(config,c,g,None)
+}
+pub fn reopen_provider_workset_binding(config:&DatabaseConfig,c:&str,g:&str,operation:Option<&str>)->Result<Option<Value>,String>{
     if c.trim().is_empty()||g.trim().is_empty(){return Err("invalid retrieval scope".into());}
     let mut db=workset_tx(config)?;
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
@@ -799,9 +833,11 @@ pub fn reopen_active_provider_workset_binding(config:&DatabaseConfig,c:&str,g:&s
       LEFT JOIN ingest.source_report_acquisition_render r USING(consumer_ref,campaign_ref,operation_ref)
       LEFT JOIN ingest.generic_source_revision s ON s.source_revision_ref=w.binding->>'source_revision_ref'
       LEFT JOIN ingest.parser_run p ON p.parser_run_ref=w.binding->>'parser_run_ref' AND p.source_revision_ref=s.source_revision_ref
-      WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND a.published_step_ref IS NULL
-        AND a.outcome->'result' ? 'Ok' AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref",
-        &[&c,&g]).map_err(pg)?;
+      WHERE w.consumer_ref=$1 AND w.campaign_ref=$2
+        AND EXISTS(SELECT 1 FROM ingest.source_report_discovery_scope ds
+          WHERE ds.consumer_ref=w.consumer_ref AND ds.campaign_ref=w.campaign_ref AND ds.operation_ref=w.operation_ref
+          AND (($3::text IS NULL AND NOT ds.source_published) OR ds.operation_ref=$3))",
+        &[&c,&g,&operation]).map_err(pg)?;
     let result=if let Some(row)=row{
         let op:String=row.get(0);let binding:Value=row.get(1);workset_binding(&binding)?;
         let render:String=row.get::<_,Option<String>>(2).ok_or("missing retained render")?;
@@ -918,4 +954,21 @@ pub fn inspect_native_source_representation(config:&DatabaseConfig,c:&str,g:&str
       "total_keys":r.get::<_,i64>(2),"completed_keys":r.get::<_,i64>(3),"published_step_ref":r.get::<_,Option<String>>(4),
       "exact_replay":true,"candidate_only":true,"provider_called":false}));
     tx.rollback().map_err(pg)?;Ok(result)
+}
+
+
+/// List independently resumable discovery debt without reading source bytes.
+pub fn inspect_deferred_provider_worksets(config:&DatabaseConfig,c:&str,g:&str)->Result<Value,String>{
+    let mut db=workset_tx(config)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let rows=tx.query("SELECT w.operation_ref,w.source_only_step_ref,w.total_keys,w.completed_keys,w.binding
+        FROM ingest.source_report_provider_workset w JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
+        WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND s.source_published
+        ORDER BY w.operation_ref LIMIT 10001",&[&c,&g]).map_err(pg)?;
+    if rows.len()>10000{return Err("deferred workset bound".into());}
+    let result=rows.into_iter().map(|r|json!({"operation_ref":r.get::<_,String>(0),"source_only_step_ref":r.get::<_,String>(1),
+        "total_keys":r.get::<_,i64>(2),"completed_keys":r.get::<_,i64>(3),"binding":r.get::<_,Value>(4)})).collect::<Vec<_>>();
+    tx.rollback().map_err(pg)?;
+    Ok(json!({"worksets":result,"discovery_coverage_paid":false,"candidate_only":true}))
 }
