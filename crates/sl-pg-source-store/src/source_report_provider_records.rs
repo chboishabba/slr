@@ -450,3 +450,109 @@ mod tests{
         assert!(scope("c","g","other","\"Q12\"").is_err());
     }
 }
+
+
+/// Metadata inventory, then optional bounded payload classification. This
+/// never advances a key or changes its coverage, and does not infer identity
+/// from search rank. Completed keys use the exact sealed workset payload.
+pub fn audit_native_provider_workset(config:&DatabaseConfig,c:&str,g:&str,op:&str,
+    after_kind:&str,after_key:&str,limit:usize)->Result<Value,String>{
+    if [c,g,op].iter().any(|s|s.is_empty())||limit>128
+        ||!matches!(after_kind,""|"entity"|"search")||after_kind.is_empty()!=after_key.is_empty(){
+        return Err("invalid retrieval audit scope/cursor".into());
+    }
+    let mut db=workset_tx(config)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let header=tx.query_opt("SELECT w.binding,w.total_keys,w.completed_keys,w.search_keys,a.published_step_ref
+      FROM ingest.source_report_provider_workset w JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+      WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3",&[&c,&g,&op]).map_err(pg)?
+        .ok_or("no exact retained retrieval workset")?;
+    let binding:Value=header.get(0);let total:i64=header.get(1);let done:i64=header.get(2);
+    let inventory_sql="FROM ingest.source_report_provider_workset_key k
+      JOIN ingest.source_report_campaign_adoption a USING(consumer_ref,campaign_ref)
+      LEFT JOIN ingest.source_report_provider_record p ON p.consumer_ref=k.consumer_ref AND p.campaign_ref=k.campaign_ref
+         AND p.kind=k.kind AND p.record_key=k.record_key
+      LEFT JOIN ingest.source_report_campaign_import_record i ON i.consumer_ref=k.consumer_ref AND i.campaign_ref=k.campaign_ref
+         AND i.manifest_ref=a.manifest_ref AND i.kind=k.kind AND i.record_key=k.record_key
+      WHERE k.consumer_ref=$1 AND k.campaign_ref=$2 AND k.operation_ref=$3";
+    let counts=tx.query(&format!("SELECT k.kind,CASE WHEN k.payload_sha256 IS NOT NULL THEN 'completed'
+        WHEN p.payload_sha256 IS NOT NULL THEN 'pending_live_record'
+        WHEN i.payload_sha256 IS NOT NULL THEN 'pending_archived_record'
+        ELSE 'pending_missing_record' END AS state,count(*) {inventory_sql}
+        GROUP BY 1,2 ORDER BY 1,2"),&[&c,&g,&op]).map_err(pg)?;
+    let mut inventory=Vec::new();let mut observed=0i64;let mut completed=0i64;let mut searches=0i64;
+    for row in counts{
+        let kind:String=row.get(0);let state:String=row.get(1);let n:i64=row.get(2);
+        observed+=n;if state=="completed"{completed+=n;}if kind=="search"{searches+=n;}
+        inventory.push(json!({"kind":kind,"state":state,"keys":n}));
+    }
+    if observed!=total||completed!=done||searches!=header.get::<_,i64>(3){return Err("retrieval audit count mismatch".into());}
+    let mut typed=Vec::new();let mut consumed=0usize;let mut more=false;let mut cursor=None;
+    if limit>0{
+        let rows=tx.query(&format!("SELECT k.kind,k.record_key,k.payload_sha256 IS NOT NULL,
+          COALESCE(k.payload_sha256,p.payload_sha256,i.payload_sha256) {inventory_sql}
+          AND COALESCE(k.payload_sha256,p.payload_sha256,i.payload_sha256) IS NOT NULL
+          AND (k.kind COLLATE \"C\",k.record_key COLLATE \"C\")>($4::text COLLATE \"C\",$5::text COLLATE \"C\")
+          ORDER BY k.kind COLLATE \"C\",k.record_key COLLATE \"C\" LIMIT $6"),
+            &[&c,&g,&op,&after_kind,&after_key,&((limit+1) as i64)]).map_err(pg)?;
+        for row in rows{
+            if typed.len()==limit{more=true;break;}
+            let kind:String=row.get(0);let key:String=row.get(1);let completed:bool=row.get(2);let sha:String=row.get(3);
+            let size:i64=tx.query_one("SELECT byte_count FROM ingest.source_report_campaign_import_bytes
+                WHERE consumer_ref=$1 AND payload_sha256=$2",&[&c,&sha]).map_err(pg)?.get(0);
+            let size=usize::try_from(size).map_err(|_|"invalid payload size")?;
+            if size>crate::source_report_campaign_import::IMPORT_MAX_BYTES{return Err("oversized audit payload".into());}
+            // One valid maximum-sized record is allowed; a later record
+            // is left at the prior cursor rather than partially inspected.
+            if !typed.is_empty()&&consumed.saturating_add(size)>crate::source_report_campaign_import::IMPORT_MAX_BYTES{more=true;break;}
+            let raw=crate::source_report_campaign_import::read_bytes(&mut tx,c,&sha)?;
+            let payload:Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+            if payload[0]!=serde_json::from_str::<Value>(&key).map_err(|e|e.to_string())?{
+                return Err("audit payload key mismatch".into());
+            }
+            let state=classify_retrieval_payload(&kind,&payload[1])?;
+            if completed&&state=="search_pending_page"{return Err("completed key retains pending page".into());}
+            consumed=consumed.checked_add(raw.len()).ok_or("audit byte count overflow")?;
+            cursor=Some(json!({"kind":kind,"key":key}));
+            typed.push(json!({"kind":kind,"key":key,"completed":completed,"payload_sha256":sha,"state":state}));
+        }
+    }
+    let published:Option<String>=header.get(4);
+    tx.rollback().map_err(pg)?;
+    Ok(json!({"schema":"slr.native-provider-workset-audit.v1","consumer_ref":c,"campaign_ref":g,
+        "operation_ref":op,"binding":binding,"published_step_ref":published,"total_keys":total,"completed_keys":done,
+        "inventory":inventory,"typed_page":typed,"typed_page_bytes":consumed,"next_cursor":if more{cursor}else{None},
+        "typed_page_requested":limit>0,"typed_classification_is_payload_shape_only":true,
+        "cross_campaign_coverage_paid":false,"candidate_only":true,"writes_database":false,"provider_called":false}))
+}
+fn classify_retrieval_payload(kind:&str,result:&Value)->Result<&'static str,String>{
+    let obj=result.as_object().filter(|x|x.len()==1).ok_or("invalid provider result shape")?;
+    if obj.get("Err").and_then(Value::as_str).is_some(){return Ok("recorded_failure");}
+    let ok=obj.get("Ok").filter(|x|x.is_object()).ok_or("invalid provider success shape")?;
+    match kind{
+        "entity"=>Ok("revision_record_retained"),
+        "search"=>{
+            if ok["continuation_error"].is_string(){return Ok("search_partial_failure");}
+            let last=ok["continuation_pages"].as_array().and_then(|v|v.last()).map(|v|&v["receipt"]).unwrap_or(&ok["receipt"]);
+            if !last.is_object(){return Err("missing search page receipt".into());}
+            if last["provider_continuation"].as_u64().is_some(){Ok("search_pending_page")}
+            else{Ok("search_terminal_record")}
+        },
+        _=>Err("unknown provider kind".into())
+    }
+}
+#[cfg(test)]
+mod retrieval_audit_tests{
+    use super::*;
+    #[test]
+    fn distinguishes_terminal_partial_and_failure(){
+        let mut r=json!({"Ok":{"receipt":{"provider_continuation":10},"continuation_pages":[]}});
+        assert_eq!(classify_retrieval_payload("search",&r).unwrap(),"search_pending_page");
+        r["Ok"]["continuation_pages"]=json!([{"receipt":{"provider_continuation":null}}]);
+        assert_eq!(classify_retrieval_payload("search",&r).unwrap(),"search_terminal_record");
+        r["Ok"]["continuation_error"]=json!("failed");
+        assert_eq!(classify_retrieval_payload("search",&r).unwrap(),"search_partial_failure");
+        assert_eq!(classify_retrieval_payload("entity",&json!({"Err":"missing"})).unwrap(),"recorded_failure");
+    }
+}

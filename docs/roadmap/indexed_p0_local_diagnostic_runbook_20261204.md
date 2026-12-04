@@ -130,3 +130,25 @@ with `SLR_REQUIRE_UNFINISHED=1 SLR_REQUIRE_RETAINED_RENDER=1` before
 publication if testing fresh-directory recovery. Warm campaign membership
 is established after the retrieval workset is initialized or publication
 is committed; don't bypass that gate.
+
+
+## Retrieval workset acquisition audit
+
+`audit-indexed-retrieval CONSUMER CAMPAIGN OPERATION` is read-only and reports exact current key counts by kind and completed/pending-live/pending-archive/pending-missing scope. Optional `AFTER_KIND AFTER_KEY LIMIT` (empty strings to start, max 128) opens digest-checked retained payloads in bounded pages (64MiB), distinguishes search continuation, terminal search, partial failure, recorded failure and entity revision record. It reports payload shape, not validated semantic coverage, and does not skip keys or silently infer identity. Scope is the existing consumer/campaign; cross-campaign compatible reuse and resolving links/QIDs against the original mention obligations remain distinct next payments. Each audit page is one snapshot; stop concurrent retrieval for a coherent multi-page audit. No DB writes/provider calls, no new relations. Source fixture only, not executed.
+
+```bash
+# Existing operation_ref is in the recovered pin; no new workset.
+op="$(jq -er '.operation_ref' "$pin")"
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  audit-indexed-retrieval "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" "$op"
+# Optional exact retained payload classification page:
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  audit-indexed-retrieval "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" "$op" "" "" 32
+# Resume same workset with native streaming; do not repeat adoption.
+SLR_RETRIEVAL_STREAM_STEPS=128 SLR_RETRIEVAL_STREAM_SECONDS=60 \
+  bash scripts/run_recursive_article_indexed.sh --commit
+```
+A retryable provider hold leaves the current key pending; honor reported
+retry-after before explicitly resuming. Do not treat failed terminal keys
+as acquired evidence. No claim of full source publication or full P0
+acceptance.

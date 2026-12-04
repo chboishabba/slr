@@ -292,6 +292,12 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             prepared["render_sha256"]=json!(sha(&html));
             emit(prepared)
         }
+        "audit-indexed-retrieval"=>{
+            if !(a.len()==5||a.len()==8){return Err("audit-indexed-retrieval CONSUMER CAMPAIGN OPERATION [AFTER_KIND AFTER_KEY LIMIT]".into());}
+            let db=load_database_config(None)?;
+            let (kind,key,limit)=if a.len()==8{(a[5].as_str(),a[6].as_str(),a[7].parse()?)}else{("","",0)};
+            emit(sensiblaw_pg_source_store::audit_native_provider_workset(&db,&a[2],&a[3],&a[4],kind,key,limit)?)
+        }
         "retrieve-indexed"=>{
             if !(a.len()==7||a.len()==9)||a[6]!="--acquire"{return Err("retrieve-indexed PIN_JSON PREPARED_JSON RENDER_HTML LANGUAGE --acquire [MAX_STEPS MAX_SECONDS]".into());}
             let started=std::time::Instant::now();
