@@ -502,7 +502,7 @@ $slr_l3$;
 -- from demand identifiers or proof reference strings.
 CREATE OR REPLACE FUNCTION execution.slr_nominate_native_changed_atoms(
     changed_kinds smallint[],changed_ids bigint[]
-) RETURNS bigint LANGUAGE plpgsql AS $
+) RETURNS bigint LANGUAGE plpgsql AS $$
 DECLARE written bigint;
 BEGIN
     IF changed_kinds IS NULL OR changed_ids IS NULL
@@ -536,10 +536,10 @@ BEGIN
     GET DIAGNOSTICS written=ROW_COUNT;
     RETURN written;
 END;
-$;
+$$;
 
 CREATE OR REPLACE FUNCTION execution.slr_wake_native_validity_delta()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE written bigint;
 BEGIN
     -- Debt belongs to the original demand, not the calling consumer or

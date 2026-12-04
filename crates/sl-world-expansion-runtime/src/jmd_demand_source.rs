@@ -197,8 +197,8 @@ struct CheckedIndexedInput{
 /// all-properties observation. The original Lean constructor still pays every
 /// semantic obligation. No Rust property-check substitute.
 fn load_exact_indexed_input(db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,q:&str,rev:u64)->Result<ExactIndexedInput,String>{
-    use sensiblaw_pg_source_store::{read_indexed_jmd_entity,read_indexed_jmd_input};
-    let pin=read_indexed_jmd_entity(db,c,g,op,q)?;
+    use sensiblaw_pg_source_store::{read_indexed_jmd_entity_revision,read_indexed_jmd_input};
+    let pin=read_indexed_jmd_entity_revision(db,c,g,op,q,rev)?;
     if pin["revision"].as_u64()!=Some(rev){return Err("foreign sealed source revision".into());}
     let raw=read_indexed_jmd_input(db,c,q,rev)?.ok_or("missing durable JMD input")?;
     sensiblaw_wikimedia_candidate_provider::parse_exact_entity_json(q,rev,&raw).map_err(|e|format!("{e:?}"))?;
@@ -355,7 +355,7 @@ pub fn prepare_indexed_candidate(db:&sensiblaw_pg_source_store::DatabaseConfig,c
     if let Some(before)=&discovery{
         if &inverse_discovery_readset(&latest,registered)?!=before{return Err("registered inverse discovery readset changed".into());}
     }
-    if sensiblaw_pg_source_store::read_indexed_jmd_entity(db,c,g,op,q)?!=input.pin{
+    if sensiblaw_pg_source_store::read_indexed_jmd_entity_revision(db,c,g,op,q,rev)?!=input.pin{
         return Err("registered provider pin changed".into());
     }
     receipt["preparation_dependency_readset"]=json!({

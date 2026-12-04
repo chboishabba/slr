@@ -732,3 +732,20 @@ One narrow incidence maps a terminal search and its exact immutable entity reads
 Native `publish-deferred-enrichment CONSUMER CAMPAIGN OPERATION MAX_SEARCHES --commit` reuses original live formal-event focus, selects up to 32 completed unsealed searches, checks exact original pages and terminal QID image, and holds searches with missing entity completions. Reopens original immutable acquisition/render from PG, filters the original mention inventory to selected search keys, and uses the original typed mention/RDF fold and serializable source-report publisher. Exact completed search/entity digest incidence is sealed atomically with graph and route updates. No provider I/O, parser worker, new source step or proof authority. Readset includes terminal failures, never interprets failures as absence; partial search failures preserve available checked hits. New incidence is campaign-visible through existing bounded neighbourhood. This is one incremental producer, not total affected-consumer convergence: currently full source report and focus are reopened once per bounded enrichment batch; earlier incomplete search groups may hold later work in the fixed selection window, no partial-page or standalone subject enrichment, no signed withdrawal or complete discovery coverage acceptance yet. Source-written only. Preserve run hold; no compilation, database execution or CI.
 
 Final readset hardening: moved original EntityCheckpoint wire type (unchanged fields/serialization) from example driver into native Rust bridge, reused by both. Enrichment publisher derives exact digests and entity image itself from borrowed original immutable bytes; no independently supplied ledger/readset mismatch. Pure source regression checks terminal failure, wrong language/key and unrelated entity rejection. Existing preflight enumerates new relations/views and physical allocation audit includes actual representation/enrichment incidence. Tests not executed; no CI or live DB. Operational runner remains held pending integrated acceptance and remaining M1/M7 obligations.
+
+
+## M1/M7 conformance: existing contracts, not new architecture
+
+Audit against docs/ROADMAP.md M1.1–M1.5, shared_user_world_runtime_20260922.md M7,
+and G0–G4/R12–R22. Main and #79 retain the original Sprint1 five-cold-object
+bound and generic producer controller. Campaign revision read-ahead uses that
+existing bound conservatively (revision lookup is not itself a full physical
+object transport receipt). Fix the legacy JMD exact-input and preparation
+recheck callers to use the requested revision, not unqualified QID lookup.
+Repair malformed SQL dollar delimiters in the existing native changed-atom
+nomination and validity-trigger functions, absent from the older main/#79
+file. This is a source repair, not executed migration or paid H6 acceptance.
+No new scheduler, store, queue or policy. Remaining: route actual acquisition
+through the existing producer/physical plan, shared public product reuse,
+actual registered dependency joins on enrichment, signed successor/withdrawal
+and output-sensitive dispatch. No native compilation, live PG or CI.

@@ -271,7 +271,8 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
                     // Every RDF result still advances its own durable key.
                     if !batch_disabled && !revision_coordinates.contains_key(&qid)
                         && revision_coordinates.is_empty() && max_steps.saturating_sub(steps)>1{
-                        let limit=max_steps.saturating_sub(steps).min(8) as i64;
+                        let limit=max_steps.saturating_sub(steps).min(
+                            sensiblaw_world_expansion_runtime::sprint1_acquisition_machine::MAX_COLD_REMOTE_PHYSICAL_OBJECTS) as i64;
                         let keys=if focus.is_some(){
                             // Never read ahead into unrelated deferred entities.
                             let pending=pg_stream.pending_focused_keys("entity",&focused_entities.iter().cloned().collect::<Vec<_>>())?;
