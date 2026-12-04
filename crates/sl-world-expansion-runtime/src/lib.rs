@@ -7,6 +7,7 @@
 
 pub mod recursive_article_campaign;
 pub mod recursive_jmd_replay;
+pub mod jmd_demand_source;
 pub mod recursive_mention_bridge;
 pub mod gwb_ambiguity_campaign;
 pub mod gwb_review;

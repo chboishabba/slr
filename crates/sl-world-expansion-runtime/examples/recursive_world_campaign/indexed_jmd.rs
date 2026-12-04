@@ -25,6 +25,38 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    if a.len()!=3||a[2]!="--commit"{return Err("jmd-install-indexed --commit".into());}
    install_indexed_jmd_checkpoint(&db)?;return emit(json!({"installed":true,"proof_payment_created":false}));
  }
+ if a[1]=="jmd-compile-indexed"{
+   use sensiblaw_world_expansion_runtime::jmd_demand_source::{Premise,compile_candidate};
+   if a.len()!=9||a[8]!="--commit"{return Err("jmd-compile-indexed CONSUMER CAMPAIGN OPERATION WORK_REF GOLDEN_HEAD STATEMENT_JSON --commit".into());}
+   let (c,g,op,work,head)=(&a[2],&a[3],&a[4],&a[5],&a[6]);
+   let spec:Premise=serde_json::from_slice(&fs::read(&a[7])?)?;
+   spec.validate()?;
+   let (q,rev,_,_)=spec.coordinates();
+   let plan=plan_indexed_jmd_registered_work(&db,c,g,op,head)?;
+   let job=plan["jobs"].as_array().ok_or("missing JMD jobs")?.iter()
+     .find(|j|j["qid"]==q&&j["revision"].as_u64()==Some(rev)).ok_or("no exact registered entity job")?;
+   let registered=job["registered_work"].as_array().ok_or("missing registered work")?.iter()
+     .find(|w|w["work_ref"]==work.as_str()).ok_or("foreign registered work")?;
+   let pin=read_indexed_jmd_entity(&db,c,g,op,q)?;
+   if pin["revision"].as_u64()!=Some(rev){return Err("foreign sealed source revision".into());}
+   let raw=read_indexed_jmd_input(&db,c,q,rev)?.ok_or("missing durable JMD input")?;
+   parse_exact_entity_json(q,rev,&raw)?;
+   let digest=sha(&raw);
+   let (status,report)=read_indexed_jmd_replay(&db,c,q,rev,head,&digest)?.ok_or("missing original all-property replay")?;
+   let raw_json:Value=serde_json::from_slice(&raw)?;
+   checked(&raw_json,&report,q,rev,&digest,status)?;
+   let (source,mut receipt)=compile_candidate(&spec,registered,&raw,head)?;
+   receipt["provider_pin"]=pin;receipt["all_property_artifact_sha256"]=json!(sha(&report));
+   let dir=root.join("jmd-demand-candidates").join(sha(&serde_json::to_vec(&receipt)?));
+   fs::create_dir_all(&dir)?;
+   let lean=dir.join("DemandPremise.lean");let manifest=dir.join("manifest.json");
+   let manifest_bytes=serde_json::to_vec_pretty(&receipt)?;
+   for (path,bytes) in [(&lean,source.as_bytes()),(&manifest,manifest_bytes.as_slice())]{
+     if path.exists(){if fs::read(path)?!=bytes{return Err("conflicting JMD source candidate".into());}}
+     else{write_atomic(path,bytes)?;}
+   }
+   return emit(json!({"status":"demand_source_candidate","lean_path":lean,"manifest_path":manifest,"receipt":receipt}));
+ }
  if a[1]=="jmd-referee-indexed"{
    if a.len()!=6||a[5]!="--commit"{return Err("jmd-referee-indexed CONSUMER CAMPAIGN WORK_REF --commit".into());}
    return emit(sensiblaw_pg_source_store::record_native_registered_jmd_referee(&db,&a[2],&a[3],&a[4])?);
