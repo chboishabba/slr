@@ -1,7 +1,7 @@
 //! Explicit bounded replay of one sealed indexed source entity. No legacy state.
 use super::*;
 use sensiblaw_pg_source_store::{install_indexed_jmd_checkpoint,read_indexed_jmd_entity,
- read_indexed_jmd_input,record_indexed_jmd_input,read_indexed_jmd_replay,record_indexed_jmd_replay};
+ read_indexed_jmd_input,record_indexed_jmd_input,read_indexed_jmd_replay,record_indexed_jmd_replay,plan_indexed_jmd_registered_work};
 use std::process::{Command,Stdio};
 fn check_head(golden:&Path,head:&str)->Res<()>{
  if !head_valid(head){return Err("invalid golden head".into());}
@@ -25,25 +25,54 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    if a.len()!=3||a[2]!="--commit"{return Err("jmd-install-indexed --commit".into());}
    install_indexed_jmd_checkpoint(&db)?;return emit(json!({"installed":true,"proof_payment_created":false}));
  }
+ if a[1]=="jmd-plan-indexed"{
+   if a.len()!=6{return Err("jmd-plan-indexed CONSUMER CAMPAIGN OPERATION GOLDEN_HEAD".into());}
+   return emit(plan_indexed_jmd_registered_work(&db,&a[2],&a[3],&a[4],&a[5])?);
+ }
+ if a[1]=="jmd-dispatch-indexed"{
+   if a.len()!=8||a[7]!="--commit"{return Err("jmd-dispatch-indexed CONSUMER CAMPAIGN OPERATION GOLDEN_ROOT GOLDEN_HEAD --commit".into());}
+   let plan=plan_indexed_jmd_registered_work(&db,&a[2],&a[3],&a[4],&a[6])?;
+   let jobs=plan["jobs"].as_array().ok_or("missing indexed jobs")?;
+   // Prefer source acquisition, then one uncached replay. Cached artifacts
+   // remain outstanding for independent admission, not endlessly re-executed.
+   let next=jobs.iter().find(|j|j["phase"]=="acquire").or_else(||jobs.iter().find(|j|j["phase"]=="replay"));
+   let Some(job)=next else{return emit(json!({"status":"no_uncached_registered_replay","plan":plan,"proof_payment_created":false,"formal_closure_paid":false}));};
+   let q=required(job,"qid")?;
+   let pin=read_indexed_jmd_entity(&db,&a[2],&a[3],&a[4],q)?;
+   if pin["revision"]!=job["revision"]{
+     return emit(json!({"status":"held_foreign_sealed_revision","job":job,"pin":pin,"proof_payment_created":false}));
+   }
+   let rev=job["revision"].as_u64().ok_or("missing planned revision")?;
+   if job["phase"]=="acquire"{
+     let (receipt,bytes)=fetch_exact_entity_json(q,rev)?;
+     record_indexed_jmd_input(&db,&a[2],q,rev,&bytes)?;
+     return emit(json!({"status":"input_checkpointed","job":job,"receipt":receipt,
+       "independent_referee_paid":false,"proof_payment_created":false}));
+   }
+   return replay(root,&db,&a[2],&a[3],&a[4],q,&a[5],&a[6],Some(job));
+ }
  if a.len()!=9||a[8]!="--commit"{return Err("jmd-replay-indexed CONSUMER CAMPAIGN OPERATION QID GOLDEN_ROOT GOLDEN_HEAD --commit".into());}
- let (c,g,op,q,head)=(&a[2],&a[3],&a[4],&a[5],&a[7]);
+ replay(root,&db,&a[2],&a[3],&a[4],&a[5],&a[6],&a[7],None)
+}
+fn replay(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,q:&str,golden_root:&str,head:&str,job:Option<&Value>)->Res<()>{
  if !head_valid(head){return Err("invalid golden head".into());}
- let pin=read_indexed_jmd_entity(&db,c,g,op,q)?;
+ let pin=read_indexed_jmd_entity(db,c,g,op,q)?;
  let rev=pin["revision"].as_u64().ok_or("missing pinned entity revision")?;
- let (bytes,acquired)=match read_indexed_jmd_input(&db,c,q,rev)?{
+ if job.is_some_and(|j|j["revision"].as_u64()!=Some(rev)){return Err("changed dispatched entity revision".into());}
+ let (bytes,acquired)=match read_indexed_jmd_input(db,c,q,rev)?{
    Some(b)=>(b,false),
-   None=>{let (_,b)=fetch_exact_entity_json(q,rev)?;
+   None=>{if job.is_some(){return Err("dispatch replay requires durable input".into());}let (_,b)=fetch_exact_entity_json(q,rev)?;
       parse_exact_entity_json(q,rev,&b)?;
-      record_indexed_jmd_input(&db,c,q,rev,&b)?;(b,true)}
+      record_indexed_jmd_input(db,c,q,rev,&b)?;(b,true)}
  };
  let original=parse_exact_entity_json(q,rev,&bytes)?;
  let digest=sha(&bytes);
  if original["entity_sha256"]!=digest{return Err("original input digest mismatch".into());}
  let raw:Value=serde_json::from_slice(&bytes)?;
  let mut reused=true;
- let (status,artifact)=if let Some(p)=read_indexed_jmd_replay(&db,c,q,rev,head,&digest)?{p}else{
+ let (status,artifact)=if let Some(p)=read_indexed_jmd_replay(db,c,q,rev,head,&digest)?{p}else{
    reused=false;
-   let golden=fs::canonicalize(&a[6])?;
+   let golden=fs::canonicalize(golden_root)?;
    check_head(&golden,head)?;
    let dir=fs::canonicalize(root)?.join("jmd-indexed-attempts");
    fs::create_dir_all(&dir)?;
@@ -63,13 +92,13 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    if fs::metadata(&report)?.len()>64*1024*1024{return Err("JMD artifact exceeds byte cap".into());}
    let b=fs::read(&report)?;
    checked(&raw,&b,q,rev,&digest,status)?;
-   record_indexed_jmd_replay(&db,c,q,rev,head,&digest,status,&b)?;
+   record_indexed_jmd_replay(db,c,q,rev,head,&digest,status,&b)?;
    (status,b)
  };
  let mut receipt=checked(&raw,&artifact,q,rev,&digest,status)?;
  receipt["pin"]=pin;receipt["golden_head"]=json!(head);receipt["input_sha256"]=json!(digest);
  receipt["artifact_sha256"]=json!(sha(&artifact));receipt["exact_replay"]=json!(reused);
  receipt["input_acquired"]=json!(acquired);receipt["proof_payment_created"]=json!(false);
- receipt["automatic_dispatch_paid"]=json!(false);receipt["candidate_only"]=json!(true);
+ receipt["registered_job"]=json!(job);receipt["automatic_dispatch_paid"]=json!(job.is_some());receipt["candidate_only"]=json!(true);
  emit(receipt)
 }

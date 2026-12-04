@@ -116,9 +116,107 @@ pub fn record_indexed_jmd_replay(db:&DatabaseConfig,c:&str,q:&str,rev:u64,head:&
  tx.commit().map_err(pg)
 }
 
+
+/// Strict source-coordinate inverse; never infer a revision from a QID or text.
+fn wikidata_pin(s:&str)->Option<(&str,u64)>{
+ let mut parts=s.split(':');
+ if parts.next()? != "wikidata"{return None;}
+ let q=parts.next()?;
+ if !q.strip_prefix('Q').is_some_and(|d|!d.is_empty()&&d.as_bytes()[0]!=b'0'&&d.bytes().all(|b|b.is_ascii_digit()))||parts.next()? != "oldid"{return None;}
+ let raw=parts.next()?;let rev=raw.parse::<u64>().ok()?;
+ if rev==0||raw!=rev.to_string()||parts.next().is_some(){return None;}Some((q,rev))
+}
+/// Reopen one sealed operation's *actual* registered work, and compare it with
+/// the original still-open formal demand before routing. This is a bounded
+/// source-local scheduler observation, not a formal payment or global frontier.
+pub fn plan_indexed_jmd_registered_work(db:&DatabaseConfig,c:&str,g:&str,op:&str,head:&str)->Result<Value,String>{
+ use std::collections::{BTreeMap,BTreeSet};
+ if !hex(head,40)||[c,g,op].iter().any(|s|s.trim().is_empty()){return Err("invalid JMD scope".into());}
+ let mut client=connect(db)?;
+ let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+ bound(&mut tx)?;
+ let rows=tx.query("SELECT w.work_ref,w.nomination,w.demand_ref,w.source_revision_ref,s.step_ref,
+ COALESCE(o.is_open,false) FROM execution.slr_source_report_registered_work w
+ JOIN ingest.source_report_campaign_step s USING(consumer_ref,campaign_ref,operation_ref)
+ JOIN ingest.source_report_candidate_delta delta USING(consumer_ref,delta_ref)
+ JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+ LEFT JOIN formal_bridge.demand d ON d.demand_ref=w.demand_ref
+ LEFT JOIN legal_controversy.proof_obligation o ON o.obligation_ref=d.obligation_ref
+ WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3
+ AND delta.sealed AND delta.source_revision_ref=w.source_revision_ref AND a.published_step_ref=s.step_ref
+ ORDER BY w.demand_ref COLLATE \"C\" LIMIT 4097",&[&c,&g,&op]).map_err(pg)?;
+ if rows.len()>4096{return Err("registered JMD work bound exceeded".into());}
+ let mut nominations=BTreeMap::new();let mut ids=Vec::new();let mut held=Vec::new();
+ for row in rows{
+  let work:String=row.get(0);let n:Value=row.get(1);let id:String=row.get(2);
+  let src:String=row.get(3);let step:String=row.get(4);
+  if hash(&serde_json::to_vec(&n).map_err(|e|e.to_string())?)!=work||
+     n["consumer_ref"]!=c||n["campaign_ref"]!=g||n["operation_ref"]!=op||
+     n["demand_ref"]!=id||n["source_revision_ref"]!=src||n["step_ref"]!=step{
+   return Err("registered JMD nomination inverse mismatch".into());
+  }
+  if row.get::<_,bool>(5){ids.push(id.clone());nominations.insert(id,(work,n));}
+  else{held.push(json!({"work_ref":work,"status":"held_not_open"}));}
+ }
+ let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(&mut tx,&ids).map_err(|e|e.to_string())?;
+ let mut jobs:BTreeMap<(String,u64),Vec<Value>>=BTreeMap::new();
+ for d in demands{
+  let (work,n)=nominations.remove(&d.demand_ref).ok_or("missing original nomination")?;
+  let live=json!({"consumer_ref":d.consumer_ref,"demand_ref":d.demand_ref,"obligation_ref":d.obligation_ref,
+   "pnf_revision_ref":d.pnf_revision_ref,"residual_ref":d.residual_ref,"proposition_ref":d.proposition_ref,
+   "statement_digest":d.statement_digest,"source_revision_refs":d.source_revision_refs,"dependent_refs":d.dependent_refs});
+  // Same coordinate comparison as the wake owner, but no fabricated authentication flag.
+  for k in ["consumer_ref","demand_ref","obligation_ref","pnf_revision_ref","residual_ref","proposition_ref","statement_digest","source_revision_refs","dependent_refs"]{
+   if n.get(k).is_none()||n[k]!=live[k]{return Err(format!("changed registered JMD {k}"));}
+  }
+  if n["schema"]!="slr.registered-source-publication-work.v1"||n["candidate_only"]!=true||
+     n["proof_payment_created"]!=false||n["consumer_re_evaluation_required"]!=true||
+     n["revision_invalidation_paid"]!=false||n["same_snapshot_consumer_admission_paid"]!=false||
+     !d.source_revision_refs.iter().any(|s|n["source_revision_ref"]==s.as_str()){
+   return Err("invalid registered JMD boundary".into());
+  }
+  // Explicit opt-in routing coordinate; generic Lean/Agda is not JMD.
+  if d.target_prover!="jmd"{held.push(json!({"work_ref":work,"status":"other_prover","target_prover":d.target_prover}));continue;}
+  let pins=d.source_revision_refs.iter().filter_map(|s|wikidata_pin(s)).collect::<BTreeSet<_>>();
+  if pins.is_empty(){held.push(json!({"work_ref":work,"status":"held_missing_exact_wikidata_revision"}));continue;}
+  for (q,rev) in pins{
+   jobs.entry((q.into(),rev)).or_default().push(json!({"work_ref":work,"demand":live,
+       "statement_language":d.statement_language,"target_prover":d.target_prover,
+       "requested_result_kind":d.requested_result_kind,"da51_address":d.da51_address}));
+  }
+ }
+ if jobs.len()>4096{return Err("JMD entity work bound exceeded".into());}
+ let mut out=Vec::new();
+ for ((q,rev),work) in jobs{
+  let key=serde_json::to_string(&q).map_err(|e|e.to_string())?;
+  // The sealed provider record is only a candidate input. Reopen it at dispatch.
+  let sealed:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM ingest.source_report_campaign_step_provider
+    WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND kind='entity' AND record_key=$4)",
+    &[&c,&g,&op,&key]).map_err(pg)?.get(0);
+  let revision=rev.to_string();
+  let cached=tx.query_opt("SELECT i.input_sha256,r.artifact_sha256,r.exit_code FROM execution.slr_jmd_indexed_input i
+   LEFT JOIN execution.slr_jmd_indexed_replay r ON r.consumer_ref=i.consumer_ref AND r.qid=i.qid AND r.revision=i.revision
+     AND r.input_sha256=i.input_sha256 AND r.golden_head=$4
+   WHERE i.consumer_ref=$1 AND i.qid=$2 AND i.revision=$3",&[&c,&q,&revision,&head]).map_err(pg)?;
+  let (input,artifact,exit)=match cached{Some(r)=>(Some(r.get::<_,String>(0)),r.get::<_,Option<String>>(1),r.get::<_,Option<i32>>(2)),None=>(None,None,None)};
+  let phase=if !sealed{"held_missing_sealed_entity"}else if input.is_none(){"acquire"}else if artifact.is_none(){"replay"}else{"reopen"};
+  out.push(json!({"qid":q,"revision":rev,"phase":phase,"input_sha256":input,"artifact_sha256":artifact,"exit_code":exit,
+    "registered_work":work,"proof_payment_created":false}));
+ }
+ tx.rollback().map_err(pg)?;
+ Ok(json!({"schema":"slr.indexed-jmd-registered-plan.v1","consumer_ref":c,"campaign_ref":g,"operation_ref":op,
+   "golden_head":head,"jobs":out,"held":held,"candidate_only":true,"global_frontier_complete":false,
+   "independent_referee_paid":false,"proof_payment_created":false}))
+}
+
 #[cfg(test)]
 mod tests{
  use super::*;
+ #[test]
+ fn wikidata_pin_is_exact(){
+  assert_eq!(wikidata_pin("wikidata:Q207:oldid:71"),Some(("Q207",71)));
+  for invalid in ["Q207","wikidata:Q207","wikidata:Q207:oldid:0","wikidata:Q207:oldid:071","wikidata:Q207:oldid:71:x","wikidata:P1:oldid:71","wikidata:Q0:oldid:71"]{assert!(wikidata_pin(invalid).is_none(),"{invalid}");}
+ }
  #[test]
  fn exact_entity_pin_rejects_foreign_revision_and_rdf(){
   let mut v=json!(["Q1",{"Ok":{"qid":"Q1","revision_id":7,
