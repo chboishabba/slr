@@ -25,6 +25,10 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    if a.len()!=3||a[2]!="--commit"{return Err("jmd-install-indexed --commit".into());}
    install_indexed_jmd_checkpoint(&db)?;return emit(json!({"installed":true,"proof_payment_created":false}));
  }
+ if a[1]=="jmd-referee-indexed"{
+   if a.len()!=6||a[5]!="--commit"{return Err("jmd-referee-indexed CONSUMER CAMPAIGN WORK_REF --commit".into());}
+   return emit(sensiblaw_pg_source_store::record_native_registered_jmd_referee(&db,&a[2],&a[3],&a[4])?);
+ }
  if a[1]=="jmd-plan-indexed"{
    if a.len()!=6{return Err("jmd-plan-indexed CONSUMER CAMPAIGN OPERATION GOLDEN_HEAD".into());}
    return emit(plan_indexed_jmd_registered_work(&db,&a[2],&a[3],&a[4],&a[5])?);

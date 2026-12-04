@@ -146,6 +146,19 @@ pub fn record_native_registered_source_work_wake(config:&DatabaseConfig,c:&str,g
     let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    let n=reopen_sealed_registered_work_on_tx(&mut tx,c,g,work_ref)?;
+    let residual=field(&n,"residual_ref")?;let proposition=field(&n,"proposition_ref")?;
+    // The original receiver loads and validates the live open demand from
+    // the authenticated evidence; check every nominated coordinate BEFORE
+    // it can write any consumer projection, licence, or wake attempt.
+    let wake=crate::source_report_routing_store::record_recursive_formal_wake_checked_on_tx(
+        &mut tx,c,residual,proposition,evidence,locator,checker,Some(&n))?;
+    tx.commit().map_err(pg)?;
+    Ok(wake)
+}
+
+
+fn reopen_sealed_registered_work_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,work_ref:&str)->Result<Value,String>{
     let row=tx.query_opt("SELECT w.nomination,w.demand_ref,w.operation_ref,w.source_revision_ref,s.step_ref
         FROM execution.slr_source_report_registered_work w
         JOIN ingest.source_report_campaign_step s USING(consumer_ref,campaign_ref,operation_ref)
@@ -161,14 +174,33 @@ pub fn record_native_registered_source_work_wake(config:&DatabaseConfig,c:&str,g
         ||n["source_revision_ref"]!=row.get::<_,String>(3)||n["step_ref"]!=row.get::<_,String>(4){
         return Err("registered work inverse mismatch".into());
     }
-    let residual=field(&n,"residual_ref")?;let proposition=field(&n,"proposition_ref")?;
-    // The original receiver loads and validates the live open demand from
-    // the authenticated evidence; check every nominated coordinate BEFORE
-    // it can write any consumer projection, licence, or wake attempt.
+    Ok(n)
+}
+
+/// Discover and consume the independently issued demand-specific receipt.
+/// Does not publish a referee receipt from JMD inventory JSON or grant a
+/// consumer the referee role. Same sealed nomination, same serializable
+/// payment/wake owner; missing receipt is an explicit hold.
+pub fn record_native_registered_jmd_referee(config:&DatabaseConfig,c:&str,g:&str,work_ref:&str)->Result<Value,String>{
+    if [c,g,work_ref].iter().any(|s|s.trim().is_empty()){return Err("missing JMD referee work scope".into());}
+    let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    let n=reopen_sealed_registered_work_on_tx(&mut tx,c,g,work_ref)?;
+    let d=sensiblaw_formal_proof_bridge::load_open_demand_tx(&mut tx,field(&n,"demand_ref")?).map_err(|e|e.to_string())?;
+    if d.target_prover!="jmd"||d.consumer_ref!=c{return Err("foreign JMD referee demand".into());}
+    let Some((evidence,locator))=sensiblaw_formal_proof_bridge::discover_authenticated_formal_evidence_tx(&mut tx,&d.demand_ref).map_err(|e|e.to_string())? else{
+        tx.rollback().map_err(pg)?;
+        return Ok(json!({"status":"held_missing_independent_referee","work_ref":work_ref,"proof_payment_created":false}));
+    };
+    // The original receipt is authoritative only for the exact demand.
+    // Any changed nomination or wake failure rolls back this entire payment.
+    sensiblaw_formal_proof_bridge::persist_authenticated_formal_evidence_tx(&mut tx,&evidence,&locator).map_err(|e|e.to_string())?;
     let wake=crate::source_report_routing_store::record_recursive_formal_wake_checked_on_tx(
-        &mut tx,c,residual,proposition,evidence,locator,checker,Some(&n))?;
+        &mut tx,c,field(&n,"residual_ref")?,field(&n,"proposition_ref")?,&evidence.evidence_ref,&locator,None,Some(&n))?;
     tx.commit().map_err(pg)?;
-    Ok(wake)
+    Ok(json!({"status":"authenticated_formal_wake_recorded","work_ref":work_ref,"wake":wake,
+       "independent_referee_paid":true,"numeric_closure_inferred":false}))
 }
 
 #[cfg(test)]
