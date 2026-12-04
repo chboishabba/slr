@@ -214,6 +214,7 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
           ('ingest','source_report_campaign_step'),
           ('ingest','source_report_campaign_nomination'),
           ('ingest','source_report_acquisition'),
+          ('ingest','source_report_acquisition_render'),
           ('ingest','source_report_campaign_adoption'),
           ('ingest','source_report_campaign_baseline_edge'),
           ('ingest','source_report_campaign_route'),

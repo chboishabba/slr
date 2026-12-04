@@ -570,3 +570,8 @@ The original rollback-only native horizon test now additionally checks duplicate
 ## R1 PG-only selection recovery — 2026-12-04
 
 Source-written. Indexed production shell now requires explicit consumer/campaign scope, recovers unfinished selection from PG on every invocation, and selects from the exact adopted PG residual inventory using `plan-indexed-pg`; historical file-input selector remains explicit comparator. Adopted frontier is immutable, not yet a live native frontier completeness result. Local active pointer is now an export only. Render persistence, old cache migration, prepared/finalizer projections, R2–R5 and full indexed acceptance remain open. Retain prior 3741-region/50200-factor warm baseline and original predicates. No runtime/SQL/CI execution.
+
+
+## R1 immutable render recovery
+
+New revision-bound rendering is retained through a single operation incidence into the existing immutable import byte owner (one new narrow PG table, no new database). Reopen exact bytes and original rendering binding before preparation; local HTML and receipt are exports. Historical unadopted render files fail closed, not silently promoted; historical migration remains open. Concurrent provider calls before first commit are possible; immutable conflicting render is rejected. Local prepared/finalizer projections and subsequent retrieval/reentry still require full cache-loss/authority audit. No runtime/SQL/CI execution. R2–R5 and full indexed acceptance remain open.

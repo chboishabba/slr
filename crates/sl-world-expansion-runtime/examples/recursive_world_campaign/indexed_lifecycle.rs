@@ -165,28 +165,29 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             packet.reopen(&selection.route)?;
             let dir=Path::new(&a[3]);fs::create_dir_all(dir)?;
             let html_path=dir.join("render.html");let receipt_path=dir.join("render-receipt.json");
-            let cached=receipt_path.exists();
-            let html=if cached{
-                let receipt=value(&receipt_path)?;
-                let html=fs::read(&html_path)?;
-                if receipt["operation_ref"]!=op||receipt["selection_ref"]!=pin["selection_ref"]
-                    ||receipt["html_sha256"]!=sha(&html)||receipt["original_render_receipt"].is_null(){
-                    return Err("foreign or changed indexed render cache".into());
+            let retained=sensiblaw_pg_source_store::read_native_acquisition_render(&db,c,g,op)?;
+            let (receipt,html,called)=match retained{
+                Some((receipt,html))=>(receipt,html,false),
+                None=>{
+                    if receipt_path.exists()||html_path.exists(){
+                        return Err("unadopted legacy render cache; explicit migration required".into());
+                    }
+                    let (receipt,html,_)=fetch_selected_article_rendering(&selection.route,&packet.receipt)?;
+                    article_chart(&packet,&html)?;
+                    sensiblaw_pg_source_store::record_native_acquisition_render(&db,c,g,op,&receipt,&html)?;
+                    (receipt,html,true)
                 }
-                html
-            }else{
-                let (receipt,html,_)=fetch_selected_article_rendering(&selection.route,&packet.receipt)?;
-                article_chart(&packet,&html)?;
-                write_atomic(&html_path,&html)?;
-                write_atomic(&receipt_path,&serde_json::to_vec(&json!({
-                    "operation_ref":op,"selection_ref":pin["selection_ref"],"html_sha256":sha(&html),
-                    "original_render_receipt":receipt}))?)?;
-                html
             };
             let chart=article_chart(&packet,&html)?;
+            let cached_receipt=json!({"operation_ref":op,"selection_ref":pin["selection_ref"],
+                "html_sha256":sha(&html),"original_render_receipt":receipt});
+            // Local files are disposable projections of the PG product.
+            if fs::read(&html_path).ok().as_deref()!=Some(html.as_slice()){write_atomic(&html_path,&html)?;}
+            let rb=serde_json::to_vec(&cached_receipt)?;
+            if fs::read(&receipt_path).ok().as_deref()!=Some(rb.as_slice()){write_atomic(&receipt_path,&rb)?;}
             emit(json!({"render_ready":true,"operation_ref":op,"html_sha256":sha(&html),
-                "html":html_path,"projection":chart.projection,"provider_called":!cached,"render_provider_called":!cached,
-                "candidate_only":true}))
+                "html":html_path,"projection":chart.projection,"provider_called":called,"render_provider_called":called,
+                "pg_render_reopened":!called,"candidate_only":true}))
         }
         "prepare-indexed"=>{
             if a.len()!=9||a[8]!="--commit"{return Err("prepare-indexed PIN_JSON RENDER_HTML PARSER VERSION MODEL CONFIG --commit".into());}
@@ -198,6 +199,10 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let packet:ArticlePacket=serde_json::from_value(r["committed_outcome"]["result"]["Ok"].clone())?;
             packet.reopen(&selection.route)?;
             let html=fs::read(&a[3])?;
+            let (_,retained)=sensiblaw_pg_source_store::read_native_acquisition_render(&db,
+                required(&pin,"consumer_ref")?,required(&pin,"campaign_ref")?,required(&r,"operation_ref")?)?
+                .ok_or("missing PG rendering product")?;
+            if retained!=html{return Err("foreign prepared rendering bytes".into());}
             let mut prepared=prepare_article_chart(&db,&packet,&html,&a[4],&a[5],&a[6],&a[7],true)?;
             prepared["parser_identity"]=json!({"parser":a[4],"version":a[5],"model":a[6],"config":a[7]});
             prepared["acquisition_operation_ref"]=r["operation_ref"].clone();

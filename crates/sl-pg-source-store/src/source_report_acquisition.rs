@@ -352,3 +352,121 @@ pub fn inspect_unfinished_native_candidate_acquisition(config:&DatabaseConfig,c:
     }else{None};
     tx.rollback().map_err(pg)?;Ok(result)
 }
+
+
+// An immutable operation incidence into the existing shared byte owner.
+const RENDER_DDL:&str=r#"
+CREATE TABLE IF NOT EXISTS ingest.source_report_acquisition_render(
+ consumer_ref text NOT NULL,campaign_ref text NOT NULL,operation_ref text NOT NULL,
+ payload_sha256 text NOT NULL,receipt jsonb NOT NULL,
+ PRIMARY KEY(consumer_ref,campaign_ref,operation_ref),
+ FOREIGN KEY(consumer_ref,campaign_ref,operation_ref)
+ REFERENCES ingest.source_report_acquisition(consumer_ref,campaign_ref,operation_ref),
+ FOREIGN KEY(consumer_ref,payload_sha256)
+ REFERENCES ingest.source_report_campaign_import_bytes(consumer_ref,payload_sha256));
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_acquisition_render'::regclass
+   AND tgname='guard_source_report_acquisition_render') THEN
+ CREATE TRIGGER guard_source_report_acquisition_render BEFORE UPDATE OR DELETE ON ingest.source_report_acquisition_render
+ FOR EACH ROW EXECUTE FUNCTION ingest.guard_source_report_campaign_import();
+ END IF;
+END; $$;
+"#;
+fn check_render_binding(receipt:&Value,original:&Value,sha:&str)->Result<(),String>{
+    if receipt["schema"]!="slr.wikipedia-canonical-prose-projection.v1"
+       ||receipt["candidate_only"]!=true||receipt["world_truth_paid"]!=false
+       ||receipt["rendered_html_digest_ref"]!=format!("sha256:{sha}")
+       ||receipt["render_response_sha256"]!=format!("sha256:{sha}")
+       ||!matches!(receipt["render_transport"].as_str(),Some("rest-html-v1"|"mediawiki-parse-v2"))
+       ||!["original_revision_ref","candidate_route","site"].iter().all(|k|
+          original[*k].as_str().is_some_and(|v|!v.is_empty())&&receipt[*k]==original[*k])
+       ||!["page_id","revision_id"].iter().all(|k|
+          original[*k].as_u64().is_some_and(|v|v>0)&&receipt[*k]==original[*k])
+       ||original["content_digest_ref"].as_str().is_none()
+       ||receipt["original_wikitext_digest_ref"]!=original["content_digest_ref"]{
+        return Err("foreign acquired rendering".into());
+    }
+    Ok(())
+}
+fn read_render_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str)->Result<Option<(Value,Vec<u8>)>,String>{
+    let installed:bool=tx.query_one("SELECT to_regclass('ingest.source_report_acquisition_render') IS NOT NULL",&[])
+        .map_err(pg)?.get(0);
+    if !installed{return Ok(None);}
+    let row=tx.query_opt("SELECT r.receipt,r.payload_sha256,b.bytes,a.outcome->'result'->'Ok'->'receipt'
+      FROM ingest.source_report_acquisition_render r
+      JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+      JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+      WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.operation_ref=$3",
+      &[&c,&g,&op]).map_err(pg)?;
+    if let Some(r)=row{
+        let receipt:Value=r.get(0);let sha:String=r.get(1);let bytes:Vec<u8>=r.get(2);
+        let original:Value=r.get(3);
+        if bytes.len()>crate::source_report_campaign_import::IMPORT_MAX_BYTES||hash(&bytes)!=sha{return Err("render byte digest or bound mismatch".into());}
+        check_render_binding(&receipt,&original,&sha)?;
+        Ok(Some((receipt,bytes)))
+    }else{Ok(None)}
+}
+pub fn read_native_acquisition_render(config:&DatabaseConfig,c:&str,g:&str,op:&str)
+ ->Result<Option<(Value,Vec<u8>)>,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let result=read_render_tx(&mut tx,c,g,op)?;
+    tx.rollback().map_err(pg)?;Ok(result)
+}
+/// The original typed adapter validates HTML before commit. No historical
+/// template equivalence or semantic authority is conferred by this store.
+pub fn record_native_acquisition_render(config:&DatabaseConfig,c:&str,g:&str,op:&str,
+ receipt:&Value,bytes:&[u8])->Result<(),String>{
+    if bytes.is_empty()||bytes.len()>crate::source_report_campaign_import::IMPORT_MAX_BYTES{return Err("invalid rendering byte bound".into());}
+    let sha=hash(bytes);let size=bytes.len() as i64;
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    let (seq,head)=lock_head(&mut tx,c,g)?;
+    let row=tx.query_opt("SELECT expected_sequence,expected_head_ref,outcome->'result'->'Ok'->'receipt'
+      FROM ingest.source_report_acquisition WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3
+        AND published_step_ref IS NULL AND outcome->'result' ? 'Ok'",&[&c,&g,&op]).map_err(pg)?
+        .ok_or("no active rendering acquisition")?;
+    if row.get::<_,i64>(0)!=seq||row.get::<_,String>(1)!=head{return Err("stale rendering acquisition".into());}
+    let original:Value=row.get(2);
+    check_render_binding(receipt,&original,&sha)?;
+    if let Some((prior,raw))=read_render_tx(&mut tx,c,g,op)?{
+        if prior!=*receipt||raw!=bytes{return Err("conflicting retained rendering; reopen PG product".into());}
+        tx.rollback().map_err(pg)?;return Ok(());
+    }
+    let installed:bool=tx.query_one("SELECT to_regclass('ingest.source_report_acquisition_render') IS NOT NULL",&[])
+        .map_err(pg)?.get(0);
+    if !installed{
+        tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-acquisition-render-schema-v1'))",&[]).map_err(pg)?;
+        tx.batch_execute(RENDER_DDL).map_err(pg)?;
+    }
+    tx.execute("INSERT INTO ingest.source_report_campaign_import_bytes(consumer_ref,payload_sha256,bytes,byte_count)
+      VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",&[&c,&sha,&bytes,&size]).map_err(pg)?;
+    let raw:Vec<u8>=tx.query_one("SELECT bytes FROM ingest.source_report_campaign_import_bytes
+        WHERE consumer_ref=$1 AND payload_sha256=$2",&[&c,&sha]).map_err(pg)?.get(0);
+    if raw!=bytes{return Err("render content collision".into());}
+    tx.execute("INSERT INTO ingest.source_report_acquisition_render
+      (consumer_ref,campaign_ref,operation_ref,payload_sha256,receipt) VALUES($1,$2,$3,$4,$5)",
+      &[&c,&g,&op,&sha,&receipt]).map_err(pg)?;
+    tx.commit().map_err(pg)?;Ok(())
+}
+#[cfg(test)]
+mod render_binding_tests{
+    use super::*;
+    #[test]
+    fn exact_rendering_revision_and_bytes_are_bound(){
+        let original=json!({"original_revision_ref":"r","content_digest_ref":"w","candidate_route":"route",
+            "site":"site","page_id":1,"revision_id":2});
+        let sha=hash(b"html");
+        let mut r=json!({"schema":"slr.wikipedia-canonical-prose-projection.v1","candidate_only":true,
+            "world_truth_paid":false,"rendered_html_digest_ref":format!("sha256:{sha}"),
+            "render_response_sha256":format!("sha256:{sha}"),"original_revision_ref":"r",
+            "original_wikitext_digest_ref":"w","candidate_route":"route","site":"site","page_id":1,
+            "revision_id":2,"render_transport":"rest-html-v1"});
+        assert!(check_render_binding(&r,&original,&sha).is_ok());
+        assert!(check_render_binding(&r,&original,&hash(b"changed")).is_err());
+        r["revision_id"]=json!(3);
+        assert!(check_render_binding(&r,&original,&sha).is_err());
+    }
+}
