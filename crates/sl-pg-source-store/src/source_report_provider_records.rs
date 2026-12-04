@@ -589,6 +589,59 @@ impl<'a> NativeProviderWorksetSession<'a>{
     pub fn read(&mut self,kind:&str,key:&str)->Result<Option<Vec<u8>>,String>{
         read_provider_on_client(&mut self.db,self.consumer,self.campaign,kind,key)
     }
+    /// Bounded exact pending entity keys with no existing campaign record.
+    /// The original workset order, coverage and per-key CAS remain authoritative.
+    pub fn missing_entity_keys(&mut self,limit:i64)->Result<Vec<String>,String>{
+        if !(1..=16).contains(&limit){return Err("invalid entity batch bound".into());}
+        let mut tx=self.db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+        tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+        let rows=tx.query("SELECT k.record_key FROM ingest.source_report_provider_workset_key k
+          JOIN ingest.source_report_provider_workset w USING(consumer_ref,campaign_ref,operation_ref)
+          JOIN ingest.source_report_campaign_adoption d USING(consumer_ref,campaign_ref)
+          JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
+          JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+          LEFT JOIN ingest.source_report_provider_record r ON r.consumer_ref=k.consumer_ref AND r.campaign_ref=k.campaign_ref
+            AND r.kind=k.kind AND r.record_key=k.record_key
+          LEFT JOIN ingest.source_report_campaign_import_record i ON i.consumer_ref=k.consumer_ref AND i.campaign_ref=k.campaign_ref
+            AND i.manifest_ref=d.manifest_ref AND i.kind=k.kind AND i.record_key=k.record_key
+          WHERE k.consumer_ref=$1 AND k.campaign_ref=$2 AND k.operation_ref=$3 AND w.binding=$4
+            AND a.published_step_ref IS NULL AND a.outcome->'result' ? 'Ok'
+            AND h.sequence=a.expected_sequence AND h.head_ref=a.expected_head_ref
+            AND k.kind='entity' AND k.payload_sha256 IS NULL AND r.payload_sha256 IS NULL AND i.payload_sha256 IS NULL
+          ORDER BY k.record_key COLLATE \"C\" LIMIT $5",
+          &[&self.consumer,&self.campaign,&self.operation,self.binding,&limit]).map_err(pg)?;
+        let keys=rows.into_iter().map(|r|r.get::<_,String>(0)).collect::<Vec<_>>();
+        tx.rollback().map_err(pg)?;Ok(keys)
+    }
+    /// Candidate-only payloads from other adopted campaigns of the SAME
+    /// consumer. No cross-consumer permission inference. The typed receiver
+    /// must check exact requested revision, original receipt and bytes.
+    /// Bounded cache misses never mean evidence absence.
+    pub fn compatible_entity_candidates(&mut self,key:&str)->Result<Vec<Vec<u8>>,String>{
+        scope(self.consumer,self.campaign,"entity",key)?;
+        let mut tx=self.db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+        tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+        let rows=tx.query("SELECT DISTINCT x.payload_sha256,b.byte_count FROM (
+            SELECT r.payload_sha256 FROM ingest.source_report_provider_record r
+              WHERE r.consumer_ref=$1 AND r.campaign_ref<>$2 AND r.kind='entity' AND r.record_key=$3
+            UNION
+            SELECT i.payload_sha256 FROM ingest.source_report_campaign_import_record i
+              JOIN ingest.source_report_campaign_adoption a USING(consumer_ref,campaign_ref,manifest_ref)
+              WHERE i.consumer_ref=$1 AND i.campaign_ref<>$2 AND i.kind='entity' AND i.record_key=$3
+          ) x JOIN ingest.source_report_campaign_import_bytes b ON b.consumer_ref=$1 AND b.payload_sha256=x.payload_sha256
+          ORDER BY x.payload_sha256 LIMIT 16",&[&self.consumer,&self.campaign,&key]).map_err(pg)?;
+        let mut total=0usize;let mut out=Vec::new();
+        for row in rows{
+            let sha:String=row.get(0);let size=usize::try_from(row.get::<_,i64>(1)).map_err(|_|"invalid retained provider size")?;
+            let Some(next)=total.checked_add(size) else{break;};
+            if next>64*1024*1024{continue;}
+            let bytes:Vec<u8>=tx.query_one("SELECT bytes FROM ingest.source_report_campaign_import_bytes
+              WHERE consumer_ref=$1 AND payload_sha256=$2",&[&self.consumer,&sha]).map_err(pg)?.get(0);
+            if bytes.len()!=size||hash(&bytes)!=sha{return Err("retained compatible provider digest mismatch".into());}
+            total=next;out.push(bytes);
+        }
+        tx.rollback().map_err(pg)?;Ok(out)
+    }
     pub fn record(&mut self,kind:&str,key:&str,prior_sha:Option<&str>,bytes:&[u8])->Result<Value,String>{
         record_provider_on_client(&mut self.db,self.consumer,self.campaign,self.operation,kind,key,prior_sha,bytes)
     }

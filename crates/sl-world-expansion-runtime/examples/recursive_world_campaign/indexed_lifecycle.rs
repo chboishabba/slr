@@ -98,12 +98,38 @@ fn source_ledger(db:&DatabaseConfig,c:&str,g:&str,packet:&ArticlePacket,html:&[u
     }
     Ok(SourceLedger{ledger,keys,qids,refs})
 }
+fn exact_compatible_entity(qid:&str,revision:u64,candidates:Vec<Vec<u8>>)->Res<Option<Vec<u8>>>{
+    let mut selected:Option<Vec<u8>>=None;
+    for bytes in candidates{
+        let (actual,result):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(&bytes)?;
+        if actual!=qid{return Err("foreign compatible entity key".into());}
+        let Ok(checkpoint)=result else{continue;};
+        if checkpoint.revision_id!=revision{continue;}
+        let original=AcquiredEntityRdf::from(checkpoint);
+        let reopened=sensiblaw_wikimedia_candidate_provider::entity_revision_receipt_from_rdf(qid,revision,original.rdf_bytes.clone())?;
+        if reopened!=original{return Err("compatible entity receipt mismatch".into());}
+        if let Some(old)=&selected{
+            let (_,prior):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(old)?;
+            if prior.ok().map(AcquiredEntityRdf::from).as_ref()!=Some(&original){
+                return Err("conflicting compatible exact entity payloads; hold".into());
+            }
+        }else{selected=Some(bytes);}
+    }
+    Ok(selected)
+}
+fn retryable_retrieval(e:&sensiblaw_wikimedia_candidate_provider::ProviderError)->bool{
+    e.network_is_retryable()||matches!(e,sensiblaw_wikimedia_candidate_provider::ProviderError::Io(_))
+        ||matches!(e.network_status_code(),Some(408|429|500))
+}
 fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWorksetSession<'_>,
     mut progress:Value,max_steps:usize,max_seconds:u64,started:std::time::Instant)->Res<Value>{
             let session=sensiblaw_wikimedia_candidate_provider::WikimediaRetrievalSession::new();
             let mut steps=0usize;let mut calls=0usize;let mut cache=0usize;
             let mut success=0usize;let mut failures=0usize;let mut partial=0usize;
             let mut held:Option<String>=None;
+            let mut revision_coordinates=BTreeMap::<String,u64>::new();
+            let mut revision_batch_requests=0usize;let mut revision_batch_coordinates=0usize;
+            let mut compatible_entity_reuses=0usize;let mut batch_disabled=false;
             let initial_done=progress["completed_keys"].as_u64().ok_or("missing completed key count")?;
             // Every operation retains the original CAS and key checkpoint.
             // No DB transaction is held during HTTP. Reserve two request
@@ -154,20 +180,55 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
                     failed=result.is_err();
                     bytes.clone()
                 }else{
-                    called=true;
-                    let result=match session.entity(&qid){
-                        Ok(v)=>Ok(EntityCheckpoint::from(v)),
-                        Err(e) if e.network_is_retryable()||matches!(&e,sensiblaw_wikimedia_candidate_provider::ProviderError::Io(_))
-                            ||matches!(e.network_status_code(),Some(408|429|500))=>{
+                    // Coordinate batching is a read-ahead optimization only.
+                    // Every RDF result still advances its own durable key.
+                    if !batch_disabled && !revision_coordinates.contains_key(&qid)
+                        && revision_coordinates.is_empty() && max_steps.saturating_sub(steps)>1{
+                        let limit=max_steps.saturating_sub(steps).min(8) as i64;
+                        let keys=pg_stream.missing_entity_keys(limit)?;
+                        let qids=keys.iter().map(|k|serde_json::from_str::<String>(k)).collect::<Result<Vec<_>,_>>()?;
+                        if qids.len()>1 && qids.contains(&qid){
+                            revision_batch_requests+=1;
+                            match session.latest_revisions(&qids){
+                                Ok(map)=>{revision_batch_coordinates+=map.len();revision_coordinates=map;},
+                                Err(e) if retryable_retrieval(&e)=>{
+                                    held=Some(format!("{}; retry_after_seconds={:?}",e,e.network_retry_after_seconds()));break;
+                                },
+                                Err(_)=>{batch_disabled=true;}
+                            }
+                        }
+                    }
+                    let coordinate=match revision_coordinates.remove(&qid){
+                        Some(rev)=>Ok(rev),
+                        None=>session.latest_revision(&qid)
+                    };
+                    let result=match coordinate{
+                        Ok(rev)=>{
+                            if let Some(bytes)=exact_compatible_entity(&qid,rev,pg_stream.compatible_entity_candidates(key)?)?{
+                                compatible_entity_reuses+=1;
+                                let (_,r):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(&bytes)?;
+                                r
+                            }else{
+                                called=true;
+                                match session.entity_at_revision(&qid,rev){
+                                    Ok(v)=>Ok(EntityCheckpoint::from(v)),
+                                    Err(e) if retryable_retrieval(&e)=>{
+                                        calls+=1;held=Some(format!("{}; retry_after_seconds={:?}",e,e.network_retry_after_seconds()));break;
+                                    },
+                                    Err(e)=>Err(e.to_string())
+                                }
+                            }
+                        },
+                        Err(e) if retryable_retrieval(&e)=>{
                             calls+=1;held=Some(format!("{}; retry_after_seconds={:?}",e,e.network_retry_after_seconds()));break;
                         },
-                        Err(e)=>Err(e.to_string())
+                        Err(e)=>{called=true;Err(e.to_string())}
                     };
                     failed=result.is_err();
                     serde_json::to_vec(&(&qid,&result))?
                 }
             }else{return Err("foreign retrieval key kind".into());};
-            if called{
+            if called || prior.is_none(){
                 pg_stream.record(kind,key,prior_sha.as_deref(),&payload)?;
             }
             if called{calls+=1;}else{cache+=1;}
@@ -188,12 +249,14 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
             let elapsed=started.elapsed().as_secs_f64();
             let advanced=progress["completed_keys"].as_u64().ok_or("missing completed count")?.saturating_sub(initial_done);
             let rate=if elapsed>0.0&&advanced>0{Some(advanced as f64/elapsed)}else{None};
-            progress["provider_called"]=json!(calls>0);
+            progress["provider_called"]=json!(session.request_dispatches()>0);
             progress["stream"]=json!({"steps":steps,"provider_operations":calls,"cache_steps":cache,
                 "successful_terminal_steps":success,"failed_terminal_steps":failures,"partial_page_steps":partial,
                 "completed_delta":advanced,"elapsed_seconds":elapsed,"keys_per_second":rate,
                 "eta_known_keys_seconds":rate.and_then(|v|progress["remaining_known_keys"].as_f64().map(|n|n/v)),
                 "held_retryable_provider":held,"request_dispatches":session.request_dispatches(),
+                "revision_batch_requests":revision_batch_requests,"revision_batch_coordinates":revision_batch_coordinates,
+                "compatible_same_consumer_entity_reuses":compatible_entity_reuses,"unused_batch_coordinates":revision_coordinates.len(),
                 "exact_http_request_count_measured":false,
                 "coverage_reduced":false,"checkpoint_per_key":true,"reused_pg_connection":true});
 

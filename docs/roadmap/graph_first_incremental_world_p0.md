@@ -665,3 +665,25 @@ Provider docs: https://www.mediawiki.org/wiki/API:Revisions . Batch parser
 fixtures source-written; no HTTP, Rust compilation, PG or CI execution.
 Next weld: bounded pending entity inventory, exact-revision compatible retained
 payload reuse and existing durable per-key CAS. No search pruning by label/QID.
+
+
+## R1 bounded acquisition quotient — original workset preserved
+
+Source-written: missing entity keys from existing current scoped PG workset
+are batched (up to eight) for latest-revision coordinates; RDF still uses exact
+revision and original per-key record/CAS/checkpoint. Coordinate read-ahead is
+slice-local, unused coordinates can be looked up again on resume; no durable
+latest cache or snapshot freshness claim. Missing/invalid batch response falls
+back to the original single lookup; retryable deferrals hold. Compatible exact
+revision RDF candidates from other adopted campaigns of the same consumer are
+bounded and reopened by original typed receipt equality; stale revisions,
+failed records and missing payloads do not pay acquisition. Same-consumer
+immutable byte owner deduplicates canonical payloads, current campaign still
+retains its own record. No cross-consumer access or authority transfer,
+no search pruning or workset reset. Report batch requests, coordinates,
+compatible reuses and unused read-ahead separately from completed keys.
+Current-head Rust, PG, provider and performance acceptance unexecuted.
+Outstanding: durable revision read-ahead, cross-consumer sharing with explicit
+access policy, indexed exact revision inventory, demand coverage quotient for
+linked/ambiguous mentions, retrieval-only benchmark, first publication and
+R2-R5 integration. No new database or table.
