@@ -349,7 +349,7 @@ fn require_reviewed_pnf(tx:&mut Transaction<'_>,d:&ReviewedEvidenceDraft)->Resul
     if ok{Ok(())}else{Err(ReviewedEvidenceStoreError::ReviewedPnfCoordinateMismatch)}
 }
 
-fn load_with_tx(tx:&mut Transaction<'_>,reference:&str)->Result<PersistedReviewedEvidenceCoordinate,ReviewedEvidenceStoreError>{
+pub(crate) fn load_with_tx(tx:&mut Transaction<'_>,reference:&str)->Result<PersistedReviewedEvidenceCoordinate,ReviewedEvidenceStoreError>{
     let row=tx.query_opt(r#"SELECT reviewed_evidence_ref,review_receipt_ref,review_item_ref,reviewer_ref,
       observation_ref,consumer_ref,requirement_ref,evidence_role_ref,normative_order_ref,proposition_ref,
       source_revision_ref,document_ref,statement_ref,exact_span_ref,candidate_pnf_batch_ref,candidate_factor_ref,

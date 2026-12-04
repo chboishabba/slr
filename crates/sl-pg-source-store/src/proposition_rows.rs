@@ -240,3 +240,93 @@ mod formal_preimage_tests{
         assert!(raw_sha256("sha256:unknown").is_err());
     }
 }
+
+
+/// Read-only inverse of the historical reviewed-PNF formal statement
+/// coordinate. It retains the original reviewed evidence and candidate factors;
+/// no translation to theorem text or JMD semantics is implied.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct ReopenedReviewedProposition{
+    pub demand:FormalProofDemand,
+    pub evidence:crate::PersistedReviewedEvidenceCoordinate,
+    pub statement:crate::PersistedSourceStatement,
+    pub batch:crate::PersistedCandidatePnfBatch,
+    pub selected_factor:crate::CandidatePnfFactor,
+    pub factor_revision_preimage:Vec<u8>,
+}
+
+/// Reopen the original obligation->fibre->reviewed evidence join, not a search
+/// by text or adjacent graph edges. No preimage materialization writes.
+pub fn reopen_reviewed_factor_proposition(config:&DatabaseConfig,consumer:&str,demand_ref:&str)->Result<ReopenedReviewedProposition,String>{
+    use crate::reviewed_pnf::reviewed_factor_revision_preimage;
+    use crate::reviewed_evidence::load_with_tx;
+    use crate::statement_trace_store::{load_source_statement_with_client,verify_reopened_source_statement};
+    use crate::candidate_pnf_store::load_candidate_pnf_batch_with_client;
+    let mut client=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+    let mut tx=client.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(|e|e.to_string())?;
+    bounded(&mut tx)?;
+    let d=load_open_demand_tx(&mut tx,demand_ref).map_err(|e|e.to_string())?;
+    if consumer.trim().is_empty()||d.consumer_ref!=consumer||d.statement_language!="reviewed-pnf"{
+        return Err("foreign reviewed factor demand scope".into());
+    }
+    raw_sha256(&d.statement_digest)?;
+    let prop=d.proposition_ref.as_deref().ok_or("missing proposition reference")?;
+    let row=tx.query_opt("SELECT f.reviewed_evidence_ref FROM legal_controversy.proof_obligation o
+        JOIN legal_controversy.proposition_fibre f ON f.fibre_ref=o.proposition_fibre_ref
+        JOIN legal_controversy.residual r ON r.controversy_ref=o.controversy_ref
+        WHERE o.obligation_ref=$1 AND r.residual_ref=$2 AND o.is_open
+        AND o.proposition_fibre_ref IN (r.applicant_fibre_ref,r.respondent_fibre_ref)
+        AND o.candidate_only AND NOT o.creates_semantic_authority AND NOT o.creates_legal_authority
+        AND NOT o.applicability_promoted AND NOT o.claim_truth_promoted
+        AND r.candidate_only AND NOT r.creates_semantic_authority AND NOT r.creates_legal_authority
+        AND NOT r.applicability_promoted AND NOT r.claim_truth_promoted",
+        &[&d.obligation_ref,&d.residual_ref]).map_err(|e|e.to_string())?.ok_or("missing original obligation/fibre inverse")?;
+    let evidence_ref=row.get::<_,Option<String>>(0).ok_or("missing reviewed evidence")?;
+    let e=load_with_tx(&mut tx,&evidence_ref).map_err(|e|e.to_string())?;
+    if e.consumer_ref!=consumer||e.proposition_ref!=prop||e.pnf_revision_ref!=d.pnf_revision_ref||
+        !d.source_revision_refs.contains(&e.source_revision_ref)||!e.candidate_only||
+        e.creates_semantic_authority||e.applicability_promoted||e.claim_truth_promoted||
+        !e.observation_provenance_refs.contains(&e.exact_span_ref){
+        return Err("foreign reviewed evidence coordinates".into());
+    }
+    let row=tx.query_opt("SELECT fr.closure_state_ref,fr.factor_sha256,s.start_char,s.end_char
+        FROM algebra.factor_revision fr
+        JOIN algebra.factor f ON f.factor_ref=fr.factor_ref
+        JOIN pnf.graph_factor_revision gfr ON gfr.factor_revision_ref=fr.factor_revision_ref
+        JOIN pnf.graph g ON g.graph_ref=gfr.graph_ref
+        JOIN legal_source_revision l ON l.document_ref=g.document_ref
+        JOIN corpus.span s ON s.document_ref=l.document_ref
+        JOIN semantic.review_receipt rr ON rr.command_ref=$7
+        WHERE fr.factor_revision_ref=$1 AND f.factor_ref=$2 AND g.graph_ref=$3
+        AND g.document_ref=$4 AND f.document_ref=$4 AND l.source_revision_ref=$5 AND l.compile_eligible
+        AND s.span_ref=$6 AND rr.semantic_ref=$8 AND rr.review_item_ref=$9 AND rr.reviewer_ref=$10
+        AND rr.action_ref IN ('accept','qualify') AND rr.candidate_only
+        AND NOT rr.creates_semantic_authority AND NOT rr.applicability_promoted AND NOT rr.claim_truth_promoted",
+        &[&e.pnf_revision_ref,&e.pnf_factor_ref,&e.refined_pnf_graph_ref,&e.document_ref,
+          &e.source_revision_ref,&e.exact_span_ref,&e.review_receipt_ref,&e.observation_ref,
+          &e.review_item_ref,&e.reviewer_ref]).map_err(|e|e.to_string())?.ok_or("missing original factor/review/source join")?;
+    let closure:String=row.get(0);
+    let factor_hash:Vec<u8>=row.get(1);
+    let start=u32::try_from(row.get::<_,i32>(2)).map_err(|_|"negative span")?;
+    let end=u32::try_from(row.get::<_,i32>(3)).map_err(|_|"negative span")?;
+    let bytes=reviewed_factor_revision_preimage(&e.review_receipt_ref,&e.pnf_factor_ref,&e.pnf_revision_ref,&closure,&e.exact_span_ref);
+    check_preimage(&d.statement_digest,&bytes)?;
+    if Sha256::digest(&bytes).as_slice()!=factor_hash.as_slice(){return Err("persisted reviewed factor digest mismatch".into());}
+    let s=load_source_statement_with_client(&mut tx,&e.statement_ref).map_err(|e|e.to_string())?.ok_or("missing original statement")?;
+    if s.document_ref!=e.document_ref||s.source_revision_ref!=e.source_revision_ref||s.exact_span_ref!=e.exact_span_ref{
+        return Err("foreign source statement".into());
+    }
+    verify_reopened_source_statement(&mut tx,&s,start,end).map_err(|e|e.to_string())?;
+    let b=load_candidate_pnf_batch_with_client(&mut tx,&e.candidate_pnf_batch_ref).map_err(|e|e.to_string())?.ok_or("missing original candidate batch")?;
+    if b.statement_ref!=e.statement_ref||b.exact_span_ref!=e.exact_span_ref||!b.candidate_only||
+        b.semantic_admission_paid||b.proposition_support_paid||b.applicability_paid||b.claim_truth_paid||
+        b.factors.iter().any(|f|!f.candidate_only||f.source_start_char>=f.source_end_char||
+            f.source_start_char<start||f.source_end_char>end){
+        return Err("foreign candidate batch or factor scope".into());
+    }
+    let mut selected=b.factors.iter().filter(|f|f.candidate_ref==e.candidate_factor_ref);
+    let factor=selected.next().ok_or("missing reviewed candidate factor")?.clone();
+    if selected.next().is_some(){return Err("ambiguous reviewed candidate factor".into());}
+    tx.rollback().map_err(|e|e.to_string())?;
+    Ok(ReopenedReviewedProposition{demand:d,evidence:e,statement:s,batch:b,selected_factor:factor,factor_revision_preimage:bytes})
+}

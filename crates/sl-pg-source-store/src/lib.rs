@@ -293,6 +293,7 @@ pub use operational_state_store::{
 pub use proposition_rows::{
     load_mabo_proposition_rows, load_proposition_rows, PropositionObservationRow, PropositionRows,
     register_formal_proposition_preimage, retain_formal_proposition_preimage, load_formal_proposition_preimage,
+    reopen_reviewed_factor_proposition, ReopenedReviewedProposition,
 };
 pub use reviewed_pnf::{
     materialize_reviewed_pnf_revision, validate_reviewed_pnf_revision,

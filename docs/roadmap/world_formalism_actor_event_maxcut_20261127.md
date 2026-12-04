@@ -1394,3 +1394,8 @@ Source-written commits: [da3ab7c8](https://github.com/chboishabba/slr/commit/da3
 ## 2026-12-04 — common proposition inverse / JMD producer weld
 
 The common product roadmap governs JMD and Vesper, not separate product lifecycles. Source-written first cut: existing formal bridge transaction + immutable campaign bytes retain exact raw-SHA-256 statement preimages; native library JMD candidate preparation reopens them with the original registered work. See [producer ledger](indexed_jmd_production_20261204.md#consolidated-formal-proposition-inverse-2026-12-04). No new table, new proof authority, lockfile edit or Python semantics. Exact PNF factor inverse, typed registration from original PNF, signed successor transport, fair durable scheduling, access-aware shared execution, independent checker/referee, selective H3/H6/MP and physical economy remain controlling obligations. Vesper is a generality specimen, not a separate authority. Source-written only; no compile/kernel/PG acceptance, no CI.
+
+
+### 2026-12-04 — reviewed factor identity inverse
+
+The historical reviewed-PNF statement digest is a framed factor revision identity, not a theorem serialization. Its writer and inverse share one encoding. Existing reviewed-evidence, source statement and shared candidate batch owners are reopened under the original registered obligation; no new persisted proposition copy. This is one concrete factor-derived inverse family; typed semantic reconstruction across arbitrary native and external sources remains unpaid. See the [producer ledger](indexed_jmd_production_20261204.md#historical-reviewed-pnf-inverse-common-producer-cut). Source-written, acceptance open.
