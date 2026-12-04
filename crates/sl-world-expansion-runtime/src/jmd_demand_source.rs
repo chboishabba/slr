@@ -173,25 +173,36 @@ fn single_year(row:&Value,property:&str)->Option<u64>{
     (1000..=9999).contains(&y).then_some(y)
 }
 
-struct CheckedIndexedInput{
+struct ExactIndexedInput{
     pin:Value,
     raw:Vec<u8>,
+}
+struct CheckedIndexedInput{
+    input:ExactIndexedInput,
     report:Value,
     report_digest:String,
 }
-fn load_checked_indexed_input(db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,q:&str,rev:u64,head:&str)->Result<CheckedIndexedInput,String>{
-    use sensiblaw_pg_source_store::{read_indexed_jmd_entity,read_indexed_jmd_input,read_indexed_jmd_replay};
+/// Targeted generation needs the sealed original input, not the comprehensive
+/// all-properties observation. The original Lean constructor still pays every
+/// semantic obligation. No Rust property-check substitute.
+fn load_exact_indexed_input(db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,q:&str,rev:u64)->Result<ExactIndexedInput,String>{
+    use sensiblaw_pg_source_store::{read_indexed_jmd_entity,read_indexed_jmd_input};
     let pin=read_indexed_jmd_entity(db,c,g,op,q)?;
     if pin["revision"].as_u64()!=Some(rev){return Err("foreign sealed source revision".into());}
     let raw=read_indexed_jmd_input(db,c,q,rev)?.ok_or("missing durable JMD input")?;
     sensiblaw_wikimedia_candidate_provider::parse_exact_entity_json(q,rev,&raw).map_err(|e|format!("{e:?}"))?;
-    let input_digest=hash(&raw);
+    Ok(ExactIndexedInput{pin,raw})
+}
+fn load_checked_indexed_input(db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,q:&str,rev:u64,head:&str)->Result<CheckedIndexedInput,String>{
+    use sensiblaw_pg_source_store::read_indexed_jmd_replay;
+    let input=load_exact_indexed_input(db,c,g,op,q,rev)?;
+    let input_digest=hash(&input.raw);
     let (status,report_bytes)=read_indexed_jmd_replay(db,c,q,rev,head,&input_digest)?.ok_or("missing original all-property replay")?;
-    let raw_json:Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+    let raw_json:Value=serde_json::from_slice(&input.raw).map_err(|e|e.to_string())?;
     let report:Value=serde_json::from_slice(&report_bytes).map_err(|e|e.to_string())?;
     let result=crate::recursive_jmd_replay::validate_report(&raw_json,&report,q,rev,&input_digest)?;
     if !matches!(status,0|3)||(status==0)!=(result["status"]=="checked"){return Err("golden runner status mismatch".into());}
-    Ok(CheckedIndexedInput{pin,raw,report,report_digest:hash(&report_bytes)})
+    Ok(CheckedIndexedInput{input,report,report_digest:hash(&report_bytes)})
 }
 
 /// Prepare from the original registered plan, not an externally nominated
@@ -261,9 +272,9 @@ pub fn prepare_indexed_candidate(db:&sensiblaw_pg_source_store::DatabaseConfig,c
     if !matching_jobs.iter().any(|j|j["qid"]==q&&j["revision"].as_u64()==Some(rev)){
         return Err("no exact registered entity job".into());
     }
-    let input=match recovered_input{
-        Some(input)=>input,
-        None=>load_checked_indexed_input(db,c,g,op,q,rev,head)?,
+    let (input,report_digest)=match recovered_input{
+        Some(checked)=>(checked.input,Some(checked.report_digest)),
+        None=>(load_exact_indexed_input(db,c,g,op,q,rev)?,None),
     };
     let (source,mut receipt)=compile_candidate(&spec,registered,&input.raw,head)?;
     // Only compatibility hydration requires another stored byte payload.
@@ -273,8 +284,21 @@ pub fn prepare_indexed_candidate(db:&sensiblaw_pg_source_store::DatabaseConfig,c
     // An absent raw-byte cache is allowed on the source-derived path.
     let live=load_formal_proposition_preimage(db,c,demand_ref,LANGUAGE,digest)?;
     if live.as_ref().is_some_and(|b|b!=&bytes){return Err("changed registered preimage".into());}
+    // Reopen the exact registered nomination after generating the candidate.
+    // This is preparation currentness only, never an execution/admission licence.
+    let latest=plan_indexed_jmd_registered_work(db,c,g,op,head)?;
+    if !latest["jobs"].as_array().is_some_and(|js|js.iter().any(|j|
+        j["qid"]==q&&j["revision"].as_u64()==Some(rev)&&
+        j["input_sha256"]==hash(&input.raw)&&
+        j["registered_work"].as_array().is_some_and(|ws|ws.iter().any(|w|w==registered)))){
+        return Err("registered candidate readset changed during preparation".into());
+    }
     receipt["provider_pin"]=input.pin;
-    receipt["all_property_artifact_sha256"]=json!(input.report_digest);
+    receipt["all_property_artifact_sha256"]=json!(report_digest);
+    receipt["preparation_strategy"]=json!(if origin=="original_report"{"comprehensive_inverse"}else{"targeted_exact_input"});
+    receipt["comprehensive_replay_required"]=json!(origin=="original_report");
+    receipt["consumer_independent_candidate_source_sha256"]=json!(hash(source.as_bytes()));
+    receipt["execution_dependency_completeness_paid"]=json!(false);
     receipt["statement_preimage_reopened"]=json!(true);
     receipt["statement_preimage_origin"]=json!(origin);
     Ok((source,receipt))

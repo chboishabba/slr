@@ -89,3 +89,8 @@ The shared scoped-source selection receipt now distinguishes predecessor-only, s
 ## Bidirectional reviewed-PNF registration
 
 The original Mabo-compatible demand constructor is now native bridge-owned. PG reverse registration reuses the same reviewed-factor inverse in one transaction before persistence, deriving original source/factor/digest coordinates from the actual obligation and residual. This is the reviewed-PNF route, not an automatic JMD/Vesper typed obligation constructor. Source-written; acceptance open.
+
+
+## Targeted versus comprehensive execution; recovered proof-search donors
+
+Known canonical typed premises now generate from the sealed original EntityData directly. Unknown preimages retain the comprehensive original replay inverse. Candidate receipts distinguish these paths, recheck registered nomination/input identity and mark execution dependency completeness unpaid. All-property report digest is null on the targeted path; consumers must not interpret null as comprehensive coverage. Original Lean proof-owner head and constructors unchanged. The existing scheduler now supports exact multi-gap Pareto coverage; native dispatch/calibration still open. See controlling world roadmap for original FRACTRAN/JMD, Aristotle/DA51, Ibrahim, trace, zkperf/zkSEC and dependency-derived Pareto owners. Source-written only; no compile/kernel/PG/CI acceptance.
