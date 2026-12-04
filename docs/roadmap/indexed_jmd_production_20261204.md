@@ -163,3 +163,19 @@ This is source-unit factorization, not an assertion of checked declaration ident
 ## 2026-12-04 — bounded factored candidate execution receiver
 
 The existing native indexed runner now accepts jmd-execute-indexed-factored-batch CONSUMER CAMPAIGN OPERATION QID REV GOLDEN_HEAD GOLDEN_ROOT WORK_REF... --commit. It generates and publishes the same exact registered v3 batch, checks its source DAG, uses a fresh attempt directory and the pinned original Lean checkout, resolves Lake's search path and invokes Lean in topological order outside PG transactions. One process per source unit within one shared elapsed-time budget (68 seconds from initial checkout check, final checkout check additional; preparation, filesystem and DB calls not guaranteed within a total 90 seconds). Record source identity, parent identities, exit/elapsed, log digest and bounded .olean digest for successful candidate units. A failed dependency holds its descendants; independent branches remain eligible within the remaining budget. Each unit receipt written before advancing. No arbitrary externally supplied executable bundle, no cross-attempt .olean reuse, no self-issued referee or formal payment. A successful Lean process is explicitly a candidate; exact environment identity, independent type/value/axiom audit, authenticated admission/currentness, resource limits beyond subprocess clock and log/olean post-check, restart-safe reuse and PG durability remain unpaid. Existing extract_jmd_lean_declarations.py on Lean #125 is the recovered observation-only donor (#check/#print axioms; not proof transport); next lift actual elaborated environment and dependency closure, not pretty-printed strings alone. No Rust compilation, Lean run, PG run, or CI performed.
+
+
+## Post-execution preparation currentness
+
+Source-written only. The coherent preparation snapshot now emits a versioned
+digest of the exact selected work, provider, input, positive/negative
+preimages and observed report (including exit status). Unused reports and
+unrelated nominations remain outside the projection. After factored execution,
+the same PG owner reopens that projection and records current/changed/unavailable
+in a separate attempt receipt. This observes currentness at reopening, NOT
+atomic currentness at admission, and does not invalidate a historical theorem.
+No persistent affected closure, durable fair resume or cross-consumer access
+grant is implied. Post-execution PG observation is not yet covered by the
+end-to-end 90s bound. No new tables or dependencies; fixtures source-written,
+not executed. Independent declaration observation and referee remain outstanding.
+Vesper remains a separate original-prover acquisition and downstream producer.

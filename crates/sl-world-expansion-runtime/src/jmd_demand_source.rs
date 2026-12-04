@@ -660,6 +660,7 @@ fn prepare_indexed_entity_batch_mode(db:&sensiblaw_pg_source_store::DatabaseConf
     let recheck_reads=latest.preimages.len();
     let preimage_presence: BTreeMap<_,_>=preimages.iter().map(|(id,p)|(id,p.is_some())).collect();
     let preparation_readset=json!({"schema":"slr.jmd-preparation-readset.v1",
+        "snapshot_sha256":snapshot.readset_sha256()?,
         "stored_preimage_presence_by_demand":preimage_presence,
         "report_observed":report_observed,"report_sha256":report_digest,
         "scope_and_nominations_retained_in_work_receipts":true,
@@ -676,6 +677,30 @@ fn prepare_indexed_entity_batch_mode(db:&sensiblaw_pg_source_store::DatabaseConf
         "candidate_only":true,"kernel_checked":false,"proof_payment_created":false,
         "execution_dependency_completeness_paid":false,"formal_frontier_closed":false});
     Ok((sources,manifest))
+}
+
+/// Reopen the selected preparation projection after external execution.
+/// Observation only: no admission or historical theorem invalidation.
+pub fn reopen_factored_preparation(db:&sensiblaw_pg_source_store::DatabaseConfig,
+    manifest:&Value)->Result<Value,String>{
+    let field=|k:&str|manifest[k].as_str().filter(|v|!v.is_empty()).ok_or("missing preparation coordinate");
+    if manifest["schema"]!="slr.jmd-entity-candidate-batch.v3"{
+        return Err("unsupported preparation manifest".into());
+    }
+    let works=manifest["work_receipts"].as_object().ok_or("missing work receipts")?
+        .keys().cloned().collect::<Vec<_>>();
+    let expected=manifest["preparation_dependency_readset"]["snapshot_sha256"].as_str()
+        .ok_or("missing sealed preparation digest")?;
+    let rev=manifest["revision"].as_u64().ok_or("missing revision")?;
+    let snapshot=sensiblaw_pg_source_store::read_indexed_jmd_preparation_snapshot(
+        db,field("consumer_ref")?,field("campaign_ref")?,field("operation_ref")?,
+        field("qid")?,rev,field("golden_head")?,&works)?;
+    let observed=snapshot.readset_sha256()?;
+    Ok(json!({"schema":"slr.jmd-post-execution-currentness.v1",
+        "status":if expected==observed{"preparation_current_at_reopen"}else{"held_changed_preparation"},
+        "expected_snapshot_sha256":expected,"observed_snapshot_sha256":observed,
+        "atomic_observation":true,"atomic_with_admission":false,
+        "execution_dependency_completeness_paid":false,"proof_payment_created":false}))
 }
 
 #[cfg(test)]

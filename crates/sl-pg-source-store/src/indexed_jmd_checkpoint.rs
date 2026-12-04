@@ -297,6 +297,20 @@ pub fn read_indexed_jmd_preparation_snapshot(db:&DatabaseConfig,c:&str,g:&str,op
  Ok(result)
 }
 
+impl IndexedJmdPreparationSnapshot {
+ /// Versioned digest of the same actual observation projection as the
+ /// bytewise comparator below. Unused job/report state is not included.
+ pub fn readset_sha256(&self)->Result<String,String>{
+    let preimages:std::collections::BTreeMap<_,_>=self.preimages.iter()
+        .map(|(k,v)|(k,v.as_ref().map(|b|hash(b)))).collect();
+    let report=self.report.as_ref().map(|(status,b)|json!({"exit_code":status,"sha256":hash(b)}));
+    let value=json!({"schema":"slr.indexed-jmd-preparation-digest.v1",
+        "pin":self.pin,"input_sha256":hash(&self.raw),"selected":self.selected,
+        "preimages":preimages,"report_observed":self.report_observed,"report":report});
+    Ok(hash(&serde_json::to_vec(&value).map_err(|e|e.to_string())?))
+ }
+}
+
 /// Compare only the actual selected dependencies. Unused report arrival and
 /// unrelated work do not change preparation currentness.
 pub fn indexed_jmd_preparation_matches(before:&IndexedJmdPreparationSnapshot,after:&IndexedJmdPreparationSnapshot)->bool{
@@ -366,8 +380,10 @@ mod preparation_snapshot_tests{
     after.job["artifact_sha256"]=json!("unused-report");
     after.job["registered_work"]=json!(["selected","unrelated"]);
     assert!(indexed_jmd_preparation_matches(&before,&after));
+    assert_eq!(before.readset_sha256().unwrap(),after.readset_sha256().unwrap());
     after.preimages.insert("d".into(),None);
     assert!(!indexed_jmd_preparation_matches(&before,&after));
+    assert_ne!(before.readset_sha256().unwrap(),after.readset_sha256().unwrap());
     let mut before=before;
     before.preimages.insert("d".into(),None);
     before.report_observed=true;

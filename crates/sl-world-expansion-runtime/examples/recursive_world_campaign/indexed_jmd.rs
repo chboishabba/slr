@@ -71,7 +71,15 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    }
    verify(&dir)?;
    if execute{
-       let receipt=execute_factored_candidate(root,&dir,&a[8],&a[7],&sources,&manifest)?;
+       let mut receipt=execute_factored_candidate(root,&dir,&a[8],&a[7],&sources,&manifest)?;
+       if receipt["status"]=="candidate_attempt_retained"{
+           let observed=sensiblaw_world_expansion_runtime::jmd_demand_source::reopen_factored_preparation(&db,&manifest)
+               .unwrap_or_else(|_|json!({"schema":"slr.jmd-post-execution-currentness.v1",
+                   "status":"held_preparation_reopen_failed","atomic_with_admission":false,"proof_payment_created":false}));
+           let attempt=Path::new(receipt["directory"].as_str().ok_or("missing execution attempt")?);
+           write_atomic(&attempt.join("completion-currentness.json"),&serde_json::to_vec_pretty(&observed)?)?;
+           receipt["completion_currentness"]=observed;
+       }
        return emit(receipt);
    }
    return emit(json!({"status":"entity_candidate_batch_published","directory":dir,
