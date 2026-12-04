@@ -507,3 +507,41 @@ pub fn inspect_native_campaign_parser_membership(config:&DatabaseConfig,c:&str,g
       "source_revision_ref":revision,"parser_run_ref":parser,"member":member,
       "published_witnesses":published,"pending_witness":pending,"candidate_only":true,"creates_semantic_authority":false}))
 }
+
+/** Observations of the exact runtime connection, not per-worker write
+ * attribution. PG statistics may lag and include concurrent sessions.
+ * Do not install schemas or grant privileges from a diagnostic. */
+pub fn inspect_native_indexed_pg_preflight(config:&DatabaseConfig)->Result<Value,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let names=["ingest.source_report_campaign_head","ingest.source_report_campaign_step",
+      "ingest.source_report_candidate_delta","ingest.source_report_campaign_adoption",
+      "ingest.source_report_campaign_route","ingest.source_report_acquisition",
+      "ingest.source_report_acquisition_render","ingest.source_report_campaign_import_bytes",
+      "ingest.source_report_provider_workset","ingest.parser_run","ingest.parser_job"];
+    let mut relations=Vec::new();
+    let mut readable=true;
+    for name in names{
+        let row=tx.query_one("SELECT to_regclass($1) IS NOT NULL,
+          COALESCE(has_table_privilege(current_user,to_regclass($1),'SELECT'),false),
+          COALESCE(has_table_privilege(current_user,to_regclass($1),'INSERT'),false),
+          COALESCE(has_table_privilege(current_user,to_regclass($1),'UPDATE'),false)",
+          &[&name]).map_err(pg)?;
+        let (exists,select,insert,update):(bool,bool,bool,bool)=(row.get(0),row.get(1),row.get(2),row.get(3));
+        readable &= exists && select;
+        relations.push(json!({"relation":name,"exists":exists,"select":select,"insert":insert,"update":update}));
+    }
+    let row=tx.query_one("SELECT current_database()::text,current_user::text,datid::bigint,
+      stats_reset::text,tup_inserted,tup_updated,tup_deleted,xact_commit,xact_rollback
+      FROM pg_stat_database WHERE datname=current_database()",&[]).map_err(pg)?;
+    let result=json!({"schema":"slr.indexed-pg-preflight.v1","database":row.get::<_,String>(0),
+      "runtime_role":row.get::<_,String>(1),"database_oid":row.get::<_,i64>(2),
+      "stats_reset":row.get::<_,Option<String>>(3),"database_tuples_inserted":row.get::<_,i64>(4),
+      "database_tuples_updated":row.get::<_,i64>(5),"database_tuples_deleted":row.get::<_,i64>(6),
+      "database_transactions_committed":row.get::<_,i64>(7),"database_transactions_rolled_back":row.get::<_,i64>(8),
+      "required_relations_readable":readable,"relations":relations,
+      "statistics_scope":"database_global_cumulative_may_lag","worker_write_attribution":false,
+      "creates_semantic_authority":false});
+    tx.rollback().map_err(pg)?;Ok(result)
+}

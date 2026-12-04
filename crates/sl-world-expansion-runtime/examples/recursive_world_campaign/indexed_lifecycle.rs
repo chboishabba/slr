@@ -101,6 +101,11 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let db=load_database_config(None)?;
             emit(sensiblaw_pg_source_store::read_native_candidate_route_workset(&db,&a[2],&a[3],1)?)
         }
+        "inspect-indexed-pg"=>{
+            if a.len()!=2{return Err("inspect-indexed-pg".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::inspect_native_indexed_pg_preflight(&db)?)
+        }
         "inspect-indexed-parser"=>{
             if a.len()!=6{return Err("inspect-indexed-parser CONSUMER CAMPAIGN SOURCE_REVISION PARSER_RUN".into());}
             let db=load_database_config(None)?;

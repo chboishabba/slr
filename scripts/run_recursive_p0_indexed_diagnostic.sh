@@ -42,6 +42,8 @@ stage(){ local label="$1";shift; printf '[slr-preflight] %s\n' "$label" >&2
   mv "$OUT/$label.json.tmp" "$OUT/$label.json"; }
 # Fresh observation files only; never consume a stale previous report.
 rm -f "$OUT/diagnostic.json"
+stage pg-before "$DRIVER" "$scratch/a" inspect-indexed-pg
+jq -e '.required_relations_readable==true' "$OUT/pg-before.json" >/dev/null
 stage scope "$DRIVER" "$scratch/a" inspect-indexed "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF"
 stage recovery-a "$DRIVER" "$scratch/a" recover-indexed "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF"
 stage recovery-b "$DRIVER" "$scratch/b" recover-indexed "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF"
@@ -84,6 +86,12 @@ elif [[ "${SLR_REQUIRE_RETAINED_RENDER:-0}" == 1 ]];then
 fi
 warm=false
 if [[ "$mode" == --warm-commit ]];then
+  # The existing finalizer can migrate or compile missing products; this is
+  # not strict warm recovery. Hold until the native warm-only path is welded.
+  if [[ "${SLR_P0_EXPLICIT_WARM_REPAIR_COMPARATOR:-0}" != 1 ]];then
+    printf '%s\n' 'HOLD: strict warm-only finalizer not implemented; legacy warm comparator requires explicit repair authorization' >&2
+    exit 3
+  fi
   : "${SLR_WARM_REFERENCE:?historical native finalizer reference receipt}"
   : "${SLR_WARM_PARSER_RUN:?exact retained parser run}"
   : "${SLR_WARM_SOURCE_REVISION:?exact retained source revision}"
@@ -114,13 +122,25 @@ if [[ "$mode" == --warm-commit ]];then
   jq -e --slurpfile before "$OUT/warm-membership.json" '.==$before[0]' "$OUT/warm-membership-after.json" >/dev/null
   warm=true
 fi
+stage pg-after "$DRIVER" "$scratch/a" inspect-indexed-pg
+jq -e --slurpfile before "$OUT/pg-before.json" '
+  .database==$before[0].database and .database_oid==$before[0].database_oid and .runtime_role==$before[0].runtime_role
+  and .stats_reset==$before[0].stats_reset and .required_relations_readable==true
+  and .database_tuples_inserted >= $before[0].database_tuples_inserted
+  and .database_tuples_updated >= $before[0].database_tuples_updated
+  and .database_tuples_deleted >= $before[0].database_tuples_deleted' "$OUT/pg-after.json" >/dev/null
+jq -n --slurpfile a "$OUT/pg-before.json" --slurpfile b "$OUT/pg-after.json" '
+ {scope:"database_global_cumulative_may_lag",worker_write_attribution:false,
+  inserted:($b[0].database_tuples_inserted-$a[0].database_tuples_inserted),
+  updated:($b[0].database_tuples_updated-$a[0].database_tuples_updated),
+  deleted:($b[0].database_tuples_deleted-$a[0].database_tuples_deleted)}' >"$OUT/pg-observed-delta.json"
 [[ "$driver_sha" == "$(sha256sum "$DRIVER"|cut -d' ' -f1)" && "$worker_sha" == "$(sha256sum "$WORKER"|cut -d' ' -f1)" ]]
 jq -n --arg head "$SLR_EXPECTED_HEAD" --arg d "$driver_sha" --arg w "$worker_sha" \
   --arg mode "$mode" --argjson warm "$warm" --argjson unfinished "$unfinished" --argjson render "$render_recovered" --slurpfile scope "$OUT/scope.json" \
   '{schema:"slr.indexed-p0-diagnostic.v1",checkout_head:$head,driver_sha256:$d,worker_sha256:$w,
    local_locked_build_receipt_checked:true,binary_build_head_authenticated:false,mode:$mode,pg_adopted_scope:$scope[0],
    fresh_directory_selection_recovery_consistent:true,nonvacuous_unfinished_recovery:$unfinished,retained_render_stale_and_missing_projection_recovery:$render,provider_or_parser_invoked:false,
-   warm_reference_selected_counters_match:$warm,full_workload_acceptance_paid:false,
+   warm_reference_selected_counters_match:$warm,warm_strict_read_only_paid:false,full_workload_acceptance_paid:false,
    integrated_release_paid:false,all_cache_loss_paid:false,all_physical_writes_measured:false}' >"$OUT/diagnostic.json.tmp"
 mv "$OUT/diagnostic.json.tmp" "$OUT/diagnostic.json"
 cat "$OUT/diagnostic.json"

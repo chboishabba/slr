@@ -57,3 +57,16 @@ R6: integrated runner, original six workloads and reference parity.
 Retain <1x PNF/schema and separately measured fulltext, <=10% post-parser,
 zero unnecessary replay work, 90s work-unit and locality gates. Vesper is
 not a prerequisite. No acceptance is claimed by writing this runbook.
+
+## PostgreSQL preflight and observations
+
+The native inspect-indexed-pg command inventories required relation presence
+and the exact runtime role's table privileges without migrations. Missing
+relations/read access hold. Database-global cumulative insert/update/delete
+observations before and after the diagnostic are recorded, but may lag and
+include unrelated sessions; never treat these as worker write attribution.
+Parser status now runs read-only and rejects unknown runs. Warm commit is
+held unless explicitly invoking the historical repair-capable comparator;
+that opt-in is NOT strict warm acceptance and should not be used for the
+next diagnostic. Full migration, permissions and RLS validation, exact
+worker write attribution and warm-only finalizer remain open.

@@ -1644,8 +1644,11 @@ pub fn parser_run_state(
     parser_run_ref: &str,
 ) -> Result<ParserRunState, DbNativeParserError> {
     let mut client = Client::connect(config.database_url(), NoTls)?;
-    client.batch_execute(DB_NATIVE_PARSER_SCHEMA_SQL)?;
-    let rows = client.query(
+    let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start()?;
+    if tx.query_opt("SELECT 1 FROM ingest.parser_run WHERE parser_run_ref=$1",&[&parser_run_ref])?.is_none(){
+        return Err(DbNativeParserError::MissingJob(parser_run_ref.to_owned()));
+    }
+    let rows = tx.query(
         "SELECT status, COUNT(*)::BIGINT
          FROM ingest.parser_job
          WHERE parser_run_ref = $1
@@ -1660,6 +1663,7 @@ pub fn parser_run_state(
     let leased = *counts.get("leased").unwrap_or(&0);
     let succeeded = *counts.get("succeeded").unwrap_or(&0);
     let residual = *counts.get("residual").unwrap_or(&0);
+    tx.rollback()?;
     Ok(ParserRunState {
         parser_run_ref: parser_run_ref.to_owned(),
         queued,
