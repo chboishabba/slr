@@ -84,3 +84,8 @@ Source-written. For an already registered jmd-recorded-premise-v1 demand lacking
 ## Signed source selection common owner
 
 The shared scoped-source selection receipt now distinguishes predecessor-only, successor-only and both-revision open formal incidence. Reopening the current selection refreshes direct incidence for late registration. These are nominations only: query/policy binding and independent referee currentness remain separate. The existing signed evidence fibre supports exact in-memory withdrawal without collapsing conflicting or repeated support. See the controlling world roadmap. Source-written only.
+
+
+## Bidirectional reviewed-PNF registration
+
+The original Mabo-compatible demand constructor is now native bridge-owned. PG reverse registration reuses the same reviewed-factor inverse in one transaction before persistence, deriving original source/factor/digest coordinates from the actual obligation and residual. This is the reviewed-PNF route, not an automatic JMD/Vesper typed obligation constructor. Source-written; acceptance open.

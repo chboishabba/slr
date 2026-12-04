@@ -258,14 +258,20 @@ pub struct ReopenedReviewedProposition{
 /// Reopen the original obligation->fibre->reviewed evidence join, not a search
 /// by text or adjacent graph edges. No preimage materialization writes.
 pub fn reopen_reviewed_factor_proposition(config:&DatabaseConfig,consumer:&str,demand_ref:&str)->Result<ReopenedReviewedProposition,String>{
-    use crate::reviewed_pnf::reviewed_factor_revision_preimage;
-    use crate::reviewed_evidence::load_with_tx;
-    use crate::statement_trace_store::{load_source_statement_with_client,verify_reopened_source_statement};
-    use crate::candidate_pnf_store::load_candidate_pnf_batch_with_client;
     let mut client=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
     let mut tx=client.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(|e|e.to_string())?;
     bounded(&mut tx)?;
     let d=load_open_demand_tx(&mut tx,demand_ref).map_err(|e|e.to_string())?;
+    let reopened=reopen_reviewed_factor_proposition_tx(&mut tx,consumer,d)?;
+    tx.rollback().map_err(|e|e.to_string())?;
+    Ok(reopened)
+}
+
+fn reopen_reviewed_factor_proposition_tx(tx:&mut Transaction<'_>,consumer:&str,d:FormalProofDemand)->Result<ReopenedReviewedProposition,String>{
+    use crate::reviewed_pnf::reviewed_factor_revision_preimage;
+    use crate::reviewed_evidence::load_with_tx;
+    use crate::statement_trace_store::{load_source_statement_with_client,verify_reopened_source_statement};
+    use crate::candidate_pnf_store::load_candidate_pnf_batch_with_client;
     if consumer.trim().is_empty()||d.consumer_ref!=consumer||d.statement_language!="reviewed-pnf"{
         return Err("foreign reviewed factor demand scope".into());
     }
@@ -282,7 +288,7 @@ pub fn reopen_reviewed_factor_proposition(config:&DatabaseConfig,consumer:&str,d
         AND NOT r.applicability_promoted AND NOT r.claim_truth_promoted",
         &[&d.obligation_ref,&d.residual_ref]).map_err(|e|e.to_string())?.ok_or("missing original obligation/fibre inverse")?;
     let evidence_ref=row.get::<_,Option<String>>(0).ok_or("missing reviewed evidence")?;
-    let e=load_with_tx(&mut tx,&evidence_ref).map_err(|e|e.to_string())?;
+    let e=load_with_tx(tx,&evidence_ref).map_err(|e|e.to_string())?;
     if e.consumer_ref!=consumer||e.proposition_ref!=prop||e.pnf_revision_ref!=d.pnf_revision_ref||
         !d.source_revision_refs.contains(&e.source_revision_ref)||!e.candidate_only||
         e.creates_semantic_authority||e.applicability_promoted||e.claim_truth_promoted||
@@ -312,12 +318,12 @@ pub fn reopen_reviewed_factor_proposition(config:&DatabaseConfig,consumer:&str,d
     let bytes=reviewed_factor_revision_preimage(&e.review_receipt_ref,&e.pnf_factor_ref,&e.pnf_revision_ref,&closure,&e.exact_span_ref);
     check_preimage(&d.statement_digest,&bytes)?;
     if Sha256::digest(&bytes).as_slice()!=factor_hash.as_slice(){return Err("persisted reviewed factor digest mismatch".into());}
-    let s=load_source_statement_with_client(&mut tx,&e.statement_ref).map_err(|e|e.to_string())?.ok_or("missing original statement")?;
+    let s=load_source_statement_with_client(tx,&e.statement_ref).map_err(|e|e.to_string())?.ok_or("missing original statement")?;
     if s.document_ref!=e.document_ref||s.source_revision_ref!=e.source_revision_ref||s.exact_span_ref!=e.exact_span_ref{
         return Err("foreign source statement".into());
     }
-    verify_reopened_source_statement(&mut tx,&s,start,end).map_err(|e|e.to_string())?;
-    let b=load_candidate_pnf_batch_with_client(&mut tx,&e.candidate_pnf_batch_ref).map_err(|e|e.to_string())?.ok_or("missing original candidate batch")?;
+    verify_reopened_source_statement(tx,&s,start,end).map_err(|e|e.to_string())?;
+    let b=load_candidate_pnf_batch_with_client(tx,&e.candidate_pnf_batch_ref).map_err(|e|e.to_string())?.ok_or("missing original candidate batch")?;
     if b.statement_ref!=e.statement_ref||b.exact_span_ref!=e.exact_span_ref||!b.candidate_only||
         b.semantic_admission_paid||b.proposition_support_paid||b.applicability_paid||b.claim_truth_paid||
         b.factors.iter().any(|f|!f.candidate_only||f.source_start_char>=f.source_end_char||
@@ -327,6 +333,24 @@ pub fn reopen_reviewed_factor_proposition(config:&DatabaseConfig,consumer:&str,d
     let mut selected=b.factors.iter().filter(|f|f.candidate_ref==e.candidate_factor_ref);
     let factor=selected.next().ok_or("missing reviewed candidate factor")?.clone();
     if selected.next().is_some(){return Err("ambiguous reviewed candidate factor".into());}
-    tx.rollback().map_err(|e|e.to_string())?;
     Ok(ReopenedReviewedProposition{demand:d,evidence:e,statement:s,batch:b,selected_factor:factor,factor_revision_preimage:bytes})
+}
+
+
+/// Reverse the actual represented reviewed proposition into the existing
+/// formal demand. No external statement digest, source revision or factor
+/// identity is required. Forward/inverse checks and persistence share one
+/// serializable snapshot. Original obligation and residual must exist.
+pub fn register_reviewed_factor_proposition(config:&DatabaseConfig,consumer:&str,
+    obligation_ref:&str,residual_ref:&str,da51_address:Option<String>,
+)->Result<ReopenedReviewedProposition,String>{
+    let mut client=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+    let mut tx=client.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(|e|e.to_string())?;
+    bounded(&mut tx)?;
+    let prepared=sensiblaw_formal_proof_bridge::prepare_reviewed_pnf_demand_tx(
+        &mut tx,obligation_ref,residual_ref,None,da51_address)?;
+    let reopened=reopen_reviewed_factor_proposition_tx(&mut tx,consumer,prepared.demand)?;
+    persist_formal_demand_tx(&mut tx,&reopened.demand).map_err(|e|e.to_string())?;
+    tx.commit().map_err(|e|e.to_string())?;
+    Ok(reopened)
 }

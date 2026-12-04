@@ -925,3 +925,6 @@ mod tests {
         assert!(!payment.claim_truth_promoted);
     }
 }
+
+mod reviewed_registration;
+pub use reviewed_registration::{ReviewedPnfDemandRegistration,prepare_reviewed_pnf_demand_tx,register_reviewed_pnf_demand};
