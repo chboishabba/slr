@@ -486,6 +486,7 @@ pub use generic_source_content_store::{
     canonical_opened_source_revision_ref, persist_generic_opened_text_source, load_generic_source_opening, generic_opening_digest,
     ScopedSourceSelection, install_scoped_source_selection_schema, prepare_scoped_source_selection, commit_scoped_source_selection, inspect_scoped_source_selection,
     advance_scoped_source_selection_pnf, advance_scoped_source_selection_formal, advance_scoped_source_selection_formal_next, advance_scoped_source_selection_numeric,
+    inspect_scoped_source_selection_formal_incidence,
     GenericSourceContentStoreError,
     PersistedGenericSourceContent, GENERIC_SOURCE_REVISION_SCHEMA_SQL,
 };

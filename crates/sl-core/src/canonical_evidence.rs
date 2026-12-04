@@ -496,6 +496,21 @@ impl SignedEvidenceFibre {
         self.alignments.insert(alignment_ref.into(), contribution);
         Ok(true)
     }
+    /// Checked withdrawal of an exact retained candidate occurrence, not
+    /// subtraction of a proposition's coarse trit. Historical persistence and
+    /// source-transition authority remain outside this in-memory projection.
+    pub fn withdraw_candidate(&mut self, expected:&SignedEvidenceContribution)
+        -> Result<bool,SignedEvidenceError>{
+        if !self.axis_members.contains_key(&expected.axis){return Err(SignedEvidenceError::ForeignAxis);}
+        match self.alignments.get(&expected.alignment_ref){
+            None=>return Ok(false),
+            Some(actual) if actual!=expected=>return Err(SignedEvidenceError::ConflictingReplay),
+            Some(_)=>(),
+        }
+        self.axis_members.get_mut(&expected.axis).expect("checked axis").remove(&expected.alignment_ref);
+        self.alignments.remove(&expected.alignment_ref);
+        Ok(true)
+    }
     pub fn inverse(&self, axis: &SignedEvidenceAxis) -> Option<Vec<&SignedEvidenceContribution>> {
         self.axis_members.get(axis).map(|members|
             members.iter().map(|r| &self.alignments[r]).collect())
@@ -565,5 +580,38 @@ mod signed_evidence_tests {
             assert_eq!(f, before);
             assert_eq!(f.status(&axis("foreign", "proposition-a")), None);
         }
+    }
+}
+
+
+#[cfg(test)]
+mod signed_withdrawal_inverse_tests{
+    use super::*;
+    use crate::balanced_ternary::Trit;
+    #[test]
+    fn withdrawal_preserves_distinct_support_and_zero_fibre(){
+        let a=SignedEvidenceAxis{consumer_scope_ref:"c".into(),proposition_ref:"p".into(),predicate_ref:"k".into()};
+        let mut f=SignedEvidenceFibre::new(vec![a.clone()]).unwrap();
+        // Seed exact retained coordinates in the same owner; this is a pure
+        // incidence fixture, not a source-authentication specimen.
+        for (id,sign) in [("a",Trit::Pos),("b",Trit::Pos),("n",Trit::Neg)]{
+            let row=SignedEvidenceContribution{axis:a.clone(),alignment_ref:id.into(),observation_ref:id.into(),
+                source_revision_ref:"r".into(),span_ref:"s".into(),span_kind:EvidenceSpanKind::WholeRevision,
+                value_ref:"v".into(),sign};
+            f.axis_members.get_mut(&a).unwrap().insert(id.into());
+            f.alignments.insert(id.into(),row);
+        }
+        assert_eq!(f.status(&a),Some(SignedEvidenceStatus::Both));
+        let old=f.alignments["a"].clone();
+        let mut foreign=old.clone();foreign.source_revision_ref="foreign".into();
+        assert_eq!(f.withdraw_candidate(&foreign),Err(SignedEvidenceError::ConflictingReplay));
+        assert_eq!(f.withdraw_candidate(&old),Ok(true));
+        assert_eq!(f.withdraw_candidate(&old),Ok(false));
+        assert_eq!(f.status(&a),Some(SignedEvidenceStatus::Both));
+        let n=f.alignments["n"].clone();f.withdraw_candidate(&n).unwrap();
+        assert_eq!(f.status(&a),Some(SignedEvidenceStatus::PositiveOnly));
+        let b=f.alignments["b"].clone();f.withdraw_candidate(&b).unwrap();
+        assert_eq!(f.status(&a),Some(SignedEvidenceStatus::Neither));
+        assert_eq!(f.inverse(&a).unwrap().len(),0);
     }
 }

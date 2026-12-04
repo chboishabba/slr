@@ -746,9 +746,7 @@ pub fn commit_scoped_source_selection(config:&DatabaseConfig,request:&ScopedSour
         to_regclass('execution.semantic_pnf_consumer_horizon_work_queue') IS NOT NULL",&[]).map_err(selection_pg)?;
     let formal=if schemas.get::<_,bool>(0){
         if !schemas.get::<_,bool>(1){return Err("partial formal owner".into());}
-        let ds=sensiblaw_formal_proof_bridge::load_open_source_demands_tx(&mut tx,&request.consumer_ref,&revisions)
-            .map_err(|e|e.to_string())?;
-        json!({"status":"direct_open_demand_candidates","demand_refs":ds.into_iter().map(|d|d.demand_ref).collect::<Vec<_>>()})
+        signed_formal_incidence_tx(&mut tx,&request.consumer_ref,before.as_deref(),&request.next_revision_ref)?
     }else{json!({"status":"held_formal_owner_absent","demand_refs":null})};
     let intervals:bool=schemas.get(2);let queue:bool=schemas.get(3);
     if intervals&&!queue{return Err("partial numeric consumer owner".into());}
@@ -825,6 +823,77 @@ mod scoped_selection_tests{
     }
 }
 
+
+/// Exact source membership, not signed truth. The two flags deliberately
+/// retain comparison demands requiring both predecessor and successor.
+fn formal_revision_membership(revisions:&[String],before:Option<&str>,after:&str)->(bool,bool){
+    (before.is_some_and(|r|revisions.iter().any(|v|v==r)),
+     revisions.iter().any(|v|v==after))
+}
+
+fn signed_formal_incidence_tx(tx:&mut postgres::Transaction<'_>,consumer:&str,before:Option<&str>,after:&str)
+    ->Result<serde_json::Value,String>{
+    use serde_json::json;
+    let mut revisions=vec![after.to_owned()];
+    revisions.extend(before.map(str::to_owned));
+    let ds=sensiblaw_formal_proof_bridge::load_open_source_demands_tx(tx,consumer,&revisions)
+        .map_err(|e|e.to_string())?;
+    let mut keys=Vec::with_capacity(ds.len());
+    let mut withdrawn=0usize;let mut arriving=0usize;let mut comparison=0usize;
+    for d in &ds{
+        let (old,new)=formal_revision_membership(&d.source_revision_refs,before,after);
+        let kind=match (old,new){
+            (true,false)=>{withdrawn+=1;"predecessor_only"},
+            (false,true)=>{arriving+=1;"successor_only"},
+            (true,true)=>{comparison+=1;"both_revisions"},
+            (false,false)=>return Err("foreign signed formal incidence".into()),
+        };
+        keys.push(json!({"demand_ref":d.demand_ref,"obligation_ref":d.obligation_ref,
+            "proposition_ref":d.proposition_ref,"residual_ref":d.residual_ref,
+            "pnf_revision_ref":d.pnf_revision_ref,"statement_language":d.statement_language,
+            "statement_digest":d.statement_digest,"source_revision_refs":d.source_revision_refs,
+            "dependent_refs":d.dependent_refs,"before_member":old,"after_member":new,
+            "membership":kind,"successor_only_candidate":new&&!old,
+            "query_policy_binding_required":true,"proof_transport_paid":false}));
+    }
+    Ok(json!({"status":"direct_open_demand_candidates","demand_refs":ds.iter().map(|d|&d.demand_ref).collect::<Vec<_>>(),
+        "signed_membership":keys,"predecessor_only_count":withdrawn,"successor_only_count":arriving,
+        "both_revisions_count":comparison,"direct_incidence_only":true,
+        "proposition_equivalence_paid":false,"proof_transport_paid":false,
+        "formal_frontier_closed":false,"late_registration_catchup_required":true}))
+}
+
+/// Reopen the current reviewed selection and refresh direct formal incidence
+/// in the same read snapshot. Historical receipt is immutable; late registered
+/// work is found without rescanning unrelated demands or rewriting history.
+pub fn inspect_scoped_source_selection_formal_incidence(config:&DatabaseConfig,request:&ScopedSourceSelection)
+    ->Result<serde_json::Value,String>{
+    use serde_json::json;
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(selection_pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start().map_err(selection_pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(selection_pg)?;
+    let (scope,transition,before)=require_selection_head_tx(&mut tx,request)?;
+    let incidence=signed_formal_incidence_tx(&mut tx,&request.consumer_ref,before.as_deref(),&request.next_revision_ref)?;
+    tx.commit().map_err(selection_pg)?;
+    Ok(json!({"schema":"slr.scoped-selection-formal-incidence.v1","scope_ref":scope,
+        "transition_ref":transition,"before_revision_ref":before,"after_revision_ref":request.next_revision_ref,
+        "incidence":incidence,"candidate_only":true,"proof_payment_created":false,
+        "historical_receipt_modified":false}))
+}
+
+#[cfg(test)]
+mod signed_formal_incidence_tests{
+    use super::*;
+    #[test]fn predecessor_successor_comparison_are_distinct(){
+        let refs=|v:&[&str]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>();
+        assert_eq!(formal_revision_membership(&refs(&["r1"]),Some("r1"),"r2"),(true,false));
+        assert_eq!(formal_revision_membership(&refs(&["r2"]),Some("r1"),"r2"),(false,true));
+        assert_eq!(formal_revision_membership(&refs(&["r1","r2"]),Some("r1"),"r2"),(true,true));
+        assert_eq!(formal_revision_membership(&refs(&["r3"]),Some("r1"),"r2"),(false,false));
+        assert_eq!(formal_revision_membership(&refs(&["r2"]),None,"r2"),(false,true));
+    }
+}
 
 /// The existing guarded numeric licence owner calls this within its own
 /// serializable snapshot. Only explicitly selected generic source scopes

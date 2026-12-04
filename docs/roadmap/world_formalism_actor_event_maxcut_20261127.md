@@ -1404,3 +1404,8 @@ The historical reviewed-PNF statement digest is a framed factor revision identit
 ### 2026-12-04 — source-derived JMD preimage selection
 
 For the two existing typed JMD premise families the producer can now reconstruct a missing preimage directly from the validated original replay, against the already registered exact digest. This is a restricted candidate inverse from original structured source factors, not a general PNF semantic reconstruction or new statement admission. It avoids an extra materialized preimage payload. The common lifecycle and original Lean ownership remain unchanged. Source-written; bounded recovery and no cross-row qualifier fixture retained, acceptance unpaid.
+
+
+### 2026-12-04 — signed formal successor incidence and exact support withdrawal
+
+Source-written. The original reviewed scoped source transition now retains exact before/after membership for each direct open formal demand, including the both-revision comparison case. The existing receipt's demand_refs/status remain compatible. A current-head guarded read-only inverse refreshes direct incidence to find late registration without rewriting historical transitions. This is not query/policy binding, proposition equivalence, proof transport, transitive invalidation or a closed frontier. Existing guarded licence withdrawal and successor H3/H6 owners are unchanged. In the existing canonical signed evidence fibre, exact candidate withdrawal preserves duplicate supports, contrary support, unresolved/empty axes, and rejects conflicting replay; no source-transition authority or persistent withdrawal is inferred. No new table, no CI, acceptance open.
