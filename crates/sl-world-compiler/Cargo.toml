@@ -11,3 +11,4 @@ sensiblaw-pg-source-store = { path = "../sl-pg-source-store" }
 sensiblaw-world-store = { path = "../sl-world-store" }
 sha2 = "0.10"
 thiserror = "1"
+tempfile = "3"
