@@ -244,6 +244,67 @@ pub fn publish_indexed_source_representation(db:&DatabaseConfig,packet:&ArticleP
     pg.ok_or("missing committed source representation".into())
 }
 
+/// Publish only the selected terminal search contributions and their
+/// completed entity image, using the original mention/RDF inverse. The
+/// full original source inventory is checked once per bounded batch.
+pub fn publish_indexed_source_enrichment(db:&DatabaseConfig,packet:&ArticlePacket,html:&[u8],
+    consumer:&str,campaign:&str,operation:&str,binding:&Value,ledger:&MentionLedger,readsets:&[Value])->Result<Value,String>{
+    let revision=string(binding,"source_revision_ref")?;let parser=string(binding,"parser_run_ref")?;
+    let language=string(binding,"language")?;
+    let chart=article_chart(packet,html)?;
+    if binding["render_sha256"]!=digest(html)||readsets.is_empty()||readsets.len()>32{
+        return Err("foreign or unbounded source enrichment".into());}
+    let mut keys=BTreeSet::<SearchKey>::new();let mut qids=BTreeSet::<String>::new();
+    for r in readsets{
+        let key:SearchKey=serde_json::from_str(string(r,"search_key")?).map_err(|e|e.to_string())?;
+        if key.language!=language||!keys.insert(key.clone()){return Err("foreign or duplicate enrichment key".into());}
+        let result=ledger.searches.get(&key).ok_or("missing typed terminal search")?;
+        let mut expected=BTreeSet::new();
+        if let Ok(search)=result{
+            if search.needs_page(){return Err("enrichment search still pending".into());}
+            for (page,_) in search.checked_pages(&key)?{
+                for h in page["candidates"].as_array().ok_or("missing original candidates")?{
+                    expected.insert(string(h,"qid_candidate")?.to_owned());
+                }
+            }
+        }
+        let mut actual=BTreeSet::new();
+        for e in r["entities"].as_array().ok_or("missing entity readset")?{
+            let qid:String=serde_json::from_str(string(e,"record_key")?).map_err(|e|e.to_string())?;
+            if !ledger.entities.contains_key(&qid)||!actual.insert(qid){return Err("missing or duplicate completed entity".into());}
+        }
+        if actual!=expected{return Err("incomplete terminal search entity image".into());}
+        qids.extend(actual);
+    }
+    if keys!=ledger.searches.keys().cloned().collect()||qids!=ledger.entities.keys().cloned().collect(){
+        return Err("foreign enrichment ledger members".into());}
+    let (_,_,_,pg)=query_native_source_report_with_delta(db,revision,parser,consumer,
+        &digest(chart.canonical_text.as_bytes()),&chart.source_ref,&chart.acquisition_ref,
+        |names,_native,_moments|{
+            validate_inventory(names,&chart.canonical_text)?;
+            let inventory_sha=digest(&serde_json::to_vec(names).map_err(|e|e.to_string())?);
+            let mut subset=names.clone();let mut demands=Vec::new();let mut seen=BTreeSet::new();
+            for d in names["demands"].as_array().ok_or("missing source demands")?{
+                if d["page_search_candidate"]!=true{continue;}
+                let k=SearchKey{literal:string(d,"candidate_search_literal")?.into(),language:language.into()};
+                if keys.contains(&k){seen.insert(k);demands.push(d.clone());}
+            }
+            if seen!=keys{return Err("enrichment key outside original mention inventory".into());}
+            subset["demands"]=json!(demands);
+            let (associations,nominations,_receipt)=collect_mentions(packet,html,&subset,language,ledger)?;
+            let nominations=nominations.into_iter().collect::<BTreeSet<_>>().into_iter()
+                .map(|(route,witness_ref)|json!({"route":route,"witness_ref":witness_ref})).collect::<Vec<_>>();
+            let route=string(&packet.receipt,"candidate_route")?;
+            Ok(Some(json!({"schema":"slr.source-candidate-delta.v1","article_route":route,
+                "associations":associations,"nominations":nominations,"candidate_only":true,
+                "proof_payment_created":false,"world_truth_paid":false,
+                "source_enrichment":{"schema":"slr.source-discovery-enrichment.v1","article_route":route,
+                    "campaign_ref":campaign,"operation_ref":operation,"binding":binding,
+                    "mention_inventory_sha256":inventory_sha,"search_readsets":readsets,"candidate_only":true}})))
+        }).map_err(|e|e.to_string())?;
+    pg.ok_or("missing committed enrichment".into())
+}
+
 fn reenter_checked_source_report(campaign:&mut Campaign,graph:&mut GapWorldGraph,
     packet:&ArticlePacket,html:&[u8],revision:&str,parser_run:&str,language:&str,
     ledger:&MentionLedger,names:Value,native:Value,moments:Value)->Result<Value,String>{

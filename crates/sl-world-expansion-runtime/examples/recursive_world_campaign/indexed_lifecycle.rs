@@ -566,6 +566,57 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             prepared["render_sha256"]=json!(sha(&html));
             emit(prepared)
         }
+        "publish-deferred-enrichment"=>{
+            if a.len()!=7||a[6]!="--commit"{return Err("publish-deferred-enrichment CONSUMER CAMPAIGN OPERATION MAX_SEARCHES --commit".into());}
+            let db=load_database_config(None)?;let c=&a[2];let g=&a[3];let op=&a[4];
+            let limit:i64=a[5].parse()?;
+            if !(1..=32).contains(&limit){return Err("invalid enrichment batch".into());}
+            let active=sensiblaw_pg_source_store::reopen_provider_workset_binding(&db,c,g,Some(op.as_str()))?
+                .ok_or("no compatible deferred discovery")?;
+            let plan=focused_search_plan(&db,c,g,&active)?;
+            let focus:Vec<String>=serde_json::from_value(plan["focused_keys"].clone())?;
+            let binding=&active["binding"];
+            let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(&db,c,g,op,binding)?;
+            let selected=pg.unpublished_focused_searches(&focus,limit)?;
+            let searches=pg.completed_focused_searches(&selected)?.into_iter().collect::<BTreeMap<_,_>>();
+            if searches.len()!=selected.len(){return Err("changed completed enrichment search".into());}
+            let mut all_entities=BTreeSet::new();let mut images=BTreeMap::new();
+            for (key,bytes) in &searches{
+                let entities=focused_terminal_entities(key,bytes)?;
+                all_entities.extend(entities.iter().cloned());images.insert(key.clone(),entities);
+            }
+            let all_entities=all_entities.into_iter().collect::<Vec<_>>();
+            let entities=pg.completed_focused_records("entity",&all_entities)?.into_iter().collect::<BTreeMap<_,_>>();
+            let mut ledger=MentionLedger::default();let mut readsets=Vec::new();let mut held=0usize;
+            for (key,bytes) in searches{
+                let image=images.get(&key).ok_or("missing terminal search image")?;
+                if image.iter().any(|q|!entities.contains_key(q)){held+=1;continue;}
+                let (actual,result):(SearchKey,Result<MentionSearch,String>)=serde_json::from_slice(&bytes)?;
+                if serde_json::to_string(&actual)?!=key{return Err("changed search key".into());}
+                ledger.searches.insert(actual,result);
+                let mut entity_refs=Vec::new();
+                for q in image{
+                    let raw=entities.get(q).ok_or("missing terminal entity")?;
+                    let (qid,result):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(raw)?;
+                    if serde_json::to_string(&qid)?!=*q{return Err("foreign entity enrichment key".into());}
+                    ledger.entities.insert(qid,result.map(AcquiredEntityRdf::from));
+                    entity_refs.push(json!({"record_key":q,"payload_sha256":sha(raw)}));
+                }
+                readsets.push(json!({"search_key":key,"search_payload_sha256":sha(&bytes),"entities":entity_refs}));
+            }
+            if readsets.is_empty(){
+                return emit(json!({"status":"no_ready_unpublished_focused_search_contribution","selected":selected.len(),
+                    "held_pending_entities":held,"exhaustive_discovery_paid":false,"candidate_only":true}));
+            }
+            let acquisition=sensiblaw_pg_source_store::reopen_native_candidate_acquisition_operation(&db,c,g,op)?;
+            let packet:ArticlePacket=serde_json::from_value(acquisition["committed_outcome"]["result"]["Ok"].clone())?;
+            packet.reopen(required(&packet.receipt,"candidate_route")?)?;
+            let (_,html)=sensiblaw_pg_source_store::read_native_acquisition_render(&db,c,g,op)?.ok_or("missing retained render")?;
+            let mut result=publish_indexed_source_enrichment(&db,&packet,&html,c,g,op,binding,&ledger,&readsets)?;
+            result["selected_searches"]=json!(selected.len());result["held_pending_entities"]=json!(held);
+            result["provider_called"]=json!(false);
+            emit(result)
+        }
         "nominate-represented-source-work"=>{
             if a.len()!=6||a[5]!="--commit"{return Err("nominate-represented-source-work CONSUMER CAMPAIGN OPERATION --commit".into());}
             let db=load_database_config(None)?;

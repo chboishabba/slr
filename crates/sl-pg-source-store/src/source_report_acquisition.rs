@@ -267,6 +267,23 @@ pub fn reopen_native_candidate_acquisition(config:&DatabaseConfig,consumer:&str,
     tx.rollback().map_err(pg)?;Ok(result)
 }
 
+/// Reopen an exact original acquisition without local selection files.
+/// The sealed selection and outcome are immutable, including after the
+/// source slot is released. Reuse the original full coordinate inverse.
+pub fn reopen_native_candidate_acquisition_operation(config:&DatabaseConfig,c:&str,g:&str,op:&str)->Result<Value,String>{
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let row=tx.query_opt("SELECT expected_sequence,expected_head_ref,selection_bytes
+       FROM ingest.source_report_acquisition WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3",
+       &[&c,&g,&op]).map_err(pg)?.ok_or("unknown original acquisition operation")?;
+    let sequence:i64=row.get(0);let head:String=row.get(1);let bytes:Vec<u8>=row.get(2);
+    tx.rollback().map_err(pg)?;
+    let result=reopen_native_candidate_acquisition(config,c,g,sequence,&head,&bytes)?;
+    if result["operation_ref"]!=op{return Err("foreign operation inverse".into());}
+    Ok(result)
+}
+
 /// Outcome is a candidate-only typed Result<ArticlePacket,String> encoded by
 /// the existing Rust campaign caller, after ArticlePacket::reopen + stage.
 /// This store checks envelope/route/digest, not the original provider parser.
