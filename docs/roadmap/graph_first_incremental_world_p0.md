@@ -519,3 +519,32 @@ output incidence derivation and scheduling/withdrawal consumption still
 need the existing PG owners. Acceptance fixture covers a cyclic two-step
 closure, unrelated consumers, bounds and absent edges. No new schema or
 dependencies; no compile, kernel, PG or CI acceptance performed.
+
+
+## Exact resolved import observations and independent issuer compatibility
+
+Source-written. The existing Lean declaration observer now asks Lean's own
+findOLean for each module in the observed environment header and retains the
+resolved canonical path alongside the module name. Native
+observe_resolved_import_bytes hashes the exact resolved .olean and existing
+split .olean.private/.olean.server files, subject to explicit local search
+roots, duplicate/inventory checks and a caller byte bound. Physical files
+deduplicate within one invocation. It is a post-execution observation only;
+the trusted isolated checker must bind the bytes actually loaded, pin the
+toolchain/runtime, and independently verify the generated source. The helper
+is not yet invoked by default in the bounded producer attempt: full import
+hashing needs shared/checkpointed execution and an outer time budget.
+Fixtures source-written, not executed.
+
+Original ITIR formal_tools._handoff_eligible currently requires the transport
+content digest, source digest and artifact digest to be equal. The original
+agda_preflight Lean runner checks a source file in a Git checkout; it is not
+an isolated generated module DAG runner. Do not pass a generated leaf as
+though it existed at the original mathematical owner's Git path. A compatible
+first issuer can use an actual immutable Git-located generated source artifact
+(the legacy artifact digest remains its source bytes) with separately retained
+compiled witness/.olean and environment digests in the checked product.
+Alternatively an explicitly versioned generated-artifact authority contract
+must preserve the Git owner anchor separately. No fake locator, no
+actor-supplied successful flag, no new authority. Native independent execution
+and receipt publication remain unpaid; no new schema or dependencies.

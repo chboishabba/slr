@@ -739,7 +739,7 @@ pub fn factored_declaration_observers(manifest:&Value)
         }
         let name=part.theorem_name;
         let ty=part.theorem_type;
-        let source=format!("import Jmd_{h}\nimport Lean.Util.CollectAxioms\nopen Lean Wikidata Wikidata.Slr.GwbWorldGraph SlrGeneratedJmd\nexample : {ty} := {name}\nrun_cmd do\n  let env ← getEnv\n  let name := `{name}\n  match env.checked.get.find? name with\n  | some (.thmInfo info) =>\n    let axioms ← Lean.collectAxioms name\n    let result := Json.mkObj [\n      (\"schema\", toJson (\"slr.jmd-elaborated-theorem.v2\" : String)),\n      (\"declaration\", toJson name.toString),\n      (\"level_params\", toJson (info.levelParams.map Name.toString)),\n      (\"type_expr_repr\", toJson (reprStr info.type)),\n      (\"proof_expr_repr\", toJson (reprStr info.value)),\n      (\"axioms\", toJson (axioms.map Name.toString)),\n      (\"imported_modules\", toJson (env.header.moduleNames.map Name.toString))]\n    logInfo m!\"SLR_JMD_ELABORATED_THEOREM {{result.compress}}\"\n  | _ => throwError \"expected theorem not found\"\n#print axioms {name}\n");
+        let source=format!("import Jmd_{h}\nimport Lean.Util.CollectAxioms\nimport Lean.Util.Path\nopen Lean Wikidata Wikidata.Slr.GwbWorldGraph SlrGeneratedJmd\nexample : {ty} := {name}\nrun_cmd do\n  let env ← getEnv\n  let name := `{name}\n  match env.checked.get.find? name with\n  | some (.thmInfo info) =>\n    let axioms ← Lean.collectAxioms name\n    let imported ← env.header.moduleNames.mapM fun moduleName => do\n      let path ← Lean.findOLean moduleName\n      let canonical ← IO.FS.realPath path\n      pure (Json.mkObj [(\"module\", toJson moduleName.toString), (\"path\", toJson canonical.toString)])\n    let result := Json.mkObj [\n      (\"schema\", toJson (\"slr.jmd-elaborated-theorem.v2\" : String)),\n      (\"declaration\", toJson name.toString),\n      (\"level_params\", toJson (info.levelParams.map Name.toString)),\n      (\"type_expr_repr\", toJson (reprStr info.type)),\n      (\"proof_expr_repr\", toJson (reprStr info.value)),\n      (\"axioms\", toJson (axioms.map Name.toString)),\n      (\"imported_modules\", toJson (env.header.moduleNames.map Name.toString)),\n      (\"resolved_imports\", toJson imported)]\n    logInfo m!\"SLR_JMD_ELABORATED_THEOREM {{result.compress}}\"\n  | _ => throwError \"expected theorem not found\"\n#print axioms {name}\n");
         if let Some(old)=result.insert(h.to_owned(),(source.clone(),name.clone())){
             if old!=(source,name){return Err("conflicting declaration observer".into());}
         }
@@ -774,6 +774,93 @@ pub fn decode_factored_declaration_observation(log:&[u8],name:&str)->Result<Valu
     // not in every compact application/observation receipt.
     value.as_object_mut().ok_or("missing theorem observation object")?.remove("proof_expr_repr");
     Ok(value)
+}
+
+/// Exact byte observations of the paths resolved by Lean itself. Only
+/// paths under the operator-supplied local search roots may be read.
+/// This runs after an observation; it does NOT prove the same bytes were
+/// loaded during execution or that the environment is isolated.
+pub fn observe_resolved_import_bytes(observation:&Value,roots:&[std::path::PathBuf],
+    max_total:u64)->Result<Value,String>{
+    use std::{collections::{BTreeMap,BTreeSet},fs,io::Read,path::{Path,PathBuf}};
+    let allowed=roots.iter().map(|r|fs::canonicalize(r).map_err(|e|e.to_string()))
+        .collect::<Result<Vec<_>,_>>()?;
+    let names=observation["imported_modules"].as_array().ok_or("missing imported modules")?;
+    let expected=names.iter().map(|v|v.as_str().ok_or("invalid imported module"))
+        .collect::<Result<BTreeSet<_>,_>>()?;
+    let imports=observation["resolved_imports"].as_array().ok_or("missing Lean-resolved paths")?;
+    if expected.len()!=names.len()||imports.len()!=expected.len()||imports.len()>16384{
+        return Err("invalid bounded import inventory".into());
+    }
+    let mut total=0u64;
+    let mut rows=BTreeMap::<String,Value>::new();
+    let mut physical=BTreeMap::<PathBuf,Value>::new();
+    let mut read=|path:&Path|->Result<Value,String>{
+        let canonical=fs::canonicalize(path).map_err(|e|e.to_string())?;
+        if !allowed.iter().any(|root|canonical.starts_with(root)){
+            return Err("import outside observed search roots".into());
+        }
+        if let Some(v)=physical.get(&canonical){return Ok(v.clone());}
+        let mut file=fs::File::open(&canonical).map_err(|e|e.to_string())?;
+        let before=file.metadata().map_err(|e|e.to_string())?;
+        if !before.is_file()||before.len()>max_total.saturating_sub(total){
+            return Err("import byte observation bound".into());
+        }
+        let mut h=Sha256::new();let mut buffer=[0u8;65536];let mut size=0u64;
+        loop{
+            let n=file.read(&mut buffer).map_err(|e|e.to_string())?;
+            if n==0{break;}
+            size=size.checked_add(n as u64).ok_or("import byte overflow")?;
+            if size>max_total.saturating_sub(total){return Err("import byte observation bound".into());}
+            h.update(&buffer[..n]);
+        }
+        let after=file.metadata().map_err(|e|e.to_string())?;
+        if size!=before.len()||before.len()!=after.len()||before.modified().ok()!=after.modified().ok(){
+            return Err("import changed during byte observation".into());
+        }
+        total=total.checked_add(size).ok_or("import byte overflow")?;
+        let result=json!({"sha256":format!("{:x}",h.finalize()),"bytes":size});
+        physical.insert(canonical,result.clone());
+        Ok(result)
+    };
+    for item in imports{
+        let name=item["module"].as_str().ok_or("missing resolved module")?;
+        let path=PathBuf::from(item["path"].as_str().ok_or("missing resolved path")?);
+        if !expected.contains(name)||!path.is_absolute()||path.extension().and_then(|s|s.to_str())!=Some("olean"){
+            return Err("foreign Lean-resolved module".into());
+        }
+        let mut parts=BTreeMap::<String,Value>::new();
+        parts.insert("olean".into(),read(&path)?);
+        // Optional split artifacts, if present, have separate byte identities.
+        for kind in ["olean.private","olean.server"]{
+            let companion=path.with_extension(kind);
+            if companion.try_exists().map_err(|e|e.to_string())?{
+                parts.insert(kind.into(),read(&companion)?);
+            }
+        }
+        if rows.insert(name.to_owned(),json!(parts)).is_some(){return Err("duplicate resolved module".into());}
+    }
+    let value=json!({"schema":"slr.lean-resolved-import-bytes.v1","modules":rows});
+    Ok(json!({"inventory":value,"inventory_sha256":hash(&serde_json::to_vec(&value).map_err(|e|e.to_string())?),
+        "distinct_files":physical.len(),"bytes_observed":total,
+        "same_bytes_loaded_paid":false,"independent_referee_paid":false}))
+}
+
+#[cfg(test)]
+#[test]
+fn resolved_import_inventory_rejects_missing_duplicate_and_escape(){
+    let root=std::env::temp_dir().join(format!("slr-jmd-import-observation-{}",std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path=root.join("Test.olean");std::fs::write(&path,b"test").unwrap();
+    let observation=json!({"imported_modules":["Test"],"resolved_imports":[{"module":"Test","path":path}]});
+    let a=observe_resolved_import_bytes(&observation,&[root.clone()],1024).unwrap();
+    assert_eq!(a["distinct_files"],1);
+    assert!(observe_resolved_import_bytes(&observation,&[],1024).is_err());
+    assert!(observe_resolved_import_bytes(&observation,&[root.clone()],1).is_err());
+    let mut bad=observation.clone();
+    bad["resolved_imports"]=json!([]);
+    assert!(observe_resolved_import_bytes(&bad,&[root.clone()],1024).is_err());
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[cfg(test)]
