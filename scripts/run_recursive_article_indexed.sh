@@ -76,7 +76,8 @@ if jq -e '.published==true and .candidate_only==true' "$dir/render-status.json" 
   cat "$dir/render-status.json";rm "$pointer";exit 3
 fi
 jq -e '.render_ready==true and .candidate_only==true' "$dir/render-status.json" >/dev/null
-if [[ ! -s "$dir/prepared.json" ]];then
+historical="$(jq -er '.historical_continuation // false | tostring' "$dir/render-status.json")"
+if [[ "$historical" == true || ! -s "$dir/prepared.json" ]];then
   driver prepare-indexed "$pin" "$dir/render.html" spacy "$SLR_PARSER_VERSION" "$SLR_PARSER_MODEL" "$SLR_PARSER_CONFIG_JSON" --commit >"$dir/prepared.json.tmp"
   mv "$dir/prepared.json.tmp" "$dir/prepared.json"
 fi
@@ -85,7 +86,15 @@ jq -e --arg v "$SLR_PARSER_VERSION" --arg m "$SLR_PARSER_MODEL" --arg c "$SLR_PA
     and .acquisition_operation_ref==$r[0].operation_ref and .render_sha256==$r[0].html_sha256' "$dir/prepared.json" >/dev/null
 rev="$(jq -er '.source_revision_ref' "$dir/prepared.json")"
 parser="$(jq -er '.parser_run_ref' "$dir/prepared.json")"
-if [[ ! -s "$dir/final.json" ]];then
+if [[ "$historical" == true ]];then
+  # An adopted historical parser product must reopen strictly. Never
+  # invoke repair or parser workers just because local exports disappeared.
+  call "$WORKER" reopen-warm "$parser" >"$dir/final.json.tmp"
+  jq -e --arg p "$parser" --arg r "$rev" '.schema=="slr.strict-warm-reopen.v1"
+    and .parser_run_ref==$p and .source_revision_ref==$r and .strict_read_only_transaction==true
+    and .repair_invoked==false and .candidate_pnf_reopen_complete==true' "$dir/final.json.tmp" >/dev/null
+  mv "$dir/final.json.tmp" "$dir/final.json"
+elif [[ ! -s "$dir/final.json" ]];then
   call "$WORKER" status "$parser" >"$dir/worker-status.json.tmp"
   mv "$dir/worker-status.json.tmp" "$dir/worker-status.json"
   if ! jq -e --arg p "$parser" '.parser_run_ref==$p and .queued==0 and .leased==0 and .unattempted_semantic_regions==0' "$dir/worker-status.json" >/dev/null;then

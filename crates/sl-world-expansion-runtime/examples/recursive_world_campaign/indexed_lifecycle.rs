@@ -7,6 +7,36 @@ use sensiblaw_pg_source_store::{DatabaseConfig,reserve_native_candidate_acquisit
     read_native_candidate_provider_records,record_native_candidate_provider_record,
     reopen_native_candidate_campaign_step,reopen_native_source_candidate_delta};
 
+// Exact bounded inverse of the original sealed archival file format.
+// No local legacy directory, network provider or fabricated receipt.
+fn archived_active_file(db:&DatabaseConfig,c:&str,g:&str,route:&str,name:&str)->Res<Vec<u8>>{
+    let path=format!("articles/{}/{}",sha(route.as_bytes()),name);
+    let read=|key:Value|->Res<Vec<u8>>{
+        Ok(sensiblaw_pg_source_store::read_native_candidate_adopted_record(db,c,g,"artifact",&serde_json::to_string(&key)?)?
+            .ok_or_else(||format!("missing sealed active artifact {path}"))?)
+    };
+    let m:Value=serde_json::from_slice(&read(json!([path,"file"]))?)?;
+    let size=m["byte_count"].as_u64().ok_or("missing archive size")?;
+    let chunks=m["chunk_count"].as_u64().ok_or("missing archive chunks")?;
+    let chunk_size=8*1024*1024u64;
+    if m["relative_path"]!=path||m["chunk_size"]!=chunk_size||size==0
+        ||size>sensiblaw_pg_source_store::IMPORT_MAX_BYTES as u64||chunks!=(size+chunk_size-1)/chunk_size{
+        return Err("invalid sealed active artifact geometry".into());
+    }
+    let mut raw=Vec::with_capacity(size as usize);
+    for i in 0..chunks{
+        let bytes=read(json!([path,"chunk",i]))?;
+        if bytes.len() as u64!=(size-i*chunk_size).min(chunk_size){return Err("archive chunk size mismatch".into());}
+        raw.extend(bytes);
+    }
+    if sha(&raw)!=required(&m,"sha256")?{return Err("archive file digest mismatch".into());}
+    Ok(raw)
+}
+fn historical_selection(bytes:&[u8])->Res<bool>{
+    let v:Value=serde_json::from_slice(bytes)?;
+    Ok(v["historical_continuation"].is_object())
+}
+
 fn pinned(root:&Path,path:&Path)->Res<(Value,Vec<u8>,Selection)>{
     let pin=value(path)?;
     if pin["schema"]!="slr.native-candidate-acquisition-pin.v1"{return Err("foreign acquisition pin".into());}
@@ -181,11 +211,24 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             packet.reopen(&selection.route)?;
             let dir=Path::new(&a[3]);fs::create_dir_all(dir)?;
             let html_path=dir.join("render.html");let receipt_path=dir.join("render-receipt.json");
+            let historical=historical_selection(&bytes)?;
             let retained=sensiblaw_pg_source_store::read_native_acquisition_render(&db,c,g,op)?;
             let (receipt,html,called)=match retained{
                 Some((receipt,html))=>(receipt,html,false),
                 None=>{
                     if reopen_only{return Err("no canonical PG rendering to reopen; migration or acquisition held".into());}
+                    if historical{
+                        // Migration is explicit through the existing --acquire
+                        // authority; it never calls the provider for this route.
+                        let html=archived_active_file(&db,c,g,&selection.route,"render.html")?;
+                        let receipt:Value=serde_json::from_slice(&archived_active_file(&db,c,g,&selection.route,"render-receipt.json")?)?;
+                        let chart=article_chart(&packet,&html)?;
+                        for (k,v) in chart.projection.as_object().ok_or("invalid rendering projection")?{
+                            if receipt.get(k)!=Some(v){return Err("historical rendering projection mismatch".into());}
+                        }
+                        sensiblaw_pg_source_store::record_native_acquisition_render(&db,c,g,op,&receipt,&html)?;
+                        (receipt,html,false)
+                    }else{
                     if receipt_path.exists()||html_path.exists(){
                         return Err("unadopted legacy render cache; explicit migration required".into());
                     }
@@ -193,6 +236,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                     article_chart(&packet,&html)?;
                     sensiblaw_pg_source_store::record_native_acquisition_render(&db,c,g,op,&receipt,&html)?;
                     (receipt,html,true)
+                    }
                 }
             };
             let chart=article_chart(&packet,&html)?;
@@ -209,7 +253,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             if fs::read(&receipt_path).ok().as_deref()!=Some(rb.as_slice()){write_atomic(&receipt_path,&rb)?;}
             emit(json!({"render_ready":true,"operation_ref":op,"html_sha256":sha(&html),
                 "html":html_path,"projection":chart.projection,"provider_called":called,"render_provider_called":called,
-                "pg_render_reopened":!called,"candidate_only":true}))
+                "pg_render_reopened":!called,"historical_continuation":historical,"candidate_only":true}))
         }
         "prepare-indexed"=>{
             if a.len()!=9||a[8]!="--commit"{return Err("prepare-indexed PIN_JSON RENDER_HTML PARSER VERSION MODEL CONFIG --commit".into());}
@@ -225,8 +269,24 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                 required(&pin,"consumer_ref")?,required(&pin,"campaign_ref")?,required(&r,"operation_ref")?)?
                 .ok_or("missing PG rendering product")?;
             if retained!=html{return Err("foreign prepared rendering bytes".into());}
-            let mut prepared=prepare_article_chart(&db,&packet,&html,&a[4],&a[5],&a[6],&a[7],true)?;
-            prepared["parser_identity"]=json!({"parser":a[4],"version":a[5],"model":a[6],"config":a[7]});
+            let historical=historical_selection(&bytes)?;
+            let identity=json!({"parser":a[4],"version":a[5],"model":a[6],"config":a[7]});
+            let mut prepared=if historical{
+                let c=required(&pin,"consumer_ref")?;let g=required(&pin,"campaign_ref")?;
+                let p:Value=serde_json::from_slice(&archived_active_file(&db,c,g,&selection.route,"prepared.json")?)?;
+                let chart=article_chart(&packet,&html)?;
+                let revision=sensiblaw_pg_source_store::canonical_generic_source_revision_ref(
+                    &chart.source_ref,"wikimedia",&chart.acquisition_ref,&sha(chart.canonical_text.as_bytes()),"text/plain");
+                if p["projection"]!=chart.projection||p["source_revision_ref"]!=revision
+                    ||p["candidate_only"]!=true||p["world_truth_paid"]!=false||p["parser_identity"]!=identity{
+                    return Err("historical prepared identity mismatch".into());
+                }
+                sensiblaw_pg_source_store::verify_retained_parser_preparation(&db,&revision,required(&p,"parser_run_ref")?,
+                    &chart.source_ref,&chart.acquisition_ref,&chart.canonical_text,&a[4],&a[5],&a[6],&a[7])?;
+                p
+            }else{prepare_article_chart(&db,&packet,&html,&a[4],&a[5],&a[6],&a[7],true)?};
+            prepared["parser_identity"]=identity;
+            prepared["historical_continuation"]=json!(historical);
             prepared["acquisition_operation_ref"]=r["operation_ref"].clone();
             prepared["render_sha256"]=json!(sha(&html));
             emit(prepared)

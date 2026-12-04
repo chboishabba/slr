@@ -501,7 +501,7 @@ pub use db_native_parser::{
     load_claimed_job_text, load_parser_evidence_region, audit_candidate_pnf_evidence,
     parser_product_key, parser_run_ref, parser_run_state, persist_parser_residual,
     persist_parser_success, persist_parser_success_with_entities,
-    renew_parser_job_lease, start_parser_run, ClaimedParserJob,
+    renew_parser_job_lease, start_parser_run, verify_retained_parser_preparation, ClaimedParserJob,
     DbNativeParserError, DbNativeParserSnapshot, DbNativeParserWriter, ParserArtifactRecord,
     ParserEnqueueReceipt, ParserEntityRecord, ParserRegionJobSpec, ParserRunReceipt, ParserRunState,
     ParserTokenRecord, ParserEvidenceRegion,

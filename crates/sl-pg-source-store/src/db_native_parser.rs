@@ -711,6 +711,34 @@ pub fn install_db_native_parser_schema(
     Ok(())
 }
 
+/// Exact read-only reopening of the original parser configuration and
+/// canonical source chart. Never queues a job or installs schema.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_retained_parser_preparation(config:&DatabaseConfig,revision:&str,run:&str,
+    source_ref:&str,acquisition_ref:&str,text:&str,family:&str,version:&str,model:&str,raw_config:&str)
+    ->Result<(),DbNativeParserError>{
+    let canonical=canonical_json_text(raw_config)?;
+    let digest=sha256_ref(&[&canonical]);
+    if parser_run_ref(revision,family,version,model,&digest)!=run{return Err(DbNativeParserError::SourceRevisionMismatch);}
+    let mut client=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start()?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'")?;
+    let row=tx.query_opt("SELECT 1 FROM ingest.parser_run p
+        JOIN ingest.generic_source_revision r USING(source_revision_ref)
+        JOIN corpus.document d ON d.document_ref=r.document_ref
+        JOIN corpus.canonical_content c ON c.canonical_ref=d.canonical_ref
+        WHERE p.parser_run_ref=$1 AND p.source_revision_ref=$2 AND p.parser_family=$3
+          AND p.parser_version=$4 AND p.model_ref=$5 AND p.config_digest_ref=$6 AND p.config_json=$7
+          AND r.source_ref=$8 AND r.acquisition_receipt_ref=$9 AND r.content_digest_ref=$10
+          AND c.payload=$11 AND p.candidate_only AND NOT p.creates_semantic_authority
+          AND NOT p.applicability_promoted AND NOT p.claim_truth_promoted
+          AND r.candidate_only AND NOT r.creates_semantic_authority AND NOT r.applicability_promoted AND NOT r.claim_truth_promoted",
+        &[&run,&revision,&family,&version,&model,&digest,&canonical,&source_ref,&acquisition_ref,
+          &sha256_content_ref(text.as_bytes()),&text.as_bytes()])?;
+    if row.is_none(){return Err(DbNativeParserError::SourceRevisionMismatch);}
+    tx.rollback()?;Ok(())
+}
+
 pub fn start_parser_run(
     config: &DatabaseConfig,
     source_revision_ref: &str,
