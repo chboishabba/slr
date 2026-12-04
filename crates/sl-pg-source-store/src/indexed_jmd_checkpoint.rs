@@ -311,15 +311,33 @@ impl IndexedJmdPreparationSnapshot {
     let selected=self.selected.get(work).ok_or("missing selected work")?;
     let demand=selected["demand"]["demand_ref"].as_str().ok_or("missing selected demand")?;
     let preimage=self.preimages.get(demand).ok_or("missing selected preimage observation")?;
+    let preimage_digest=preimage.as_ref().map(|b|hash(b));
+    let report=if preimage.is_none(){self.report.as_ref().map(|(status,b)|json!({"exit_code":status,"sha256":hash(b)}))}else{None};
+    self.work_digest_from_observations(work,selected,demand,&preimage_digest,&hash(&self.raw),report.as_ref())
+ }
+ /// All singleton projections share one input hash, one observed report
+ /// hash and one hash per distinct present preimage. No per-work byte scan.
+ pub fn work_readset_sha256s(&self)->Result<std::collections::BTreeMap<String,String>,String>{
+    let input=hash(&self.raw);
+    let report=self.report.as_ref().map(|(status,b)|json!({"exit_code":status,"sha256":hash(b)}));
+    let preimages:std::collections::BTreeMap<_,_>=self.preimages.iter()
+        .map(|(d,p)|(d.as_str(),p.as_ref().map(|b|hash(b)))).collect();
+    self.selected.iter().map(|(work,selected)|{
+        let demand=selected["demand"]["demand_ref"].as_str().ok_or("missing selected demand")?;
+        let preimage=preimages.get(demand).ok_or("missing selected preimage observation")?;
+        Ok((work.clone(),self.work_digest_from_observations(work,selected,demand,preimage,&input,report.as_ref())?))
+    }).collect()
+ }
+ fn work_digest_from_observations(&self,work:&str,selected:&Value,demand:&str,preimage:&Option<String>,
+    input:&str,report:Option<&Value>)->Result<String,String>{
     let observes_report=preimage.is_none();
     if observes_report&&!self.report_observed{return Err("missing required report observation".into());}
-    // Hash precisely the projection, without copying the shared input or report bytes.
-    let preimages=std::collections::BTreeMap::from([(demand,preimage.as_ref().map(|b|hash(b)))]);
+    let preimages=std::collections::BTreeMap::from([(demand,preimage)]);
     let selected=std::collections::BTreeMap::from([(work,selected)]);
-    let report=if observes_report{self.report.as_ref().map(|(status,b)|json!({"exit_code":status,"sha256":hash(b)}))}else{None};
     let value=json!({"schema":"slr.indexed-jmd-preparation-digest.v1",
-        "pin":self.pin,"input_sha256":hash(&self.raw),"selected":selected,
-        "preimages":preimages,"report_observed":observes_report,"report":report});
+        "pin":self.pin,"input_sha256":input,"selected":selected,
+        "preimages":preimages,"report_observed":observes_report,
+        "report":if observes_report{report}else{None}});
     Ok(hash(&serde_json::to_vec(&value).map_err(|e|e.to_string())?))
  }
  /// Versioned digest of the same actual observation projection as the
@@ -434,6 +452,7 @@ mod work_projection_tests {
        report_observed:false,report:None};
     let da=batch.work_readset_sha256("wa").unwrap();
     let db=batch.work_readset_sha256("wb").unwrap();
+    assert_eq!(batch.work_readset_sha256s().unwrap(),BTreeMap::from([("wa".into(),da.clone()),("wb".into(),db.clone())]));
     assert_eq!(da,singleton.readset_sha256().unwrap());
     batch.report=Some((0,vec![4]));
     assert_eq!(da,batch.work_readset_sha256("wa").unwrap());
