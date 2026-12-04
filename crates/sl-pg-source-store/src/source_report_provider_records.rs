@@ -120,8 +120,11 @@ fn read_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,kind:&str,key:&str)->Result<
 }
 /// Exact current key, falling back to the adopted original manifest only.
 pub fn read_native_candidate_provider_record(config:&DatabaseConfig,c:&str,g:&str,kind:&str,key:&str)->Result<Option<Vec<u8>>,String>{
-    scope(c,g,kind,key)?;
     let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    read_provider_on_client(&mut db,c,g,kind,key)
+}
+fn read_provider_on_client(db:&mut Client,c:&str,g:&str,kind:&str,key:&str)->Result<Option<Vec<u8>>,String>{
+    scope(c,g,kind,key)?;
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
     let result=read_on_tx(&mut tx,c,g,kind,key)?.map(|(_,_,b)|b);
@@ -178,6 +181,11 @@ pub fn read_native_candidate_provider_records(config:&DatabaseConfig,c:&str,g:&s
 /// does not establish truth or validate provider protocol itself.
 pub fn record_native_candidate_provider_record(config:&DatabaseConfig,c:&str,g:&str,operation:&str,
     kind:&str,key:&str,prior_sha:Option<&str>,bytes:&[u8])->Result<Value,String>{
+    let mut db=workset_tx(config)?;
+    record_provider_on_client(&mut db,c,g,operation,kind,key,prior_sha,bytes)
+}
+fn record_provider_on_client(db:&mut Client,c:&str,g:&str,operation:&str,
+    kind:&str,key:&str,prior_sha:Option<&str>,bytes:&[u8])->Result<Value,String>{
     scope(c,g,kind,key)?;
     if operation.is_empty()||bytes.len()>crate::source_report_campaign_import::IMPORT_MAX_BYTES{return Err("invalid provider payload bound".into());}
     let payload:Value=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
@@ -188,7 +196,6 @@ pub fn record_native_candidate_provider_record(config:&DatabaseConfig,c:&str,g:&
     if !(result.get("Ok").is_some_and(Value::is_object)||result.get("Err").and_then(Value::as_str).is_some_and(|s|!s.is_empty())){
         return Err("invalid provider result".into());}
     let sha=hash(bytes);let size=i64::try_from(bytes.len()).map_err(|_|"provider byte count overflow")?;
-    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
     let active=tx.query_opt("SELECT h.sequence,h.head_ref,a.expected_sequence,a.expected_head_ref
@@ -306,8 +313,11 @@ pub fn initialize_native_provider_workset(config:&DatabaseConfig,c:&str,g:&str,o
 /// keys because a checked terminal search can expand the entity workset.
 pub fn inspect_native_provider_workset(config:&DatabaseConfig,c:&str,g:&str,op:&str,
     binding:&Value)->Result<Option<Value>,String>{
-    workset_binding(binding)?;
     let mut db=workset_tx(config)?;
+    inspect_workset_on_client(&mut db,c,g,op,binding)
+}
+fn inspect_workset_on_client(db:&mut Client,c:&str,g:&str,op:&str,binding:&Value)->Result<Option<Value>,String>{
+    workset_binding(binding)?;
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
     let Some(r)=tx.query_opt("SELECT w.binding,w.total_keys,w.completed_keys,
@@ -337,11 +347,15 @@ pub fn inspect_native_provider_workset(config:&DatabaseConfig,c:&str,g:&str,op:&
 /// simply reopens the committed record, without another provider request.
 pub fn complete_native_provider_workset_key(config:&DatabaseConfig,c:&str,g:&str,op:&str,
     binding:&Value,kind:&str,key:&str,sha:&str,entities:&[String])->Result<(),String>{
+    let mut db=workset_tx(config)?;
+    complete_workset_on_client(&mut db,c,g,op,binding,kind,key,sha,entities)
+}
+fn complete_workset_on_client(db:&mut Client,c:&str,g:&str,op:&str,binding:&Value,
+    kind:&str,key:&str,sha:&str,entities:&[String])->Result<(),String>{
     workset_binding(binding)?;scope(c,g,kind,key)?;
     if (kind!="search"&&!entities.is_empty())||entities.len()>10000{return Err("invalid retrieval expansion".into());}
     let mut distinct=std::collections::BTreeSet::new();
     for e in entities{scope(c,g,"entity",e)?;distinct.insert(e);}
-    let mut db=workset_tx(config)?;
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
     lock_workset_source(&mut tx,c,g,op)?;
@@ -554,5 +568,31 @@ mod retrieval_audit_tests{
         r["Ok"]["continuation_error"]=json!("failed");
         assert_eq!(classify_retrieval_payload("search",&r).unwrap(),"search_partial_failure");
         assert_eq!(classify_retrieval_payload("entity",&json!({"Err":"missing"})).unwrap(),"recorded_failure");
+    }
+}
+
+
+/// Reuse one PostgreSQL connection for a bounded retrieval slice. Every
+/// method retains its original transaction, snapshot, lock and CAS semantics;
+/// the HTTP caller never holds a transaction across an external request.
+pub struct NativeProviderWorksetSession<'a>{
+    db:Client,consumer:&'a str,campaign:&'a str,operation:&'a str,binding:&'a Value,
+}
+impl<'a> NativeProviderWorksetSession<'a>{
+    pub fn open(config:&DatabaseConfig,consumer:&'a str,campaign:&'a str,operation:&'a str,binding:&'a Value)->Result<Self,String>{
+        workset_binding(binding)?;
+        Ok(Self{db:workset_tx(config)?,consumer,campaign,operation,binding})
+    }
+    pub fn inspect(&mut self)->Result<Option<Value>,String>{
+        inspect_workset_on_client(&mut self.db,self.consumer,self.campaign,self.operation,self.binding)
+    }
+    pub fn read(&mut self,kind:&str,key:&str)->Result<Option<Vec<u8>>,String>{
+        read_provider_on_client(&mut self.db,self.consumer,self.campaign,kind,key)
+    }
+    pub fn record(&mut self,kind:&str,key:&str,prior_sha:Option<&str>,bytes:&[u8])->Result<Value,String>{
+        record_provider_on_client(&mut self.db,self.consumer,self.campaign,self.operation,kind,key,prior_sha,bytes)
+    }
+    pub fn complete(&mut self,kind:&str,key:&str,sha:&str,entities:&[String])->Result<(),String>{
+        complete_workset_on_client(&mut self.db,self.consumer,self.campaign,self.operation,self.binding,kind,key,sha,entities)
     }
 }

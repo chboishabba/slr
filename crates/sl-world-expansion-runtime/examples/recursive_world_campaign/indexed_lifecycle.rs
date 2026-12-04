@@ -317,9 +317,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let packet:ArticlePacket=serde_json::from_value(r["committed_outcome"]["result"]["Ok"].clone())?;
             packet.reopen(&selection.route)?;
             let prep=value(Path::new(&a[3]))?;let html=fs::read(&a[4])?;
-            use sensiblaw_pg_source_store::{initialize_native_provider_workset,
-                inspect_native_provider_workset,complete_native_provider_workset_key,
-                read_native_candidate_provider_record};
+            use sensiblaw_pg_source_store::{initialize_native_provider_workset,NativeProviderWorksetSession};
             let op=required(&r,"operation_ref")?;
             let (_,retained)=sensiblaw_pg_source_store::read_native_acquisition_render(&db,c,g,op)?
                 .ok_or("missing PG rendering product")?;
@@ -331,7 +329,8 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             }
             let binding=json!({"source_revision_ref":revision,"parser_run_ref":parser,
                 "render_sha256":sha(&html),"language":a[5]});
-            let mut progress=match inspect_native_provider_workset(&db,c,g,op,&binding)?{
+            let mut pg_stream=NativeProviderWorksetSession::open(&db,c,g,op,&binding)?;
+            let mut progress=match pg_stream.inspect()?{
                 Some(progress)=>progress,
                 None=>{
                     // Original source demand enumeration is performed once.
@@ -349,7 +348,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                     }
                     initialize_native_provider_workset(&db,c,g,op,&binding,
                         &searches.into_iter().collect::<Vec<_>>(),&subjects)?;
-                    inspect_native_provider_workset(&db,c,g,op,&binding)?.ok_or("missing initialized retrieval workset")?
+                    pg_stream.inspect()?.ok_or("missing initialized retrieval workset")?
                 }
             };
             let initial_done=progress["completed_keys"].as_u64().ok_or("missing completed key count")?;
@@ -360,11 +359,12 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             if started.elapsed().as_secs().saturating_add(30)>max_seconds{break;}
             let kind=required(&progress["next"],"kind")?;
             let key=required(&progress["next"],"key")?;
-            let prior=read_native_candidate_provider_record(&db,c,g,kind,key)?;
+            let prior=pg_stream.read(kind,key)?;
             let prior_sha=prior.as_ref().map(|b|sha(b));
             let mut called=false;
             let mut terminal=true;
             let mut entities=BTreeSet::new();
+            let failed:bool;
             let payload=if kind=="search"{
                 let key:SearchKey=serde_json::from_str(key)?;
                 let mut ledger=MentionLedger::default();
@@ -381,6 +381,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                     called=true;
                 }
                 let result=ledger.searches.get(&key).ok_or("missing original search outcome")?;
+                failed=match result{Ok(s)=>s.continuation_error.is_some(),Err(_)=>true};
                 if let Ok(s)=result{
                     terminal=!s.needs_page();
                     if terminal{
@@ -395,8 +396,9 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             }else if kind=="entity"{
                 let qid:String=serde_json::from_str(key)?;
                 if let Some(bytes)=&prior{
-                    let (actual,_result):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(bytes)?;
+                    let (actual,result):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(bytes)?;
                     if actual!=qid{return Err("foreign persisted entity key".into());}
+                    failed=result.is_err();
                     bytes.clone()
                 }else{
                     called=true;
@@ -408,23 +410,22 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                         },
                         Err(e)=>Err(e.to_string())
                     };
+                    failed=result.is_err();
                     serde_json::to_vec(&(&qid,&result))?
                 }
             }else{return Err("foreign retrieval key kind".into());};
             if called{
-                record_native_candidate_provider_record(&db,c,g,op,kind,key,prior_sha.as_deref(),&payload)?;
+                pg_stream.record(kind,key,prior_sha.as_deref(),&payload)?;
             }
             if called{calls+=1;}else{cache+=1;}
-            let result:Value=serde_json::from_slice(&payload)?;
-            let failed=result[1].get("Err").is_some()||result[1]["Ok"]["continuation_error"].is_string();
             if terminal{
                 if failed{failures+=1;}else{success+=1;}
-                complete_native_provider_workset_key(&db,c,g,op,&binding,kind,key,&sha(&payload),
+                pg_stream.complete(kind,key,&sha(&payload),
                     &entities.into_iter().collect::<Vec<_>>())?;
             }
             else{partial+=1;}
             let processed_kind=kind.to_owned();let processed_key=key.to_owned();
-            progress=inspect_native_provider_workset(&db,c,g,op,&binding)?.ok_or("lost retrieval workset")?;
+            progress=pg_stream.inspect()?.ok_or("lost retrieval workset")?;
             steps+=1;
             progress["processed_kind"]=json!(processed_kind);progress["processed_key"]=json!(processed_key);
             progress["terminal_key"]=json!(terminal);
@@ -440,7 +441,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
                 "completed_delta":advanced,"elapsed_seconds":elapsed,"keys_per_second":rate,
                 "eta_known_keys_seconds":rate.and_then(|v|progress["remaining_known_keys"].as_f64().map(|n|n/v)),
                 "held_retryable_provider":held,"exact_http_request_count_measured":false,
-                "coverage_reduced":false,"checkpoint_per_key":true});
+                "coverage_reduced":false,"checkpoint_per_key":true,"reused_pg_connection":true});
             emit(progress)
         }
         "reenter-indexed"=>{
