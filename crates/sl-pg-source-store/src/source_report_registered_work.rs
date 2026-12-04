@@ -184,7 +184,7 @@ fn reopen_sealed_registered_work_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,wor
 pub fn record_native_registered_jmd_referee(config:&DatabaseConfig,c:&str,g:&str,work_ref:&str)->Result<Value,String>{
     // Historical compatibility only; a modern checked product must use
     // its independently bound application and preparation guard.
-    record_native_registered_jmd_referee_inner(config,c,g,work_ref,None)
+    record_native_registered_jmd_referee_inner(config,c,g,work_ref,None,false)
 }
 
 /// Retain the previous API shape without a production bypass.
@@ -212,7 +212,18 @@ pub fn record_native_registered_jmd_checked_product(config:&DatabaseConfig,c:&st
         return Err("invalid checked application coordinate".into());
     }
     record_native_registered_jmd_referee_inner(config,c,g,work_ref,Some(ProductGuard{
-        op,q,rev,head,expected,candidate,checked}))
+        op,q,rev,head,expected,candidate,checked}),false)
+}
+
+/// Read-only reopening of the same protected product/application for a
+/// pending registered demand. No payment, wake, or proof issuance.
+pub fn read_native_registered_jmd_checked_product(config:&DatabaseConfig,c:&str,g:&str,work_ref:&str,
+    op:&str,q:&str,rev:u64,head:&str,expected:&str,candidate:&Value,checked:&str)->Result<Value,String>{
+    if ![expected,checked,work_ref].iter().all(|s|s.len()==64&&sha256_coordinate(s)){
+        return Err("invalid checked application coordinate".into());
+    }
+    record_native_registered_jmd_referee_inner(config,c,g,work_ref,Some(ProductGuard{
+        op,q,rev,head,expected,candidate,checked}),true)
 }
 
 /// Validate only data read from the independent receipt in production.
@@ -265,10 +276,10 @@ fn validate_checked_product(raw:&Value,candidate:&Value,checked:&str,work:&str,
         "application":app,"product":product}))
 }
 fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&str,work_ref:&str,
-    guard:Option<ProductGuard<'_>>)->Result<Value,String>{
+    guard:Option<ProductGuard<'_>>,read_only:bool)->Result<Value,String>{
     if [c,g,work_ref].iter().any(|s|s.trim().is_empty()){return Err("missing JMD referee work scope".into());}
     let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
-    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).read_only(read_only).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
     let n=reopen_sealed_registered_work_on_tx(&mut tx,c,g,work_ref)?;
     let d=sensiblaw_formal_proof_bridge::load_open_demand_tx(&mut tx,field(&n,"demand_ref")?).map_err(|e|e.to_string())?;
@@ -305,6 +316,16 @@ fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&s
         Some(validate_checked_product(&serde_json::from_str(&raw).map_err(|e|e.to_string())?,
             g.candidate,g.checked,work_ref,g.expected,&d.demand_ref,&d.statement_digest,&evidence.artifact_digest)?)
     }else{None};
+    if read_only{
+        let binding=checked_binding.ok_or("read-only checked application requires product binding")?;
+        tx.rollback().map_err(pg)?;
+        return Ok(json!({"status":"independent_checked_application_reopened","work_ref":work_ref,
+            "checked_product_binding":binding,
+            "referee_locator":{"repo":locator.repo,"sha":locator.sha,"path":locator.path,
+                "canonical_thread_id":locator.canonical_thread_id},
+            "evidence_ref":evidence.evidence_ref,"proof_payment_created":false,
+            "current_at_read_snapshot":true,"current_at_admission_paid":false}));
+    }
     // The original receipt is authoritative only for the exact demand.
     // Any changed nomination or wake failure rolls back this entire payment.
     if let Some(selector)=selector{

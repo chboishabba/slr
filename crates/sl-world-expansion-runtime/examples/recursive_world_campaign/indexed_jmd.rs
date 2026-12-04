@@ -148,6 +148,54 @@ fn nix_closure_identity_requires_transitive_references(){
     assert!(normalized_nix_closure(&changed,&required).is_err());
 }
 
+/// Reopen compiled bytes only against the independently retained product.
+/// The legacy handoff artifact digest may still be a source digest: never
+/// substitute it for a separately authenticated compiled witness digest.
+fn reopen_nix_checked_artifact(product:&Value,environment_sha:&str,root:&Path)->Res<Value>{
+    use std::collections::BTreeMap;
+    if product["nix_environment_sha256"]!=environment_sha{
+        return Err("held_checked_product_environment_mismatch".into());
+    }
+    let leaf=required(product,"leaf_source_sha256")?;
+    if leaf.len()!=64||!leaf.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+        return Err("invalid checked leaf digest".into());
+    }
+    let compiled=product["compiled_artifacts"].as_object().ok_or("held_missing_independent_compiled_artifact_binding")?;
+    if !compiled.contains_key("olean")||compiled.keys().any(|k|!matches!(k.as_str(),"olean"|"olean.private"|"olean.server")){
+        return Err("invalid independent compiled artifact inventory".into());
+    }
+    let root=fs::canonicalize(root)?;
+    let store=nix_store_root(&root)?;
+    let path=store.to_str().ok_or("non-UTF8 artifact store")?;
+    let raw:Value=serde_json::from_slice(&nix_observe(&["path-info","--offline","--recursive","--json",path])?)?;
+    let _=normalized_nix_closure(&raw,&std::collections::BTreeSet::from([path.to_owned()]))?;
+    let mut observed=BTreeMap::<String,String>::new();
+    for kind in ["olean","olean.private","olean.server"]{
+        let file=root.join(format!("Jmd_{leaf}.{kind}"));
+        if file.try_exists()?{
+            let canonical=fs::canonicalize(&file)?;
+            if !canonical.starts_with(&root)||nix_store_root(&canonical)?!=store{
+                return Err("compiled artifact escapes immutable root".into());
+            }
+            let m=fs::metadata(&canonical)?;
+            if !m.is_file()||m.len()==0||m.len()>64*1024*1024{
+                return Err("compiled artifact byte bound".into());
+            }
+            let digest=sha(&fs::read(&canonical)?);
+            if compiled.get(kind).and_then(Value::as_str)!=Some(digest.as_str()){
+                return Err("independent compiled artifact digest mismatch".into());
+            }
+            observed.insert(kind.to_owned(),digest);
+        }else if compiled.contains_key(kind){
+            return Err("independently bound compiled artifact unavailable".into());
+        }
+    }
+    Ok(json!({"status":"compatible_independent_compiled_artifacts_reopened",
+        "nix_environment_sha256":environment_sha,"compiled_artifacts":observed,
+        "artifact_root":root,"kernel_invocations":0,"proof_payment_created":false,
+        "loaded_into_kernel":false}))
+}
+
 fn check_head(golden:&Path,head:&str)->Res<()>{
  if !head_valid(head){return Err("invalid golden head".into());}
  let git=|args:&[&str]|->Res<Vec<u8>>{
@@ -248,8 +296,11 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    }
    return emit(json!({"status":"demand_source_candidate","lean_path":lean,"manifest_path":manifest,"receipt":receipt}));
  }
- if a[1]=="jmd-referee-indexed-guarded"{
-   if a.len()!=6||a[5]!="--commit"{return Err("jmd-referee-indexed-guarded CANDIDATE_MANIFEST WORK_REF CHECKED_PRODUCT_SHA256 --commit".into());}
+ if matches!(a[1].as_str(),"jmd-referee-indexed-guarded"|"jmd-reopen-indexed-checked-product"){
+   let reopen=a[1]=="jmd-reopen-indexed-checked-product";
+   if (reopen&&a.len()!=7)||(!reopen&&(a.len()!=6||a[5]!="--commit")){
+       return Err("jmd-referee-indexed-guarded CANDIDATE_MANIFEST WORK_REF CHECKED_PRODUCT_SHA256 --commit; jmd-reopen-indexed-checked-product CANDIDATE_MANIFEST WORK_REF CHECKED_PRODUCT_SHA256 GOLDEN_ROOT ARTIFACT_ROOT".into());
+   }
    let path=Path::new(&a[2]);
    if fs::metadata(path)?.len()>64*1024*1024{return Err("oversized candidate manifest".into());}
    let manifest:Value=serde_json::from_slice(&fs::read(path)?)?;
@@ -261,10 +312,24 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
        .as_str().ok_or("missing exact work preparation digest")?;
    let rev=manifest["revision"].as_u64().ok_or("missing revision")?;
    let candidate=&manifest["work_receipts"][&a[3]]["receipt"]["mathematical_candidate_product_preimage"];
+   let c=required(&manifest,"consumer_ref")?;let g=required(&manifest,"campaign_ref")?;
+   let op=required(&manifest,"operation_ref")?;let q=required(&manifest,"qid")?;
+   let head=required(&manifest,"golden_head")?;
+   if reopen{
+       let mut result=sensiblaw_pg_source_store::read_native_registered_jmd_checked_product(
+           &db,c,g,&a[3],op,q,rev,head,expected,candidate,&a[4])?;
+       if result["status"]!="independent_checked_application_reopened"{return emit(result);}
+       let golden=fs::canonicalize(&a[5])?;
+       check_head(&golden,head)?;
+       let environment=NixLeanEnvironment::resolve(&golden,head)?;
+       let digest=sha(&serde_json::to_vec(&environment.identity)?);
+       result["artifact_reopening"]=reopen_nix_checked_artifact(
+           &result["checked_product_binding"]["product"],&digest,Path::new(&a[6]))?;
+       check_head(&golden,head)?;
+       return emit(result);
+   }
    return emit(sensiblaw_pg_source_store::record_native_registered_jmd_checked_product(
-       &db,required(&manifest,"consumer_ref")?,required(&manifest,"campaign_ref")?,&a[3],
-       required(&manifest,"operation_ref")?,required(&manifest,"qid")?,rev,
-       required(&manifest,"golden_head")?,expected,candidate,&a[4])?);
+       &db,c,g,&a[3],op,q,rev,head,expected,candidate,&a[4])?);
  }
  if a[1]=="jmd-referee-indexed"{
    return Err("production JMD admission requires jmd-referee-indexed-guarded CANDIDATE_MANIFEST WORK_REF CHECKED_PRODUCT_SHA256 --commit; historical fixtures use jmd-referee-indexed-legacy".into());
