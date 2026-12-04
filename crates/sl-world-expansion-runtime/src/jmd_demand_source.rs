@@ -223,6 +223,40 @@ fn reopen_checked_report(db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,q:
     Ok(Some((report,hash(&report_bytes))))
 }
 
+/// The inverse searches every compatible ready entity, including absence of a
+/// report. Reopen exactly this projection, not unrelated work or the whole plan.
+/// A newly ready entity can change uniqueness even if the chosen report did not.
+fn inverse_discovery_readset(plan:&Value,registered:&Value)->Result<Value,String>{
+    let mut rows=std::collections::BTreeMap::new();
+    for job in plan["jobs"].as_array().ok_or("missing indexed jobs")?{
+        if !job["registered_work"].as_array().ok_or("missing registered work")?
+            .iter().any(|w|w==registered){continue;}
+        let q=job["qid"].as_str().ok_or("missing discovery qid")?;
+        let rev=job["revision"].as_u64().ok_or("missing discovery revision")?;
+        let row=json!({"qid":q,"revision":rev,"phase":job["phase"],
+            "input_sha256":job["input_sha256"],"artifact_sha256":job["artifact_sha256"],
+            "exit_code":job["exit_code"]});
+        if rows.insert((q.to_owned(),rev),row).is_some(){return Err("duplicate discovery entity".into());}
+    }
+    Ok(json!(rows.into_values().collect::<Vec<_>>()))
+}
+
+/// Mathematical candidate identity excludes consumer scope and preparation
+/// strategy. Exact source bytes and the actual emitted module are mandatory;
+/// theorem identity is fine-grained inside a shared module. This is not an
+/// execution cache key: toolchain, transitive imports and referee remain unpaid.
+fn bind_candidate_product(receipt:&mut Value)->Result<(),String>{
+    let mut fields=serde_json::Map::new();
+    for k in ["golden_head","source_revision_ref","input_sha256","lean_source_sha256","statement_digest","theorem"]{
+        let value=receipt[k].as_str().filter(|s|!s.is_empty()).ok_or("missing candidate product coordinate")?;
+        fields.insert(k.into(),json!(value));
+    }
+    let preimage=json!({"schema":"slr.jmd-mathematical-candidate-product.v1","coordinates":fields});
+    receipt["mathematical_candidate_product_sha256"]=json!(hash(&serde_json::to_vec(&preimage).map_err(|e|e.to_string())?));
+    receipt["mathematical_candidate_product_preimage"]=preimage;
+    Ok(())
+}
+
 /// Prepare from the original registered plan, not an externally nominated
 /// entity. Exact stored preimages, compatibility hydration and bounded
 /// source-derived reconstruction all feed the SAME original compiler.
@@ -248,6 +282,7 @@ pub fn prepare_indexed_candidate(db:&sensiblaw_pg_source_store::DatabaseConfig,c
         return Err("foreign statement language or route".into());
     }
     let stored=load_formal_proposition_preimage(db,c,demand_ref,LANGUAGE,digest)?;
+    let discovery=if stored.is_none()&&legacy.is_none(){Some(inverse_discovery_readset(&plan,registered)?)}else{None};
     let matching_jobs:Vec<&Value>=jobs.iter().filter(|j|j["registered_work"].as_array().is_some_and(|ws|ws.iter().any(|w|w==registered))).collect();
     let mut recovered_input=None;
     let (bytes,origin)=match (stored,legacy){
@@ -301,16 +336,36 @@ pub fn prepare_indexed_candidate(db:&sensiblaw_pg_source_store::DatabaseConfig,c
     // Revalidate the same live demand even when no preimage write is needed.
     // An absent raw-byte cache is allowed on the source-derived path.
     let live=load_formal_proposition_preimage(db,c,demand_ref,LANGUAGE,digest)?;
-    if live.as_ref().is_some_and(|b|b!=&bytes){return Err("changed registered preimage".into());}
+    // Presence and absence are preparation dependencies, not theorem inputs.
+    // Compatibility deliberately hydrated the cache; other paths retain the
+    // observation made before generation.
+    let expected_live=if origin=="stored"||origin=="compatibility"{Some(bytes.as_slice())}else{None};
+    if live.as_deref()!=expected_live{return Err("changed registered preimage".into());}
     // Reopen the exact registered nomination after generating the candidate.
     // This is preparation currentness only, never an execution/admission licence.
     let latest=plan_indexed_jmd_registered_work(db,c,g,op,head)?;
     if !latest["jobs"].as_array().is_some_and(|js|js.iter().any(|j|
         j["qid"]==q&&j["revision"].as_u64()==Some(rev)&&
         j["input_sha256"]==hash(&input.raw)&&
+        j["phase"]!="held_missing_sealed_entity"&&
+        report_digest.as_ref().map_or(true,|h|j["artifact_sha256"]==h.as_str())&&
         j["registered_work"].as_array().is_some_and(|ws|ws.iter().any(|w|w==registered)))){
         return Err("registered candidate readset changed during preparation".into());
     }
+    if let Some(before)=&discovery{
+        if &inverse_discovery_readset(&latest,registered)?!=before{return Err("registered inverse discovery readset changed".into());}
+    }
+    if sensiblaw_pg_source_store::read_indexed_jmd_entity(db,c,g,op,q)?!=input.pin{
+        return Err("registered provider pin changed".into());
+    }
+    receipt["preparation_dependency_readset"]=json!({
+        "schema":"slr.jmd-preparation-readset.v1",
+        "stored_preimage_present":expected_live.is_some(),
+        "inverse_discovery":discovery,
+        "scope_and_nomination_retained_in_registered_work":true,
+        "atomic_snapshot":false,"execution_dependency_completeness_paid":false
+    });
+    bind_candidate_product(&mut receipt)?;
     receipt["provider_pin"]=input.pin;
     receipt["all_property_artifact_sha256"]=json!(report_digest);
     receipt["preparation_strategy"]=json!(if origin=="original_report"{"comprehensive_inverse"}else{"targeted_exact_input"});
@@ -421,6 +476,7 @@ pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfi
         if p.is_none(){missing.insert(digest.to_owned());}
         preimages.insert(id.to_owned(),p);demand_reads+=1;
     }
+    let report_observed=!missing.is_empty();
     let mut recovered=std::collections::HashMap::new();
     let mut report_digest=None;
     let mut report_rows=0usize;
@@ -508,6 +564,30 @@ pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfi
         }
         sources.insert(h,source);
     }
+    for work in receipts.values_mut(){
+        if work["status"]=="candidate_source_prepared"{bind_candidate_product(&mut work["receipt"])?;}
+    }
+    // Reopen positive and negative preimage observations. The existing loader
+    // revalidates live demand identity; no new cache or persistence schema.
+    let mut recheck_reads=0usize;
+    for w in selected.values(){
+        let d=&w["demand"];
+        let id=d["demand_ref"].as_str().ok_or("missing demand identity")?;
+        if !preimages.contains_key(id){return Err("missing original preimage observation".into());}
+    }
+    // Each distinct demand is rechecked once, even if multiple nominations
+    // select it. The digest comes from the original registered work.
+    let mut rechecked=BTreeSet::new();
+    for w in selected.values(){
+        let d=&w["demand"];
+        let id=d["demand_ref"].as_str().ok_or("missing demand identity")?;
+        if !rechecked.insert(id){continue;}
+        let digest=d["statement_digest"].as_str().ok_or("missing statement digest")?;
+        let after=load_formal_proposition_preimage(db,c,id,LANGUAGE,digest)?
+            .map(|b|decode_canonical_premise(&b)).transpose()?;
+        if preimages.get(id)!=Some(&after){return Err("batch preimage readset changed".into());}
+        recheck_reads+=1;
+    }
     // Reopen the exact selected nominations, input and (if read) report
     // coordinates. No claim of all future/negative dependencies or admission.
     let latest=plan_indexed_jmd_registered_work(db,c,g,op,head)?;
@@ -516,15 +596,24 @@ pub fn prepare_indexed_entity_batch(db:&sensiblaw_pg_source_store::DatabaseConfi
         .ok_or("batch entity no longer registered")?;
     let live=current["registered_work"].as_array().ok_or("missing current work")?;
     if current["input_sha256"]!=input_digest||selected.values().any(|w|!live.iter().any(|r|r==*w))
-        ||report_digest.as_ref().is_some_and(|h|current["artifact_sha256"]!=h.as_str())
+        ||current["phase"]=="held_missing_sealed_entity"
+        ||(report_observed&&(current["artifact_sha256"]!=json!(report_digest)
+            ||current["exit_code"]!=job["exit_code"]))
         ||read_indexed_jmd_entity(db,c,g,op,q)?!=input.pin{
         return Err("batch registered readset changed".into());
     }
+    let preimage_presence: BTreeMap<_,_>=preimages.iter().map(|(id,p)|(id,p.is_some())).collect();
+    let preparation_readset=json!({"schema":"slr.jmd-preparation-readset.v1",
+        "stored_preimage_presence_by_demand":preimage_presence,
+        "report_observed":report_observed,"report_sha256":report_digest,
+        "scope_and_nominations_retained_in_work_receipts":true,
+        "atomic_snapshot":false,"execution_dependency_completeness_paid":false});
     let manifest=json!({"schema":if shared_import{"slr.jmd-entity-candidate-batch.v2"}else{"slr.jmd-entity-candidate-batch.v1"},"shared_import_candidate":shared_import,"consumer_ref":c,
         "campaign_ref":g,"operation_ref":op,"qid":q,"revision":rev,"golden_head":head,
         "input_sha256":input_digest,"provider_pin":input.pin,
         "all_property_artifact_sha256":report_digest,"report_rows_traversed_for_inverse":report_rows,
-        "distinct_demand_preimage_lookups":demand_reads,"requested_work_count":works.len(),
+        "distinct_demand_preimage_lookups":demand_reads,"distinct_demand_preimage_rechecks":recheck_reads,
+        "preparation_dependency_readset":preparation_readset,"requested_work_count":works.len(),
         "generated_source_product_count":sources.len(),"generated_source_bytes":total_bytes,
         "source_product_sha256":sources.keys().collect::<Vec<_>>(),"work_receipts":receipts,
         "candidate_only":true,"kernel_checked":false,"proof_payment_created":false,
@@ -584,5 +673,42 @@ mod canonical_inverse_tests{
             let mut extra=b.clone();extra.push(b' ');
             assert!(decode_canonical_premise(&extra).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod product_currentness_tests {
+    use super::*;
+    #[test]
+    fn discovery_readset_tracks_absence_and_ignores_unrelated_work() {
+        let work=json!({"work_ref":"w"});
+        let mut plan=json!({"jobs":[
+            {"qid":"Q1","revision":7,"phase":"reopen","input_sha256":"input","artifact_sha256":"report","exit_code":0,"registered_work":[work.clone()]},
+            {"qid":"Q2","revision":8,"phase":"replay","input_sha256":"input2","artifact_sha256":null,"exit_code":null,"registered_work":[work.clone()]},
+            {"qid":"Q3","revision":9,"phase":"acquire","registered_work":[{"work_ref":"other"}]}
+        ]});
+        let before=inverse_discovery_readset(&plan,&work).unwrap();
+        plan["jobs"][2]["phase"]=json!("reopen");
+        assert_eq!(before,inverse_discovery_readset(&plan,&work).unwrap());
+        plan["jobs"][1]["phase"]=json!("reopen");
+        plan["jobs"][1]["artifact_sha256"]=json!("new-report");
+        assert_ne!(before,inverse_discovery_readset(&plan,&work).unwrap());
+    }
+    #[test]
+    fn mathematical_identity_is_separate_from_consumer_and_preparation() {
+        let mut a=json!({"golden_head":"head","source_revision_ref":"rev","input_sha256":"input",
+            "lean_source_sha256":"module","statement_digest":"statement","theorem":"T",
+            "registered_work":{"consumer":"a"},"preparation_strategy":"targeted_exact_input"});
+        let mut b=a.clone();
+        b["registered_work"]["consumer"]=json!("b");
+        b["preparation_strategy"]=json!("comprehensive_inverse");
+        bind_candidate_product(&mut a).unwrap();
+        bind_candidate_product(&mut b).unwrap();
+        assert_eq!(a["mathematical_candidate_product_sha256"],b["mathematical_candidate_product_sha256"]);
+        b["theorem"]=json!("Other");
+        bind_candidate_product(&mut b).unwrap();
+        assert_ne!(a["mathematical_candidate_product_sha256"],b["mathematical_candidate_product_sha256"]);
+        b["input_sha256"]=Value::Null;
+        assert!(bind_candidate_product(&mut b).is_err());
     }
 }

@@ -386,3 +386,12 @@ relaxation. Require a two-consumer one-entity successor specimen with distinct
 admissions, selective reopening and zero-work exact replay, then Vesper/legal
 generality and the six original acceptance workloads. Existing storage targets
 remain binding. Source-written only; no Rust/Lean/PG execution or CI.
+
+
+## JMD preparation dependency currentness — 2026-12-04
+
+Continue the existing native SLR tranche, not Vesper runtime acquisition. The original candidate owner now derives an explicit mathematical-candidate product identity from exact input bytes, source revision, pinned proof owner, emitted module, canonical statement digest and theorem name. Distinct theorem identities survive one shared module. Consumer/work/route and preparation origin do not enter that mathematical identity. This is a candidate identity, NOT an executable reuse key, cross-consumer access grant or admission.
+
+The single inverse retains and rechecks the entire matching-job discovery projection (including absent/unready reports), checks selected report identity and provider pin, and compares presence/absence of the registered preimage (compatibility hydration expects presence). The bounded entity batch reopens each distinct preimage once after preparation, rejects changed positive or negative observations, and rechecks both present and absent report observations where report discovery was attempted. Targeted generation still does not depend on an unused report. Additional lookup count is reported separately. Existing exact plan/nomination and byte owners reused; no schema/lockfile changes. Manifest additions are additive, consumers must not confuse new metadata with kernel receipts. Existing candidate manifests produced before this cut remain historical, not currentness evidence.
+
+Two source-written regression tests exercise discovery absence versus unrelated changes and mathematical identity versus consumer/statement coordinates. No Rust, Lean, PG or CI execution here. Rechecks span separate database snapshots: this is optimistic preparation revalidation, not a transactionally complete dependency observation or durable invalidation. Need batch preimage recheck SQL economy and atomic observation/publication guard, complete execution-level positive/negative/discovery/coverage/toolchain/authority readsets, actual shared execution and independent referee, signed successor durable affected queue and zero-work replay. Vesper remains a separate future provider, not a blocker for these existing JMD/SLR cuts.
