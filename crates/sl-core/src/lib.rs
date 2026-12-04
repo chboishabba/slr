@@ -643,3 +643,6 @@ mod tests {
 
 pub mod matter_context;
 pub mod matter_handoff;
+
+// Candidate-only modal projection of canonical evidence.
+pub mod modal_consumer;

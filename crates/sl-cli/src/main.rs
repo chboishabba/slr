@@ -13,6 +13,7 @@ mod pnf_db_checked;
 mod native_antecedent_review;
 mod numeric_pnf_native_cli;
 mod timeline_candidates;
+mod modal_cli;
 
 use std::env;
 use std::path::PathBuf;
@@ -36,6 +37,7 @@ USAGE:
   sensiblaw numeric-pnf-native plan ORIGINAL_SOURCE_REV ORIGINAL_SLR_PARSER_RUN
   sensiblaw numeric-pnf-native compile ORIGINAL_SOURCE_REV ORIGINAL_SLR_PARSER_RUN MAX_SENTENCES --commit
   sensiblaw timeline-candidates EVENT_REF
+  sensiblaw indexed-modal <prepare|read> REQUEST.json
   sensiblaw legal-follow case acquire --citation '[YYYY] COURT N' [options]
   sensiblaw legal-follow cullen pnf --operator-opt-in [--output-dir PATH] [--spacy-model MODEL]
   sensiblaw legal-follow contracts landscape <plan|status|expand|acquire> [--as-at YYYY-MM-DD] [--jurisdiction AU-QLD]
@@ -195,6 +197,9 @@ fn waltons_command(mut args: Vec<String>) -> Result<(), String> {
 fn run() -> Result<(), String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [command, action, path] if command == "indexed-modal" && (action == "prepare" || action == "read") => {
+            modal_cli::run(&PathBuf::from(path), action == "prepare")
+        }
         [command, rest @ ..] if command == "pnf-candidate" => {
             pnf_candidate::run(rest)
         }
