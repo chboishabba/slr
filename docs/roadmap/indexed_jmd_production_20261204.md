@@ -30,3 +30,28 @@ Added explicit `jmd-referee-indexed CONSUMER CAMPAIGN WORK_REF --commit`. Reuses
 Golden Lean PR #125 commit [3fd59cb6](https://github.com/chboishabba/dashi_lean4/commit/3fd59cb6536490370b36e669236a90f1417755c4) adds source-relative premise constructors directly to the original GwbWorldGraphProof owner. Existing JMD property and same-row qualifier witnesses are reused; no new ontology. New explicit convention: target_prover=jmd, statement_language=jmd-recorded-premise-v1, requested_result_kind=formal-proof. Statement digest is sha256: + SHA-256 of serde serialization of the typed Premise enum (fixed field ordering); only a matching preimage is admitted to generation. No digest inversion or reinterpretation of legacy reviewed-pnf statements.
 
 `jmd-compile-indexed CONSUMER CAMPAIGN OPERATION WORK_REF GOLDEN_HEAD STATEMENT_JSON --commit` reopens actual registered work, sealed source pin, exact original input and validated all-properties report. Generates immutable-by-convention content-addressed candidate Lean source and manifest under campaign root. Full exact original JSON is escaped into the source, not a caller theorem or a manufactured reduced snapshot; the original Lean constructors must prove the specific premise by kernel reduction. The generated source uses by decide, not native_decide, and axiom print. Lean parser/reduction performance and compilation are NOT verified; if reduction fails, hold and implement a proof-producing exact parser/constructor path rather than trusting native computation. The current proof-owner pin is exact 3fd59cb6; newer heads require review/repin. Source generation is not referee issuance or authenticated evidence. Actual operator registration of typed statement preimages, automatic generation from registered typed storage, independent publication, retry/fairness, expanded ontology and recursive acquisition remain open. No CI, lockfile edit, local execution or acceptance claim.
+
+
+## Storage and proof-product factorisation (2026-12-04)
+
+The same exact inverse boundary governs PNF representation, typed proposition reopening,
+JMD execution reuse and future Vesper claim bindings. Preserve original JMD mathematics
+and Vesper ownership; DASHI owns formal/geometric extensions, SLR native persistence
+and execution, and the independent referee owns proof admission.
+
+Extend the existing native corpus storage budget (not a second telemetry system).
+The inspected relation-role subtotal distinguishes known PNF, parser support,
+canonical payload allocation and unclassified bytes. Unknown includes possible
+shared representation dependencies, historical payloads and proof state; it is not
+an infrastructure-only remainder. Existing whole-local-relation total and canonical
+denominator are retained. These are diagnostic ratios only: exact original artifact
+denominators, full dependency-closed role classification (including partition
+ancestry), physical scoped acceptance, and external archive accounting remain open.
+
+A typed proposition preimage must be reopenable through the original PNF/proposition
+owner, with language/version and exact digest checked. A digest alone is not an inverse.
+Reuse immutable source and compatible replay/theorem products across consumers,
+but retain individual demand, dependencies and independent admission coordinates.
+Vesper claim anchors are source coordinates, not a separate proof authority.
+No new proof semantics, storage migration, source omission, kernel receipt or
+production acceptance in this tranche. Native source edits are not compiled or run.

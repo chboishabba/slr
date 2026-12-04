@@ -5989,6 +5989,38 @@ fn project_recorded_source_predicates_indexed_on_tx(tx:&mut postgres::Transactio
         "numeric_token_inverse_paid":false,"governed_identity_paid":false,"level_three_paid":false,"world_truth_paid":false}))
 }
 
+// Conservative allocation roles for inspected native owners only.  Unclassified
+// includes other state AND possible representation dependencies; it is never
+// silently treated as infrastructure or removed from the total. Partition
+// children with other names remain unclassified pending an ancestry audit.
+fn corpus_budget_role(schema:&str,table:&str)->&'static str{
+    match (schema,table) {
+        ("corpus","canonical_content") => "canonical_payload",
+        ("pnf","candidate_semantic_product" | "candidate_semantic_product_factor" |
+               "statement_candidate_batch" | "statement_candidate_factor" |
+               "direct_numeric_candidate_product") => "known_pnf",
+        ("ingest","parser_job" | "parser_token" | "parser_entity" | "parser_artifact") |
+        ("execution","semantic_symbol" | "semantic_morph_set" |
+                     "semantic_morph_set_member" | "semantic_parser_token" |
+                     "slr_native_parser_sentence_receipt") => "known_parser_support",
+        _ => "unclassified",
+    }
+}
+
+#[cfg(test)]
+mod corpus_budget_role_tests {
+    use super::corpus_budget_role;
+    #[test]
+    fn inspected_roles_are_disjoint_and_unknown_is_not_other(){
+        assert_eq!(corpus_budget_role("corpus","canonical_content"),"canonical_payload");
+        assert_eq!(corpus_budget_role("pnf","statement_candidate_factor"),"known_pnf");
+        assert_eq!(corpus_budget_role("execution","semantic_symbol"),"known_parser_support");
+        assert_eq!(corpus_budget_role("pnf","future_relation"),"unclassified");
+        assert_eq!(corpus_budget_role("formal_bridge","evidence"),"unclassified");
+        assert_eq!(corpus_budget_role("public","canonical_content"),"unclassified");
+    }
+}
+
 /// Whole database physical inventory. Ordinary/partition leaf tables and
 /// materialized views are counted once; pg_total_relation_size includes
 /// their indexes and TOAST. System, temporary and foreign storage excluded.
@@ -6003,6 +6035,8 @@ pub fn inspect_native_corpus_storage_budget(config:&crate::DatabaseConfig)
     let rows=crate::native_lexical_storage_audit::read_pg_allocation_rows(&mut tx,false)?;
     let mut tables=Vec::new();
     let mut schema_totals=BTreeMap::<String,i64>::new();
+    let mut role_totals=BTreeMap::from([("canonical_payload",0i64),("known_pnf",0),
+        ("known_parser_support",0),("unclassified",0)]);
     let mut total=0i64;
     for r in rows{
         let schema:String=r.get(0);let name:String=r.get(1);
@@ -6010,8 +6044,13 @@ pub fn inspect_native_corpus_storage_budget(config:&crate::DatabaseConfig)
         total=total.checked_add(bytes).ok_or(NativeNumericAuditError::SourcePolicy)?;
         let t=schema_totals.entry(schema.clone()).or_default();
         *t=t.checked_add(bytes).ok_or(NativeNumericAuditError::SourcePolicy)?;
+        if bytes<0{return Err(NativeNumericAuditError::SourcePolicy);}
+        let role=corpus_budget_role(&schema,&name);
+        let role_total=role_totals.get_mut(role).ok_or(NativeNumericAuditError::SourcePolicy)?;
+        *role_total=role_total.checked_add(bytes).ok_or(NativeNumericAuditError::SourcePolicy)?;
         tables.push(json!({"schema":schema,"table":name,"heap_main_bytes":heap,"index_bytes":indexes,
-            "other_forks_and_toast_bytes":bytes-heap-indexes,"total_bytes":bytes}));
+            "other_forks_and_toast_bytes":bytes-heap-indexes,"total_bytes":bytes,
+            "allocation_role":role}));
     }
     let row=tx.query_one("SELECT count(*)::bigint,
         COALESCE(sum(uncompressed_byte_length),0)::text,
@@ -6058,7 +6097,25 @@ pub fn inspect_native_corpus_storage_budget(config:&crate::DatabaseConfig)
             "counts_are_logical_not_physical":true,
             "morphology_and_gap_encoding_measured":false})
     }else{json!({"status":"numeric_tables_not_present","roles":[]})};
+    let known_representation=role_totals["known_pnf"].checked_add(role_totals["known_parser_support"])
+        .ok_or(NativeNumericAuditError::SourcePolicy)?;
+    let ratio=|bytes:i64| if denominator==0{None}else{Some(bytes as f64/denominator as f64)};
     let result=json!({"schema":"slr.native-corpus-storage-budget.v1",
+        "allocation_role_accounting":{
+            "physical_bytes_by_role":role_totals,
+            "known_pnf_and_parser_support_bytes":known_representation,
+            "known_representation_to_unique_canonical_ratio":ratio(known_representation),
+            "canonical_payload_relation_to_unique_canonical_ratio":ratio(role_totals["canonical_payload"]),
+            "all_local_relation_bytes_to_unique_canonical_ratio":ratio(total),
+            "denominator_kind":"stored canonical uncompressed bytes; unique canonical rows, not input artifacts",
+            "classification_complete":false,
+            "unclassified_may_contain_representation_or_source_retention":true,
+            "representation_dependency_closure_paid":false,
+            "original_input_ratios":null,
+            "representation_compression_target_paid":false,
+            "fulltext_compression_target_paid":false,
+            "ratio_scope":"database-wide observed allocation; not a source-attributed or exact dependency-closed compression result"
+        },
         "scope":"all non-system local ordinary tables and materialized views in connected database",
         "canonical_unique_payload_count":unique,"canonical_uncompressed_bytes":canonical,
         "canonical_payload_logical_bytes":logical.to_string(),"canonical_payload_pg_column_size_bytes":stored.to_string(),
