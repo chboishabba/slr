@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS formal_bridge.demand (
   claim_truth_promoted BOOLEAN NOT NULL CHECK (NOT claim_truth_promoted)
 );
 
+CREATE INDEX IF NOT EXISTS formal_bridge_demand_consumer_residual_proposition_idx
+ ON formal_bridge.demand(consumer_ref,residual_ref,proposition_ref,demand_ref);
+CREATE INDEX IF NOT EXISTS formal_bridge_demand_source_revision_idx ON formal_bridge.demand USING gin(source_revision_refs);
 CREATE TABLE IF NOT EXISTS formal_bridge.route_receipt (
   route_ref TEXT PRIMARY KEY,
   demand_ref TEXT NOT NULL REFERENCES formal_bridge.demand(demand_ref),
@@ -313,12 +316,23 @@ fn require_existing_inputs(tx: &mut Transaction<'_>, demand: &FormalProofDemand)
     Ok(())
 }
 
+pub fn load_open_demand_tx(tx:&mut Transaction<'_>,demand_ref:&str)->Result<FormalProofDemand,FormalProofBridgeError>{
+    let demand=load_demand_tx(tx,demand_ref)?;
+    demand.validate()?;
+    require_existing_inputs(tx,&demand)?;
+    Ok(demand)
+}
+
 fn load_demand_tx(tx: &mut Transaction<'_>, demand_ref: &str) -> Result<FormalProofDemand, FormalProofBridgeError> {
     let row = tx.query_one(
         "SELECT obligation_ref,consumer_ref,pnf_revision_ref,residual_ref,proposition_ref,statement_digest,statement_language,target_prover,da51_address,source_revision_refs,requested_result_kind,dependent_refs,candidate_only,creates_semantic_authority,creates_legal_authority,applicability_promoted,claim_truth_promoted FROM formal_bridge.demand WHERE demand_ref=$1",
         &[&demand_ref],
     )?;
-    Ok(FormalProofDemand {
+    Ok(decode_demand_row(demand_ref,&row))
+}
+
+fn decode_demand_row(demand_ref:&str,row:&postgres::Row)->FormalProofDemand{
+    FormalProofDemand {
         demand_ref: demand_ref.to_owned(),
         obligation_ref: row.get(0),
         consumer_ref: row.get(1),
@@ -337,7 +351,95 @@ fn load_demand_tx(tx: &mut Transaction<'_>, demand_ref: &str) -> Result<FormalPr
         creates_legal_authority: row.get(14),
         applicability_promoted: row.get(15),
         claim_truth_promoted: row.get(16),
-    })
+    }
+}
+
+
+/// Exact bounded same-snapshot batch receiver. Identical validation to
+/// load_open_demand_tx, without three database statements for each ID.
+pub fn load_open_demands_tx(tx:&mut Transaction<'_>,ids:&[String])
+    ->Result<Vec<FormalProofDemand>,FormalProofBridgeError>{
+    if ids.len()>4096||ids.iter().any(|x|x.trim().is_empty())
+        ||ids.iter().collect::<std::collections::BTreeSet<_>>().len()!=ids.len(){
+        return Err(FormalProofBridgeError::DemandMismatch);
+    }
+    if ids.is_empty(){return Ok(Vec::new());}
+    let rows=tx.query("SELECT d.obligation_ref,d.consumer_ref,d.pnf_revision_ref,d.residual_ref,
+        d.proposition_ref,d.statement_digest,d.statement_language,d.target_prover,d.da51_address,
+        d.source_revision_refs,d.requested_result_kind,d.dependent_refs,d.candidate_only,
+        d.creates_semantic_authority,d.creates_legal_authority,d.applicability_promoted,d.claim_truth_promoted,
+        d.demand_ref,COALESCE(o.is_open,false),f.factor_revision_ref IS NOT NULL
+        FROM unnest($1::text[]) WITH ORDINALITY AS k(demand_ref,ord)
+        JOIN formal_bridge.demand d ON d.demand_ref=k.demand_ref
+        LEFT JOIN legal_controversy.proof_obligation o ON o.obligation_ref=d.obligation_ref
+        LEFT JOIN algebra.factor_revision f ON f.factor_revision_ref=d.pnf_revision_ref
+        ORDER BY k.ord",&[&ids])?;
+    if rows.len()!=ids.len(){return Err(FormalProofBridgeError::DemandMismatch);}
+    let mut result=Vec::with_capacity(ids.len());
+    for (row,id) in rows.iter().zip(ids){
+        if row.get::<_,String>(17)!=*id{return Err(FormalProofBridgeError::DemandMismatch);}
+        let demand=decode_demand_row(id,row);
+        demand.validate()?;
+        if !row.get::<_,bool>(18){return Err(FormalProofBridgeError::MissingOpenObligation);}
+        if !row.get::<_,bool>(19){return Err(FormalProofBridgeError::MissingPnfRevision);}
+        result.push(demand);
+    }
+    Ok(result)
+}
+
+/// Direct registered-source incidence over the existing GIN-backed demand
+/// inventory. Call with the union of withdrawn and arriving revision refs
+/// from an authoritative transition; acquisition alone is not a transition.
+/// This selects open demand candidates only: no absence/discovery dependencies,
+/// transitive closure, licence withdrawal, proof authentication or payment.
+/// Caller must own the transaction/snapshot and any resulting durable dispatch.
+pub fn load_open_source_demands_tx(
+    tx: &mut Transaction<'_>, consumer: &str, revision_refs: &[String],
+) -> Result<Vec<FormalProofDemand>, FormalProofBridgeError> {
+    let revisions = checked_source_demand_scope(consumer, revision_refs)?;
+    if revisions.is_empty() { return Ok(Vec::new()); }
+    let rows = tx.query(
+        "SELECT d.demand_ref FROM formal_bridge.demand d
+         JOIN legal_controversy.proof_obligation o USING(obligation_ref)
+         WHERE d.consumer_ref=$1 AND d.source_revision_refs && $2::text[] AND o.is_open
+         ORDER BY d.demand_ref COLLATE \"C\" LIMIT 4097",
+        &[&consumer, &revisions],
+    )?;
+    if rows.len()>4096 { return Err(FormalProofBridgeError::DemandMismatch); }
+    let ids = rows.iter().map(|r| r.get::<_,String>(0)).collect::<Vec<_>>();
+    let demands = load_open_demands_tx(tx, &ids)?;
+    // Check the exact inverse, not merely the selected demand IDs.
+    if demands.iter().any(|d| d.consumer_ref != consumer ||
+        !d.source_revision_refs.iter().any(|r| revisions.binary_search(r).is_ok())) {
+        return Err(FormalProofBridgeError::DemandMismatch);
+    }
+    Ok(demands)
+}
+
+fn checked_source_demand_scope(consumer: &str, revisions: &[String])
+    -> Result<Vec<String>, FormalProofBridgeError> {
+    require_non_empty("consumer_ref", consumer)?;
+    if revisions.len()>4096 { return Err(FormalProofBridgeError::DemandMismatch); }
+    require_non_empty_values("source_revision_refs", revisions)?;
+    let mut keys = revisions.to_vec();
+    keys.sort();
+    keys.dedup();
+    Ok(keys)
+}
+
+#[cfg(test)]
+mod source_demand_scope_tests {
+    use super::*;
+    #[test]
+    fn source_revision_union_is_exact_and_consumer_scoped() {
+        let revisions=vec!["old".into(),"new".into(),"old".into()];
+        assert_eq!(checked_source_demand_scope("consumer",&revisions).unwrap(),
+            vec!["new".to_owned(),"old".to_owned()]);
+        assert!(checked_source_demand_scope("",&revisions).is_err());
+        assert!(checked_source_demand_scope("consumer",&[" ".into()]).is_err());
+        assert!(checked_source_demand_scope("consumer",&vec!["old".into();4097]).is_err());
+        assert!(checked_source_demand_scope("consumer",&[]).unwrap().is_empty());
+    }
 }
 
 fn load_route_tx(tx: &mut Transaction<'_>, route_ref: &str) -> Result<FormalProofRouteReceiptInput, FormalProofBridgeError> {
@@ -404,7 +506,16 @@ pub fn persist_formal_demand(database_url: &str, demand: &FormalProofDemand) -> 
     let mut client = Client::connect(database_url, NoTls)?;
     let mut tx = client.transaction()?;
     tx.batch_execute(FORMAL_PROOF_BRIDGE_SQL)?;
-    require_existing_inputs(&mut tx, demand)?;
+    persist_formal_demand_tx(&mut tx, demand)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Transactional registration for callers retaining the exact statement preimage
+/// in the existing native byte owner. Schema installation is a separate operation.
+pub fn persist_formal_demand_tx(tx: &mut Transaction<'_>, demand: &FormalProofDemand) -> Result<(), FormalProofBridgeError> {
+    demand.validate()?;
+    require_existing_inputs(tx, demand)?;
     tx.execute(
         r#"INSERT INTO formal_bridge.demand
         (demand_ref,obligation_ref,consumer_ref,pnf_revision_ref,residual_ref,proposition_ref,statement_digest,statement_language,target_prover,da51_address,source_revision_refs,requested_result_kind,dependent_refs,candidate_only,creates_semantic_authority,creates_legal_authority,applicability_promoted,claim_truth_promoted)
@@ -412,11 +523,10 @@ pub fn persist_formal_demand(database_url: &str, demand: &FormalProofDemand) -> 
         ON CONFLICT (demand_ref) DO NOTHING"#,
         &[&demand.demand_ref,&demand.obligation_ref,&demand.consumer_ref,&demand.pnf_revision_ref,&demand.residual_ref,&demand.proposition_ref,&demand.statement_digest,&demand.statement_language,&demand.target_prover,&demand.da51_address,&demand.source_revision_refs,&demand.requested_result_kind,&demand.dependent_refs],
     )?;
-    let loaded = load_demand_tx(&mut tx, &demand.demand_ref)?;
+    let loaded = load_demand_tx(tx, &demand.demand_ref)?;
     if !demand_replay_matches(&loaded, demand) {
         return Err(FormalProofBridgeError::ExistingRowConflict);
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -477,7 +587,7 @@ fn require_read_only_referee_store(tx:&mut Transaction<'_>)->Result<(),FormalPro
          AND NOT EXISTS(SELECT 1 FROM pg_roles r
            WHERE (pg_has_role(current_user,r.oid,'MEMBER')
                OR pg_has_role(session_user,r.oid,'MEMBER')) AND (
-             r.rolsuper OR has_table_privilege(r.oid,'formal.referee_receipt','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+             r.rolsuper OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR has_table_privilege(r.oid,'formal.referee_receipt','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
              OR has_any_column_privilege(r.oid,'formal.referee_receipt','INSERT,UPDATE')
              OR has_schema_privilege(r.oid,'formal','CREATE')))",
         &[])?.get(0);
@@ -583,6 +693,112 @@ impl AuthenticatedFormalEvidencePayment {
     pub fn locator(&self) -> &RefereeReceiptLocator { &self.locator }
 }
 
+/// Discover the independent receipt from the original read-only referee
+/// inventory, not from caller JSON or an existing unauthenticated payment.
+/// Refuse ambiguous locators: the producer must disambiguate its result.
+pub fn discover_authenticated_formal_evidence_tx(
+    tx:&mut Transaction<'_>,demand_ref:&str,
+)->Result<Option<(FormalEvidenceReceiptInput,RefereeReceiptLocator)>,FormalProofBridgeError>{
+    discover_authenticated_formal_evidence_selected_tx(tx,demand_ref,None,false)
+}
+
+/// Discover an independently issued application digest for an exact current
+/// candidate/readset. Discovery is not payment: the caller must invoke the
+/// selected authenticated receiver and verify the complete product binding
+/// in this same serializable transaction. Never use another demand's receipt.
+pub fn discover_checked_jmd_application_digest_tx(tx:&mut Transaction<'_>,demand_ref:&str,
+    candidate:&str,work:&str,preparation:&str)->Result<Option<String>,FormalProofBridgeError>{
+    let isolation:String=tx.query_one("SHOW transaction_isolation",&[])?.get(0);
+    if isolation!="serializable"{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    require_read_only_referee_store(tx)?;
+    let demand=load_open_demand_tx(tx,demand_ref)?;
+    if !requires_checked_jmd_application(&demand){return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    let rows=tx.query("SELECT DISTINCT r.receipt_json->'slr_checked_product_binding'->>'checked_product_sha256'
+       FROM formal.referee_receipt r WHERE r.receipt_json @> jsonb_build_object(
+         'status','verified','kernel_handoff_eligible',true,'authority_kind','isolated_kernel_check',
+         'candidate_only',false,'establishes_proof',true,
+         'slr_jmd_application_binding',jsonb_build_object('schema','slr.jmd-checked-application.v1',
+           'demand_ref',$1::text,'candidate_product_sha256',$2::text,'work_ref',$3::text,'preparation_readset_sha256',$4::text))
+       AND r.receipt_json->'slr_checked_product_binding'->>'checked_product_sha256'
+          =r.receipt_json->'slr_jmd_application_binding'->>'checked_product_sha256'
+       LIMIT 2",&[&demand_ref,&candidate,&work,&preparation])?;
+    if rows.is_empty(){return Ok(None);}
+    if rows.len()!=1{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    let digest:String=rows[0].get(0);
+    if digest.len()!=64||!digest.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+        return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    Ok(Some(digest))
+}
+
+/// Select one independently issued application for an exact checked product.
+/// Selection narrows discovery; the original exact receipt authentication is
+/// still mandatory. Legacy-only is explicit and cannot consume modern rows.
+pub fn discover_authenticated_formal_evidence_selected_tx(
+    tx:&mut Transaction<'_>,demand_ref:&str,
+    product:Option<(&str,&str,&str,&str)>,legacy_only:bool,
+)->Result<Option<(FormalEvidenceReceiptInput,RefereeReceiptLocator)>,FormalProofBridgeError>{
+    let isolation:String=tx.query_one("SHOW transaction_isolation",&[])?.get(0);
+    if isolation!="serializable"{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    if legacy_only&&product.is_some(){return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    let (checked,candidate,work,preparation)=match product{
+        Some((a,b,c,d))=>(Some(a),Some(b),Some(c),Some(d)),
+        None=>(None,None,None,None),
+    };
+    let demand=load_open_demand_tx(tx,demand_ref)?;
+    if requires_checked_jmd_application(&demand)&&product.is_none(){
+        return Ok(None);
+    }
+    require_read_only_referee_store(tx)?;
+    let rows=tx.query("SELECT r.repo,r.sha,r.path,r.canonical_thread_id,
+        b.p->>'evidence_ref',b.p->>'producer',b.p->>'artifact_ref',b.p->>'artifact_digest',
+        b.p->>'checker',b.p->>'checker_revision',b.p->>'source_revision',
+        ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(b.p->'dependencies')='array'
+             THEN b.p->'dependencies' ELSE '[]'::jsonb END))
+        FROM formal.referee_receipt r
+        CROSS JOIN LATERAL (SELECT r.receipt_json->'slr_premise_binding' AS p) b
+        WHERE b.p @> jsonb_build_object('demand_ref',$1::text,'obligation_ref',$2::text,
+            'consumer_ref',$3::text,'pnf_revision_ref',$4::text,'statement_digest',$5::text,
+            'result_kind',$6::text,'source_revisions',$7::text[],
+            'residual_ref',$8::text,'proposition_ref',$9::text,'da51_address',$10::text,
+            'statement_language',$11::text,'target_prover',$12::text,'dependent_refs',$13::text[])
+          AND r.receipt_json @> '{\"status\":\"verified\",\"kernel_handoff_eligible\":true,
+              \"authority_kind\":\"isolated_kernel_check\",\"candidate_only\":false,\"establishes_proof\":true}'::jsonb
+          AND ($14::text IS NULL OR (
+             r.receipt_json->'slr_checked_product_binding'->>'checked_product_sha256'=$14
+             AND r.receipt_json->'slr_jmd_application_binding'->>'checked_product_sha256'=$14
+             AND r.receipt_json->'slr_jmd_application_binding'->>'candidate_product_sha256'=$15
+             AND r.receipt_json->'slr_jmd_application_binding'->>'work_ref'=$16
+             AND r.receipt_json->'slr_jmd_application_binding'->>'preparation_readset_sha256'=$17))
+          AND (NOT $18::boolean OR (NOT (r.receipt_json ? 'slr_checked_product_binding')
+             AND NOT (r.receipt_json ? 'slr_jmd_application_binding')))
+        ORDER BY r.repo,r.sha,r.path,r.canonical_thread_id LIMIT 2",
+        &[&demand.demand_ref,&demand.obligation_ref,&demand.consumer_ref,&demand.pnf_revision_ref,
+          &demand.statement_digest,&demand.requested_result_kind,&demand.source_revision_refs,
+          &demand.residual_ref,&demand.proposition_ref,&demand.da51_address,
+          &demand.statement_language,&demand.target_prover,&demand.dependent_refs,
+          &checked,&candidate,&work,&preparation,&legacy_only])?;
+    if rows.is_empty(){return Ok(None);}
+    if rows.len()!=1{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    let row=&rows[0];
+    let value=|i:usize|row.get::<_,Option<String>>(i)
+        .filter(|s|!s.trim().is_empty()).ok_or(FormalProofBridgeError::UnauthenticatedRefereeReceipt);
+    let locator=RefereeReceiptLocator{repo:row.get(0),sha:row.get(1),path:row.get(2),canonical_thread_id:row.get(3)};
+    let evidence=FormalEvidenceReceiptInput{
+        evidence_ref:value(4)?,demand_ref:demand.demand_ref.clone(),obligation_ref:demand.obligation_ref.clone(),
+        da51_address:demand.da51_address.clone(),producer:value(5)?,artifact_ref:value(6)?,
+        artifact_digest:value(7)?,statement_digest:demand.statement_digest.clone(),checker:value(8)?,
+        checker_revision:value(9)?,source_revision:value(10)?,result_kind:demand.requested_result_kind.clone(),
+        certification_state:"kernel-certified".into(),dependencies:row.get(11),
+        establishes_formal_premise:true,creates_legal_authority:false,applicability_promoted:false,claim_truth_promoted:false,
+    };
+    validate_formal_evidence_payment(&demand,&evidence)?;
+    // Contains is merely the indexed nomination. Exact full binding,
+    // immutable source and checker handoff, and privilege checks remain
+    // the original authority. No weaker discovery-only payment exists.
+    require_authenticated_referee_receipt(tx,&locator,&demand,&evidence)?;
+    Ok(Some((evidence,locator)))
+}
+
 /// Strict production entrypoint. An independently issued exact demand
 /// binding must already exist in the original referee store. This pays
 /// only the formal premise; it does not close a numeric identity demand.
@@ -652,11 +868,57 @@ fn persist_formal_evidence_inner(database_url: &str, evidence: &FormalEvidenceRe
     // Explicit install_schema owns schema setup for the strict runtime
     // role; do not require DDL rights on each authenticated payment.
     if locator.is_none() { tx.batch_execute(FORMAL_PROOF_BRIDGE_SQL)?; }
-    let demand = load_demand_tx(&mut tx, &evidence.demand_ref)?;
+    let payment=persist_formal_evidence_on_tx(&mut tx,evidence,locator,false)?;
+    tx.commit()?;
+    Ok(payment)
+}
+
+/// Domain owner may share its exact current-source snapshot with the formal
+/// bridge. No alternate payment implementation; same role and receipt gate.
+pub fn persist_authenticated_formal_evidence_tx(tx:&mut Transaction<'_>,
+    evidence:&FormalEvidenceReceiptInput,locator:&RefereeReceiptLocator)
+    ->Result<AuthenticatedFormalEvidencePayment,FormalProofBridgeError>{
+    let isolation:String=tx.query_one("SHOW transaction_isolation",&[])?.get(0);
+    if isolation!="serializable"{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    let payment=persist_formal_evidence_on_tx(tx,evidence,Some(locator),false)?;
+    Ok(AuthenticatedFormalEvidencePayment{payment,locator:locator.clone()})
+}
+/// Modern JMD source-level production route. The PG domain owner must
+/// validate the work-local preparation and checked-product contract in
+/// this same serializable transaction before calling this receiver.
+/// Re-discover exact selected evidence; a generic payment cannot bypass
+/// this route. Database roles remain the actual security boundary.
+pub fn persist_selected_jmd_application_tx(tx:&mut Transaction<'_>,
+    evidence:&FormalEvidenceReceiptInput,locator:&RefereeReceiptLocator,
+    selector:(&str,&str,&str,&str))->Result<AuthenticatedFormalEvidencePayment,FormalProofBridgeError>{
+    let demand=load_open_demand_tx(tx,&evidence.demand_ref)?;
+    if !requires_checked_jmd_application(&demand){
+        return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);
+    }
+    let Some((selected,selected_locator))=discover_authenticated_formal_evidence_selected_tx(
+        tx,&demand.demand_ref,Some(selector),false)? else{
+        return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);
+    };
+    if &selected_locator!=locator||!evidence_replay_matches(&selected,evidence){
+        return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);
+    }
+    let payment=persist_formal_evidence_on_tx(tx,evidence,Some(locator),true)?;
+    Ok(AuthenticatedFormalEvidencePayment{payment,locator:locator.clone()})
+}
+fn requires_checked_jmd_application(demand:&FormalProofDemand)->bool{
+    demand.target_prover=="jmd"&&demand.statement_language=="jmd-recorded-premise-v1"
+}
+fn persist_formal_evidence_on_tx(tx:&mut Transaction<'_>,evidence:&FormalEvidenceReceiptInput,
+    locator:Option<&RefereeReceiptLocator>,selected_jmd_application:bool)->Result<FormalEvidencePayment,FormalProofBridgeError>{
+    evidence.validate()?;
+    let demand = load_demand_tx(tx, &evidence.demand_ref)?;
+    if requires_checked_jmd_application(&demand)!=selected_jmd_application{
+        return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);
+    }
     let payment = validate_formal_evidence_payment(&demand, evidence)?;
     if let Some(locator) = locator {
-        require_existing_inputs(&mut tx, &demand)?;
-        require_authenticated_referee_receipt(&mut tx, locator, &demand, evidence)?;
+        require_existing_inputs(tx, &demand)?;
+        require_authenticated_referee_receipt(tx, locator, &demand, evidence)?;
     }
     tx.execute(
         r#"INSERT INTO formal_bridge.evidence
@@ -665,7 +927,7 @@ fn persist_formal_evidence_inner(database_url: &str, evidence: &FormalEvidenceRe
         ON CONFLICT (evidence_ref) DO NOTHING"#,
         &[&evidence.evidence_ref,&evidence.demand_ref,&evidence.obligation_ref,&evidence.da51_address,&evidence.producer,&evidence.artifact_ref,&evidence.artifact_digest,&evidence.statement_digest,&evidence.checker,&evidence.checker_revision,&evidence.source_revision,&evidence.result_kind,&evidence.certification_state,&evidence.dependencies],
     )?;
-    let loaded_evidence = load_evidence_tx(&mut tx, &evidence.evidence_ref)?;
+    let loaded_evidence = load_evidence_tx(tx, &evidence.evidence_ref)?;
     if !evidence_replay_matches(&loaded_evidence, evidence) {
         return Err(FormalProofBridgeError::ExistingRowConflict);
     }
@@ -673,11 +935,10 @@ fn persist_formal_evidence_inner(database_url: &str, evidence: &FormalEvidenceRe
         "INSERT INTO formal_bridge.payment (evidence_ref,demand_ref,obligation_ref,statement_digest,reopen_refs,formal_premise_paid,creates_legal_authority,applicability_promoted,claim_truth_promoted) VALUES ($1,$2,$3,$4,$5,TRUE,FALSE,FALSE,FALSE) ON CONFLICT (evidence_ref) DO NOTHING",
         &[&payment.evidence_ref,&payment.demand_ref,&payment.obligation_ref,&payment.statement_digest,&payment.reopen_refs],
     )?;
-    let loaded_payment = load_payment_tx(&mut tx, &payment.evidence_ref)?;
+    let loaded_payment = load_payment_tx(tx, &payment.evidence_ref)?;
     if !payment_replay_matches(&loaded_payment, &payment) {
         return Err(FormalProofBridgeError::ExistingRowConflict);
     }
-    tx.commit()?;
     Ok(payment)
 }
 
@@ -747,3 +1008,6 @@ mod tests {
         assert!(!payment.claim_truth_promoted);
     }
 }
+
+mod reviewed_registration;
+pub use reviewed_registration::{ReviewedPnfDemandRegistration,prepare_reviewed_pnf_demand_tx,register_reviewed_pnf_demand};

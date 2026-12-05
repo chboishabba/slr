@@ -1,0 +1,285 @@
+# Indexed P0 local diagnostic runbook (source-written; not executed)
+
+Do not run the legacy full acceptance comparator. No CI, acquisition, parser
+workers or destructive migrations. Use the operator's private existing PG
+connection and exact adopted campaign identifiers. Do not infer scope from
+filenames or create a fake campaign to pass.
+
+## Build and scope
+
+Pin SLR_EXPECTED_HEAD to the exact reviewed checkout. Set SLR_BUILD_ROOT to a
+private directory outside the checkout. The source archive is exact-head;
+the offline locked build uses the existing local toolchain/dependency cache.
+Re-run the same build command after a bounded timeout to reuse completed
+Cargo intermediates. This is a local build observation, not independent
+attestation. Preserve the same build configuration and avoid concurrent
+modification of build files.
+
+```sh
+bash scripts/build_recursive_p0_indexed_diagnostic.sh
+export SLR_P0_BUILD_RECEIPT="$SLR_BUILD_ROOT/$SLR_EXPECTED_HEAD/build-receipt.json"
+```
+
+Set SLR_CONSUMER_REF, SLR_CAMPAIGN_REF and SLR_P0_OUT explicitly.
+The diagnostic requires the local build receipt.
+
+```sh
+bash scripts/run_recursive_p0_acceptance.sh --diagnostic --preflight
+SLR_REQUIRE_UNFINISHED=1 bash scripts/run_recursive_p0_acceptance.sh --diagnostic --preflight
+SLR_REQUIRE_UNFINISHED=1 SLR_REQUIRE_RETAINED_RENDER=1 bash scripts/run_recursive_p0_acceptance.sh --diagnostic --preflight
+```
+
+Use distinct output directories for each specimen. The latter two commands
+require real unfinished retained work; the third also requires already-retained
+render bytes. An empty campaign does not pay nonvacuous recovery.
+
+## Warm retained-world specimen — strict read-only diagnostic
+
+Set SLR_WARM_REFERENCE, SLR_WARM_PARSER_RUN and SLR_WARM_SOURCE_REVISION
+from the exact historical receipt and canonical campaign membership.
+Historical unbound products require reviewed adoption. The prior 3741
+regions / 50200 factors / selected zero writes are historical, not a new
+result. Use only the strict warm path below; the old finalizer is explicitly
+repair-capable and is not a substitute. If any retained receipt or exact
+membership is missing, stop and report the hold; do not rerun the parser.
+
+```sh
+bash scripts/run_recursive_p0_acceptance.sh --diagnostic --warm-read-only
+```
+The former --warm-commit spelling is a read-only alias.
+
+Each diagnostic stage retains timing and stderr observations and exact
+executable digests. PostgreSQL schema/role checks, physical write
+attribution and complete cache-loss recovery remain outstanding.
+
+## Remaining source gates
+
+R1: old render/prepare adoption and complete PG-only recovery; R2: actual
+changed-output feedback, withdrawal, late registration and dispatch;
+R3: controlled independent Nix issuer and automatic compatible reuse;
+R4: exact archival inverse and physical economy; R5: native ITIR journeys;
+R6: integrated runner, original six workloads and reference parity.
+Retain <1x PNF/schema and separately measured fulltext, <=10% post-parser,
+zero unnecessary replay work, 90s work-unit and locality gates. Vesper is
+not a prerequisite. No acceptance is claimed by writing this runbook.
+
+## PostgreSQL preflight and observations
+
+The native inspect-indexed-pg command inventories required relation presence
+and the exact runtime role's table privileges without migrations. Missing
+relations/read access hold. Database-global cumulative insert/update/delete
+observations before and after the diagnostic are recorded, but may lag and
+include unrelated sessions; never treat these as worker write attribution.
+Parser status and strict warm reopen now run read-only. Schema inventory
+includes the original retained stage owners. The warm transaction records
+its own user-table tuple mutation and fetch counters; physical WAL/page
+writes, RLS validation, historical migration and live acceptance remain
+open. Missing relations/permissions are a hold, not automatic DDL.
+
+
+## Strict warm reopening — source-written
+
+`scale1_long_document reopen-warm PARSER_RUN_REF` uses one repeatable-read, read-only PostgreSQL transaction. Original source digest, structural partition and parser job coverage, canonical statement identity, actual candidate factor inverse, retained reconciliation receipt and original review/automatic-event handles are reopened; missing or incompatible required data holds. No DDL, completion, M12, repair or producer call. `--diagnostic --warm-commit` now invokes only this path (historical option name retained; no commit/repair). This checks historical retained products, not current consumer authority or independent proof issuance; reconciliation/event stage receipts are not a fresh semantic recomputation. Global tuple stats remain nonexclusive. No local build or PG execution performed. Live acceptance, old render adoption, complete cache-loss, R2/R3/R4/R5 and full release remain open.
+
+
+## Active continuation artifact and parser recovery
+
+The original sealed artifact chunk inverse now reconstructs active render bytes, render receipt and prepared parser identity by exact historical route path, sizes and digest. For adopted active work, `render-indexed --acquire` migrates the sealed render through the original PG rendering owner (no provider call); `--reopen` remains read-only and requires it already retained. `prepare-indexed` checks the archived chart against the original canonical source and parser configuration in PG without schema installation or job enqueue; the indexed runner regenerates the prepared export and uses strict `reopen-warm`, never the repair-capable finalizer, for this historical continuation. This intentionally holds if the active parser is incomplete or missing, if legacy artifact bytes are absent, or if the exact requested config differs; no silent replacement. Existing indexed retrieval reuses sealed search/entity records and resumes missing keys. The first retrieval workset establishes its existing parser membership. Warm inverse repeats on later invocations; no performance claim or integrated acceptance. Local execution not performed. Run `pg-adopt` against the already sealed manifest on the exact original directory, then recover via `recover-indexed` in a disposable new directory. Use the indexed runner only after checking the recovered operation and no provider acquisition. No legacy completion or parser rerun.
+
+
+## Exact active adoption replay and operator continuation
+
+First adoption and exact replay retain the same operation, selection, outcome digest and historical attempt count (subsequent actual work may increase the live count). Replay checks the original immutable selection and outcome against the sealed packet, including after publication, without updating the head or incrementing attempts. A fresh reservation cannot declare itself a historical continuation. Rendering telemetry now distinguishes adoption of archived bytes from read-only reopen. The observed 3742/50200/~3.7s/zero-tuple result remains operator-reported. Source implementation only; no local execution, CI or raw receipt inspection. Unsupported historical alias and reopened completed-route cases fail closed. Pending incomplete parser or missing archived render/preparation also holds; no legacy fallback.
+
+### Operator commands for the already sealed active checkpoint
+
+Use the newly reviewed native binaries, exact genesis consumer/campaign and
+original sealed manifest. Keep the original legacy directory immutable.
+Do not create another import or finish its active route through the legacy
+runtime. Set `SLR_LEGACY_ROOT`, `SLR_MANIFEST_REF`, `SLR_CONSUMER_REF`,
+`SLR_CAMPAIGN_REF`, `SLR_WORLD_DRIVER`, `SLR_NATIVE_WORKER` to the actual
+existing values; do not guess them.
+
+```bash
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_LEGACY_ROOT" \
+  pg-adopt "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" "$SLR_MANIFEST_REF" --commit
+# Repeat the identical adoption command; compare operation/selection/outcome
+# refs and attempted count before running any other campaign work.
+mkdir -p "$SLR_WORLD_ROOT"
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  recover-indexed "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" > "$SLR_WORLD_ROOT/recovery.json"
+pin="$(jq -er '.pin' "$SLR_WORLD_ROOT/recovery.json")"
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  next-indexed "$pin" --acquire
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  render-indexed "$pin" "$SLR_WORLD_ROOT/adopted-render" --acquire
+```
+
+Require `provider_called:false` for both operations. The first render call
+may adopt the existing sealed artifact; a second call with `--reopen` must
+reopen it from PG without a provider call. Use a separate fresh runtime
+directory (not the original legacy directory). Run the existing
+`run_recursive_article_indexed.sh --commit` with the exact historical
+parser version/model/config and PG scope. It strictly reopens the
+retained completed parser and then resumes one bounded retrieval key at
+a time (exit 3 denotes continuation/hold; inspect the receipt before
+resuming). Do not treat an exit 3 as completion. If the held active
+operation lacks an exact archived receipt, stop; no reacquisition,
+reparse or repair is authorized for this specimen. Run the diagnostic
+with `SLR_REQUIRE_UNFINISHED=1 SLR_REQUIRE_RETAINED_RENDER=1` before
+publication if testing fresh-directory recovery. Warm campaign membership
+is established after the retrieval workset is initialized or publication
+is committed; don't bypass that gate.
+
+
+## Retrieval workset acquisition audit
+
+`audit-indexed-retrieval CONSUMER CAMPAIGN OPERATION` is read-only and reports exact current key counts by kind and completed/pending-live/pending-archive/pending-missing scope. Optional `AFTER_KIND AFTER_KEY LIMIT` (empty strings to start, max 128) opens digest-checked retained payloads in bounded pages (64MiB), distinguishes search continuation, terminal search, partial failure, recorded failure and entity revision record. It reports payload shape, not validated semantic coverage, and does not skip keys or silently infer identity. Scope is the existing consumer/campaign; cross-campaign compatible reuse and resolving links/QIDs against the original mention obligations remain distinct next payments. Each audit page is one snapshot; stop concurrent retrieval for a coherent multi-page audit. No DB writes/provider calls, no new relations. Source fixture only, not executed.
+
+```bash
+# Existing operation_ref is in the recovered pin; no new workset.
+op="$(jq -er '.operation_ref' "$pin")"
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  audit-indexed-retrieval "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" "$op"
+# Optional exact retained payload classification page:
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  audit-indexed-retrieval "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" "$op" "" "" 32
+# Resume same workset with native streaming; do not repeat adoption.
+SLR_RETRIEVAL_STREAM_STEPS=128 SLR_RETRIEVAL_STREAM_SECONDS=60 \
+  bash scripts/run_recursive_article_indexed.sh --commit
+```
+A retryable provider hold leaves the current key pending; honor reported
+retry-after before explicitly resuming. Do not treat failed terminal keys
+as acquired evidence. No claim of full source publication or full P0
+acceptance.
+
+
+## P0.2 exact formal-event acquisition focus
+
+`plan-indexed-acquisition-focus CONSUMER CAMPAIGN` derives an explicit read-only search frontier through original open formal demand/event dependencies, the sealed source-local participant/name inverse, and exact original mention inventory digest and seed membership. `retrieve-indexed-focus CONSUMER CAMPAIGN --acquire MAX_STEPS MAX_SECONDS` executes only those pending search keys through the same bounded stream/CAS and retains original entity nominations; unselected keys remain pending, never completed. No lexical exclusion or inferred identity. Empty/unanchored focus is not closure. This is direct event-incidence focus against adopted residuals intersected with live formal demands, not universal residual sufficiency; missing anchor, late formal registration, dynamic residual inventory and targeted entity follow-up remain open. The plan is rederived per focused slice, not yet an incremental persisted dependency index. Existing full exhaustive runner remains available; no automatic narrowing. No local execution or CI. Source-only publication does not yet advance campaign head or trigger sealed registered formal work. Next weld: separate active discovery from source-step head and durable scoped revision acquisition.
+
+### Source-local publication and explicit focus (source-written)
+
+After exact-head build, explicitly apply the existing `install-indexed-pg`
+migration (one new immutable representation incidence; do not re-adopt).
+Use the same existing consumer/campaign coordinates and workset.
+
+```bash
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" install-indexed-pg --commit
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  represent-indexed-source "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" --commit
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  plan-indexed-acquisition-focus "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF"
+# Explicit opt-in; does not drain the complement or pay discovery:
+timeout --kill-after=5s 85s "$SLR_WORLD_DRIVER" "$SLR_WORLD_ROOT" \
+  retrieve-indexed-focus "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF" --acquire 128 60
+```
+
+If focus is empty, retain all unresolved work; do not equate this with no
+missing information. Focus currently covers exact event-linked searches only,
+not their targeted entity follow-up. The existing exhaustive runner is still
+the full campaign publication route. No release acceptance claimed.
+
+## Superseding source-lane instructions (source-written)
+
+The earlier exhaustive runner instructions above are historical. The ordinary
+indexed source runner now initializes the original workset without provider
+I/O, then uses publish-indexed-active-source CONSUMER CAMPAIGN --commit to
+represent and advance the source while retaining discovery debt. Existing
+worksets take this path directly. Exit 3 means continuation, not discovery or
+reasoning completion. Explicit deferred plan/retrieve/publish entrypoints use
+the original OPERATION coordinate; do not recreate the workset or re-adopt.
+Do not launch the integrated campaign until shared residual dispatch, formal
+issuance and the complete acceptance fixture are ready. Exact-head build and
+schema installation remain unexecuted.
+
+### Additional source-written pre-run checks
+
+The original indexed source lane no longer drains retrieval before publication.
+Use the existing exact adopted operation and preserve the completed key digest
+inventory. A registered JMD missing historical revision now has a distinct
+(QID,revision) key in a source-only published workset; dispatch through
+jmd-dispatch-indexed, never substitute latest or drain broad discovery to pay
+that demand. An exact compatible retained input should require zero network.
+Check foreign revision refusal and duplicate checkpoint recovery. Verify all
+three guarded licence retirement paths reopen only original matching registered
+numeric horizons, including later registered horizons, and that repeated
+withdrawal writes no additional rows. These are acceptance requirements, not
+executed results. Existing exact-head build/schema migration and integrated
+run hold remain binding.
+
+## Scoped cycle: local diagnostic after exact-head build and migration
+
+This is not full production release. Keep the existing adopted consumer, campaign, and operation. Stop concurrent writers during the observation. Build with `scripts/build_recursive_p0_indexed_diagnostic.sh`; set `SLR_P0_BUILD_RECEIPT` to the resulting exact-head receipt. Resolve `SLR_WORLD_DRIVER` from `.driver_path`; apply existing `install-indexed-pg --commit` and `jmd-install-indexed --commit` explicitly with the operator migration role; use the ordinary runtime role afterward. Run the existing `--diagnostic --preflight` first. Then:
+
+```bash
+bash scripts/run_recursive_p0_acceptance.sh --diagnostic --indexed-cycle "$op" --commit
+# Explicitly permit bounded acquisition and registered JMD replay:
+bash scripts/run_recursive_p0_acceptance.sh --diagnostic --indexed-cycle "$op" --commit --acquire
+```
+
+`op` is the original operation from the recovered pin or exact deferred workset, never a new adoption. Set `SLR_GOLDEN_LEAN_ROOT` and `SLR_GOLDEN_LEAN_HEAD` to the original pinned checkout. Each stage has an external timeout, native persistent checkpoints, private observation receipts; `cycle.json` marks only a scoped cycle observation, never completion of proof or discovery. Repeat against PG state; retain candidate exports for independent referee. Do not mistake an empty focus, held numerical producer, or absent independent receipt for success. Existing full integrated hold remains binding. Source-written, no local execution.
+
+### Independent JMD issuer deployment (not yet executed)
+
+Separate trusted Unix account, private 0700 root, independently pinned
+SLR_TRUSTED_JMD_NIX_ENVIRONMENT_SHA256 and SLR_JMD_NIX_IMPORT_PATH, exact
+golden checkout and referee-only PostgreSQL login (SELECT on original inputs,
+INSERT/SELECT on formal.referee_receipt; no runtime write privileges). Invoke
+native jmd-issue-indexed-independent CONSUMER CAMPAIGN OPERATION QID REV
+GOLDEN_HEAD GOLDEN_ROOT WORK_REF --commit under that account, never by passing
+issuer credentials to the ordinary runner. It regenerates source, independently
+checks or reopens a compatible immutable checked product, and writes the
+protected application. Ordinary runtime uses jmd-admit-indexed-available.
+Preserve immutable Nix artifacts against GC; this is an execution cache, not
+an alternate semantic ledger. Exact-head build and role provisioning tests
+are required before use. No independent issuance claimed by source alone.
+
+### Native recurrent step (source written)
+
+Existing driver accepts dispatch-indexed-recurrent CONSUMER CAMPAIGN
+GOLDEN_HEAD GOLDEN_ROOT CURSOR_JSON --commit [--acquire]. Empty cursor starts
+an indexed retained-operation sweep. Each receipt supplies next_cursor;
+null marks the end of the traversal, not closure. The original database
+owners are authoritative; deleting exports cannot lose completed work.
+Without explicit acquire, provider and candidate replay stages hold.
+Independent issuer remains a separate trusted account. Do not release the
+integrated workload on the basis of a completed sweep alone.
+
+### Trusted issuer ready step
+
+Under the separately administered referee login/private root, native
+jmd-issue-indexed-ready CONSUMER CAMPAIGN OPERATION GOLDEN_HEAD GOLDEN_ROOT
+AFTER --commit selects one current exact work item; use the returned
+next_after to traverse this observed page and begin a new sweep for later
+arrivals. The role requires SELECT and INSERT only on formal.referee_receipt
+and corpus.canonical_content, SELECT on original inputs, and no other write
+privilege on the protected runtime/input schemas. The ordinary runtime
+must have no direct/inherited/SET ROLE access to the issuer privileges.
+The trusted Nix import closure and executable identity are administrator
+pinned, not inferred from the candidate worker. No deployment performed.
+
+## Binding integrated acceptance scope: GWB and Vesper via JMD
+
+The operator's immediate integrated acceptance target includes both GWB and Vesper via JMD. The existing --gwb fixture is a bounded GWB-only observation, not the combined release command. Preserve all original adopted GWB coordinates and progress. Do not run unrelated producers or reset the campaign to manufacture acceptance.
+
+The Vesper leg must use the actual original JMD/Vesper producer and independently justified claim/checker path described in [the Vesper producer ledger](jmd_vesper_prover_20261204.md), reusing the existing native PG acquisition, formal bridge, protected issuer and currentness owners wherever compatible. The existing indexed Wikidata JMD prover and original Vesper evaluator are not interchangeable. The latter's original runtime/exports remain unacquired in the documented audit; no fabricated command, proof receipt or completion is authorized. Retain the integrated hold until both actual legs and their reference/authority fixtures are implemented; local execution and economy measurements are separate acceptance steps.
+
+
+### Independently pinned issuer service entrypoint
+
+`jmd-inspect-issuer-environment GOLDEN_HEAD GOLDEN_ROOT` reports the exact original immutable environment digest under the dedicated issuer role and private Linux root; it does not issue anything. The administrator must independently verify the closure before pinning it. `jmd-preflight-independent GOLDEN_HEAD GOLDEN_ROOT` compares the pin, checks the database fence and non-root private directory ownership. The actual issuer uses the same checks. `scripts/run_independent_jmd_issuer_step.sh --commit` is an administrator-owned one-step entrypoint; supply only protected environment and explicit existing campaign coordinates, not actor input. Pin executable SHA independently (not from a candidate build receipt). The cursor is a resumable observation, not proof or closure. Deployment still requires a trusted separate OS account, credentials and correctly granted PG privileges; no live provisioning or acceptance has occurred. The Vesper original evaluator remains unacquired; this is the existing JMD issuer only, not a Vesper proof adapter.
+
+
+### Administrator provisioning and resumable reference observations
+
+After migrations, the DB administrator can apply scripts/provision_independent_jmd_issuer.sql via psql -X -v runtime_role=ACTUAL_LOGIN -f FILE on the existing database. It provisions only the separate slr_jmd_issuer login and exact read dependencies, append access to protected receipts and canonical bytes, checks role graph and effective write privileges (including PUBLIC), and refuses reachable non-system SECURITY DEFINER functions for review. It does not edit HBA, remove existing grants, install credentials, or weaken the runtime. A dedicated Unix account slr-jmd-issuer must be mapped to that login using administrator-controlled local peer authentication; no runtime credentials in the issuer service. Admin must install a root-owned copy of the existing step script under /usr/local/libexec/slr/, pin an independently built driver and immutable golden/Nix environment, and use root-owned /etc/slr/jmd-issuer.env with actual scope/config values. deploy/systemd/slr-jmd-issuer.service is an opt-in oneshot, not automatically enabled. Golden checkout and immutable import paths must be outside protected home directories and readable to issuer. Verify native preflight and negative runtime access before service use. Existing issuer cursor predating driver pin must be archived before replaying a fresh sweep. No actual provisioning has been performed.
+
+GWB fixture now persists a bound two-lane cursor under the existing private observation directory, atomically after each native step. The bound build/consumer/campaign/book source/parser and acquisition mode must match on restart; changing them requires a fresh observation directory (not a new PG campaign). This fixes the previous inability to traverse >1000 work units across invocations. Explicit MP reference checks now reject empty retained panels and nonmatching audit schema. A finished sweep still cannot prove convergence or Vesper equivalence.
+
+Local shell-only regression: bash scripts/test_gwb_recurrent_fixture_restart.sh scripts/run_gwb_indexed_recurrent_fixture.sh. Verified the committed fixture blob e1792ccfbc6fb50c0047ab55bc7722faa0aa53c0 using bash -n and a mocked native/CLI/git harness: two bounded steps resume, a completed cursor does not dispatch again, acquisition-mode changes refuse, an interrupted second lane preserves the first lane checkpoint, and an empty MP owner inventory stays held. No native, DB, provider, or proof verification was simulated as real acceptance. The native issuer guard includes algebra inputs and reachable non-system SECURITY DEFINER functions at runtime, not just at provisioning. SQL refusal paths raise an actual error under ON_ERROR_STOP. No live SQL execution.
+
+
+### Affected recurrence and reference economy
+
+After both prior GWB lane cursors exhaust, SLR_GWB_NEXT_SWEEP=affected explicitly opens a sparse numeric-driven article recurrence and the original book lane; the selected mode survives interruption and ordinary bounded resume. Unset the restart authorization on later invocations. SLR_GWB_NEXT_SWEEP=1 requests the original full sweep (required for nonnumeric work). No new campaign is created. Full MP and recorded-reference comparisons are deferred until both traversal cursors exhaust, rather than performed on every small mutation step. Invalid JSON stage output refuses even when called in a conditional. The extended mocked regression is committed but not run at this head; full Rust, DB, temporal proof and Vesper acceptance remain outstanding. Affected scope exhaustion is not a fixed point.

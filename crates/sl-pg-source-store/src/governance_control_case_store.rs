@@ -1,4 +1,4 @@
-use postgres::{Client, NoTls};
+use postgres::{Client, GenericClient, NoTls};
 use serde_json;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -117,4 +117,35 @@ pub fn load_inv_governance_packet(
         return Err(GovernanceStoreError::WrongOwner);
     }
     Ok(Some(packet))
+}
+
+/// Read-only GOV owner for an already reopened INV queue in the caller's
+/// transaction. A governance declaration is not an access grant.
+pub(crate) fn load_inv_governance_for_queue_on_client(
+    client:&mut impl GenericClient,packet_ref:&str,queue:&crate::DurableAcquisitionQueue,
+)->Result<AcquisitionGovernancePacket,GovernanceStoreError>{
+    let row=client.query_opt(
+        "SELECT obligation_ref,comparison_ref,packet_sha256,packet_json,
+                creates_semantic_authority,creates_access_authority,creates_priority,certification_claim
+         FROM semantic.inv_governance_packet WHERE packet_ref=$1",&[&packet_ref])?
+        .ok_or(GovernanceStoreError::WrongOwner)?;
+    let body:String=row.get(3);
+    let packet:AcquisitionGovernancePacket=serde_json::from_str(&body)?;
+    if digest(&body)!=row.get::<_,String>(2)||
+        (4usize..8).any(|i|row.get::<_,bool>(i))||
+        packet.schema!=INV_GOVERNANCE_SCHEMA||packet.packet_ref!=packet_ref||
+        packet.obligation_ref!=queue.obligation.obligation_ref||
+        packet.comparison_ref!=queue.obligation.comparison_ref||
+        packet.source_revision_refs!=queue.obligation.source_revision_refs||
+        packet.obligation_ref!=row.get::<_,String>(0)||packet.comparison_ref!=row.get::<_,String>(1)||
+        packet.creates_semantic_authority||packet.creates_access_authority||
+        packet.creates_priority||packet.certification_claim{
+        return Err(GovernanceStoreError::WrongOwner);
+    }
+    let rebuilt=super::governance_control_case::build_inv_governance_packet(
+        &packet.packet_ref,&queue.obligation,&packet.purpose_ref,packet.access_state,
+        packet.privacy_state,packet.ai_use_state,packet.service_evidence_state.clone(),
+        packet.control_refs.clone(),packet.evidence_refs.clone(),packet.security_refs.clone())?;
+    if rebuilt!=packet{return Err(GovernanceStoreError::ChangedReplay);}
+    Ok(packet)
 }

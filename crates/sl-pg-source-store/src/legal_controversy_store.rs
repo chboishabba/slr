@@ -4,11 +4,10 @@
 //! existing stores. This module persists only legal controversy coordinates and
 //! reopens them exactly; it does not adjudicate them.
 
-#[path = "../../sl-core/src/legal_controversy.rs"]
-mod domain;
-pub use domain::*;
+// One domain owner: the core and PostgreSQL surfaces share exact Rust types.
+pub use sensiblaw_core::legal_controversy::*;
 
-use postgres::{Client, NoTls};
+use postgres::{Client, GenericClient, IsolationLevel, NoTls};
 use thiserror::Error;
 
 use crate::DatabaseConfig;
@@ -124,6 +123,8 @@ pub enum LegalControversyStoreError {
     Upstream(String),
     #[error("persisted legal controversy row conflicts with immutable coordinates")]
     ExistingRowConflict,
+    #[error("requested evidence, membership or demand does not belong to the selected owner")]
+    WrongOwner,
     #[error("legal controversy row not found: {0}")]
     NotFound(String),
     #[error("unknown persisted legal controversy enum {kind}: {value}")]
@@ -289,9 +290,10 @@ pub fn persist_legal_proposition_fibre(
     value: &LegalPropositionFibre,
 ) -> Result<LegalPropositionFibre, LegalControversyStoreError> {
     value.validate().map_err(|_| LegalControversyStoreError::InvalidDomainObject)?;
-    install_legal_controversy_schema(config)?;
     let mut client = Client::connect(config.database_url(), NoTls)?;
-    client.execute(
+    let mut tx = client.build_transaction().isolation_level(IsolationLevel::Serializable).start()?;
+    require_fibre_review(&mut tx, value)?;
+    tx.execute(
         r#"INSERT INTO legal_controversy.proposition_fibre
            (fibre_ref,claim_ref,party_ref,legal_role_ref,epistemic_status_ref,evidence_kind_ref,
             source_reference,reviewed_evidence_ref,normative_order_ref,temporal_reference,
@@ -304,8 +306,9 @@ pub fn persist_legal_proposition_fibre(
           &value.reviewed_evidence_ref,&value.normative_order_ref,&value.temporal_reference,
           &value.relation_reference],
     )?;
-    let loaded = load_legal_proposition_fibre(config, &value.fibre_ref)?;
+    let loaded = load_legal_proposition_fibre_on_client(&mut tx, &value.fibre_ref)?;
     if loaded != *value { return Err(LegalControversyStoreError::ExistingRowConflict); }
+    tx.commit()?;
     Ok(loaded)
 }
 
@@ -314,6 +317,17 @@ pub fn load_legal_proposition_fibre(
     fibre_ref: &str,
 ) -> Result<LegalPropositionFibre, LegalControversyStoreError> {
     let mut client = Client::connect(config.database_url(), NoTls)?;
+    let mut tx = client.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start()?;
+    let loaded = load_legal_proposition_fibre_on_client(&mut tx, fibre_ref)?;
+    loaded.validate().map_err(|_| LegalControversyStoreError::InvalidDomainObject)?;
+    tx.commit()?;
+    Ok(loaded)
+}
+
+fn load_legal_proposition_fibre_on_client(
+    client: &mut impl GenericClient,
+    fibre_ref: &str,
+) -> Result<LegalPropositionFibre, LegalControversyStoreError> {
     let row = client.query_opt(
         r#"SELECT fibre_ref,claim_ref,party_ref,legal_role_ref,epistemic_status_ref,evidence_kind_ref,
                   source_reference,reviewed_evidence_ref,normative_order_ref,temporal_reference,
@@ -338,28 +352,34 @@ pub fn persist_legal_controversy_matter(
     value: &LegalControversyMatter,
 ) -> Result<LegalControversyMatter, LegalControversyStoreError> {
     value.validate().map_err(|_| LegalControversyStoreError::InvalidDomainObject)?;
-    install_legal_controversy_schema(config)?;
     let mut client = Client::connect(config.database_url(), NoTls)?;
-    let mut tx = client.transaction()?;
-    tx.execute(
+    let mut tx = client.build_transaction().isolation_level(IsolationLevel::Serializable).start()?;
+    let inserted = tx.execute(
         r#"INSERT INTO legal_controversy.matter
            (controversy_ref,matter_ref,root_fibre_ref,candidate_only,creates_semantic_authority,
             creates_legal_authority,applicability_promoted,claim_truth_promoted)
            VALUES($1,$2,$3,TRUE,FALSE,FALSE,FALSE,FALSE) ON CONFLICT(controversy_ref) DO NOTHING"#,
         &[&value.controversy_ref,&value.matter_ref,&value.root_fibre_ref],
     )?;
+    // The original reviewed consumer must be the selected Matter; never infer
+    // scope from the display label or a shared source alone. Unreviewed fibres
+    // remain candidates. Existing immutable membership also gets checked.
     for fibre_ref in &value.proposition_fibre_refs {
+        require_matter_fibre_scope(&mut tx, &value.matter_ref, fibre_ref)?;
+    }
+    // Only the initial publication may attach membership. A replay must not add rows.
+    if inserted == 1 {
+        for fibre_ref in &value.proposition_fibre_refs {
         tx.execute(
             "INSERT INTO legal_controversy.matter_fibre(controversy_ref,fibre_ref) VALUES($1,$2) ON CONFLICT DO NOTHING",
             &[&value.controversy_ref, fibre_ref],
         )?;
+        }
     }
+    let loaded = load_legal_controversy_matter_on_client(&mut tx, &value.controversy_ref)?;
+    loaded.validate().map_err(|_| LegalControversyStoreError::InvalidDomainObject)?;
+    check_matter_membership(value, &loaded)?;
     tx.commit()?;
-    let loaded = load_legal_controversy_matter(config, &value.controversy_ref)?;
-    if loaded.matter_ref != value.matter_ref
-        || loaded.root_fibre_ref != value.root_fibre_ref
-        || loaded.proposition_fibre_refs != canonical(value.proposition_fibre_refs.clone())
-    { return Err(LegalControversyStoreError::ExistingRowConflict); }
     Ok(loaded)
 }
 
@@ -368,20 +388,31 @@ pub fn load_legal_controversy_matter(
     controversy_ref: &str,
 ) -> Result<LegalControversyMatter, LegalControversyStoreError> {
     let mut client = Client::connect(config.database_url(), NoTls)?;
+    let mut tx = client.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start()?;
+    let loaded = load_legal_controversy_matter_on_client(&mut tx, controversy_ref)?;
+    loaded.validate().map_err(|_| LegalControversyStoreError::InvalidDomainObject)?;
+    tx.commit()?;
+    Ok(loaded)
+}
+
+fn load_legal_controversy_matter_on_client(
+    client: &mut impl GenericClient,
+    controversy_ref: &str,
+) -> Result<LegalControversyMatter, LegalControversyStoreError> {
     let row = client.query_opt(
         "SELECT matter_ref,root_fibre_ref,candidate_only,creates_semantic_authority,creates_legal_authority,applicability_promoted,claim_truth_promoted FROM legal_controversy.matter WHERE controversy_ref=$1",
         &[&controversy_ref],
     )?.ok_or_else(|| LegalControversyStoreError::NotFound(controversy_ref.to_owned()))?;
-    let proposition_fibre_refs = refs(&mut client,
+    let proposition_fibre_refs = refs(client,
         "SELECT fibre_ref FROM legal_controversy.matter_fibre WHERE controversy_ref=$1 ORDER BY fibre_ref",
         controversy_ref)?;
-    let response_refs = refs(&mut client,
+    let response_refs = refs(client,
         "SELECT response_ref FROM legal_controversy.response_edge WHERE controversy_ref=$1 ORDER BY response_ref",
         controversy_ref)?;
-    let residual_refs = refs(&mut client,
+    let residual_refs = refs(client,
         "SELECT residual_ref FROM legal_controversy.residual WHERE controversy_ref=$1 ORDER BY residual_ref",
         controversy_ref)?;
-    let obligation_refs = refs(&mut client,
+    let obligation_refs = refs(client,
         "SELECT obligation_ref FROM legal_controversy.proof_obligation WHERE controversy_ref=$1 ORDER BY obligation_ref",
         controversy_ref)?;
     Ok(LegalControversyMatter {
@@ -398,7 +429,10 @@ pub fn persist_typed_response_edge(
 ) -> Result<TypedResponseEdge, LegalControversyStoreError> {
     value.validate().map_err(|_| LegalControversyStoreError::InvalidDomainObject)?;
     let mut client = Client::connect(config.database_url(), NoTls)?;
-    client.execute(
+    let mut tx = client.build_transaction().isolation_level(IsolationLevel::Serializable).start()?;
+    require_member(&mut tx, &value.controversy_ref, &value.target_fibre_ref)?;
+    require_member(&mut tx, &value.controversy_ref, &value.response_fibre_ref)?;
+    tx.execute(
         r#"INSERT INTO legal_controversy.response_edge
            (response_ref,controversy_ref,target_fibre_ref,response_fibre_ref,mode_ref,response_reference,
             candidate_only,creates_semantic_authority,creates_legal_authority,applicability_promoted,claim_truth_promoted)
@@ -406,7 +440,10 @@ pub fn persist_typed_response_edge(
         &[&value.response_ref,&value.controversy_ref,&value.target_fibre_ref,&value.response_fibre_ref,
           &response_mode_db(value.mode),&value.response_reference],
     )?;
-    load_typed_response_edge(config, &value.response_ref)
+    let loaded = load_typed_response_edge_on_client(&mut tx, &value.response_ref)?;
+    if loaded != *value { return Err(LegalControversyStoreError::ExistingRowConflict); }
+    tx.commit()?;
+    Ok(loaded)
 }
 
 pub fn load_typed_response_edge(
@@ -414,6 +451,17 @@ pub fn load_typed_response_edge(
     response_ref: &str,
 ) -> Result<TypedResponseEdge, LegalControversyStoreError> {
     let mut client = Client::connect(config.database_url(), NoTls)?;
+    let mut tx = client.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start()?;
+    let loaded = load_typed_response_edge_on_client(&mut tx, response_ref)?;
+    loaded.validate().map_err(|_| LegalControversyStoreError::InvalidDomainObject)?;
+    tx.commit()?;
+    Ok(loaded)
+}
+
+fn load_typed_response_edge_on_client(
+    client: &mut impl GenericClient,
+    response_ref: &str,
+) -> Result<TypedResponseEdge, LegalControversyStoreError> {
     let row = client.query_opt(
         "SELECT controversy_ref,target_fibre_ref,response_fibre_ref,mode_ref,response_reference,candidate_only,creates_semantic_authority,creates_legal_authority,applicability_promoted,claim_truth_promoted FROM legal_controversy.response_edge WHERE response_ref=$1",
         &[&response_ref],
@@ -432,7 +480,10 @@ pub fn persist_legal_controversy_residual(
 ) -> Result<LegalControversyResidual, LegalControversyStoreError> {
     value.validate().map_err(|_| LegalControversyStoreError::InvalidDomainObject)?;
     let mut client = Client::connect(config.database_url(), NoTls)?;
-    client.execute(
+    let mut tx = client.build_transaction().isolation_level(IsolationLevel::Serializable).start()?;
+    require_member(&mut tx, &value.controversy_ref, &value.applicant_fibre_ref)?;
+    require_member(&mut tx, &value.controversy_ref, &value.respondent_fibre_ref)?;
+    tx.execute(
         r#"INSERT INTO legal_controversy.residual
            (residual_ref,controversy_ref,kind_ref,applicant_fibre_ref,respondent_fibre_ref,
             residual_level_ref,unresolved_question,requested_discriminator,target_evidence_query,
@@ -442,7 +493,10 @@ pub fn persist_legal_controversy_residual(
           &value.respondent_fibre_ref,&value.residual_level_ref,&value.unresolved_question,
           &value.requested_discriminator,&value.target_evidence_query],
     )?;
-    load_legal_controversy_residual(config, &value.residual_ref)
+    let loaded = load_legal_controversy_residual_on_client(&mut tx, &value.residual_ref)?;
+    if loaded != *value { return Err(LegalControversyStoreError::ExistingRowConflict); }
+    tx.commit()?;
+    Ok(loaded)
 }
 
 pub fn load_legal_controversy_residual(
@@ -450,6 +504,17 @@ pub fn load_legal_controversy_residual(
     residual_ref: &str,
 ) -> Result<LegalControversyResidual, LegalControversyStoreError> {
     let mut client = Client::connect(config.database_url(), NoTls)?;
+    let mut tx = client.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start()?;
+    let loaded = load_legal_controversy_residual_on_client(&mut tx, residual_ref)?;
+    loaded.validate().map_err(|_| LegalControversyStoreError::InvalidDomainObject)?;
+    tx.commit()?;
+    Ok(loaded)
+}
+
+fn load_legal_controversy_residual_on_client(
+    client: &mut impl GenericClient,
+    residual_ref: &str,
+) -> Result<LegalControversyResidual, LegalControversyStoreError> {
     let row = client.query_opt(
         "SELECT controversy_ref,kind_ref,applicant_fibre_ref,respondent_fibre_ref,residual_level_ref,unresolved_question,requested_discriminator,target_evidence_query,candidate_only,creates_semantic_authority,creates_legal_authority,applicability_promoted,claim_truth_promoted FROM legal_controversy.residual WHERE residual_ref=$1",
         &[&residual_ref],
@@ -470,7 +535,25 @@ pub fn persist_legal_proof_obligation(
 ) -> Result<LegalProofObligation, LegalControversyStoreError> {
     value.validate().map_err(|_| LegalControversyStoreError::InvalidDomainObject)?;
     let mut client = Client::connect(config.database_url(), NoTls)?;
-    client.execute(
+    let mut tx = client.build_transaction().isolation_level(IsolationLevel::Serializable).start()?;
+    require_member(&mut tx, &value.controversy_ref, &value.proposition_fibre_ref)?;
+    // This candidate endpoint cannot pay a proof or authenticate an arbitrary
+    // discharge string. Closed obligations require the existing reviewed/formal
+    // payment path (not part of this restored source-written API).
+    if !value.is_open {
+        return Err(LegalControversyStoreError::WrongOwner);
+    }
+    let owner = tx.query_one(
+        "SELECT EXISTS(SELECT 1 FROM legal_controversy.residual
+          WHERE controversy_ref=$1 AND residual_ref=$2
+          UNION ALL SELECT 1 FROM legal_controversy.response_edge
+          WHERE controversy_ref=$1 AND response_ref=$2
+          UNION ALL SELECT 1 FROM legal_controversy.matter_fibre
+          WHERE controversy_ref=$1 AND fibre_ref=$2)",
+        &[&value.controversy_ref, &value.required_by],
+    )?.get::<_, bool>(0);
+    if !owner { return Err(LegalControversyStoreError::WrongOwner); }
+    tx.execute(
         r#"INSERT INTO legal_controversy.proof_obligation
            (obligation_ref,controversy_ref,proposition_fibre_ref,kind_ref,required_by,discharge_reference,is_open,
             candidate_only,creates_semantic_authority,creates_legal_authority,applicability_promoted,claim_truth_promoted)
@@ -478,7 +561,10 @@ pub fn persist_legal_proof_obligation(
         &[&value.obligation_ref,&value.controversy_ref,&value.proposition_fibre_ref,&obligation_db(value.kind),
           &value.required_by,&value.discharge_reference,&value.is_open],
     )?;
-    load_legal_proof_obligation(config, &value.obligation_ref)
+    let loaded = load_legal_proof_obligation_on_client(&mut tx, &value.obligation_ref)?;
+    if loaded != *value { return Err(LegalControversyStoreError::ExistingRowConflict); }
+    tx.commit()?;
+    Ok(loaded)
 }
 
 pub fn load_legal_proof_obligation(
@@ -486,6 +572,17 @@ pub fn load_legal_proof_obligation(
     obligation_ref: &str,
 ) -> Result<LegalProofObligation, LegalControversyStoreError> {
     let mut client = Client::connect(config.database_url(), NoTls)?;
+    let mut tx = client.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start()?;
+    let loaded = load_legal_proof_obligation_on_client(&mut tx, obligation_ref)?;
+    loaded.validate().map_err(|_| LegalControversyStoreError::InvalidDomainObject)?;
+    tx.commit()?;
+    Ok(loaded)
+}
+
+fn load_legal_proof_obligation_on_client(
+    client: &mut impl GenericClient,
+    obligation_ref: &str,
+) -> Result<LegalProofObligation, LegalControversyStoreError> {
     let row = client.query_opt(
         "SELECT controversy_ref,proposition_fibre_ref,kind_ref,required_by,discharge_reference,is_open,candidate_only,creates_semantic_authority,creates_legal_authority,applicability_promoted,claim_truth_promoted FROM legal_controversy.proof_obligation WHERE obligation_ref=$1",
         &[&obligation_ref],
@@ -504,7 +601,15 @@ pub fn persist_reverse_legal_proof_search(
 ) -> Result<ReverseLegalProofSearch, LegalControversyStoreError> {
     value.validate().map_err(|_| LegalControversyStoreError::InvalidDomainObject)?;
     let mut client = Client::connect(config.database_url(), NoTls)?;
-    client.execute(
+    let mut tx = client.build_transaction().isolation_level(IsolationLevel::Serializable).start()?;
+    for key in &value.open_obligation_refs {
+        let item = load_legal_proof_obligation_on_client(&mut tx, key)?;
+        if item.controversy_ref != value.controversy_ref || !item.is_open { return Err(LegalControversyStoreError::WrongOwner); }
+    }
+    for key in &value.candidate_residual_refs {
+        if load_legal_controversy_residual_on_client(&mut tx, key)?.controversy_ref != value.controversy_ref { return Err(LegalControversyStoreError::WrongOwner); }
+    }
+    tx.execute(
         r#"INSERT INTO legal_controversy.reverse_search
            (reverse_ref,controversy_ref,goal_ref,open_obligation_refs,candidate_residual_refs,
             requested_discriminator,target_evidence_query,candidate_only,creates_semantic_authority,
@@ -513,7 +618,10 @@ pub fn persist_reverse_legal_proof_search(
         &[&value.reverse_ref,&value.controversy_ref,&goal_db(value.goal),&value.open_obligation_refs,
           &value.candidate_residual_refs,&value.requested_discriminator,&value.target_evidence_query],
     )?;
-    load_reverse_legal_proof_search(config, &value.reverse_ref)
+    let loaded = load_reverse_legal_proof_search_on_client(&mut tx, &value.reverse_ref)?;
+    if loaded != *value { return Err(LegalControversyStoreError::ExistingRowConflict); }
+    tx.commit()?;
+    Ok(loaded)
 }
 
 pub fn load_reverse_legal_proof_search(
@@ -521,6 +629,17 @@ pub fn load_reverse_legal_proof_search(
     reverse_ref: &str,
 ) -> Result<ReverseLegalProofSearch, LegalControversyStoreError> {
     let mut client = Client::connect(config.database_url(), NoTls)?;
+    let mut tx = client.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start()?;
+    let loaded = load_reverse_legal_proof_search_on_client(&mut tx, reverse_ref)?;
+    loaded.validate().map_err(|_| LegalControversyStoreError::InvalidDomainObject)?;
+    tx.commit()?;
+    Ok(loaded)
+}
+
+fn load_reverse_legal_proof_search_on_client(
+    client: &mut impl GenericClient,
+    reverse_ref: &str,
+) -> Result<ReverseLegalProofSearch, LegalControversyStoreError> {
     let row = client.query_opt(
         "SELECT controversy_ref,goal_ref,open_obligation_refs,candidate_residual_refs,requested_discriminator,target_evidence_query,candidate_only,creates_semantic_authority,creates_legal_authority,applicability_promoted,claim_truth_promoted FROM legal_controversy.reverse_search WHERE reverse_ref=$1",
         &[&reverse_ref],
@@ -533,11 +652,111 @@ pub fn load_reverse_legal_proof_search(
     })
 }
 
-fn refs(client: &mut Client, query: &str, owner_ref: &str) -> Result<Vec<String>, postgres::Error> {
+fn refs(client: &mut impl GenericClient, query: &str, owner_ref: &str) -> Result<Vec<String>, postgres::Error> {
     client.query(query, &[&owner_ref]).map(|rows| rows.into_iter().map(|row| row.get(0)).collect())
 }
 fn canonical(mut values: Vec<String>) -> Vec<String> {
     values.sort();
     values.dedup();
     values
+}
+
+/// Identity membership is immutable; child rows are separate typed projections.
+/// Empty child lists in a creation request do not assert that history is empty.
+fn check_matter_membership(request: &LegalControversyMatter, loaded: &LegalControversyMatter)
+    -> Result<(), LegalControversyStoreError> {
+    if loaded.controversy_ref != request.controversy_ref
+        || loaded.matter_ref != request.matter_ref
+        || loaded.root_fibre_ref != request.root_fibre_ref
+        || loaded.proposition_fibre_refs != canonical(request.proposition_fibre_refs.clone())
+        || (!request.response_refs.is_empty() && loaded.response_refs != canonical(request.response_refs.clone()))
+        || (!request.residual_refs.is_empty() && loaded.residual_refs != canonical(request.residual_refs.clone()))
+        || (!request.obligation_refs.is_empty() && loaded.obligation_refs != canonical(request.obligation_refs.clone()))
+    { return Err(LegalControversyStoreError::ExistingRowConflict); }
+    Ok(())
+}
+
+fn require_member(client: &mut impl GenericClient, controversy_ref: &str, fibre_ref: &str)
+    -> Result<(), LegalControversyStoreError> {
+    let exists = client.query_opt(
+        "SELECT 1 FROM legal_controversy.matter_fibre WHERE controversy_ref=$1 AND fibre_ref=$2",
+        &[&controversy_ref, &fibre_ref],
+    )?.is_some();
+    if !exists { return Err(LegalControversyStoreError::WrongOwner); }
+    Ok(())
+}
+
+/// Exact matter/consumer scope for a previously published reviewed fibre.
+/// This adapter admits only directly scoped evidence, not inferred aliasing.
+/// Additional consumer scope transport requires its own reviewed receipt.
+fn require_matter_fibre_scope(client: &mut impl GenericClient, matter_ref: &str, fibre_ref: &str)
+    -> Result<(), LegalControversyStoreError> {
+    let matched = client.query_opt(
+        "SELECT 1 FROM legal_controversy.proposition_fibre f
+         LEFT JOIN semantic.reviewed_evidence_coordinate e
+           ON e.reviewed_evidence_ref=f.reviewed_evidence_ref
+         WHERE f.fibre_ref=$1 AND
+           (f.reviewed_evidence_ref IS NULL OR
+             (e.consumer_ref=$2 AND e.candidate_only
+              AND NOT e.creates_semantic_authority AND NOT e.applicability_promoted
+              AND NOT e.claim_truth_promoted))",
+        &[&fibre_ref, &matter_ref],
+    )?.is_some();
+    if !matched { return Err(LegalControversyStoreError::WrongOwner); }
+    Ok(())
+}
+
+/// Reopen the existing reviewed coordinate and its claim proposition inside the
+/// same transaction; an arbitrary reviewed-evidence ID is not a licence.
+fn require_fibre_review(client: &mut impl GenericClient, value: &LegalPropositionFibre)
+    -> Result<(), LegalControversyStoreError> {
+    if let Some(reviewed_ref) = value.reviewed_evidence_ref.as_deref() {
+        let matched = client.query_opt(
+            "SELECT 1 FROM semantic.reviewed_evidence_coordinate e
+             JOIN semantic.claim_leaf c ON c.proposition_ref=e.proposition_ref
+             WHERE c.claim_ref=$1 AND e.reviewed_evidence_ref=$2
+               AND e.normative_order_ref=$3 AND e.exact_span_ref=$4
+               AND e.candidate_only AND NOT e.creates_semantic_authority
+               AND NOT e.applicability_promoted AND NOT e.claim_truth_promoted",
+            &[&value.claim_ref, &reviewed_ref, &value.normative_order_ref, &value.source_reference],
+        )?.is_some();
+        if !matched { return Err(LegalControversyStoreError::WrongOwner); }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod checked_membership_tests {
+    use super::*;
+    fn matter(prefix: &str) -> LegalControversyMatter {
+        let root = format!("{prefix}:root");
+        LegalControversyMatter {
+            controversy_ref: format!("{prefix}:controversy"),
+            matter_ref: format!("{prefix}:matter"),
+            root_fibre_ref: root.clone(),
+            proposition_fibre_refs: vec![format!("{prefix}:other"), root],
+            response_refs: vec![], residual_refs: vec![], obligation_refs: vec![],
+            candidate_only: true, creates_semantic_authority: false,
+            creates_legal_authority: false, applicability_promoted: false,
+            claim_truth_promoted: false,
+        }
+    }
+    #[test]
+    fn immutable_membership_is_relabel_invariant_and_rejects_extension() {
+        for prefix in ["contract", "synthetic-other-domain"] {
+            let request = matter(prefix);
+            let mut loaded = request.clone();
+            loaded.proposition_fibre_refs.sort();
+            assert!(check_matter_membership(&request, &loaded).is_ok());
+            let mut changed = request.clone();
+            changed.proposition_fibre_refs.push(format!("{prefix}:new"));
+            assert!(check_matter_membership(&changed, &loaded).is_err());
+            let mut changed = request.clone();
+            changed.root_fibre_ref = format!("{prefix}:other");
+            assert!(check_matter_membership(&changed, &loaded).is_err());
+            let mut changed = request.clone();
+            changed.matter_ref = "other-owner".into();
+            assert!(check_matter_membership(&changed, &loaded).is_err());
+        }
+    }
 }

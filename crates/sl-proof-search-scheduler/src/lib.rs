@@ -83,7 +83,7 @@ pub struct ProofValueVector {
     pub coverage_gain: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProofGap {
     pub consumer_ref: String,
     pub residual_ref: String,
@@ -520,5 +520,75 @@ mod tests {
             candidate.execution_permission(),
             ExecutionPermission::GovernedLiveAdapterRequired
         );
+    }
+}
+
+
+/// One existing scheduler move with an exact, retained live residual fibre.
+/// A coverage nomination is not an observed proof payment. Distinct consumer,
+/// residual, proposition, producer and jurisdiction coordinates are retained.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct PortfolioMove {
+    pub candidate: CandidateMove,
+    pub live_gaps: std::collections::BTreeSet<ProofGap>,
+}
+
+/// Dominance cannot discard an incomparable residual fibre merely because
+/// another candidate has a higher scalar expected reduction. The original
+/// cost/value axes and all distinct gap coordinates must be preserved.
+pub fn portfolio_dominates(left:&PortfolioMove,right:&PortfolioMove)->bool{
+    right.live_gaps.is_subset(&left.live_gaps)
+        && no_more_cost(&left.candidate.cost,&right.candidate.cost)
+        && no_less_value(&left.candidate.value,&right.candidate.value)
+        && (strictly_better_somewhere(&left.candidate,&right.candidate)
+            ||left.live_gaps!=right.live_gaps)
+}
+
+/// Same hard gates and deterministic order as the original scheduler.
+/// No summation of overlapping residual value, no inferred equivalence,
+/// no live execution licence and no fairness claim.
+pub fn portfolio_frontier<'a>(moves:&'a [PortfolioMove],policy:SchedulerPolicy)
+    ->Result<Vec<&'a PortfolioMove>,ScheduleError>{
+    let allowed:Vec<_>=moves.iter().filter(|m|!m.live_gaps.is_empty()
+        &&m.candidate.admissible
+        &&m.candidate.value.expected_proof_reduction>=policy.minimum_expected_proof_reduction).collect();
+    if allowed.is_empty(){return Err(ScheduleError::NoAdmissibleMoveMeetsThreshold);}
+    let mut frontier:Vec<_>=allowed.iter().copied().filter(|m|
+        !allowed.iter().any(|other|portfolio_dominates(other,m))).collect();
+    frontier.sort_by(|l,r|deterministic_frontier_order(&&l.candidate,&&r.candidate)
+        .then_with(||l.live_gaps.cmp(&r.live_gaps)));
+    Ok(frontier)
+}
+
+#[cfg(test)]
+mod shared_portfolio_tests{
+    use super::*;
+    use std::collections::BTreeSet;
+    fn gap(id:&str)->ProofGap{
+        ProofGap{consumer_ref:"consumer".into(),residual_ref:id.into(),
+            missing_proposition_ref:id.into(),required_producer_ref:"producer".into(),jurisdiction_ref:None}
+    }
+    fn m(id:&str,gaps:&[&str],cost:u64)->PortfolioMove{
+        PortfolioMove{candidate:CandidateMove{move_ref:id.into(),strategy:ExecutionStrategy::LocalFixture,
+            source_ref:None,provider_operation_ref:"fixture".into(),
+            cost:ExecutionCostVector{local_bytes_read_cost:cost,..Default::default()},
+            value:ProofValueVector{expected_proof_reduction:1,..Default::default()},
+            admissible:true,calibration_ref:"fixture-not-production-calibration".into()},
+            live_gaps:gaps.iter().map(|g|gap(g)).collect::<BTreeSet<_>>()}
+    }
+    #[test]fn equal_cost_superset_eliminates_only_actual_subset(){
+        let a=m("a",&["a"],1);let b=m("b",&["a","b","a"],1);let c=m("c",&["c"],1);
+        assert_eq!(b.live_gaps.len(),2);
+        assert!(portfolio_dominates(&b,&a));
+        assert!(!portfolio_dominates(&b,&c));
+        let moves=[a,b,c];
+        let f=portfolio_frontier(&moves,SchedulerPolicy::default()).unwrap();
+        assert_eq!(f.iter().map(|x|x.candidate.move_ref.as_str()).collect::<Vec<_>>(),vec!["b","c"]);
+    }
+    #[test]fn authority_gate_and_cost_tradeoff_remain(){
+        let mut a=m("a",&["a","b"],0);a.candidate.admissible=false;
+        let b=m("b",&["a"],1);let c=m("c",&["a","b"],2);
+        let moves=[a,b,c];
+        assert_eq!(portfolio_frontier(&moves,SchedulerPolicy::default()).unwrap().len(),2);
     }
 }

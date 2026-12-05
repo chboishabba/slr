@@ -1,0 +1,509 @@
+{
+  "schema": "slr.workload-source-locator-frontier.v1",
+  "source_status": "donor locators only; not new acquisition, canonical bytes, independent corroboration or allegation verification",
+  "lanes": [
+    {
+      "workload": "epstein",
+      "donor": {
+        "repository": "chboishabba/dashi_agda",
+        "commit": "bedc0148ece2ff8ccd094a77743cd39239fafebe",
+        "path": "docs/receipts/AquinoEpsteinRevisableSourceWorld20261026.json",
+        "blob_sha": "b9109d9bd5c9db77949a849b6eafc8b12d6f9246"
+      },
+      "locators": [
+        {
+          "source_key": "canada_joint_2019",
+          "producer": "Office of the Privacy Commissioner of Canada and BC OIPC (ONE joint investigative producer)",
+          "role": "privacy_regulatory_finding",
+          "locator": "https://www.priv.gc.ca/en/opc-actions-and-decisions/investigations/investigations-into-businesses/2019/pipeda-2019-004/",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "ftc_2019_2020",
+          "producer": "Federal Trade Commission, separate respondent-specific corporate, individual and CID legal products, ONE agency producer",
+          "role": "federal_agency_investigator",
+          "locator": "https://www.ftc.gov/legal-library/browse/cases-proceedings/bannon-stephen-k",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "bannon_defence_2020",
+          "producer": "Steve Bannon through his legal counsel",
+          "role": "adversarial_respondent_pleading",
+          "locator": "https://www.ftc.gov/system/files/documents/cases/12_bannon_opposition_to_petition_to_enforce_cid.pdf",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "ddc_judge_2020",
+          "producer": "Judge Christopher R. Cooper, US District Court for the District of Columbia",
+          "role": "procedural_judicial_order",
+          "locator": "https://www.ftc.gov/system/files/documents/cases/05_order_to_show_cause_0.pdf",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "uk_electoral",
+          "producer": "UK Electoral Commission",
+          "role": "original_campaign_finance_regulator",
+          "locator": "https://www.electoralcommission.org.uk/cy/node/619",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "dea_ocdetf_2015",
+          "producer": "DEA/OCDETF original investigating programme",
+          "role": "indexed_native_intelligence_lead_not_page_authenticated",
+          "locator": "https://www.justice.gov/epstein/files/DataSet%209/EFTA00173953.pdf",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "hsi_ipr_2011",
+          "producer": "HSI/ICE IPR Center anti-counterfeit programme",
+          "role": "distinct_original_institutional_operation",
+          "locator": "https://www.iprcenter.gov/file-repository/ipu-operation-chain-reaction.pdf",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "wyden_senate_2026",
+          "producer": "Senator Ron Wyden/Senate Finance oversight team (Feb and Mar ONE inquiry root)",
+          "role": "subsequent_senate_allegation",
+          "locator": "https://www.finance.senate.gov/ranking-members-news/wyden-questions-dea-over-mystery-epstein-investigation",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "black_dechert_2021",
+          "producer": "Dechert LLP, Apollo corporate investigation, financial scope",
+          "role": "reported_corporate_service_fee_scope",
+          "locator": "https://www.sec.gov/Archives/edgar/data/1411494/000119312521016405/d118102dex991.htm",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "future_undetermined_source",
+          "producer": "Unidentified original future source (not yet attributed to any person/institution)",
+          "role": "acquisition_placeholder_not_a_real_source",
+          "locator": "",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        }
+      ],
+      "scope": "Original attribution registry; includes adjacent investigative sources; not proof of association or wrongdoing."
+    },
+    {
+      "workload": "woogaroo",
+      "donor": {
+        "repository": "chboishabba/slr",
+        "commit": "53a59041ebc3b6cdbe7a0d5e69e3941537da4d96",
+        "path": "crates/sl-pg-source-store/src/woogaroo_case.rs",
+        "blob_sha": "cc932fae4f07e5b00703d31b525b06a1acfc422e"
+      },
+      "locators": [
+        {
+          "source_key": "epbc-act",
+          "action_ref": "WOOGAROO_ACTION_REF",
+          "producer": "Commonwealth Parliament",
+          "locator": "https://www.legislation.gov.au/C2004A00485/2026-08-24",
+          "donor_scope": "24 August 2026 compilation; saved s139 transition requires review",
+          "role": "PrimaryLegislation",
+          "distinct_action_control": false,
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "epbc-decision-status",
+          "action_ref": "WOOGAROO_ACTION_REF",
+          "producer": "DCCEEW EPBC Public Portal",
+          "locator": "https://eap-cp.powerappsportals.com/all-notices/",
+          "donor_scope": "15 October 2026 approved with conditions; NOT signed notice",
+          "role": "GovernmentApprovalNotice",
+          "distinct_action_control": false,
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "koala-approved-advice",
+          "action_ref": "WOOGAROO_ACTION_REF",
+          "producer": "DCCEEW / Threatened Species Scientific Committee",
+          "locator": "https://epbcpublicportal.environment.gov.au/_entity/sharepointdocumentlocation/ca34e3c6-b216-ed11-b83e-00224818a528/2ab10dab-d681-4911-b881-cc99413f07b6?file=Att+H+-+DAWE+%282022%29+Conservation+Advice+for+Phascolarctos+cinereus+%28Koala%29.pdf",
+          "donor_scope": "12 February 2022; original advice, not officer-consideration receipt",
+          "role": "ApprovedConservationAdvice",
+          "distinct_action_control": false,
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "national-koala-recovery-plan",
+          "action_ref": "WOOGAROO_ACTION_REF",
+          "producer": "Department of Agriculture, Water and the Environment",
+          "locator": "https://www.dcceew.gov.au/sites/default/files/documents/recovery-plan-koala-2022.pdf",
+          "donor_scope": "2022, operative plan applicability to be checked",
+          "role": "NationalRecoveryPlan",
+          "distinct_action_control": false,
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "qut-springview-letter",
+          "action_ref": "WOOGAROO_ACTION_REF",
+          "producer": "Monica Taylor, Rowena Maguire and Bridget Lewis (QUT)",
+          "locator": "https://img1.wsimg.com/blobby/go/c204ebbc-02bb-46d9-ad71-ed7d494e752a/QUT%20LTR%20EPBC%20referral%20Woogaroo%20-%2012032026.pdf",
+          "donor_scope": "12 March 2026; actual recipient delivery not established",
+          "role": "AuthoredSubmission",
+          "distinct_action_control": false,
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "stockland-springview",
+          "action_ref": "WOOGAROO_ACTION_REF",
+          "producer": "Stockland / project website publisher",
+          "locator": "https://www.stockland.com.au/residential/qld/springview",
+          "donor_scope": "October 2026 page; no certified revision acquired",
+          "role": "DeveloperPublication",
+          "distinct_action_control": false,
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "swfg-scenic-letter",
+          "action_ref": "SCENIC_ACTION_REF",
+          "producer": "Save Woogaroo Forest Group Inc; Keith McCosh printed attribution",
+          "locator": "https://img1.wsimg.com/blobby/go/c204ebbc-02bb-46d9-ad71-ed7d494e752a/downloads/5b140ad8-accf-4ef6-971d-07dc07d315ea/Response%20by%20SWF%20on%20Scenic%208651.pdf?ver=1792152994924",
+          "donor_scope": "15 December 2025; distinct Scenic 2020/8651",
+          "role": "AuthoredSubmission",
+          "distinct_action_control": true,
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "ags-cumulative-baseline",
+          "action_ref": "WOOGAROO_ACTION_REF",
+          "producer": "Australian Government Solicitor",
+          "locator": "https://www.ags.gov.au/publications/legal-briefing/lb-20240219",
+          "donor_scope": "23 February 2024; practitioner explanation, not Court judgment",
+          "role": "PractitionerLegalAnalysis",
+          "distinct_action_control": false,
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "springview-comment-invitation",
+          "action_ref": "WOOGAROO_ACTION_REF",
+          "producer": "Cherish Enterprises / Saunders Havill; EPBC portal hosting",
+          "locator": "https://epbcpublicportal.environment.gov.au/_entity/sharepointdocumentlocation/4f8edc14-9ffb-ee11-9f89-00224892a860/2ab10dab-d681-4911-b881-cc99413f07b6?file=2019-8575-Draft-PD.pdf",
+          "donor_scope": "13 February–12 March 2026; 1-page invitation, not full PD",
+          "role": "OriginalInvitation",
+          "distinct_action_control": false,
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        }
+      ],
+      "scope": "Preserve separate action identities, procedural status vs signed approval, statutory authority vs application."
+    },
+    {
+      "workload": "missing-deceased-scientists",
+      "donor": {
+        "repository": "chboishabba/dashi_agda",
+        "commit": "c67d5d0e51f98d6171e77f440ddacc717a3201d8",
+        "path": "DASHI/Culture/MissingDeceasedScientificWorkSourceRegistryExact.agda",
+        "blob_sha": "370580a527f5852278cd57050e0036b0f241240b"
+      },
+      "locators": [
+        {
+          "source_key": "hicksJPLFamilyNews",
+          "producer": "NASA Jet Propulsion Laboratory",
+          "title": "JPL Family News - October 2023 - Michael David Hicks passing notice",
+          "venue": "Jet Propulsion Laboratory",
+          "year": 2023,
+          "locator_kind": "canonicalURL",
+          "locator": "https://d2pn8kiwq2w21t.cloudfront.net/documents/Universe_-_October_2023.pdf",
+          "source_anchor": "Passings: Michael David Hicks",
+          "role": "researchAreaSource",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "hicksArizonaMemorial",
+          "producer": "University of Arizona Lunar and Planetary Laboratory",
+          "title": "Michael Hicks - PTYS Alumnus memorial",
+          "venue": "University of Arizona",
+          "year": 2023,
+          "locator_kind": "canonicalURL",
+          "locator": "https://lpl.arizona.edu/about/memoriam/michael-hicks",
+          "source_anchor": "Biographical and research summary",
+          "role": "researchAreaSource",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "maiwaldSURP2023",
+          "producer": "Frank Maiwald; Robert Hodyss; Mathias Weber; Lane Terry",
+          "title": "Unambiguous Detection of Biosignatures by Action Spectroscopy",
+          "venue": "NASA Jet Propulsion Laboratory FY23 Strategic University Research Partnership",
+          "year": 2023,
+          "locator_kind": "canonicalURL",
+          "locator": "https://www.jpl.nasa.gov/site/research/media/posters/2023/SP23012p.pdf",
+          "source_anchor": "Poster SP23012p; Principal Investigator line",
+          "role": "projectRoleSource",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "jacintoHardwickPatent2004",
+          "producer": "Monica A. Jacinto; Dallis Ann Hardwick",
+          "title": "Burn-resistant and high tensile strength metal alloys",
+          "venue": "United States Patent Application Publication",
+          "year": 2004,
+          "locator_kind": "patentPublication",
+          "locator": "US20040208777A1; application US10/769,195",
+          "source_anchor": "Inventors and abstract; continuation-in-part of US09/954,835",
+          "role": "inventorshipSource",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "leblancNTRS2025",
+          "producer": "Robert Okojie; Teresa Benko; Tyler Steiner; Kaiser Aguirre; Christopher Barth; Dianne Ezell; Angel Martinez-Sanchez; Robert Bruckner; Joshua Leblanc; Jarvis Caffrey",
+          "title": "NASA 40 kW Fission Surface Power I and C Technology Development Path",
+          "venue": "NASA Technical Reports Server; Fission Surface Power Technology Maturation Webinar Series",
+          "year": 2025,
+          "locator_kind": "nasaNTRS",
+          "locator": "20250008475",
+          "source_anchor": "Author list; FICS Executive Committee recognition slide",
+          "role": "projectRoleSource",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "loureiroViriato2016",
+          "producer": "N. F. Loureiro; W. Dorland; L. Fazendeiro; A. Kanekar; A. Mallet; M. S. Vilelas; A. Zocco",
+          "title": "Viriato: A Fourier-Hermite spectral code for strongly magnetized fluid-kinetic plasma dynamics",
+          "venue": "Computer Physics Communications 206, 45-63",
+          "year": 2016,
+          "locator_kind": "doi",
+          "locator": "10.1016/j.cpc.2016.05.004",
+          "source_anchor": "DOI record; arXiv:1505.02649; MIT PSFC report PSFC/JA-16-7",
+          "role": "authorshipSource",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "grillmairCrossroads2017",
+          "producer": "Carl J. Grillmair",
+          "title": "At a Crossroads: Stellar Streams in the South Galactic Cap",
+          "venue": "The Astrophysical Journal 847(2), Article 119",
+          "year": 2017,
+          "locator_kind": "doi",
+          "locator": "10.3847/1538-4357/aa8872",
+          "source_anchor": "CaltechAUTHORS:20170929-083050550; arXiv:1708.09029",
+          "role": "authorshipSource",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "mccaslandUSAFBiography",
+          "producer": "United States Air Force",
+          "title": "Major General William N. McCasland - Biography",
+          "venue": "U.S. Air Force",
+          "year": 2013,
+          "locator_kind": "canonicalURL",
+          "locator": "https://www.af.mil/About-Us/Biographies/Display/article/104776/major-general-william-n-mccasland/",
+          "source_anchor": "Assignments 2-16; AFRL commander responsibility paragraph",
+          "role": "institutionalRoleSource",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "anthonyChavezLANL2025",
+          "producer": "Los Alamos National Laboratory",
+          "title": "Anthony Chavez - Engineering, Operations, and Physics",
+          "venue": "National Security Science, Summer 2025 Engineering issue",
+          "year": 2025,
+          "locator_kind": "canonicalURL",
+          "locator": "https://cdn.lanl.gov/files/nss-2025-engineering-online_f0e10.pdf",
+          "source_anchor": "Anthony Chavez profile",
+          "role": "institutionalRoleSource",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "thomasSTING2018",
+          "producer": "Peter D. Koch; Howard R. Miller; Gary Yu; John A. Tallarico; Peter K. Sorger; Yuan Wang; Yan Feng; Jason R. Thomas; Nathan T. Ross; Timothy Mitchison",
+          "title": "A High Content Screen in Macrophages Identifies Small Molecule Modulators of STING-IRF3 and NFkB Signaling",
+          "venue": "ACS Chemical Biology 13(4), 1066-1081",
+          "year": 2018,
+          "locator_kind": "doi",
+          "locator": "10.1021/acschembio.7b01060",
+          "source_anchor": "PMID 29553248; PMCID PMC5996755",
+          "role": "authorshipSource",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        }
+      ],
+      "scope": "Exact scientific work citation candidates; no claim of coordination, causal relationship or verified cohort completeness."
+    },
+    {
+      "workload": "australian-corruption",
+      "donor": {
+        "repository": "chboishabba/dashi_agda",
+        "commit": "bedc0148ece2ff8ccd094a77743cd39239fafebe",
+        "path": "docs/research/AustralianPensionThreeSenateInquiriesSourceReuseMaxCut20261027.md",
+        "blob_sha": "235fc647e98ec99232a0055ea138966daf1bf7b0"
+      },
+      "locators": [
+        {
+          "source_key": "pension-subscope-1",
+          "locator": "https://www.aph.gov.au/Parliamentary_Business/Bills_Legislation/bd/bd2223a/23bd024",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "pension-subscope-2",
+          "locator": "https://www.aph.gov.au/Parliamentary_Business/Committees/Senate/Community_Affairs/WorkforceIncentiveBill/Submissions",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "pension-subscope-3",
+          "locator": "https://www.aph.gov.au/Parliamentary_Business/Bills_Legislation/Bills_Search_Results/Result?bId=s1347",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "pension-subscope-4",
+          "locator": "https://www.aph.gov.au/Parliamentary_Business/Committees/Senate/Community_Affairs/WorkforceParticipation/Submissions",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "pension-subscope-5",
+          "locator": "https://www.aph.gov.au/Parliamentary_Business/Committees/Senate/Community_Affairs/WorkforceParticipation/Report",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "pension-subscope-6",
+          "locator": "https://www.aph.gov.au/Parliamentary_Business/Bills_Legislation/Bills_Lists/Details_page?blsId=legislation%2Fbillslst%2Fbillslst_4f8efdae-7e88-4301-a746-1bc52f0debb8",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "pension-subscope-7",
+          "locator": "https://www.aph.gov.au/Parliamentary_Business/Committees/Senate/Community_Affairs/WorkforceIncentive2022/Submissions",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "pension-subscope-8",
+          "locator": "https://www.aph.gov.au/Parliamentary_Business/Committees/Senate/Community_Affairs/WorkforceIncentive2022/Report",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "pension-subscope-9",
+          "locator": "https://www.aph.gov.au/Parliamentary_Business/Committees/Senate/Community_Affairs/WorkforceIncentive2022/Report/section?id=committees%2Freportsen%2F024985%2F80109",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "pension-subscope-10",
+          "locator": "https://nationalseniors.com.au/uploads/NSA-Let-Pensioners-Work-Age-Pension-Modelling-FINAL-14112022.pdf",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "pension-subscope-11",
+          "locator": "https://www.aph.gov.au/DocumentStore.ashx?id=7596775e-a631-40bd-be57-abe6b5efd5a1&subId=722612",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "pension-subscope-12",
+          "locator": "https://www.aph.gov.au/Parliamentary_Business/Committees/Senate/Community_Affairs/WorkforceIncentive2022/Report/section?id=committees%2Freportsen%2F024985%2F80108",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "pension-subscope-13",
+          "locator": "https://www.aph.gov.au/DocumentStore.ashx?id=dfaa59de-73b8-4409-ab06-4527c2c6cfd3&subId=721185",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        }
+      ],
+      "scope": "Three parliamentary inquiries as bounded institutional source-reuse control, not evidence of corruption; producer and document roles must be validated separately."
+    },
+    {
+      "workload": "glj",
+      "locators": [
+        {
+          "source_key": "glj-hca-32-official",
+          "producer": "High Court of Australia",
+          "role": "official_judgment_landing_page_with_docx_pdf_manifestations",
+          "locator": "https://www.hcourt.gov.au/cases-and-judgments/judgments/judgments-1998-current/glj-v-trustees-roman-catholic-church-diocese-lismore",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        },
+        {
+          "source_key": "glj-s150-2022-case",
+          "producer": "High Court of Australia",
+          "role": "official_case_index",
+          "locator": "https://www.hcourt.gov.au/cases-and-judgments/cases/decided/case-s1502022",
+          "source_revision_ref": null,
+          "canonical_digest": null,
+          "acquisition_verified": false
+        }
+      ],
+      "required_original": "[2023] HCA 32 official judgment and cited authorities",
+      "scope": "Official court locators verified 2026-12-01; judgment source bytes and cited authorities not materialized."
+    }
+  ],
+  "full_corpus_acquired": false
+}

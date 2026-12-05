@@ -1,0 +1,21 @@
+[Unit]
+Description=SLR independent JMD issuer bounded step
+After=postgresql.service nix-daemon.socket
+
+[Service]
+Type=oneshot
+User=slr-jmd-issuer
+Group=slr-jmd-issuer
+EnvironmentFile=/etc/slr/jmd-issuer.env
+Environment=SLR_ISSUER_USER=slr-jmd-issuer
+Environment=SLR_ISSUER_ROOT=/var/lib/slr-jmd-issuer
+StateDirectory=slr-jmd-issuer
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/libexec/slr/run_independent_jmd_issuer_step.sh --commit
+TimeoutStartSec=185
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/slr-jmd-issuer

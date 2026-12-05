@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Local shell-only regression; no real native, DB, provider or issuer execution.
+set -euo pipefail
+fixture="${1:?path to run_gwb_indexed_recurrent_fixture.sh}"
+tmp="$(mktemp -d)";trap 'rm -rf -- "$tmp"' EXIT
+mkdir -p "$tmp/checkout/scripts" "$tmp/checkout/artifacts/gwb" "$tmp/bin" "$tmp/golden"
+cp "$fixture" "$tmp/checkout/scripts/run_gwb_indexed_recurrent_fixture.sh"
+: > "$tmp/checkout/Cargo.lock"
+printf '%s\n' '{"source_revision_ref":"book-revision","parser_run_ref":"book-parser","source_sha256":"book-sha"}' > "$tmp/checkout/artifacts/gwb/v8-receipt-inspection.json"
+cat > "$tmp/bin/git" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+head="$SLR_EXPECTED_HEAD"
+if [[ "$1" == -C ]];then shift 2;head="$SLR_GOLDEN_LEAN_HEAD";fi
+case "$1" in rev-parse) printf '%s\n' "$head";; status) :;; *) exit 42;; esac
+MOCK
+cat > "$tmp/bin/driver" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+shift
+case "$1" in
+ inspect-indexed) jq -nc --arg c "$2" --arg g "$3" '{consumer_ref:$c,campaign_ref:$g,attempted:2221,candidate_only:true}' ;;
+ dispatch-indexed-recurrent|dispatch-indexed-affected-recurrent|dispatch-registered-source-recurrent)
+   kind="$1"; if [[ "$kind" != dispatch-registered-source-recurrent ]];then cursor="$6";else cursor="$5";fi
+   printf '%s:%s\n' "$kind" "$cursor" >> "$MOCK_LOG"
+   if [[ "${MOCK_FAIL_BOOK:-0}" == 1 && "$kind" == dispatch-registered-source-recurrent ]];then exit 5;fi
+   case "$cursor" in
+     '') echo '{"next_cursor":{"n":1},"global_frontier_complete":false}' ;;
+     '{"n":1}')
+       if [[ "${MOCK_BOOK_LATE_WAKE:-0}" == 1 && "$kind" == dispatch-registered-source-recurrent && ! -e "$MOCK_LOG.late" ]];then
+         touch "$MOCK_LOG.late"
+         echo '{"next_cursor":null,"numeric_progress":true,"global_frontier_complete":false}'
+       else echo '{"next_cursor":null,"numeric_progress":false,"global_frontier_complete":false}';fi ;;
+     *) exit 43;; esac ;;
+ mp-audit-indexed)
+   printf '%s\n' "$2" >> "$MOCK_AUDIT_LOG"
+   if [[ "$2" == book ]];then owners='[]';else owners='["nonempty"]';fi
+   jq -nc --argjson owners "$owners" '{schema:"slr.native-indexed-mp-explicit-audit.v2",full_rebuild_reference_checked:true,transpose_support_frequency_scope_hashes_checked:true,owner_order:$owners,whole_campaign_mp_coverage_paid:false,candidate_only:true}' ;;
+ *) exit 44;;
+esac
+MOCK
+printf '#!/usr/bin/env bash\nexit 45\n' > "$tmp/bin/cli"
+chmod +x "$tmp/bin/"*
+export PATH="$tmp/bin:$PATH" SLR_EXPECTED_HEAD=runtime-head SLR_GOLDEN_LEAN_HEAD=golden-head SLR_GOLDEN_LEAN_ROOT="$tmp/golden"
+export SLR_CONSUMER_REF=wiki SLR_CAMPAIGN_REF=campaign SLR_GWB_BOOK_CONSUMER=book SLR_GWB_STEPS_PER_LANE=1
+export SLR_P0_BUILD_RECEIPT="$tmp/build.json" SLR_P0_OUT="$tmp/out" MOCK_LOG="$tmp/dispatch.log"
+export MOCK_AUDIT_LOG="$tmp/audits.log"
+unset SLR_GWB_PARITY_PUBLICATION GWB_FAMILY_REF SLR_GWB_NEXT_SWEEP
+hash(){ sha256sum "$1"|cut -d' ' -f1; }
+jq -n --arg h "$SLR_EXPECTED_HEAD" --arg l "$(hash "$tmp/checkout/Cargo.lock")" --arg d "$tmp/bin/driver" --arg b "$tmp/bin/cli" --arg ds "$(hash "$tmp/bin/driver")" --arg bs "$(hash "$tmp/bin/cli")" '{schema:"slr.indexed-p0-local-build.v1",checkout_head:$h,cargo_lock_sha256:$l,offline_locked_build_completed:true,driver_path:$d,cli_path:$b,driver_sha256:$ds,cli_sha256:$bs}' > "$SLR_P0_BUILD_RECEIPT"
+run(){ local rc=0;bash "$tmp/checkout/scripts/run_gwb_indexed_recurrent_fixture.sh" "$@" > "$tmp/receipt" 2> "$tmp/log" || rc=$?;return "$rc"; }
+expect_hold(){ local rc=0;run "$@" || rc=$?;[[ "$rc" == 3 ]] || { cat "$tmp/log" >&2;echo "unexpected status $rc" >&2;exit 1; }; }
+state="$SLR_P0_OUT/gwb-recurrent-cursor.json"
+expect_hold --commit
+jq -e '.article.cursor.n==1 and .book.cursor.n==1 and .article.done==false and .book.done==false and .article_mode=="full"' "$state" >/dev/null
+jq -e '.holds|index("reference-checks-deferred-until-traversal-exhausted")!=null' "$tmp/receipt" >/dev/null
+[[ ! -e "$MOCK_AUDIT_LOG" ]]
+expect_hold --commit
+jq -e '.article.done==true and .book.done==true and .article.cursor==null and .book.cursor==null' "$state" >/dev/null
+jq -e '.holds|index("book-mp-nonvacuous-reference")!=null' "$tmp/receipt" >/dev/null
+[[ "$(wc -l < "$MOCK_LOG")" == 4 ]]
+expect_hold --commit
+[[ "$(wc -l < "$MOCK_LOG")" == 4 ]]
+pin="$(hash "$state")";if run --commit --acquire;then exit 1;fi
+[[ "$(hash "$state")" == "$pin" && "$(wc -l < "$MOCK_LOG")" == 4 ]]
+# Explicit sparse restart, then ordinary bounded resume must keep that mode.
+export SLR_GWB_NEXT_SWEEP=affected
+expect_hold --commit
+jq -e '.article_mode=="affected" and .article.cursor.n==1 and .book.cursor.n==1' "$state" >/dev/null
+pin="$(hash "$state")";if run --commit;then exit 1;fi
+[[ "$(hash "$state")" == "$pin" && "$(wc -l < "$MOCK_LOG")" == 6 ]]
+unset SLR_GWB_NEXT_SWEEP
+expect_hold --commit
+jq -e '.article_mode=="affected" and .article.done and .book.done' "$state" >/dev/null
+[[ "$(grep -c '^dispatch-indexed-affected-recurrent:' "$MOCK_LOG")" == 2 ]]
+[[ "$(grep -c '^dispatch-indexed-recurrent:' "$MOCK_LOG")" == 2 ]]
+export SLR_P0_OUT="$tmp/interrupted" MOCK_FAIL_BOOK=1
+state="$SLR_P0_OUT/gwb-recurrent-cursor.json"
+if run --commit;then exit 1;fi
+jq -e '.article.cursor.n==1 and .book.cursor=="" and .inflight==true' "$state" >/dev/null
+export MOCK_FAIL_BOOK=0
+expect_hold --commit
+jq -e '.article.done==true and .book.cursor.n==1' "$state" >/dev/null
+expect_hold --commit
+jq -e '.article.done==false and .book.done==false and .joint_round==1 and .joint_round_changed==false' "$state" >/dev/null
+expect_hold --commit
+expect_hold --commit
+jq -e '.article.done==true and .book.done==true and .joint_round==1' "$state" >/dev/null
+# A book result that lands after article exhaustion must reopen both lanes.
+export SLR_P0_OUT="$tmp/late-wake" MOCK_BOOK_LATE_WAKE=1
+state="$SLR_P0_OUT/gwb-recurrent-cursor.json"
+expect_hold --commit
+expect_hold --commit
+jq -e '.article.done==false and .book.done==false and .article_mode=="full" and .joint_round==1' "$state" >/dev/null
+[[ ! -e "$state.tmp" ]]
+expect_hold --commit
+expect_hold --commit
+jq -e '.article.done and .book.done and .joint_round==1 and (.joint_round_changed|not)' "$state" >/dev/null
+jq -e '.joint_no_observed_progress_round and (.consistent_pg_frontier_observed|not) and (.global_frontier_complete|not)' "$tmp/receipt" >/dev/null
+printf 'PASS: bounded restart, terminal replay, mode refusal, sparse restart, deferred full audits, interrupted lane recovery, late cross-lane wake, nonvacuous MP hold\n'

@@ -1,0 +1,65 @@
+{
+  "schema": "slr.gwb-product-cut-acceptance.v1",
+  "producer_head": "1283bb4",
+  "execution": {
+    "heterogeneous_overlap_tests": "7 passed",
+    "multiview_stage_regression": "3 passed",
+    "cli_build": "passed",
+    "mp_rust_parse_fix": "a[i][i] < -tol",
+    "access_scope": "access:native-pnf-p3b",
+    "campaign_sha256": "7a574589030966da1fe1b351aed97e8ee3eac621694209eb348d802da319327a",
+    "event_overlap_sha256": "8c25ec9e0ef77869802bf0a0ddac30b40f08ebc161a4c722fa15eec739a99d21",
+    "event_coverage_sha256": "fc43a60a71540eb9af98cdffaf5fd47bc7ad7d2651fa5e267cbb6f76aae1bc1c"
+  },
+  "native_campaign": {
+    "editions": ["en", "simple", "es"],
+    "projection": "kernel_receipt_reopened",
+    "positive_packet": "packet_reopened",
+    "negative_packet": "packet_reopened",
+    "office_attachment": "candidate_ready",
+    "positive_family": "relational-family:sha256:a5f62fc6c0a833e6371e6f3b4dff8eb200441b2845bcc0dd08cd2f73f634b67c",
+    "negative_family": "relational-family:sha256:7630d10bce83b40fc45f5a835e7d429914325e6ffeb03419172f7a7a5e75a174",
+    "referee_handoff": "candidate_ready",
+    "semantic_alignment_paid": false,
+    "world_truth_paid": false
+  },
+  "event_coverage": {
+    "wiki_occurrences": 1709,
+    "book_head_occurrences": 36,
+    "wiki_no_candidate_indices": 1457,
+    "book_no_candidate_indices": 14,
+    "book_status_counts": {
+      "ambiguous_candidate": 19,
+      "no_candidate_in_recorded_scope": 14,
+      "weak_feature_candidate": 3
+    },
+    "all_original_members_retained": true,
+    "whole_source_absence_paid": false,
+    "book_source_scope": "supplied_parser_prefix",
+    "book_missing_original_tags": 975,
+    "mp": {
+      "status": "candidate_only_uncalibrated_iid_baseline",
+      "n": 36,
+      "p": 32,
+      "above_edge_modes": [29, 30, 31],
+      "finite_sample_significance_paid": false
+    }
+  },
+  "query_consumers": {
+    "year": "held_missing_or_inconsistent_independent_pair_receipts",
+    "day": "held_missing_or_inconsistent_independent_pair_receipts",
+    "authenticated_pair_count": 0,
+    "semantic_authority_promoted": false
+  },
+  "source_artifacts": {
+    "wiki_sha256": "a88ef63b9c109f0f09c2fc2a266373a9ecaae855104cb0e11c4e6c53d90d3233",
+    "book_sha256": "7ff2ec8ffe6243871ad682e7d7060fe3b84025fb15dbe229154d7aa7f6a72b30",
+    "book_numeric_run": "slr-native-numeric-run:sha256:b165d42870fc0afecdc101ea8919e5c3290b0b53b4556d51b42a9f85ae8e2737"
+  },
+  "notes": [
+    "Candidate-only native families were materialized and reopened.",
+    "MP modes are ranking diagnostics only; no prose omission was authorized.",
+    "The event comparison covers the supplied book parser prefix, not whole-source absence.",
+    "Cargo.lock remains an intentional pre-existing worktree modification and is not part of this receipt."
+  ]
+}

@@ -3,7 +3,7 @@
 //! `observation + requirement + explicit review -> reviewed evidence`.
 //! Neither source retrieval nor PNF similarity may choose an evidentiary role.
 
-use postgres::{Client, NoTls, Row, Transaction};
+use postgres::{Client, IsolationLevel, NoTls, Row, Transaction};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -192,7 +192,7 @@ pub fn persist_reviewed_evidence_coordinate(
     validate_draft(draft)?;
     install_reviewed_evidence_schema(config)?;
     let mut client = Client::connect(config.database_url(), NoTls)?;
-    let mut tx = client.transaction()?;
+    let mut tx = client.build_transaction().isolation_level(IsolationLevel::Serializable).start()?;
     let (review_item_ref, reviewer_ref) = require_review(&mut tx, draft)?;
     require_candidate(&mut tx, draft)?;
     require_source(&mut tx, draft)?;
@@ -245,6 +245,21 @@ pub fn persist_reviewed_evidence_coordinate(
         || loaded.candidate_pnf_batch_ref != draft.candidate_pnf_batch_ref
         || loaded.candidate_factor_ref != draft.candidate_factor_ref
         || loaded.pnf_revision_ref != draft.pnf_revision_ref
+        || loaded.parser_build_ref != draft.parser_build_ref
+        || loaded.pnf_build_ref != draft.pnf_build_ref
+        || loaded.refined_pnf_graph_ref != draft.refined_pnf_graph_ref
+        || loaded.pnf_factor_ref != draft.pnf_factor_ref
+        || loaded.structural_signature_ref != draft.structural_signature_ref
+        || loaded.predicate_ref != draft.predicate_ref
+        || loaded.observation_provenance_refs != draft.observation_provenance_refs
+        || loaded.observation_residual_refs != draft.observation_residual_refs
+        || loaded.legal_system_refs != draft.legal_system_refs
+        || loaded.jurisdiction_refs != draft.jurisdiction_refs
+        || loaded.temporal_refs != draft.temporal_refs
+        || loaded.author_ref != draft.author_ref
+        || loaded.institution_ref != draft.institution_ref
+        || loaded.review_item_ref != review_item_ref
+        || loaded.reviewer_ref != reviewer_ref
         || !loaded.candidate_only || loaded.creates_semantic_authority
         || loaded.applicability_promoted || loaded.claim_truth_promoted
     { return Err(ReviewedEvidenceStoreError::ExistingRowConflict); }
@@ -334,7 +349,7 @@ fn require_reviewed_pnf(tx:&mut Transaction<'_>,d:&ReviewedEvidenceDraft)->Resul
     if ok{Ok(())}else{Err(ReviewedEvidenceStoreError::ReviewedPnfCoordinateMismatch)}
 }
 
-fn load_with_tx(tx:&mut Transaction<'_>,reference:&str)->Result<PersistedReviewedEvidenceCoordinate,ReviewedEvidenceStoreError>{
+pub(crate) fn load_with_tx(tx:&mut Transaction<'_>,reference:&str)->Result<PersistedReviewedEvidenceCoordinate,ReviewedEvidenceStoreError>{
     let row=tx.query_opt(r#"SELECT reviewed_evidence_ref,review_receipt_ref,review_item_ref,reviewer_ref,
       observation_ref,consumer_ref,requirement_ref,evidence_role_ref,normative_order_ref,proposition_ref,
       source_revision_ref,document_ref,statement_ref,exact_span_ref,candidate_pnf_batch_ref,candidate_factor_ref,

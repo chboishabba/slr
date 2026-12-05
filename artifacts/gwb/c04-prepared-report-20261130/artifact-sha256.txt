@@ -1,0 +1,13 @@
+c4f9022e1707bea877427befb3ef1b11dea5cff3a6c72a81e300ab42bffec601  artifacts/gwb/c04-prepared-report-20261130/article-batch.json
+a530c90e339fac38ee6037ab3413e600f0763409d7e23443c8e49217bfb1b800  artifacts/gwb/c04-prepared-report-20261130/article-capsule-receipt.json
+c11246087c550f6b73792bdd19f62ec79f2210ed3fe00fbf1c81e329db9a1c69  artifacts/gwb/c04-prepared-report-20261130/book-native-manifest-index.json
+3bb3bc88181295773f66e04a2fd90d7d4a83aa883e6c8ca0ac003610f5b65795  artifacts/gwb/c04-prepared-report-20261130/book-window-export-manifest.json
+a1f123be8c562a1a6bc0613516e1c9e6848f460212b4e68b367e6a6023c0d658  artifacts/gwb/c04-prepared-report-20261130/book-window-export-receipt.json
+7c58baa327b89bec4bfa7ad9f7d8f82714269521c7c4a71b609cf2e623e3c092  artifacts/gwb/c04-prepared-report-20261130/index-summary.json
+c2fbaeca618f0e8175dce1ec5a4542223bf1600e5fb5e2d4b835fe10bbdce848  artifacts/gwb/c04-prepared-report-20261130/manifest-query-name.json
+b936a9f339ab16767480f982715b6f811976b22647e28dfe82a2680baf667be8  artifacts/gwb/c04-prepared-report-20261130/manifest-query-overview.json
+82c2a41afb4e686445c4eb8a4326f782920c60b8020e8a190dafc8c3ec87a733  artifacts/gwb/c04-prepared-report-20261130/manifest-query-predicate.json
+44b0a3b5f5194e9c80e63ad086ac6c0e9771cbdbbd88625f974188f648a3c8e9  artifacts/gwb/c04-prepared-report-20261130/manifest-query-region.json
+cf97c53ab440e088a6e1ca0235c506f7aa6d067fcbf1be6d555e20ff702df466  artifacts/gwb/c04-prepared-report-20261130/protected-review-route.json
+db15fe9bc5de84fd5e91e0cb2948e97c7bd6fe07cbdf040f67a1cfcca2b65d42  artifacts/gwb/c04-prepared-report-20261130/query-summary.json
+c26110cf50242cd04b6ab15936a01c69863d054dccd97f38d231b574c6f513e4  artifacts/gwb/c04-prepared-report-20261130/review-summary.json

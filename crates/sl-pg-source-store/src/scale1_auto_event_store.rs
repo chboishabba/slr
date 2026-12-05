@@ -25,7 +25,7 @@ use thiserror::Error;
 use crate::statement_trace_store::persist_statement_observation_links_with_client;
 use crate::{
     canonical_statement_observation_link_ref, install_event_discovery_schema,
-    install_statement_trace_schema, persist_event_join_proposal_with_review,
+    install_statement_trace_schema,
     DatabaseConfig, EventDiscoveryStoreError,
     StatementObservationDisposition, StatementObservationLink,
     StatementTraceStoreError,
@@ -97,6 +97,44 @@ CREATE TABLE IF NOT EXISTS semantic.scale1_auto_event_stage_receipt (
 
 "#;
 
+// Historical, exact-input pair receipts. A zero-proposal pair is also
+// completed work. No checkpoint confers reviewed identity or authority.
+const AUTO_PAIR_CHECKPOINT_SQL:&str=r#"
+CREATE TABLE IF NOT EXISTS semantic.scale1_auto_pair_checkpoint (
+    scope_ref text NOT NULL,
+    left_ref text NOT NULL,
+    right_ref text NOT NULL,
+    input_sha256 text NOT NULL,
+    proposal_refs text[] NOT NULL,
+    review_item_refs text[] NOT NULL,
+    PRIMARY KEY(scope_ref,left_ref,right_ref,input_sha256),
+    CHECK(left_ref<>right_ref),
+    CHECK(cardinality(proposal_refs)=cardinality(review_item_refs))
+);
+"#;
+
+fn pair_input_ref(left:&EventJoinObservation,right:&EventJoinObservation,
+    policy:&EventDiscoveryPolicy)->String{
+    // Explicit field boundaries, preserving the exact observed vector order.
+    fn append(h:&mut Sha256,v:&str){
+        h.update((v.len() as u64).to_be_bytes());h.update(v.as_bytes());
+    }
+    let mut h=Sha256::new();
+    append(&mut h,"scale1-auto-pair-input:v1");
+    append(&mut h,&policy.policy_ref);append(&mut h,&policy.detector_ref);
+    append(&mut h,&policy.min_independent_signal_kinds.to_string());
+    append(&mut h,if policy.require_cross_source{"true"}else{"false"});
+    for o in [left,right]{
+        append(&mut h,&o.observation_ref);append(&mut h,&o.source_family_ref);
+        for lane in [&o.statement_refs,&o.qid_refs,&o.entity_refs,&o.temporal_bucket_refs,
+            &o.fingerprint_refs,&o.explicit_cross_reference_refs,&o.user_declared_same_incident_refs]{
+            append(&mut h,&lane.len().to_string());
+            for v in lane{append(&mut h,v);}
+        }
+    }
+    format!("sha256:{:x}",h.finalize())
+}
+
 const DETECTOR_REF: &str = "scale1:auto-event-signal:v1";
 const POLICY_REF: &str = "scale1:auto-event-default-policy:v1";
 
@@ -114,6 +152,8 @@ pub enum Scale1AutoEventError {
     PromotionBoundary,
     #[error("AUTO observation has no source family")]
     MissingSourceFamily,
+    #[error("another native event checkpoint runner owns this scope")]
+    PairScopeBusy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -477,45 +517,38 @@ fn materialize_source_observations(
 }
 
 fn bounded_pair_refs(
-    client: &mut Client,
+    client: &mut impl postgres::GenericClient,
     source_revision_ref: &str,
 ) -> Result<Vec<(String, String)>, postgres::Error> {
     let rows = client.query(
         r#"
         WITH touched AS (
-          SELECT observation_ref
-          FROM semantic.scale1_auto_observation_candidate
+          SELECT observation_ref FROM semantic.scale1_auto_observation_candidate
           WHERE source_revision_ref=$1
-        ),
-        pair_signal AS (
-          SELECT LEAST(a.observation_ref, b.observation_ref) AS left_ref,
-                 GREATEST(a.observation_ref, b.observation_ref) AS right_ref,
-                 a.signal_kind_ref
-          FROM semantic.scale1_auto_observation_signal a
-          JOIN semantic.scale1_auto_observation_signal b
-            ON a.signal_kind_ref=b.signal_kind_ref
-           AND a.signal_ref=b.signal_ref
-           AND a.observation_ref < b.observation_ref
-          JOIN semantic.scale1_auto_observation_candidate oa
-            ON oa.observation_ref=a.observation_ref
-          JOIN semantic.scale1_auto_observation_candidate ob
-            ON ob.observation_ref=b.observation_ref
-          WHERE oa.source_family_ref <> ob.source_family_ref
-            AND (
-              a.observation_ref IN (SELECT observation_ref FROM touched)
-              OR b.observation_ref IN (SELECT observation_ref FROM touched)
-            )
+        ), temporal_pairs AS (
+          SELECT DISTINCT LEAST(a.observation_ref,b.observation_ref) AS left_ref,
+                          GREATEST(a.observation_ref,b.observation_ref) AS right_ref
+          FROM touched t
+          JOIN semantic.scale1_auto_observation_signal a ON a.observation_ref=t.observation_ref
+            AND a.signal_kind_ref='temporal'
+          JOIN semantic.scale1_auto_observation_signal b ON b.signal_kind_ref='temporal'
+            AND b.signal_ref=a.signal_ref AND b.observation_ref<>a.observation_ref
+          JOIN semantic.scale1_auto_observation_candidate oa ON oa.observation_ref=a.observation_ref
+          JOIN semantic.scale1_auto_observation_candidate ob ON ob.observation_ref=b.observation_ref
+          WHERE oa.source_family_ref<>ob.source_family_ref
             AND oa.candidate_only AND ob.candidate_only
             AND NOT oa.creates_event_identity AND NOT ob.creates_event_identity
-            AND NOT oa.creates_semantic_authority
-            AND NOT ob.creates_semantic_authority
+            AND NOT oa.creates_semantic_authority AND NOT ob.creates_semantic_authority
         )
-        SELECT left_ref, right_ref
-        FROM pair_signal
-        GROUP BY left_ref, right_ref
-        HAVING COUNT(DISTINCT signal_kind_ref) >= 2
-           AND BOOL_OR(signal_kind_ref = 'temporal')
-        ORDER BY left_ref, right_ref
+        SELECT p.left_ref,p.right_ref FROM temporal_pairs p
+        WHERE EXISTS (
+          SELECT 1 FROM semantic.scale1_auto_observation_signal a
+          JOIN semantic.scale1_auto_observation_signal b
+            ON a.signal_kind_ref=b.signal_kind_ref AND a.signal_ref=b.signal_ref
+          WHERE a.observation_ref=p.left_ref AND b.observation_ref=p.right_ref
+            AND a.signal_kind_ref<>'temporal'
+        )
+        ORDER BY p.left_ref,p.right_ref
         "#,
         &[&source_revision_ref],
     )?;
@@ -525,72 +558,81 @@ fn bounded_pair_refs(
         .collect())
 }
 
-fn load_observation(
-    client: &mut Client,
-    observation_ref: &str,
-) -> Result<EventJoinObservation, Scale1AutoEventError> {
-    let row = client.query_one(
+fn load_observations(
+    client: &mut impl postgres::GenericClient,
+    observation_refs: &[String],
+) -> Result<std::collections::BTreeMap<String, EventJoinObservation>, Scale1AutoEventError> {
+    if observation_refs.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let rows = client.query(
         r#"
-        SELECT statement_ref, source_family_ref, candidate_only,
+        SELECT observation_ref, statement_ref, source_family_ref, candidate_only,
                creates_observation_identity, creates_event_identity,
                creates_semantic_authority, applicability_promoted,
                claim_truth_promoted
         FROM semantic.scale1_auto_observation_candidate
-        WHERE observation_ref=$1
+        WHERE observation_ref=ANY($1::TEXT[])
+        ORDER BY observation_ref
         "#,
-        &[&observation_ref],
+        &[&observation_refs],
     )?;
-    if !row.get::<_, bool>(2)
-        || row.get::<_, bool>(3)
-        || row.get::<_, bool>(4)
-        || row.get::<_, bool>(5)
-        || row.get::<_, bool>(6)
-        || row.get::<_, bool>(7)
-    {
-        return Err(Scale1AutoEventError::PromotionBoundary);
+    let mut observations = std::collections::BTreeMap::new();
+    for row in rows {
+        if !row.get::<_, bool>(3)
+            || row.get::<_, bool>(4)
+            || row.get::<_, bool>(5)
+            || row.get::<_, bool>(6)
+            || row.get::<_, bool>(7)
+            || row.get::<_, bool>(8)
+        {
+            return Err(Scale1AutoEventError::PromotionBoundary);
+        }
+        let observation_ref: String = row.get(0);
+        observations.insert(
+            observation_ref.clone(),
+            EventJoinObservation {
+                observation_ref,
+                statement_refs: vec![row.get(1)],
+                source_family_ref: row.get(2),
+                qid_refs: vec![],
+                entity_refs: vec![],
+                temporal_bucket_refs: vec![],
+                fingerprint_refs: vec![],
+                explicit_cross_reference_refs: vec![],
+                user_declared_same_incident_refs: vec![],
+            },
+        );
     }
-    let statement_ref: String = row.get(0);
-    let source_family_ref: String = row.get(1);
 
     let signal_rows = client.query(
         r#"
-        SELECT signal_kind_ref, signal_ref
+        SELECT observation_ref, signal_kind_ref, signal_ref
         FROM semantic.scale1_auto_observation_signal
-        WHERE observation_ref=$1
+        WHERE observation_ref=ANY($1::TEXT[])
           AND candidate_only
           AND NOT creates_event_identity
           AND NOT creates_semantic_authority
           AND NOT claim_truth_promoted
-        ORDER BY signal_kind_ref, signal_ref
+        ORDER BY observation_ref, signal_kind_ref, signal_ref
         "#,
-        &[&observation_ref],
+        &[&observation_refs],
     )?;
-
-    let mut entity_refs = Vec::new();
-    let mut temporal_bucket_refs = Vec::new();
-    let mut fingerprint_refs = Vec::new();
     for signal in signal_rows {
-        let kind: String = signal.get(0);
-        let reference: String = signal.get(1);
+        let observation_ref: String = signal.get(0);
+        let kind: String = signal.get(1);
+        let reference: String = signal.get(2);
+        let observation = observations
+            .get_mut(&observation_ref)
+            .ok_or(Scale1AutoEventError::PromotionBoundary)?;
         match kind.as_str() {
-            "entity" => entity_refs.push(reference),
-            "temporal" => temporal_bucket_refs.push(reference),
-            "fingerprint" => fingerprint_refs.push(reference),
+            "entity" => observation.entity_refs.push(reference),
+            "temporal" => observation.temporal_bucket_refs.push(reference),
+            "fingerprint" => observation.fingerprint_refs.push(reference),
             _ => return Err(Scale1AutoEventError::PromotionBoundary),
         }
     }
-
-    Ok(EventJoinObservation {
-        observation_ref: observation_ref.to_owned(),
-        statement_refs: vec![statement_ref],
-        source_family_ref,
-        qid_refs: vec![],
-        entity_refs,
-        temporal_bucket_refs,
-        fingerprint_refs,
-        explicit_cross_reference_refs: vec![],
-        user_declared_same_incident_refs: vec![],
-    })
+    Ok(observations)
 }
 
 fn consumer_scope_ref(affected_consumer_refs: &[String]) -> String {
@@ -602,7 +644,7 @@ fn consumer_scope_ref(affected_consumer_refs: &[String]) -> String {
 }
 
 fn load_auto_stage_receipt(
-    client: &mut Client,
+    client: &mut impl postgres::GenericClient,
     source_revision_ref: &str,
     parser_run_ref: &str,
     consumer_scope_ref: &str,
@@ -674,32 +716,122 @@ pub fn discover_scale1_auto_event_proposals(
         return Ok(receipt);
     }
 
+    client.batch_execute("SET statement_timeout='90000ms'; SET lock_timeout='10000ms'")?;
+    client.batch_execute(AUTO_PAIR_CHECKPOINT_SQL)?;
+    let scope=digest_ref("scale1-auto-pair-scope:v1",
+        &[source_revision_ref,parser_run_ref,DETECTOR_REF,POLICY_REF,&consumer_scope_ref]);
+    // Serialize new runners for this scope. The old executable does not
+    // observe this lock, so operators should not run both concurrently.
+    let locked:bool=client.query_one("SELECT pg_try_advisory_lock(hashtext('scale1-auto-pair-v1'),hashtext($1))",&[&scope])?.get(0);
+    if !locked{return Err(Scale1AutoEventError::PairScopeBusy);}
+    if let Some(receipt)=load_auto_stage_receipt(&mut client,source_revision_ref,parser_run_ref,&consumer_scope_ref)?{
+        return Ok(receipt);
+    }
     let observations_materialized =
         materialize_source_observations(config, source_revision_ref, parser_run_ref)?;
-    let pairs = bounded_pair_refs(&mut client, source_revision_ref)?;
-
-    let policy = EventDiscoveryPolicy::default();
-    let mut proposal_refs = BTreeSet::new();
-    let mut review_item_refs = BTreeSet::new();
-
-    for (left_ref, right_ref) in &pairs {
-        let observations = vec![
-            load_observation(&mut client, left_ref)?,
-            load_observation(&mut client, right_ref)?,
-        ];
-        let proposals = discover_event_join_proposals(&observations, &policy)
-            .map_err(|_| Scale1AutoEventError::Detector)?;
-        for proposal in proposals {
-            let (persisted, review) =
-                persist_event_join_proposal_with_review(
-                    config,
-                    &proposal,
-                    affected_consumer_refs.clone(),
-                )?;
-            proposal_refs.insert(persisted.proposal_ref);
-            review_item_refs.insert(review.review_item_ref);
+    let mut snapshot=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start()?;
+    let pairs=bounded_pair_refs(&mut snapshot,source_revision_ref)?;
+    let pair_observation_refs=pairs.iter().flat_map(|(l,r)|[l.clone(),r.clone()])
+        .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    let observations_by_ref=load_observations(&mut snapshot,&pair_observation_refs)?;
+    snapshot.commit()?;
+    let policy=EventDiscoveryPolicy::default();
+    let mut proposal_refs=BTreeSet::new();
+    let mut review_item_refs=BTreeSet::new();
+    let mut completed=std::collections::BTreeMap::new();
+    // Existing checkpoints are trusted immutable-writer records, not fresh
+    // per-proposal payload proofs. Require their output handles still exist.
+    for row in client.query(r#"
+        SELECT c.left_ref,c.right_ref,c.input_sha256,c.proposal_refs,c.review_item_refs,
+          NOT EXISTS(SELECT 1 FROM unnest(c.proposal_refs) AS p(id)
+              LEFT JOIN semantic.event_join_proposal e ON e.proposal_ref=p.id
+              WHERE e.proposal_ref IS NULL),
+          NOT EXISTS(SELECT 1 FROM unnest(c.review_item_refs) AS r(id)
+              LEFT JOIN semantic.review_item i ON i.review_item_ref=r.id
+              WHERE i.review_item_ref IS NULL)
+        FROM semantic.scale1_auto_pair_checkpoint c WHERE c.scope_ref=$1
+    "#,&[&scope])?{
+        if !row.get::<_,bool>(5)||!row.get::<_,bool>(6){return Err(Scale1AutoEventError::PromotionBoundary);}
+        let key=(row.get::<_,String>(0),row.get::<_,String>(1),row.get::<_,String>(2));
+        let ps:Vec<String>=row.get(3);let rs:Vec<String>=row.get(4);
+        if ps.len()!=rs.len()||ps.iter().zip(&rs).any(|(p,r)|*r!=format!("review-item:{p}")){
+            return Err(Scale1AutoEventError::PromotionBoundary);
         }
+        completed.insert(key,(ps,rs));
     }
+    let mut pending=Vec::new();
+    let mut retained=0usize;
+    for (l,r) in &pairs{
+        let left=observations_by_ref.get(l).ok_or(Scale1AutoEventError::PromotionBoundary)?;
+        let right=observations_by_ref.get(r).ok_or(Scale1AutoEventError::PromotionBoundary)?;
+        let input=pair_input_ref(left,right,&policy);
+        if let Some((ps,rs))=completed.get(&(l.clone(),r.clone(),input.clone())){
+            proposal_refs.extend(ps.iter().cloned());review_item_refs.extend(rs.iter().cloned());
+            retained+=1;
+        }else{pending.push((l.clone(),r.clone(),input));}
+    }
+    let progress=sensiblaw_core::progress::Progress::new("auto-event-pairs","pairs",Some(pairs.len()));
+    progress.phase("auto-event-pairs","pairs",Some(pairs.len()),retained,
+        "durable exact-input pair checkpoints; only missing pairs evaluate");
+    // CPU detector work is pure and can run on bounded parallel lanes.
+    // Database publication stays single-writer, sorted, and set-wise.
+    let lanes=std::env::var("SLR_AUTO_EVENT_LANES").ok().and_then(|s|s.parse::<usize>().ok())
+        .unwrap_or_else(||std::thread::available_parallelism().map(|n|n.get().min(4)).unwrap_or(1))
+        .clamp(1,16);
+    let mut done=retained;
+    for chunk in pending.chunks(256){
+        let lane_size=(chunk.len()+lanes-1)/lanes;
+        let results=std::thread::scope(|scope|->Result<Vec<_>,Scale1AutoEventError>{
+            let mut handles=Vec::new();
+            for lane in chunk.chunks(lane_size){
+                let observations=&observations_by_ref;let policy=&policy;
+                handles.push(scope.spawn(move||->Result<Vec<_>,Scale1AutoEventError>{
+                    let mut out=Vec::new();
+                    for (l,r,input) in lane{
+                        let left=observations.get(l).ok_or(Scale1AutoEventError::PromotionBoundary)?;
+                        let right=observations.get(r).ok_or(Scale1AutoEventError::PromotionBoundary)?;
+                        let proposals=discover_event_join_proposals(&[left.clone(),right.clone()],policy)
+                            .map_err(|_|Scale1AutoEventError::Detector)?;
+                        out.push((l.clone(),r.clone(),input.clone(),proposals));
+                    }
+                    Ok(out)
+                }));
+            }
+            let mut out=Vec::new();
+            for h in handles{out.extend(h.join().map_err(|_|Scale1AutoEventError::Detector)??);}
+            Ok(out)
+        })?;
+        let proposals=results.iter().flat_map(|(_,_,_,ps)|ps.iter().cloned()).collect::<Vec<_>>();
+        let mut tx=client.transaction()?;
+        tx.batch_execute("SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='10000ms'")?;
+        crate::event_discovery_store::persist_event_join_proposals_batch_on_tx(&mut tx,&proposals,&affected_consumer_refs)?;
+        let mut checkpoints=Vec::new();
+        for (l,r,input,ps) in &results{
+            let mut refs=ps.iter().map(|p|p.proposal_ref.clone()).collect::<Vec<_>>();
+            refs.sort();refs.dedup();
+            let reviews=refs.iter().map(|p|format!("review-item:{p}")).collect::<Vec<_>>();
+            checkpoints.push(serde_json::json!({"l":l,"r":r,"input":input,"proposals":refs,"reviews":reviews}));
+        }
+        let payload=serde_json::json!(checkpoints);
+        let inserted=tx.execute(r#"
+            INSERT INTO semantic.scale1_auto_pair_checkpoint
+                (scope_ref,left_ref,right_ref,input_sha256,proposal_refs,review_item_refs)
+            SELECT $1,x.l,x.r,x.input,x.proposals,x.reviews
+            FROM jsonb_to_recordset($2) AS x(l text,r text,input text,proposals text[],reviews text[])
+            ON CONFLICT DO NOTHING
+        "#,&[&scope,&payload])?;
+        if inserted as usize!=results.len(){return Err(Scale1AutoEventError::PromotionBoundary);}
+        tx.commit()?;
+        for p in proposals{
+            review_item_refs.insert(format!("review-item:{}",p.proposal_ref));
+            proposal_refs.insert(p.proposal_ref);
+        }
+        done+=results.len();
+        progress.update(done,&format!("committed pair batch; retained={retained} lanes={lanes}"));
+    }
+    if done!=pairs.len(){return Err(Scale1AutoEventError::PromotionBoundary);}
+    progress.finish("complete","all current represented pair inputs durably checked");
 
     let receipt = Scale1AutoEventReceipt {
         source_revision_ref: source_revision_ref.to_owned(),
@@ -748,6 +880,11 @@ pub fn discover_scale1_auto_event_proposals(
         ],
     )?;
 
+    // Refuse a competing historical stage receipt with different outputs.
+    let mut reopened=load_auto_stage_receipt(&mut client,source_revision_ref,parser_run_ref,&consumer_scope_ref)?
+        .ok_or(Scale1AutoEventError::PromotionBoundary)?;
+    reopened.stage_reused=false;
+    if reopened!=receipt{return Err(Scale1AutoEventError::PromotionBoundary);}
     Ok(receipt)
 }
 
@@ -790,6 +927,27 @@ mod tests {
         );
     }
 
+    fn observed(id:&str,family:&str)->EventJoinObservation{
+        EventJoinObservation{observation_ref:id.into(),statement_refs:vec![format!("statement:{id}")],
+            source_family_ref:family.into(),qid_refs:vec![],entity_refs:vec!["entity:a".into()],
+            temporal_bucket_refs:vec!["date:2000".into()],fingerprint_refs:vec![],
+            explicit_cross_reference_refs:vec![],user_declared_same_incident_refs:vec![]}
+    }
+
+    #[test]
+    fn pair_checkpoint_key_changes_only_when_observed_inputs_or_policy_change(){
+        let left=observed("left","wiki");let right=observed("right","book");
+        let policy=EventDiscoveryPolicy::default();
+        let key=pair_input_ref(&left,&right,&policy);
+        assert_eq!(key,pair_input_ref(&left.clone(),&right.clone(),&policy));
+        let mut changed=right.clone();changed.temporal_bucket_refs.push("date:2001".into());
+        assert_ne!(key,pair_input_ref(&left,&changed,&policy));
+        let mut changed=policy.clone();changed.min_independent_signal_kinds+=1;
+        assert_ne!(key,pair_input_ref(&left,&right,&changed));
+        let mut changed=right.clone();changed.statement_refs.clear();
+        assert_ne!(key,pair_input_ref(&left,&changed,&policy));
+    }
+
     #[test]
     fn detector_domains_do_not_collapse() {
         assert_ne!(
@@ -797,4 +955,18 @@ mod tests {
             digest_ref("scale1-auto-observation:v1", &["DATE", "1997"])
         );
     }
+}
+
+/// Reopen the original empty-consumer-scope event stage and verify its retained handles.
+pub(crate) fn reopen_default_auto_stage(client:&mut impl postgres::GenericClient,
+    revision:&str,parser:&str)->Result<Option<Scale1AutoEventReceipt>,Scale1AutoEventError>{
+    let Some(r)=load_auto_stage_receipt(client,revision,parser,&consumer_scope_ref(&[]))? else{return Ok(None)};
+    let row=client.query_one("SELECT
+      (SELECT count(*) FROM semantic.event_join_proposal WHERE proposal_ref=ANY($1)),
+      (SELECT count(*) FROM semantic.review_item WHERE review_item_ref=ANY($2)
+        AND candidate_only AND NOT creates_semantic_authority AND NOT applicability_promoted AND NOT claim_truth_promoted)",
+      &[&r.proposal_refs,&r.review_item_refs])?;
+    if r.proposal_count!=r.proposal_refs.len()||r.review_item_count!=r.review_item_refs.len()
+        ||row.get::<_,i64>(0)!=r.proposal_refs.len() as i64||row.get::<_,i64>(1)!=r.review_item_refs.len() as i64{return Ok(None)}
+    Ok(Some(r))
 }

@@ -507,3 +507,8 @@ This records exactly what the controller has established: there is no selectable
 residual in the current declared frontier.  It does not assert that every
 possible legal question is answered or that a formal query-indexed
 `FactorsThrough` witness exists.
+
+
+## Golden formal owner and TOE parity (PR #36 reconciliation)
+
+The original [#36 formal-owner crosswalk](https://github.com/chboishabba/slr/blob/d6a7cd534381477559e140aa0e923c696993865b/docs/generic-recursive-contract-follow.md#golden-formal-owner-and-toe-parity) is retained. Golden Agda owner: `DASHI/Law/AustralianContractsReviewedHopCompilerExact.agda`; Lean mirror `AgdaMirror/Law/AustralianContractsReviewedHopCompiler.lean` is parity, not a replacement authority. Canonical TOE roots: `EverythingTOESymmetryResolved369.agda`, `Unifier.agda`, `Unified/Everything.agda`. Corroborating reviewed units may share one treatment hop, retaining all provenance; paid work must not recur as fresh work. A closed selectable frontier is not consumer adequacy or a FactorsThrough witness. Recompute after each reviewed delta; QID context and research priority cannot pay legal authority. Historical #36 formal gap counts are dated reference only, not current closure. Governance lenses are process controls, not proof or legal authority.

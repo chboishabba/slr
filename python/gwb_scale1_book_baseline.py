@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Run one GWB book through the SCALE-1 DB-native cold baseline.
+"""DEPRECATED DIAGNOSTIC ONLY — not the production producer.
+
+Production source processing belongs to the native SLR/Rust pipeline. This
+Python/spaCy path is retained only for historical diagnostic replay and must
+not be used for new book ingestion, semantic evidence, acceptance receipts, or
+production runs. No further Python parser work is permitted here.
+
+Run one GWB book through the historical SCALE-1 diagnostic baseline.
 
 Raw PDF/EPUB bytes are projected deterministically in memory using the existing
 GWB source projector. The exact projected UTF-8 text is streamed to the Rust
@@ -15,6 +22,7 @@ import argparse
 import hashlib
 import importlib.metadata
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -63,6 +71,12 @@ def acquisition_ref(
 
 
 def main() -> int:
+    if os.environ.get("SLR_ALLOW_DEPRECATED_PYTHON_DIAGNOSTIC") != "1":
+        raise SystemExit(
+            "deprecated Python/spaCy path disabled: use the native SLR/Rust "
+            "producer; set SLR_ALLOW_DEPRECATED_PYTHON_DIAGNOSTIC=1 only "
+            "for historical diagnostics"
+        )
     ap = argparse.ArgumentParser()
     ap.add_argument("--book", required=True)
     ap.add_argument(

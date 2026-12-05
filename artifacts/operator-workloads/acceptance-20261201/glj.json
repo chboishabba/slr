@@ -1,0 +1,10 @@
+{
+  "workload": "glj",
+  "status": "held_missing_native_source_binding",
+  "donors": [
+    "chboishabba/slr#31@f908d71cf6d8fae806e3230f3de90e47235ff0b2",
+    "docs/acceptance/REAL-MATTER-CONTROVERSY-1.md"
+  ],
+  "remaining": "actual [2023] HCA 32 and cited authority manifestations; separately bind legal consumer",
+  "executed": false
+}

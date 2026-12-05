@@ -1,0 +1,106 @@
+{
+  "consumer_ref": "consumer:gwb-wiki-book-events-v1",
+  "current_database_revision_verified": false,
+  "global_mp_recomputations": 0,
+  "global_recorded_routing_complete_for_pinned_index": true,
+  "index_sha256": "sha256:9dd0a53429927551db7882ce6843675a7b96b14e8ab748a31eebca24c739f184",
+  "local_mp_recomputations": 0,
+  "manifest_sha256": "sha256:d22f7c9445eb15baa565b76962ce17833e5a2ac51a2614a26d0e0ed93bdd40df",
+  "matching_name_occurrences": [],
+  "ordering": "window_job_order_then_original_local_order",
+  "parser_run_ref": "parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63",
+  "query": {
+    "direct_name_match_count": null,
+    "kind": "overview",
+    "limit": 1,
+    "literal": "",
+    "match_count": 16021,
+    "matching_name_occurrence_count": 0,
+    "name_occurrence_next_offset": null,
+    "next_offset": 1,
+    "offset": 0
+  },
+  "relations": [
+    {
+      "relation": {
+        "head_lemma": "edit",
+        "query_name_direct_role_count": 0,
+        "query_name_occurrences_in_region": [],
+        "region_ref": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:3:54-101",
+        "relation_ref": "native-checked-pnf-relation:sha256:28913b9d0ae86b2fa0c164487ccabb6d7861715b21966add77e6706a99539313",
+        "role_rows": [
+          [
+            "head",
+            0,
+            2,
+            61,
+            67,
+            "Edited",
+            "VERB",
+            []
+          ],
+          [
+            "nsubj",
+            0,
+            0,
+            54,
+            58,
+            "Bush",
+            "PROPN",
+            [
+              [
+                "Bush",
+                54,
+                58
+              ],
+              [
+                "Bush \n Edited",
+                54,
+                67
+              ]
+            ]
+          ],
+          [
+            "agent",
+            0,
+            3,
+            68,
+            70,
+            "by",
+            "ADP",
+            []
+          ],
+          [
+            "conj",
+            0,
+            9,
+            99,
+            101,
+            "A.",
+            "NOUN",
+            [
+              [
+                "Barbara A.",
+                91,
+                101
+              ]
+            ]
+          ]
+        ],
+        "semantic_actor_or_interaction_paid": false,
+        "status": "recorded_direct_dependency"
+      },
+      "window_first_region": 0
+    }
+  ],
+  "schema": "slr.source-report-manifest-query.v1",
+  "scope": "complete_exported_recorded_job_windows",
+  "semantic_omission_authorized": false,
+  "source_revision_ref": "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+  "source_sha256": "7ff2ec8ffe6243871ad682e7d7060fe3b84025fb15dbe229154d7aa7f6a72b30",
+  "total_windows": 106,
+  "windows_opened": 1,
+  "windows_routed": 106,
+  "world_absence_paid": false,
+  "world_truth_paid": false
+}

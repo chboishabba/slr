@@ -1,0 +1,19 @@
+{
+  "schema": "slr.gwb-multiview-local-campaign.v1",
+  "producer_head": "b2cf0f0",
+  "stage": "export",
+  "commit_requested": false,
+  "views": [
+    {"edition": "en", "status": "exact_export_ready"},
+    {"edition": "simple", "status": "exact_export_ready"},
+    {"edition": "es", "status": "exact_export_ready"}
+  ],
+  "semantic_alignment_paid": false,
+  "world_truth_paid": false,
+  "handoff": {
+    "local_bundle": "/tmp/gwb-maxcut-stage",
+    "bundle_bytes": 17000000,
+    "next_stage": "golden",
+    "blocker": "existing Colab MCP session dashi-agda-worker-3 does not return from connect"
+  }
+}

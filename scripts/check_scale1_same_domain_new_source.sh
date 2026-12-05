@@ -1,29 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "${DATABASE_URL:?DATABASE_URL must point to the established SensibLaw corpus}"
-: "${SOURCE_FAMILY:?SOURCE_FAMILY is required}"
-: "${SOURCE_TEXT:?SOURCE_TEXT must point to the new canonical UTF-8 source}"
-: "${SOURCE_REF:?SOURCE_REF must identify a genuinely new source}"
-: "${PROVIDER_REF:?PROVIDER_REF is required}"
-: "${ACQUISITION_RECEIPT_REF:?ACQUISITION_RECEIPT_REF is required}"
-
-MODEL_REF="${MODEL_REF:-en_core_web_sm}"
-PARSER_SCRIPT="${PARSER_SCRIPT:-scripts/scale1_spacy_json_parser.py}"
-SCALE1_BIN="${SCALE1_BIN:-target/release/examples/scale1_source_compiler}"
-BATCH_SIZE="${BATCH_SIZE:-64}"
-CONFIG_JSON="${CONFIG_JSON:-{}}"
-OUTPUT="${OUTPUT:-/tmp/scale1-same-domain-new-source.json}"
 MIN_REUSE_HITS="${MIN_REUSE_HITS:-1}"
-
-cargo build --release -p sensiblaw-pg-source-store --example scale1_source_compiler
-export SENSIBLAW_RUNTIME_HEAD="${SENSIBLAW_RUNTIME_HEAD:-$(git rev-parse HEAD)}"
-
-"$SCALE1_BIN" compile-source   "$SOURCE_FAMILY" "$SOURCE_TEXT" "$SOURCE_REF" "$PROVIDER_REF"   "$ACQUISITION_RECEIPT_REF" "$MODEL_REF" "$CONFIG_JSON"   "$PARSER_SCRIPT" "$BATCH_SIZE" > "$OUTPUT"
-
-# This benchmark is neither cold nor replay.  Same-revision reuse would mean
-# the supplied source was not actually new. Cross-revision/content-product
-# reuse is permitted and is one of the measurements we want.
+verify_measured_receipt(){
 jq -e --argjson min_reuse "$MIN_REUSE_HITS" '
   .schema == "sensiblaw.scale1.source-compile-baseline.v0_1"
   and .parser.same_revision_reused_jobs == 0
@@ -51,7 +30,39 @@ jq -e --argjson min_reuse "$MIN_REUSE_HITS" '
   and .integrity.creates_semantic_authority == false
   and .integrity.applicability_promoted == false
   and .integrity.claim_truth_promoted == false
-' "$OUTPUT"
+' "$1"
+}
+if [[ "${1:-}" == --verify-receipt ]];then
+  [[ $# == 2 ]] || exit 2
+  verify_measured_receipt "$2"
+  exit 0
+fi
+[[ $# == 0 ]] || exit 2
+
+: "${DATABASE_URL:?DATABASE_URL must point to the established SensibLaw corpus}"
+: "${SOURCE_FAMILY:?SOURCE_FAMILY is required}"
+: "${SOURCE_TEXT:?SOURCE_TEXT must point to the new canonical UTF-8 source}"
+: "${SOURCE_REF:?SOURCE_REF must identify a genuinely new source}"
+: "${PROVIDER_REF:?PROVIDER_REF is required}"
+: "${ACQUISITION_RECEIPT_REF:?ACQUISITION_RECEIPT_REF is required}"
+
+MODEL_REF="${MODEL_REF:-en_core_web_sm}"
+PARSER_SCRIPT="${PARSER_SCRIPT:-scripts/scale1_spacy_json_parser.py}"
+SCALE1_BIN="${SCALE1_BIN:-target/release/examples/scale1_source_compiler}"
+BATCH_SIZE="${BATCH_SIZE:-64}"
+CONFIG_JSON="${CONFIG_JSON:-{}}"
+OUTPUT="${OUTPUT:-/tmp/scale1-same-domain-new-source.json}"
+MIN_REUSE_HITS="${MIN_REUSE_HITS:-1}"
+
+cargo build --release -p sensiblaw-pg-source-store --example scale1_source_compiler
+export SENSIBLAW_RUNTIME_HEAD="${SENSIBLAW_RUNTIME_HEAD:-$(git rev-parse HEAD)}"
+
+"$SCALE1_BIN" compile-source   "$SOURCE_FAMILY" "$SOURCE_TEXT" "$SOURCE_REF" "$PROVIDER_REF"   "$ACQUISITION_RECEIPT_REF" "$MODEL_REF" "$CONFIG_JSON"   "$PARSER_SCRIPT" "$BATCH_SIZE" > "$OUTPUT"
+
+# This benchmark is neither cold nor replay.  Same-revision reuse would mean
+# the supplied source was not actually new. Cross-revision/content-product
+# reuse is permitted and is one of the measurements we want.
+verify_measured_receipt "$OUTPUT"
 
 echo "SCALE1_SAME_DOMAIN_NEW_SOURCE_GREEN"
 jq '{

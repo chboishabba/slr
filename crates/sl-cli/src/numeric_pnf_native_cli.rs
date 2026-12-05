@@ -13,7 +13,7 @@ use sensiblaw_pg_source_store::{
     inspect_native_antecedent_review, native_antecedent_frontier,
     compile_native_source_local_answer,
     audit_original_numeric_identity_for_source_answer, certify_original_focus_identity,
-    reuse_original_binding_and_identity_owners, reopen_native_original_relation_packet, reopen_native_original_relation_packet_with_focus, compare_native_original_relation_reference, query_native_original_relations, query_native_recorded_factor_consumer, query_native_demand_fibre, probe_authenticated_native_query_admission, RefereeReceiptLocator,
+    inspect_original_source_name_demands, inspect_original_source_region_panel, publish_native_source_relation_prefix, reuse_original_binding_and_identity_owners, reopen_native_original_relation_packet, reopen_native_original_relation_packet_with_focus, compare_native_original_relation_reference, query_native_original_relations, query_native_recorded_factor_consumer, query_native_recorded_factor_consumer_incremental, query_native_demand_fibre, probe_authenticated_native_query_admission, RefereeReceiptLocator,
     retract_original_numeric_identity_for_source_answer,
     transport_original_numeric_candidates_for_source_answer,
     prepare_native_prefix_recovery, publish_native_prefix_heading_repair, complete_parser_run,
@@ -77,12 +77,431 @@ fn exact_plan(
 }
 
 fn print_json<T:Serialize>(value:&T)->Result<(),String>{
-    println!("{}",serde_json::to_string_pretty(value)
-        .map_err(|e|e.to_string())?);
+    use std::io::Write;
+    let progress=sensiblaw_core::progress::Progress::new("numeric-json-output","operations",None);
+    let stdout=std::io::stdout();
+    let mut out=std::io::BufWriter::with_capacity(65536,stdout.lock());
+    serde_json::to_writer_pretty(&mut out,value).map_err(|e|e.to_string())?;
+    out.write_all(b"\n").map_err(|e|e.to_string())?;
+    out.flush().map_err(|e|e.to_string())?;
+    progress.finish("complete","JSON flushed; stdout format unchanged");
     Ok(())
 }
 pub fn run(args:&[String])->Result<(),String>{
     match args {
+        [mode,total,baseline,previous,current,elapsed] if mode=="checkpoint-progress"=>{
+            let parse=|s:&str|s.parse::<usize>().map_err(|e|e.to_string());
+            let (total,baseline,previous,current)=(parse(total)?,parse(baseline)?,parse(previous)?,parse(current)?);
+            let elapsed=elapsed.parse::<f64>().map_err(|e|e.to_string())?;
+            let (rate,eta)=sensiblaw_core::progress::checkpoint_estimate(total,baseline,previous,current,elapsed)
+                .ok_or("inconsistent checkpoint counts or elapsed time")?;
+            print_json(&serde_json::json!({"schema":"slr.checkpoint-progress.v1",
+                "total":total,"baseline":baseline,"previous":previous,"completed":current,
+                "remaining":total-current,"elapsed_seconds":elapsed,"net_scope_rate_per_second":rate,
+                "estimated_remaining_seconds":eta,"no_counter_advance":current==previous,
+                "scope_complete":current==total,"semantic_or_receipt_completion_inferred":false}))
+        }
+
+        [mode,revision,parser_run,consumer] if mode=="source-region-reading-view"||mode=="source-region-reading-capsule"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let panel=inspect_original_source_region_panel(&config,revision,parser_run,consumer)
+                .map_err(|e|e.to_string())?;
+            let view=sensiblaw_proof_search_loop::world_observation::inspect_source_region_reading_view(&panel)
+                .map_err(|e|format!("{e:?}"))?;
+            if mode=="source-region-reading-capsule"{
+                let capsule=sensiblaw_proof_search_loop::world_observation::compact_source_region_reading_view(&view).map_err(|e|format!("{e:?}"))?;
+                print_json(&capsule)
+            }else{print_json(&view)}
+        }
+        [mode,path,expected] if mode=="expand-source-region-reading-capsule"=>{
+            use std::io::Read;
+            let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
+            let mut raw=Vec::new();file.take(128*1024*1024+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+            if raw.len()>128*1024*1024{return Err("reading capsule too large".into());}
+            let cap:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+            print_json(&sensiblaw_proof_search_loop::world_observation::expand_source_region_reading_capsule(&cap,expected).map_err(|e|format!("{e:?}"))?)
+        }
+        [mode,path,expected,index,index_digest,revision,consumer] if mode=="source-report-protected-review-route"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let review=sensiblaw_pg_source_store::inspect_source_report_review_frontier(&config,revision,consumer)
+                .map_err(|e|e.to_string())?;
+            let route=sensiblaw_proof_search_loop::source_report_manifest::route_source_report_review_frontier(
+                std::path::Path::new(path),expected,std::path::Path::new(index),index_digest,&review)?;
+            print_json(&route)
+        }
+        [mode,path,expected,index,index_digest,literal,offset,limit] if mode=="query-source-report-mention-fibre"=>{
+            let offset=offset.parse::<usize>().map_err(|_|"invalid offset")?;
+            let limit=limit.parse::<usize>().map_err(|_|"invalid limit")?;
+            let report=sensiblaw_proof_search_loop::source_report_manifest::query_source_report_mention_fibre(
+                std::path::Path::new(path),expected,std::path::Path::new(index),index_digest,literal,offset,limit)?;
+            print_json(&report)
+        }
+        [mode,path,expected] if mode=="source-report-manifest-index"=>{
+            let index=sensiblaw_proof_search_loop::source_report_manifest::build_source_report_manifest_index(
+                std::path::Path::new(path),expected)?;
+            print_json(&index)
+        }
+        [mode,revision,parser_run,consumer,source_sha,count,commit] if mode=="build-native-report-routing"&&matches!(commit.as_str(),"--inspect"|"--commit")=>{
+            let count=count.parse::<usize>().map_err(|_|"invalid window size")?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let mut builder=sensiblaw_proof_search_loop::source_report_manifest::NativeReportRoutingBuilder::new(
+                revision,parser_run,consumer,source_sha,count)?;
+            let total=sensiblaw_pg_source_store::visit_native_source_report_windows(&config,revision,parser_run,consumer,count,
+                |first,input|builder.push(first,&input))?;
+            let mut build=builder.finish(total)?;
+            let digest=build["routing"]["routing_sha256"].as_str().ok_or("missing routing digest")?.to_owned();
+            let publication=if commit=="--commit"{
+                Some(sensiblaw_pg_source_store::persist_native_report_routing(&config,&build["routing"],&digest)?)
+            }else{None};
+            build.as_object_mut().ok_or("invalid build receipt")?.remove("routing");
+            build["routing_sha256"]=serde_json::json!(digest);
+            build["publication"]=serde_json::json!(publication);
+            print_json(&build)
+        }
+        [mode,path,expected,index,index_digest] if mode=="prepare-native-report-routing"=>{
+            let packet=sensiblaw_proof_search_loop::source_report_manifest::prepare_native_report_routing_projection(
+                std::path::Path::new(path),expected,std::path::Path::new(index),index_digest)?;
+            print_json(&packet)
+        }
+        [mode,path,expected,index,index_digest,routing_digest,commit] if mode=="publish-native-report-routing"&&commit=="--commit"=>{
+            let packet=sensiblaw_proof_search_loop::source_report_manifest::prepare_native_report_routing_projection(
+                std::path::Path::new(path),expected,std::path::Path::new(index),index_digest)?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let receipt=sensiblaw_pg_source_store::persist_native_report_routing(&config,&packet,routing_digest)?;
+            print_json(&receipt)
+        }
+        [mode,routing,revision,parser,consumer,obligation,pin,frontier,ordinal] if mode=="expand-native-report-state-capsule"=>{
+            let ordinal=ordinal.parse::<usize>().map_err(|_|"invalid expansion window ordinal")?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            print_json(&sensiblaw_pg_source_store::expand_native_report_state_capsule(&config,routing,revision,parser,consumer,obligation,pin,frontier,ordinal)?)
+        }
+        [mode,routing,revision,parser,consumer,obligation] if mode=="inspect-native-report-state-capsule"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            print_json(&sensiblaw_pg_source_store::inspect_native_report_state_capsule(&config,routing,revision,parser,consumer,obligation,None,None)?)
+        }
+        [mode,routing,revision,parser,consumer,obligation,pin,frontier] if mode=="verify-native-report-state-capsule"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            print_json(&sensiblaw_pg_source_store::inspect_native_report_state_capsule(&config,routing,revision,parser,consumer,obligation,Some(pin),Some(frontier))?)
+        }
+        [mode,before,after,start,old_end,new_end,offset,limit] if mode=="audit-native-report-source-edit-payload"=>{
+            let start=start.parse::<usize>().map_err(|_|"invalid edit start")?;
+            let old_end=old_end.parse::<usize>().map_err(|_|"invalid old edit end")?;
+            let new_end=new_end.parse::<usize>().map_err(|_|"invalid new edit end")?;
+            let offset=offset.parse::<usize>().map_err(|_|"invalid payload offset")?;
+            let limit=limit.parse::<usize>().map_err(|_|"invalid payload limit")?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            print_json(&sensiblaw_pg_source_store::inspect_native_report_source_edit_payload(&config,before,after,start,old_end,new_end,offset,limit)?)
+        }
+        [mode,before,after,start,old_end,new_end] if mode=="audit-native-report-source-edit"=>{
+            let start=start.parse::<usize>().map_err(|_|"invalid edit start")?;
+            let old_end=old_end.parse::<usize>().map_err(|_|"invalid old edit end")?;
+            let new_end=new_end.parse::<usize>().map_err(|_|"invalid new edit end")?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            print_json(&sensiblaw_pg_source_store::inspect_native_report_source_edit(&config,before,after,start,old_end,new_end)?)
+        }
+        [mode,before,after,pairs] if mode=="audit-native-report-routing-delta"=>{
+            if pairs.len()>4*1024*1024{return Err("transport chart exceeds byte budget".into());}
+            let pairs:Vec<(usize,usize)>=serde_json::from_str(pairs).map_err(|e|e.to_string())?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            print_json(&sensiblaw_pg_source_store::inspect_native_report_routing_delta(&config,before,after,&pairs)?)
+        }
+        [mode,routing_digest,revision,parser_run,consumer,literal,offset,limit] if mode=="query-native-report-mention-fibre"=>{
+            let offset=offset.parse::<usize>().map_err(|_|"invalid offset")?;
+            let limit=limit.parse::<usize>().map_err(|_|"invalid limit")?;
+            if !(1..=100).contains(&limit){return Err("invalid limit".into());}
+            let keys=sensiblaw_proof_search_loop::source_report_manifest::source_report_mention_routing_keys(literal)?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let report=sensiblaw_pg_source_store::with_persisted_report_routing_reader(&config,routing_digest,revision,parser_run,consumer,&keys,
+                |packet,reader|sensiblaw_proof_search_loop::source_report_manifest::query_native_report_mention_fibre(
+                    packet,routing_digest,literal,offset,limit,reader))?;
+            print_json(&report)
+        }
+        [mode,routing_digest,revision,parser_run,consumer] if mode=="route-native-report-protected-review"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let report=sensiblaw_pg_source_store::with_persisted_report_review_routing(&config,routing_digest,revision,parser_run,consumer,
+                sensiblaw_proof_search_loop::source_report_manifest::source_report_review_routing_keys,
+                |packet,review|sensiblaw_proof_search_loop::source_report_manifest::route_native_report_review_frontier(packet,routing_digest,review))?;
+            print_json(&report)
+        }
+        [mode,routing_digest,revision,parser_run,consumer,requests] if mode=="query-native-report-routing-batch"=>{
+            if requests.len()>1024*1024{return Err("query request batch exceeds byte bound".into());}
+            let requests:serde_json::Value=serde_json::from_str(requests).map_err(|e|e.to_string())?;
+            let keys=sensiblaw_proof_search_loop::source_report_manifest::source_report_routing_keys(&requests)?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let report=sensiblaw_pg_source_store::with_persisted_report_routing_reader(&config,routing_digest,revision,parser_run,consumer,&keys,
+                |packet,reader|sensiblaw_proof_search_loop::source_report_manifest::query_native_report_from_persisted_routing(
+                    packet,routing_digest,&requests,reader))?;
+            print_json(&report)
+        }
+        [mode,path,expected,index,index_digest,revision,parser_run,consumer,requests] if mode=="query-native-source-report-manifest-batch"=>{
+            if requests.len()>1024*1024{return Err("query request batch exceeds byte bound".into());}
+            let requests:serde_json::Value=serde_json::from_str(requests).map_err(|e|e.to_string())?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let report=sensiblaw_pg_source_store::with_native_source_report_window_reader(&config,revision,parser_run,consumer,
+                |reader|sensiblaw_proof_search_loop::source_report_manifest::query_source_report_manifest_native_batch(
+                    std::path::Path::new(path),expected,std::path::Path::new(index),index_digest,
+                    revision,parser_run,consumer,&requests,reader))?;
+            print_json(&report)
+        }
+        [mode,path,expected,index,index_digest,revision,parser_run,consumer,kind,needle,offset,limit] if mode=="query-native-source-report-manifest"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let offset=offset.parse::<usize>().map_err(|_|"invalid offset")?;
+            let limit=limit.parse::<usize>().map_err(|_|"invalid limit")?;
+            let report=sensiblaw_pg_source_store::with_native_source_report_window_reader(&config,revision,parser_run,consumer,
+                |reader|sensiblaw_proof_search_loop::source_report_manifest::query_source_report_manifest_native(
+                    std::path::Path::new(path),expected,std::path::Path::new(index),index_digest,
+                    revision,parser_run,consumer,kind,needle,offset,limit,reader))?;
+            print_json(&report)
+        }
+        [mode,path,expected,index,index_digest,requests] if mode=="query-source-report-manifest-batch"=>{
+            if requests.len()>1024*1024{return Err("query request batch exceeds byte bound".into());}
+            let requests:serde_json::Value=serde_json::from_str(requests).map_err(|e|e.to_string())?;
+            let report=sensiblaw_proof_search_loop::source_report_manifest::query_source_report_manifest_batch(
+                std::path::Path::new(path),expected,std::path::Path::new(index),index_digest,&requests)?;
+            print_json(&report)
+        }
+        [mode,path,expected,index,index_digest,kind,needle,offset,limit] if mode=="query-source-report-manifest"=>{
+            let offset=offset.parse::<usize>().map_err(|_|"invalid offset")?;
+            let limit=limit.parse::<usize>().map_err(|_|"invalid limit")?;
+            let report=sensiblaw_proof_search_loop::source_report_manifest::query_source_report_manifest(
+                std::path::Path::new(path),expected,std::path::Path::new(index),index_digest,kind,needle,offset,limit)?;
+            print_json(&report)
+        }
+        [mode,path,expected,revision,parser_run,consumer,first,limit] if mode=="verify-source-report-reference-page"=>{
+            let first=first.parse::<usize>().map_err(|_|"invalid first window ordinal")?;
+            let limit=limit.parse::<usize>().map_err(|_|"invalid reference page limit")?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let report=sensiblaw_pg_source_store::with_native_source_report_window_reader(&config,revision,parser_run,consumer,
+                |reader|sensiblaw_proof_search_loop::source_report_manifest::verify_native_source_report_reference_page(
+                    std::path::Path::new(path),expected,revision,parser_run,consumer,first,limit,reader))?;
+            print_json(&report)
+        }
+        [mode,revision,parser_run,consumer,sha,expected] if mode=="verify-source-report-reference"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let input=sensiblaw_pg_source_store::inspect_native_source_report_inputs(&config,revision,parser_run,consumer)
+                .map_err(|e|e.to_string())?;
+            if input["relations"]["source_revision_ref"]!=revision||input["relations"]["parser_run_ref"]!=parser_run
+                ||input["relations"]["source_sha256"]!=sha||input["names"]["consumer_ref"]!=consumer{
+                return Err("foreign original report reference".into());
+            }
+            let cap=sensiblaw_proof_search_loop::world_observation::compact_native_source_report_inputs(&input)
+                .map_err(|e|format!("{e:?}"))?;
+            let actual=cap["original_input_sha256"].as_str().ok_or("missing report input digest")?;
+            let _=sensiblaw_proof_search_loop::world_observation::PreparedNativeSourceReport::from_capsule(&cap,actual)
+                .map_err(|e|format!("{e:?}"))?;
+            print_json(&serde_json::json!({"schema":"slr.native-source-report-reference.v1",
+                "source_revision_ref":revision,"parser_run_ref":parser_run,"consumer_ref":consumer,"source_sha256":sha,
+                "expected_input_sha256":expected,"actual_input_sha256":actual,"exact_recorded_reference_equal":actual==expected,
+                "writes_database":false,"semantic_coverage_paid":false,"world_truth_paid":false}))
+        }
+        [mode,revision,parser_run,consumer,first,count] if mode=="source-report-window-capsule"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let first=first.parse::<usize>().map_err(|_|"invalid first region")?;
+            let count=count.parse::<usize>().map_err(|_|"invalid window size")?;
+            let input=sensiblaw_pg_source_store::inspect_native_source_report_window(&config,revision,parser_run,consumer,first,count)
+                .map_err(|e|e.to_string())?;
+            let cap=sensiblaw_proof_search_loop::world_observation::compact_native_source_report_inputs(&input)
+                .map_err(|e|format!("{e:?}"))?;
+            print_json(&cap)
+        }
+        [mode,revision,parser_run,consumer,count,output] if mode=="source-report-window-export"=>{
+            use std::io::Write;
+            use sha2::{Digest,Sha256};
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let count=count.parse::<usize>().map_err(|_|"invalid window size")?;
+            if !(1..=64).contains(&count){return Err("window size must be 1..=64".into());}
+            // New directory only; interrupted runs cannot masquerade as a
+            // completed snapshot. Individual completed shards remain audit
+            // artifacts but never automatically resume across transactions.
+            let dir=std::path::Path::new(output);
+            std::fs::create_dir(dir).map_err(|e|e.to_string())?;
+            let mut entries=Vec::new();
+            let mut source_sha:Option<String>=None;
+            let total=sensiblaw_pg_source_store::visit_native_source_report_windows(&config,revision,parser_run,consumer,count,
+                |first,input|{
+                    let sha=input["relations"]["source_sha256"].as_str().ok_or("missing source digest")?;
+                    if source_sha.as_deref().is_some_and(|s|s!=sha){return Err("window source digest changed".into());}
+                    source_sha=Some(sha.to_owned());
+                    let cap=sensiblaw_proof_search_loop::world_observation::compact_native_source_report_inputs(&input)
+                        .map_err(|e|format!("{e:?}"))?;
+                    let digest=cap["original_input_sha256"].as_str().ok_or("missing original digest")?;
+                    let _prepared=sensiblaw_proof_search_loop::world_observation::PreparedNativeSourceReport::from_capsule(&cap,digest)
+                        .map_err(|e|format!("{e:?}"))?;
+                    let name=format!("window-{first:012}.json");
+                    let bytes=serde_json::to_vec(&cap).map_err(|e|e.to_string())?;
+                    let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(&name)).map_err(|e|e.to_string())?;
+                    file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
+                    entries.push(serde_json::json!({"file":name,"first_region":first,
+                        "selected_regions":input["relations"]["window_scope"]["selected_regions"],
+                        "original_input_sha256":digest,"capsule_file_sha256":format!("sha256:{:x}",Sha256::digest(&bytes)),
+                        "capsule_bytes":bytes.len()}));
+                    Ok(())
+                })?;
+            let body=serde_json::json!({"schema":"slr.source-report-window-export.v1","source_revision_ref":revision,
+                "parser_run_ref":parser_run,"consumer_ref":consumer,"source_sha256":source_sha.ok_or("missing export source digest")?,
+                "total_parser_job_regions":total,"requested_window_regions":count,"windows":entries,"all_job_windows_exported":true,"single_read_only_transaction":true,
+                "global_query_complete":false,"global_mp_paid":false,"semantic_omission_authorized":false});
+            let bytes=serde_json::to_vec(&body).map_err(|e|e.to_string())?;
+            let manifest=serde_json::json!({"manifest":body,"manifest_sha256":format!("sha256:{:x}",Sha256::digest(&bytes))});
+            let staged=dir.join("manifest.partial");
+            let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&staged).map_err(|e|e.to_string())?;
+            serde_json::to_writer(&mut file,&manifest).map_err(|e|e.to_string())?;
+            file.sync_all().map_err(|e|e.to_string())?;drop(file);
+            std::fs::rename(&staged,dir.join("manifest.json")).map_err(|e|e.to_string())?;
+            std::fs::File::open(dir).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+            print_json(&manifest)
+        }
+        [mode,revision,parser_run,consumer,run,doc,snapshot,packet,sha] if mode=="source-report-discovery-parity"=>{
+            use sensiblaw_proof_search_loop::gap_world_routes::native_predicate_name_inventory;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let compare=|a:&serde_json::Value,b:&serde_json::Value,names:&serde_json::Value|->Result<usize,String>{
+                let normalize=|packet:&serde_json::Value|->Result<Vec<String>,String>{
+                    let inv=native_predicate_name_inventory(packet,names).map_err(|e|format!("{e:?}"))?;
+                    let mut rows=Vec::new();
+                    for edge in inv.associations{
+                        // Compare exact local event/name/role inverse; the
+                        // historical transport-derived demand ID is distinct.
+                        let mut atom=edge.original["participant_atom"].clone();
+                        let c=atom["original_coordinate"].as_object_mut().ok_or("missing original coordinate")?;
+                        for k in ["numeric_run_ref","snapshot_ref","packet_sha256"]{c.remove(k);}
+                        atom.as_object_mut().ok_or("invalid atom")?.remove("demand_ref");
+                        rows.push(serde_json::to_string(&serde_json::json!({
+                            "event":edge.left.coordinate(),"mention":edge.right.coordinate(),
+                            "name":edge.original["name"],"participant_atom":atom,
+                            "role":edge.original["incident_relation"]})).map_err(|e|e.to_string())?);
+                    }
+                    rows.sort();
+                    Ok(rows)
+                };
+                let a=normalize(a)?;let b=normalize(b)?;
+                if a!=b{return Err("source-local incidence differs".into());}
+                Ok(a.len())
+            };
+            let report=sensiblaw_pg_source_store::compare_native_source_report_discovery(&config,
+                revision,parser_run,consumer,run,doc,snapshot,packet,sha,&compare).map_err(|e|e.to_string())?;
+            print_json(&report)
+        }
+        [mode,revision,parser_run,consumer] if mode=="source-report-capsule"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let input=sensiblaw_pg_source_store::inspect_native_source_report_inputs(&config,revision,parser_run,consumer)
+                .map_err(|e|e.to_string())?;
+            let cap=sensiblaw_proof_search_loop::world_observation::compact_native_source_report_inputs(&input)
+                .map_err(|e|format!("{e:?}"))?;
+            print_json(&cap)
+        }
+        [mode,path,expected,requests] if mode=="query-source-report-capsule-batch"=>{
+            use std::io::Read;
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Request{kind:String,literal:String,offset:usize,limit:usize}
+            let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
+            let mut raw=Vec::new();
+            file.take(128*1024*1024+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+            if raw.len()>128*1024*1024{return Err("source report capsule too large".into());}
+            let capsule:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+            let requests:Vec<Request>=serde_json::from_str(requests).map_err(|e|e.to_string())?;
+            if !(1..=32).contains(&requests.len()){return Err("expected 1..=32 report requests".into());}
+            let prepared=sensiblaw_proof_search_loop::world_observation::PreparedNativeSourceReport::from_capsule(&capsule,expected)
+                .map_err(|e|format!("{e:?}"))?;
+            let progress=sensiblaw_core::progress::Progress::new("prepared-source-report","queries",Some(requests.len()));
+            let mut reports=Vec::with_capacity(requests.len());
+            let mut query_work=Vec::with_capacity(requests.len());
+            for (i,q) in requests.iter().enumerate(){
+                let (report,work)=prepared.query_with_work(&q.kind,&q.literal,q.offset,q.limit).map_err(|e|format!("{e:?}"))?;
+                reports.push(report);query_work.push(work);
+                progress.update(i+1,"historical report query");
+            }
+            progress.finish("complete","prepared inventory reused");
+            print_json(&serde_json::json!({"schema":"slr.prepared-source-report-batch.v1",
+                "historical_reports":reports,"query_work":query_work,"source_inventory_digest":expected,
+                "inventory_preparations":1,"current_database_revision_verified":false,
+                "semantic_omission_authorized":false}))
+        }
+        [mode,path,expected,kind,needle,offset,limit] if mode=="query-source-report-capsule"=>{
+            use std::io::Read;
+            let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
+            let mut raw=Vec::new();
+            file.take(128*1024*1024+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+            if raw.len()>128*1024*1024{return Err("source report capsule too large".into());}
+            let capsule:serde_json::Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+            let offset=offset.parse::<usize>().map_err(|_|"invalid report offset")?;
+            let limit=limit.parse::<usize>().map_err(|_|"invalid report limit")?;
+            let report=sensiblaw_proof_search_loop::world_observation::query_native_source_report_capsule(&capsule,expected,kind,needle,offset,limit)
+                .map_err(|e|format!("{e:?}"))?;
+            print_json(&serde_json::json!({"historical_report":report,
+                "current_database_revision_verified":false,"semantic_omission_authorized":false}))
+        }
+        [mode,commit] if mode=="install-parser-annotation-storage"&&commit=="--commit"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let receipt=sensiblaw_pg_source_store::install_parser_annotation_storage(&config).map_err(|e|e.to_string())?;
+            print_json(&receipt)
+        }
+        [mode,revision,parser_run] if mode=="native-lexical-storage-audit"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let receipt=sensiblaw_pg_source_store::inspect_native_lexical_storage(&config,revision,parser_run)?;
+            print_json(&receipt)
+        }
+        [mode] if mode=="corpus-storage-budget"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            print_json(&sensiblaw_pg_source_store::inspect_native_corpus_storage_budget(&config).map_err(|e|e.to_string())?)
+        }
+        [mode,revision,parser_run,consumer,kind,needle,offset,limit,expected] if mode=="source-book-report"||mode=="source-world-report"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let offset=offset.parse::<usize>().map_err(|_|"invalid report offset")?;
+            let limit=limit.parse::<usize>().map_err(|_|"invalid report limit")?;
+            let input=sensiblaw_pg_source_store::inspect_native_source_report_inputs(&config,revision,parser_run,consumer)
+                .map_err(|e|e.to_string())?;
+            let report=sensiblaw_proof_search_loop::world_observation::native_source_world_report(&input,kind,needle,offset,limit)
+                .map_err(|e|format!("{e:?}"))?;
+            if report["report"]["source_inventory_digest"]!=expected.as_str(){return Err("source report inventory changed; reopen overview".into());}
+            println!("{}",serde_json::to_string(&report).map_err(|e|e.to_string())?);
+            Ok(())
+        }
+        [mode,revision,parser_run,consumer,kind,needle,offset,limit] if mode=="source-book-report"||mode=="source-world-report"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let offset=offset.parse::<usize>().map_err(|_|"invalid report offset")?;
+            let limit=limit.parse::<usize>().map_err(|_|"invalid report limit")?;
+            let input=sensiblaw_pg_source_store::inspect_native_source_report_inputs(&config,revision,parser_run,consumer)
+                .map_err(|e|e.to_string())?;
+            let report=sensiblaw_proof_search_loop::world_observation::native_source_world_report(&input,kind,needle,offset,limit)
+                .map_err(|e|format!("{e:?}"))?;
+            println!("{}",serde_json::to_string(&report).map_err(|e|e.to_string())?);
+            Ok(())
+        }
+        [mode,revision,parser_run,consumer] if mode=="source-name-demands"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            print_json(&inspect_original_source_name_demands(&config,revision,parser_run,consumer)
+                .map_err(|e|e.to_string())?)
+        }
+        [mode,revision,parser_run] if mode=="last-source-token"=>{
+            let (evidence,plan)=exact_plan(revision,parser_run)?;
+            let last=evidence.parser_regions.iter().flat_map(|r|r.tokens.iter())
+                .max_by_key(|t|(t.end_char,t.start_char)).ok_or("no original tokens")?;
+            print_json(&serde_json::json!({"schema":"slr.last-original-source-token.v1",
+                "plan":plan,"start":last.start_char,"end":last.end_char,"literal":last.surface,
+                "full_document_parser_coverage":evidence.full_document_coverage_paid,
+                "candidate_only":true,"writes_database":false,"world_truth_paid":false}))
+        }
+        [mode,revision,parser_run,start,budget,flag] if mode=="compile-prefix"&&flag=="--commit"=>{
+            let start=start.parse::<i64>().map_err(|_|"invalid focus start")?;
+            let budget=budget.parse::<usize>().map_err(|_|"invalid sentence budget")?;
+            if start<0||!(1..=64).contains(&budget){return Err("invalid bounded prefix".into());}
+            let url=env::var("SENSIBLAW_DATABASE_URL").map_err(|_|"SENSIBLAW_DATABASE_URL required")?;
+            let root=env::var("SLR_NATIVE_NUMERIC_SOURCE_ROOT").map(PathBuf::from)
+                .map_err(|_|"SLR_NATIVE_NUMERIC_SOURCE_ROOT required")?;
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            print_json(&run_native_numeric_prefix_slice(&config,&url,revision,parser_run,&root,budget,start)
+                .map_err(|e|e.to_string())?)
+        }
+        [mode,revision,parser_run,start,end,literal,flag] if mode=="publish-relation-prefix"&&flag=="--commit"=>{
+            let start=start.parse::<i64>().map_err(|_|"invalid focus start")?;
+            let end=end.parse::<i64>().map_err(|_|"invalid focus end")?;
+            let (_,plan)=exact_plan(revision,parser_run)?;
+            let url=env::var("SENSIBLAW_DATABASE_URL").map_err(|_|"SENSIBLAW_DATABASE_URL required")?;
+            print_json(&publish_native_source_relation_prefix(&url,&plan.numeric_run_ref,&plan.document_ref,
+                revision,parser_run,&plan.canonical_source_sha256,start,end,literal)
+                .map_err(|e|e.to_string())?)
+        }
         [subcommand,run,doc,source_sha,demand,consumer,query,horizon,evidence,repo,sha,path,thread] if subcommand=="probe-query-admission"=>{
             let url=env::var("SENSIBLAW_DATABASE_URL").map_err(|_|"query admission requires SENSIBLAW_DATABASE_URL")?;
             let id=demand.parse::<i64>().map_err(|_|"invalid demand id")?;
@@ -94,10 +513,29 @@ pub fn run(args:&[String])->Result<(),String>{
                 &url,run,doc,source_sha,id,consumer,query,horizon,evidence,&locator
             ).map_err(|e|e.to_string())?)
         }
+        [subcommand,run,doc,source_sha,demand,consumer,query,policy] if subcommand=="identity-projection-incremental"=>{
+            let url=env::var("SENSIBLAW_DATABASE_URL").map_err(|_|"numeric identity projection requires SENSIBLAW_DATABASE_URL")?;
+            let id=demand.parse::<i64>().map_err(|_|"invalid demand id")?;
+            let result=sensiblaw_pg_source_store::record_native_identity_projection_checked(
+                &url,run,doc,source_sha,id,consumer,query,policy,
+                Some(&sensiblaw_proof_search_loop::incremental_envelope::recompose_native_identity_projection))
+                .map_err(|e|e.to_string())?;
+            print_json(&result)
+        }
+        [subcommand,consumer,revision,parser,after,limit] if subcommand=="registered-source-frontier"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let limit=limit.parse::<i64>().map_err(|_|"invalid frontier limit")?;
+            print_json(&sensiblaw_pg_source_store::inspect_registered_numeric_source_frontier(
+                &config,consumer,revision,parser,after,limit)?)
+        }
         [subcommand,run,doc,source_sha,demand] if subcommand=="demand-fibre"=>{
             let url=env::var("SENSIBLAW_DATABASE_URL").map_err(|_|"numeric demand fibre requires SENSIBLAW_DATABASE_URL")?;
             let id=demand.parse::<i64>().map_err(|_|"invalid demand id")?;
             print_json(&query_native_demand_fibre(&url,run,doc,source_sha,id).map_err(|e|e.to_string())?)
+        }
+        [subcommand,run,doc,snapshot,digest,axis] if subcommand=="factor-consumer-incremental"=>{
+            let url=env::var("SENSIBLAW_DATABASE_URL").map_err(|_|"numeric factor query requires SENSIBLAW_DATABASE_URL")?;
+            print_json(&query_native_recorded_factor_consumer_incremental(&url,run,doc,snapshot,digest,axis).map_err(|e|e.to_string())?)
         }
         [subcommand,run,doc,snapshot,digest,axis] if subcommand=="factor-consumer"=>{
             let url=env::var("SENSIBLAW_DATABASE_URL").map_err(|_|"numeric factor query requires SENSIBLAW_DATABASE_URL")?;
@@ -569,7 +1007,7 @@ pub fn run(args:&[String])->Result<(),String>{
             print_json(&receipt)
         }
         _=>Err(
-            "numeric-pnf-native usage: relation-reopen RUN DOCUMENT SNAPSHOT PACKET_SHA256 [FOCUS_START FOCUS_END] | relation-compare REOPENED_PACKET_JSON INDEPENDENT_REFERENCE_JSON | direct-inspect SOURCE_REV PARSER_RUN FIRST_SENTENCE MAX_SENTENCES | direct-stage SOURCE_REV PARSER_RUN FIRST_SENTENCE MAX_SENTENCES --commit | prefix-prepare REVIEW PARSER_RUN --inspect|--commit | prefix-repair REVIEW PARSER_RUN --commit | endpoint REVIEW PARSER_RUN --commit | inspect SOURCE_REV PARSER_RUN | plan SOURCE_REV PARSER_RUN | audit S29_REVIEW_ITEM_REF PARSER_RUN | reuse-original S29_REVIEW_ITEM_REF PARSER_RUN | bind S29_REVIEW_ITEM_REF PARSER_RUN MAX_CANDIDATES --commit | bind-campaign S29_REVIEW_ITEM_REF PARSER_RUN MAX_CANDIDATES --commit | retract S29_REVIEW_ITEM_REF PARSER_RUN WITNESS_ID --rollback-probe|--commit | compile SOURCE_REV PARSER_RUN MAX_SENTENCES --commit [--allow-partial-source] (numeric DB URL required for audit/compile, durable source root for compile)".into()
+            "numeric-pnf-native usage: verify-source-report-reference-page MANIFEST EXPECTED_DIGEST SOURCE_REV PARSER_RUN CONSUMER FIRST_ORDINAL LIMIT | verify-source-report-reference SOURCE_REV PARSER_RUN CONSUMER SOURCE_SHA256 EXPECTED_INPUT_DIGEST | source-report-discovery-parity SOURCE_REV PARSER_RUN CONSUMER NUMERIC_RUN DOCUMENT SNAPSHOT PACKET_SHA256 SOURCE_SHA256 | source-report-capsule SOURCE_REV PARSER_RUN CONSUMER | source-report-manifest-index MANIFEST EXPECTED_MANIFEST_DIGEST | source-report-protected-review-route MANIFEST EXPECTED_MANIFEST_DIGEST INDEX EXPECTED_INDEX_DIGEST SOURCE_REV CONSUMER | query-source-report-mention-fibre MANIFEST EXPECTED_MANIFEST_DIGEST INDEX EXPECTED_INDEX_DIGEST LITERAL OFFSET LIMIT | build-native-report-routing SOURCE_REV PARSER_RUN CONSUMER SOURCE_SHA256 COUNT --inspect|--commit | prepare-native-report-routing MANIFEST EXPECTED_MANIFEST_DIGEST INDEX EXPECTED_INDEX_DIGEST | publish-native-report-routing MANIFEST EXPECTED_MANIFEST_DIGEST INDEX EXPECTED_INDEX_DIGEST ROUTING_DIGEST --commit | expand-native-report-state-capsule ROUTING_DIGEST SOURCE_REV PARSER_RUN CONSUMER OBLIGATION CAPSULE_DIGEST SCOPED_FRONTIER_REV WINDOW_ORDINAL | inspect-native-report-state-capsule ROUTING_DIGEST SOURCE_REV PARSER_RUN CONSUMER OBLIGATION | verify-native-report-state-capsule ROUTING_DIGEST SOURCE_REV PARSER_RUN CONSUMER OBLIGATION CAPSULE_DIGEST SCOPED_FRONTIER_REV | audit-native-report-source-edit-payload BEFORE_ROUTING_DIGEST AFTER_ROUTING_DIGEST START_CODEPOINT OLD_END_CODEPOINT NEW_END_CODEPOINT OFFSET LIMIT | audit-native-report-source-edit BEFORE_ROUTING_DIGEST AFTER_ROUTING_DIGEST START_CODEPOINT OLD_END_CODEPOINT NEW_END_CODEPOINT | audit-native-report-routing-delta BEFORE_ROUTING_DIGEST AFTER_ROUTING_DIGEST DECLARED_WINDOW_PAIRS_JSON | query-native-report-mention-fibre ROUTING_DIGEST SOURCE_REV PARSER_RUN CONSUMER LITERAL OFFSET LIMIT | route-native-report-protected-review ROUTING_DIGEST SOURCE_REV PARSER_RUN CONSUMER | query-native-report-routing-batch ROUTING_DIGEST SOURCE_REV PARSER_RUN CONSUMER REQUESTS_JSON | query-native-source-report-manifest-batch MANIFEST EXPECTED_MANIFEST_DIGEST INDEX EXPECTED_INDEX_DIGEST SOURCE_REV PARSER_RUN CONSUMER REQUESTS_JSON | query-native-source-report-manifest MANIFEST EXPECTED_MANIFEST_DIGEST INDEX EXPECTED_INDEX_DIGEST SOURCE_REV PARSER_RUN CONSUMER KIND LITERAL OFFSET LIMIT | query-source-report-manifest-batch MANIFEST EXPECTED_MANIFEST_DIGEST INDEX EXPECTED_INDEX_DIGEST REQUESTS_JSON | query-source-report-manifest MANIFEST EXPECTED_MANIFEST_DIGEST INDEX EXPECTED_INDEX_DIGEST KIND LITERAL OFFSET LIMIT | source-report-window-capsule SOURCE_REV PARSER_RUN CONSUMER FIRST COUNT | source-report-window-export SOURCE_REV PARSER_RUN CONSUMER COUNT NEW_DIRECTORY | query-source-report-capsule-batch FILE EXPECTED_INVENTORY_DIGEST REQUESTS_JSON | query-source-report-capsule FILE EXPECTED_INVENTORY_DIGEST overview|name|pair|predicate|region LITERAL OFFSET LIMIT | source-world-report (alias source-book-report) SOURCE_REV PARSER_RUN CONSUMER overview|name|pair|predicate|region LITERAL OFFSET LIMIT [EXPECTED_INVENTORY_DIGEST] | install-parser-annotation-storage --commit | native-lexical-storage-audit SOURCE_REV PARSER_RUN | corpus-storage-budget | source-region-reading-view SOURCE_REV PARSER_RUN CONSUMER | source-name-demands SOURCE_REV PARSER_RUN CONSUMER | last-source-token SOURCE_REV PARSER_RUN | compile-prefix SOURCE_REV PARSER_RUN FOCUS_START MAX_SENTENCES --commit | publish-relation-prefix SOURCE_REV PARSER_RUN START END LITERAL --commit | relation-reopen RUN DOCUMENT SNAPSHOT PACKET_SHA256 [FOCUS_START FOCUS_END] | relation-compare REOPENED_PACKET_JSON INDEPENDENT_REFERENCE_JSON | direct-inspect SOURCE_REV PARSER_RUN FIRST_SENTENCE MAX_SENTENCES | direct-stage SOURCE_REV PARSER_RUN FIRST_SENTENCE MAX_SENTENCES --commit | prefix-prepare REVIEW PARSER_RUN --inspect|--commit | prefix-repair REVIEW PARSER_RUN --commit | endpoint REVIEW PARSER_RUN --commit | inspect SOURCE_REV PARSER_RUN | plan SOURCE_REV PARSER_RUN | audit S29_REVIEW_ITEM_REF PARSER_RUN | reuse-original S29_REVIEW_ITEM_REF PARSER_RUN | bind S29_REVIEW_ITEM_REF PARSER_RUN MAX_CANDIDATES --commit | bind-campaign S29_REVIEW_ITEM_REF PARSER_RUN MAX_CANDIDATES --commit | retract S29_REVIEW_ITEM_REF PARSER_RUN WITNESS_ID --rollback-probe|--commit | compile SOURCE_REV PARSER_RUN MAX_SENTENCES --commit [--allow-partial-source] (numeric DB URL required for audit/compile, durable source root for compile)".into()
         )
     }
 }
@@ -580,6 +1018,8 @@ mod tests {
     #[test]
     fn incomplete_or_wrong_commit_command_never_runs() {
         assert!(run(&["compile".into()]).is_err());
+        assert!(run(&["compile-prefix","rev","run","0","65","--commit"].map(str::to_owned)).is_err());
+        assert!(run(&["publish-relation-prefix","rev","run","0","1","a","--inspect"].map(str::to_owned)).is_err());
         assert!(run(&["relation-reopen".into(),"run".into(),"doc".into()]).is_err());
         assert!(run(&["relation-compare".into(),"packet".into()]).is_err());
         assert!(run(&["direct-stage".into(),"source".into(),"run".into(),"0".into(),"1".into()]).is_err());

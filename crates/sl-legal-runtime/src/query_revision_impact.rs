@@ -296,62 +296,73 @@ pub fn compile_query_revision_impact(
         .intersection(&slice.source_refs)
         .cloned()
         .collect::<BTreeSet<_>>();
-    let query_relevant_changed_revision_refs = invalidation
-        .changes
-        .iter()
-        .filter_map(|change| change.old_revision_ref.as_ref())
-        .filter(|revision| slice.source_revision_refs.contains(*revision))
-        .cloned()
-        .collect::<BTreeSet<_>>();
     let query_refs = slice.all_semantic_or_proof_refs();
-    let query_relevant_affected_refs = cone
-        .transitively_affected_refs
-        .intersection(&query_refs)
-        .cloned()
+    // Observed source provenance is a direct dependency too. An incomplete
+    // caller-supplied slice must not license retention of an observed old
+    // manifestation in the query's own projected nodes.
+    let observed_revisions = graph.nodes.iter()
+        .filter(|n| query_refs.contains(&n.semantic_ref))
+        .flat_map(|n| n.source_revision_refs.iter().cloned())
         .collect::<BTreeSet<_>>();
+    let revision_required = |r: &String| slice.source_revision_refs.contains(r)
+        || observed_revisions.contains(r);
+    let query_relevant_changed_revision_refs = invalidation.changes.iter()
+        .flat_map(|change| change.old_revision_ref.iter().chain(change.new_revision_ref.iter()))
+        .filter(|revision| revision_required(revision))
+        .cloned().collect::<BTreeSet<_>>();
+    let query_relevant_affected_refs = cone.transitively_affected_refs
+        .intersection(&query_refs).cloned().collect::<BTreeSet<_>>();
 
-    let consumer_relevant = !query_relevant_changed_source_refs.is_empty()
-        || !query_relevant_changed_revision_refs.is_empty()
-        || !query_relevant_affected_refs.is_empty();
-
-    // Only stale coordinates inside Q's declared dependency slice are removed.
-    // Irrelevant world changes therefore leave the query projection byte-for-
-    // byte/digest stable even though the world-level invalidation records them.
-    let stale_old_revisions = invalidation
-        .changes
-        .iter()
-        .filter(|change| {
-            query_relevant_changed_source_refs.contains(&change.source_ref)
-                || change
-                    .old_revision_ref
-                    .as_ref()
-                    .is_some_and(|revision| {
-                        query_relevant_changed_revision_refs.contains(revision)
-                    })
-                || dependencies
-                    .source_to_propositions
-                    .get(&change.source_ref)
-                    .is_some_and(|refs| {
-                        refs.iter().any(|reference| query_refs.contains(reference))
-                    })
-        })
+    // Attribute each relevant signed change using the existing directed
+    // relation, not ordinary graph adjacency. A mixed batch must not bind
+    // unrelated revisions into a consumer's held projection identity.
+    let mut relevant = Vec::new();
+    for change in &invalidation.changes {
+        if slice.source_refs.contains(&change.source_ref)
+            || change.old_revision_ref.iter().chain(change.new_revision_ref.iter())
+                .any(|r| revision_required(r)) {
+            relevant.push(change);
+            continue;
+        }
+        let direct = dependencies.source_to_propositions.get(&change.source_ref)
+            .cloned().unwrap_or_default();
+        let reached = sensiblaw_core::shared_incidence::try_affected_closure(
+            direct, usize::MAX, usize::MAX, |r, _| Ok(
+                dependencies.proposition_dependents.get(r).into_iter()
+                    .flatten().cloned().map(|p| (p, ())).collect()))?.reached;
+        if !reached.is_disjoint(&query_refs) {
+            relevant.push(change);
+        }
+    }
+    let consumer_relevant = !relevant.is_empty();
+    let stale_old_revisions = relevant.iter()
         .filter_map(|change| change.old_revision_ref.clone())
         .collect::<BTreeSet<_>>();
 
     let mut new_graph = graph.clone();
     if consumer_relevant {
         for node in &mut new_graph.nodes {
-            let node_is_query_relevant = query_refs.contains(&node.semantic_ref);
-            let stale = node.source_revision_refs.iter().any(|revision| {
-                stale_old_revisions.contains(revision)
-            });
-            if node_is_query_relevant && stale {
+            if query_refs.contains(&node.semantic_ref)
+                && node.source_revision_refs.iter().any(|r| stale_old_revisions.contains(r)) {
+                // Manifestation/span inverse is not pairwise registered in
+                // this old projection. Hold the whole node's provenance.
                 node.source_revision_refs.clear();
                 node.span_refs.clear();
+                node.manifestation_refs.clear();
             }
         }
     }
-    let new_projection = compile_query_scoped_projection(&new_graph, slice)?;
+    let mut new_projection = compile_query_scoped_projection(&new_graph, slice)?;
+    // Discovery/absence and transitive changes may leave visible old rows
+    // byte-identical. That is not a licence to keep an old proof identity.
+    if consumer_relevant {
+        let signed = serde_json::to_string(&relevant).map_err(|e| e.to_string())?;
+        new_projection.graph.deterministic_digest = digest_parts(&[
+            "query-revision-held:v2".into(),
+            new_projection.graph.deterministic_digest.clone(),
+            signed,
+        ]);
+    }
     let digest_changed =
         old_projection.graph.deterministic_digest != new_projection.graph.deterministic_digest;
 
@@ -436,13 +447,16 @@ pub fn compile_query_revision_research(
     let impact =
         compile_query_revision_impact(old_world, new_world, dependencies, slice, graph)?;
 
+    let current_coverage = invalidate_revision_coverage(coverage, &impact);
+    let digest = &impact.new_projection.graph.deterministic_digest;
+    let positive = formal_adequacy.filter(|w| w.metadata().query_ref == demand.query_ref
+        && &w.metadata().projection_digest == digest);
+    let negative = nonfactorability_witnesses.iter().filter(|w|
+        w.metadata().query_ref == demand.query_ref && &w.metadata().projection_digest == digest)
+        .cloned().collect::<Vec<_>>();
     let adequacy = compile_consumer_adequacy(
-        demand,
-        &impact.new_projection.graph,
-        coverage,
-        operational_state,
-        formal_adequacy,
-        nonfactorability_witnesses,
+        demand, &impact.new_projection.graph, &current_coverage,
+        operational_state, positive, &negative,
     )?;
 
     match impact.kind {
@@ -636,32 +650,34 @@ pub fn compile_query_world_impact(
 }
 
 
+/// The legacy coverage record has no per-axis receipt ownership. On a
+/// relevant revision, fail closed rather than transport unrelated historical
+/// payments or closure-of-absence assertions by label. A successor evaluator
+/// may re-establish them; fine-grained transport needs registered axis owners.
+fn invalidate_revision_coverage(coverage:&ConsumerCoverage, impact:&QueryRevisionImpact)
+    -> ConsumerCoverage {
+    if impact.reopens_consumer_research {
+        ConsumerCoverage::default()
+    } else {
+        coverage.clone()
+    }
+}
+
 pub fn invalidate_consumer_coverage_for_world_impact(
     coverage: &ConsumerCoverage,
     impact: &QueryWorldImpact,
 ) -> ConsumerCoverage {
-    let mut next = coverage.clone();
-
-    if !impact
-        .revision_impact
-        .query_relevant_changed_source_refs
-        .is_empty()
-        || !impact
-            .revision_impact
-            .query_relevant_changed_revision_refs
-            .is_empty()
-    {
-        next.paid_axes.remove(&ConsumerAxis::SourceRevision);
-        next.paid_axes.remove(&ConsumerAxis::SourceSpan);
-        next.paid_axes.remove(&ConsumerAxis::Provenance);
-    }
+    let mut next = invalidate_revision_coverage(coverage, &impact.revision_impact);
     if impact.temporal_relevant {
         next.paid_axes.remove(&ConsumerAxis::Temporal);
+        next.closed_unresolved_axes.remove(&ConsumerAxis::Temporal);
+        next.unresolved_refs.clear();
     }
     if impact.jurisdiction_relevant {
         next.paid_axes.remove(&ConsumerAxis::Jurisdiction);
+        next.closed_unresolved_axes.remove(&ConsumerAxis::Jurisdiction);
+        next.unresolved_refs.clear();
     }
-
     next
 }
 
@@ -710,6 +726,10 @@ pub fn compile_query_world_research(
 ) -> Result<QueryWorldResearchOutcome, String> {
     if slice.query_ref != demand.query_ref {
         return Err("query dependency slice does not match consumer demand query_ref".into());
+    }
+    if !demand.required_semantic_refs.is_subset(&slice.semantic_refs)
+        || !demand.required_axes.is_subset(&slice.required_axes) {
+        return Err("query dependency slice omitted required demand coordinates".into());
     }
     let impact =
         compile_query_world_impact(old_world, new_world, dependencies, slice, graph)?;
@@ -1556,6 +1576,46 @@ mod tests {
         };
         assert!(formal_witnesses.positive_witness_stale);
         assert!(!formal_witnesses.positive_witness_usable);
+    }
+
+    #[test]
+    fn arrival_of_declared_revision_reopens_even_without_old_projection_change() {
+        let old = world("world:old", "rev:a:1", "rev:b:1");
+        let mut new = old.clone();
+        new.world_ref = "world:new".into();
+        new.source_revisions.insert("source:discovered".into(), "rev:new".into());
+        let mut q = slice();
+        q.source_revision_refs.insert("rev:new".into());
+        let impact = compile_query_revision_impact(&old, &new, &dependencies(), &q, &graph()).unwrap();
+        assert!(impact.reopens_consumer_research);
+        assert!(impact.query_projection_digest_changed);
+        assert!(impact.query_relevant_changed_revision_refs.contains("rev:new"));
+        let coverage = ConsumerCoverage {
+            paid_axes: BTreeSet::from([ConsumerAxis::Treatment]),
+            closed_unresolved_axes: BTreeSet::from([ConsumerAxis::FactualPredicate]),
+            unresolved_refs: BTreeSet::from(["absence:old".into()]),
+        };
+        assert_eq!(invalidate_revision_coverage(&coverage, &impact), ConsumerCoverage::default());
+        let mut unrelated = new.clone();
+        unrelated.source_revisions.insert("source:elsewhere".into(),"rev:elsewhere".into());
+        let other = compile_query_revision_impact(&old,&unrelated,&dependencies(),&q,&graph()).unwrap();
+        assert_eq!(other.new_projection.graph.deterministic_digest,impact.new_projection.graph.deterministic_digest);
+    }
+
+    #[test]
+    fn observed_provenance_withdrawal_cannot_be_hidden_by_incomplete_slice() {
+        let old = world("world:old","rev:a:1","rev:b:1");
+        let mut new = old.clone();
+        new.world_ref = "world:withdrawal".into();
+        new.source_revisions.remove("source:a");
+        let mut q = slice();
+        q.source_refs.clear();
+        q.source_revision_refs.clear();
+        let impact = compile_query_revision_impact(&old,&new,&RevisionDependencyIndex::default(),&q,&graph()).unwrap();
+        assert!(impact.reopens_consumer_research);
+        assert!(impact.query_relevant_changed_revision_refs.contains("rev:a:1"));
+        assert!(impact.new_projection.graph.nodes.iter().all(|n|
+            n.source_revision_refs.is_empty() && n.span_refs.is_empty() && n.manifestation_refs.is_empty()));
     }
 
 }

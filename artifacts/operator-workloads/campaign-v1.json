@@ -1,0 +1,72 @@
+{
+  "schema": "slr.operator-workload-campaign.v1",
+  "workloads": [
+    {
+      "id": "gwb-ghwb",
+      "family_ref": "relational-family:sha256:68ee6fdfebda41ca83dbe841d4a4166880d20e1cae1d53e8a9a00c5b4d2320e8",
+      "query_ref": "query:gwb:recorded-head-root:v1",
+      "source_pins": {
+        "selector:native-pnf:sha256:66387ca42038df47c1ab9bdcd4135c20593dcb4d195f955cf01630a057af9f67": "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+        "selector:native-pnf:sha256:6fe862930b51824c0810eb07f86d9439d284840385c46019b42c53306cf31585": "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+      },
+      "pair_evidence": [],
+      "source_binding": "committed checked-pair GWB wiki/book only",
+      "donors": [
+        "artifacts/gwb/checked-pair-20261129/journey.json",
+        "scripts/run_gwb_family_closure.sh",
+        "scripts/run_gwb_query_consumers.sh"
+      ],
+      "remaining": "GHWB, multilingual/office consumers and actual independent licences"
+    },
+    {
+      "id": "epstein",
+      "family_ref": null,
+      "donors": [
+        "chboishabba/dashi_agda#1245@bedc0148ece2ff8ccd094a77743cd39239fafebe",
+        "chboishabba/dashi_agda#657@74a96abff9eb3e077d3a5a4f47531ff6221ce3bc"
+      ],
+      "remaining": "materialize independently pinned original documentary sources, source-local claims and proof locators",
+      "source_locator_frontier": "artifacts/operator-workloads/source-locator-frontier-v1.json"
+    },
+    {
+      "id": "woogaroo",
+      "family_ref": null,
+      "donors": [
+        "chboishabba/slr#59@53a59041ebc3b6cdbe7a0d5e69e3941537da4d96",
+        "chboishabba/dashi_agda#1439@6bcc7d35ea552e4b18c7b69938d9dc975b02ded9",
+        "chboishabba/dashi_agda#1276@e59f08189fe8d3656e71a23645ce5b8dae256746"
+      ],
+      "remaining": "native family of approval/condition/monitoring original manifestations and source-specific licence",
+      "source_locator_frontier": "artifacts/operator-workloads/source-locator-frontier-v1.json"
+    },
+    {
+      "id": "missing-deceased-scientists",
+      "family_ref": null,
+      "donors": [
+        "chboishabba/dashi_agda#1528@38ff7a3e4f3b069cfdb58d1f5387a94656edace4"
+      ],
+      "remaining": "versioned source cohort and independently pinned research-object evidence; do not infer links",
+      "source_locator_frontier": "artifacts/operator-workloads/source-locator-frontier-v1.json"
+    },
+    {
+      "id": "australian-corruption",
+      "family_ref": null,
+      "donors": [
+        "chboishabba/dashi_agda#1245@bedc0148ece2ff8ccd094a77743cd39239fafebe"
+      ],
+      "remaining": "pin actual institutional and legal records; no guilt inference",
+      "source_locator_frontier": "artifacts/operator-workloads/source-locator-frontier-v1.json"
+    },
+    {
+      "id": "glj",
+      "family_ref": null,
+      "donors": [
+        "chboishabba/slr#31@f908d71cf6d8fae806e3230f3de90e47235ff0b2",
+        "docs/acceptance/REAL-MATTER-CONTROVERSY-1.md"
+      ],
+      "remaining": "actual [2023] HCA 32 and cited authority manifestations; separately bind legal consumer",
+      "source_locator_frontier": "artifacts/operator-workloads/source-locator-frontier-v1.json"
+    }
+  ],
+  "full_acceptance_paid": false
+}

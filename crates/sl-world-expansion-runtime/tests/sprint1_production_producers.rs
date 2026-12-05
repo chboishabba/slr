@@ -147,3 +147,17 @@ fn real_production_adapters_share_one_controller_and_remain_candidate_only() {
         assert!(!evidence.claim_truth_promoted);
     }
 }
+
+#[test]
+fn exact_identity_product_uses_original_controller_and_refuses_wrong_revision() {
+    use sensiblaw_world_expansion_runtime::sprint1_producers::execute_exact_identity_product;
+    use sensiblaw_world_expansion_runtime::sprint1_acquisition_machine::Sprint1AcquisitionError;
+    let p=plan(ProducerFamily::IdentitySource,"wikidata:Q2:oldid:42");
+    let fetch=|rev| entity_revision_receipt_from_rdf("Q2",rev,b"<rdf:RDF/>".to_vec())
+        .map_err(|e|Sprint1AcquisitionError::Provider(e.to_string()));
+    let (product,evidence)=execute_exact_identity_product(&p,"Q2",42,||fetch(42)).unwrap();
+    assert_eq!(product.content_digest_ref,evidence.evidence_ref);
+    assert!(evidence.candidate_only&&!evidence.creates_semantic_authority);
+    assert!(execute_exact_identity_product(&p,"Q2",42,||fetch(43)).is_err());
+    assert!(execute_exact_identity_product(&p,"Q2",43,||panic!("foreign plan must not fetch")).is_err());
+}
