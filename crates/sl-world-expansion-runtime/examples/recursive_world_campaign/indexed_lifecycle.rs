@@ -219,7 +219,7 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
             let mut held:Option<String>=None;
             let mut revision_coordinates=BTreeMap::<String,u64>::new();
             let mut revision_batch_requests=0usize;let mut revision_batch_coordinates=0usize;
-            let mut compatible_entity_reuses=0usize;let mut batch_disabled=false;
+            let mut compatible_entity_reuses=0usize;let mut public_entity_reuses=0usize;let mut batch_disabled=false;
             let mut focused_entities=BTreeSet::new();
             if let Some(keys)=focus{
                 for (key,bytes) in pg_stream.completed_focused_searches(keys)?{
@@ -328,14 +328,28 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
                                 let (_,r):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(&bytes)?;
                                 r
                             }else{
-                                called=true;
-                                match session.entity_at_revision(&qid,rev){
-                                    Ok(v)=>Ok(EntityCheckpoint::from(v)),
-                                    Err(e) if retryable_retrieval(&e)=>{
+                                use sensiblaw_pg_source_store::{PublicWikidataProduct,PublicWikidataRepresentation};
+                                let product=pg_stream.public_wikidata_product(PublicWikidataRepresentation::RdfWire,&qid,rev,||{
+                                    let v=session.entity_at_revision(&qid,rev)?;
+                                    let r:Result<EntityCheckpoint,String>=Ok(v.into());
+                                    serde_json::to_vec(&(&qid,r)).map_err(|e|sensiblaw_wikimedia_candidate_provider::ProviderError::InvalidInput(e.to_string()))
+                                })?;
+                                let wire=match product{
+                                    PublicWikidataProduct::Busy=>{held=Some("held_public_exact_product_in_flight".into());break;},
+                                    PublicWikidataProduct::Reused(b)=>{public_entity_reuses+=1;b},
+                                    PublicWikidataProduct::Acquired(b)=>{called=true;b},
+                                    PublicWikidataProduct::ProviderError(e) if retryable_retrieval(&e)=>{
                                         calls+=1;held=Some(format!("{}; retry_after_seconds={:?}",e,e.network_retry_after_seconds()));break;
                                     },
-                                    Err(e)=>Err(e.to_string())
-                                }
+                                    PublicWikidataProduct::ProviderError(e)=>{
+                                        called=true;serde_json::to_vec(&(&qid,Err::<EntityCheckpoint,String>(e.to_string())))?
+                                    }
+                                };
+                                let (actual,r):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(&wire)?;
+                                if actual!=qid{return Err("foreign shared public entity key".into());}
+                                if r.is_ok()&&exact_compatible_entity(&qid,rev,vec![wire.clone()])?.is_none(){
+                                    return Err("foreign shared public entity revision".into());}
+                                r
                             }
                         },
                         Err(e) if retryable_retrieval(&e)=>{
@@ -376,7 +390,7 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
                 "eta_known_keys_seconds":rate.and_then(|v|progress["remaining_known_keys"].as_f64().map(|n|n/v)),
                 "held_retryable_provider":held,"request_dispatches":session.request_dispatches(),
                 "revision_batch_requests":revision_batch_requests,"revision_batch_coordinates":revision_batch_coordinates,
-                "compatible_same_consumer_entity_reuses":compatible_entity_reuses,"unused_batch_coordinates":revision_coordinates.len(),
+                "compatible_same_consumer_entity_reuses":compatible_entity_reuses,"compatible_public_entity_reuses":public_entity_reuses,"unused_batch_coordinates":revision_coordinates.len(),
                 "exact_http_request_count_measured":false,
                 "coverage_reduced":false,"checkpoint_per_key":true,"reused_pg_connection":true});
 

@@ -311,3 +311,105 @@ pub(crate) fn install_public_wikidata_products_on_tx(tx:&mut Transaction<'_>)->R
  "#).map_err(pg)?;
  Ok(())
 }
+
+#[derive(Clone,Copy,Debug)]
+pub enum PublicWikidataRepresentation{RdfWire,EntityDataJson}
+impl PublicWikidataRepresentation{
+ fn label(self)->&'static str{match self{Self::RdfWire=>"rdf-wire-v1",Self::EntityDataJson=>"entity-data-json-v1"}}
+}
+pub enum PublicWikidataProduct<E>{Busy,Reused(Vec<u8>),Acquired(Vec<u8>),ProviderError(E)}
+fn validate_public_wikidata_bytes(kind:PublicWikidataRepresentation,q:&str,rev:u64,b:&[u8])->Result<(),String>{
+ if rev==0||!q.strip_prefix('Q').is_some_and(|d|!d.is_empty()&&d.as_bytes()[0]!=b'0'&&d.bytes().all(|b|b.is_ascii_digit()))
+     ||b.is_empty()||b.len()>IMPORT_MAX_BYTES{return Err("invalid public Wikidata coordinate or byte bound".into());}
+ match kind{
+  PublicWikidataRepresentation::RdfWire=>{
+   let pin=crate::indexed_jmd_checkpoint::decode_entity_pin(b,q,&hash(b))?;
+   if pin["revision"].as_u64()!=Some(rev){return Err("wrong public RDF revision".into());}
+  },
+  PublicWikidataRepresentation::EntityDataJson=>{
+   let raw:Value=serde_json::from_slice(b).map_err(|e|e.to_string())?;
+   let entity=raw["entities"].as_object().filter(|m|m.len()==1).and_then(|m|m.get(q)).ok_or("foreign public EntityData")?;
+   if entity["id"]!=q||entity["lastrevid"].as_u64()!=Some(rev)||!entity["claims"].is_object(){
+     return Err("wrong public EntityData revision".into());}
+  }
+ }
+ Ok(())
+}
+
+/// Exact public product coalescing. Callers must be the native adapters
+/// fetching the public revision endpoint; no private campaign enumeration,
+/// search literals, failure, imported payload or consumer metadata enters
+/// this catalog. No semantic or independent proof authority is conferred.
+pub(crate) fn public_wikidata_product_on_client<E>(db:&mut Client,kind:PublicWikidataRepresentation,q:&str,rev:u64,
+    fetch:impl FnOnce()->Result<Vec<u8>,E>)->Result<PublicWikidataProduct<E>,String>{
+ if rev==0||!q.strip_prefix('Q').is_some_and(|d|!d.is_empty()&&d.as_bytes()[0]!=b'0'&&d.bytes().all(|b|b.is_ascii_digit())){
+     return Err("invalid public Wikidata coordinate".into());}
+ let representation=kind.label();let revision=rev.to_string();
+ let coordinate=format!("slr:public-wikidata:{representation}:{q}:{rev}");
+ // No transaction during provider I/O. Disconnect releases the fence.
+ let locked:bool=db.query_one("SELECT pg_try_advisory_lock(hashtextextended($1,37))",&[&coordinate]).map_err(pg)?.get(0);
+ if !locked{return Ok(PublicWikidataProduct::Busy);}
+ let result=(||->Result<PublicWikidataProduct<E>,String>{
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let row=tx.query_opt("SELECT p.payload_sha256,p.byte_count,c.payload,encode(c.content_sha256,'hex'),
+      c.encoding_ref,c.normalization_ref,c.compression_ref,c.uncompressed_byte_length
+      FROM ingest.source_report_public_wikidata_product p JOIN corpus.canonical_content c USING(canonical_ref)
+      WHERE p.representation=$1 AND p.qid=$2 AND p.revision=$3",
+      &[&representation,&q,&revision]).map_err(pg)?;
+    if let Some(row)=row{
+        let sha:String=row.get(0);let size:i64=row.get(1);
+        if size<=0||size>IMPORT_MAX_BYTES as i64||row.get::<_,String>(3)!=sha||row.get::<_,String>(4)!="utf-8"
+            ||row.get::<_,String>(5)!="identity"||row.get::<_,Option<String>>(6).is_some()||row.get::<_,i64>(7)!=size{
+            return Err("public provider canonical coordinate mismatch".into());}
+        let bytes:Vec<u8>=row.get::<_,Option<Vec<u8>>>(2).ok_or("held_evicted_public_provider_payload")?;
+        if bytes.len() as i64!=size||hash(&bytes)!=sha{return Err("public provider digest mismatch".into());}
+        validate_public_wikidata_bytes(kind,q,rev,&bytes)?;
+        tx.rollback().map_err(pg)?;
+        return Ok(PublicWikidataProduct::Reused(bytes));
+    }
+    tx.rollback().map_err(pg)?;
+    let bytes=match fetch(){Ok(b)=>b,Err(e)=>return Ok(PublicWikidataProduct::ProviderError(e))};
+    validate_public_wikidata_bytes(kind,q,rev,&bytes)?;
+    let digest=Sha256::digest(&bytes);let sha=hash(&bytes);let size=bytes.len() as i64;
+    let canonical=format!("canonical:sha256:{sha}");
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    tx.execute("INSERT INTO corpus.canonical_content(canonical_ref,content_sha256,encoding_ref,normalization_ref,compression_ref,payload,uncompressed_byte_length)
+      VALUES($1,$2,'utf-8','identity',NULL,$3,$4)
+      ON CONFLICT(content_sha256,encoding_ref,normalization_ref) DO NOTHING",&[&canonical,&&digest[..],&bytes,&size]).map_err(pg)?;
+    let row=tx.query_one("SELECT canonical_ref,payload,uncompressed_byte_length,compression_ref
+      FROM corpus.canonical_content WHERE content_sha256=$1 AND encoding_ref='utf-8' AND normalization_ref='identity'",
+      &[&&digest[..]]).map_err(pg)?;
+    let retained:String=row.get(0);
+    if row.get::<_,Option<Vec<u8>>>(1).as_deref()!=Some(bytes.as_slice())||row.get::<_,i64>(2)!=size||
+        row.get::<_,Option<String>>(3).is_some(){return Err("canonical public payload collision or eviction".into());}
+    tx.execute("INSERT INTO ingest.source_report_public_wikidata_product(representation,qid,revision,payload_sha256,canonical_ref,byte_count)
+      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",&[&representation,&q,&revision,&sha,&retained,&size]).map_err(pg)?;
+    let actual=tx.query_one("SELECT payload_sha256,canonical_ref,byte_count FROM ingest.source_report_public_wikidata_product
+      WHERE representation=$1 AND qid=$2 AND revision=$3",&[&representation,&q,&revision]).map_err(pg)?;
+    if actual.get::<_,String>(0)!=sha||actual.get::<_,String>(1)!=retained||actual.get::<_,i64>(2)!=size{
+       return Err("conflicting exact public provider product".into());}
+    tx.commit().map_err(pg)?;
+    Ok(PublicWikidataProduct::Acquired(bytes))
+ })();
+ let unlocked:bool=db.query_one("SELECT pg_advisory_unlock(hashtextextended($1,37))",&[&coordinate]).map_err(pg)?.get(0);
+ if !unlocked{return Err("lost public physical product fence".into());}
+ result
+}
+pub fn acquire_public_wikidata_product<E>(config:&DatabaseConfig,kind:PublicWikidataRepresentation,q:&str,rev:u64,
+    fetch:impl FnOnce()->Result<Vec<u8>,E>)->Result<PublicWikidataProduct<E>,String>{
+ let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+ public_wikidata_product_on_client(&mut db,kind,q,rev,fetch)
+}
+#[cfg(test)]
+mod shared_public_product_tests{
+ use super::*;
+ #[test]fn exact_public_json_not_wrong_revision(){
+    let raw=br#"{"entities":{"Q1":{"id":"Q1","lastrevid":7,"claims":{}}}}"#;
+    assert!(validate_public_wikidata_bytes(PublicWikidataRepresentation::EntityDataJson,"Q1",7,raw).is_ok());
+    assert!(validate_public_wikidata_bytes(PublicWikidataRepresentation::EntityDataJson,"Q1",8,raw).is_err());
+    assert!(validate_public_wikidata_bytes(PublicWikidataRepresentation::EntityDataJson,"Q2",7,raw).is_err());
+    assert!(validate_public_wikidata_bytes(PublicWikidataRepresentation::RdfWire,"Q1",7,raw).is_err());
+ }
+}

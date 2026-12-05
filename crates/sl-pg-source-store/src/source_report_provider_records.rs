@@ -925,6 +925,10 @@ impl<'a> NativeProviderWorksetSession<'a>{
         }
         tx.commit().map_err(pg)?;Ok(key)
     }
+    pub fn public_wikidata_product<E>(&mut self,kind:crate::PublicWikidataRepresentation,q:&str,rev:u64,
+        fetch:impl FnOnce()->Result<Vec<u8>,E>)->Result<crate::PublicWikidataProduct<E>,String>{
+        crate::source_report_campaign_import::public_wikidata_product_on_client(&mut self.db,kind,q,rev,fetch)
+    }
     pub fn compatible_entity_candidates(&mut self,key:&str)->Result<Vec<Vec<u8>>,String>{
         scope(self.consumer,self.campaign,"entity",key)?;
         let (qid,rev)=entity_key(key)?;

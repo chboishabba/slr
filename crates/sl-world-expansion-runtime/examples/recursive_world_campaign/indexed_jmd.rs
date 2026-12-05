@@ -367,7 +367,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
      let key=pg.register_exact_jmd_entity(q,rev,&a[6])?;
      let prior=pg.read("entity",&key)?;
      let cached=match prior{Some(b)=>Some(b),None=>super::indexed_lifecycle::exact_compatible_entity(q,rev,pg.compatible_entity_candidates(&key)?)?};
-     let provider_called=cached.is_none();
+     let mut provider_called=false;let mut public_reused=false;let mut public_busy=false;let mut public_wire=None;
      use sensiblaw_world_expansion_runtime::sprint1_acquisition_machine::{ProducerExecutionPlan,Sprint1AcquisitionError};
      use sensiblaw_world_expansion_runtime::recursive_mention_bridge::EntityCheckpoint;
      use sensiblaw_world_expansion_runtime::sprint1_producers::execute_exact_identity_product;
@@ -378,18 +378,36 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
          producer:sensiblaw_route_selector::ProducerFamily::IdentitySource,
          target_ref:format!("wikidata:{q}:oldid:{rev}"),
      };
-     let (acquired,evidence)=execute_exact_identity_product(&selected,q,rev,||{
+     let execution=execute_exact_identity_product(&selected,q,rev,||{
          if let Some(b)=cached.as_ref(){
              let (actual,record):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(b)
                  .map_err(|e|Sprint1AcquisitionError::Provider(e.to_string()))?;
              if actual!=q{return Err(Sprint1AcquisitionError::Provider("foreign cached QID".into()));}
              record.map(Into::into).map_err(Sprint1AcquisitionError::Provider)
          }else{
+             use sensiblaw_pg_source_store::{PublicWikidataProduct,PublicWikidataRepresentation};
              let session=sensiblaw_wikimedia_candidate_provider::WikimediaRetrievalSession::new();
-             session.entity_at_revision(q,rev).map_err(|e|Sprint1AcquisitionError::Provider(e.to_string()))
+             let product=pg.public_wikidata_product(PublicWikidataRepresentation::RdfWire,q,rev,||{
+                 let v=session.entity_at_revision(q,rev)?;
+                 let r:Result<EntityCheckpoint,String>=Ok(v.into());
+                 serde_json::to_vec(&(q,r)).map_err(|e|sensiblaw_wikimedia_candidate_provider::ProviderError::InvalidInput(e.to_string()))
+             }).map_err(Sprint1AcquisitionError::Provider)?;
+             let wire=match product{
+                 PublicWikidataProduct::Busy=>{public_busy=true;return Err(Sprint1AcquisitionError::Provider("held_public_exact_product_in_flight".into()));},
+                 PublicWikidataProduct::Reused(b)=>{public_reused=true;b},
+                 PublicWikidataProduct::Acquired(b)=>{provider_called=true;b},
+                 PublicWikidataProduct::ProviderError(e)=>return Err(Sprint1AcquisitionError::Provider(e.to_string())),
+             };
+             let (actual,record):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(&wire)
+                 .map_err(|e|Sprint1AcquisitionError::Provider(e.to_string()))?;
+             if actual!=q{return Err(Sprint1AcquisitionError::Provider("foreign public QID".into()));}
+             public_wire=Some(wire);
+             record.map(Into::into).map_err(Sprint1AcquisitionError::Provider)
          }
-     })?;
-     let bytes=if let Some(b)=cached{b}else{
+     });
+     if public_busy{return emit(json!({"status":"held_public_exact_product_in_flight","proof_payment_created":false}));}
+     let (acquired,evidence)=execution?;
+     let bytes=if let Some(b)=cached.or(public_wire){b}else{
          let result:Result<EntityCheckpoint,String>=Ok(acquired.into());
          serde_json::to_vec(&(q,result))?
      };
@@ -398,21 +416,34 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
      pg.record("entity",&key,None,&bytes)?;
      pg.complete("entity",&key,&digest,&[])?;
      return emit(json!({"status":"exact_entity_checkpointed","qid":q,"revision":rev,
-       "provider_called":provider_called,"payload_sha256":digest,"producer_evidence_ref":evidence.evidence_ref,
+       "provider_called":provider_called,"public_product_reused":public_reused,"payload_sha256":digest,"producer_evidence_ref":evidence.evidence_ref,
        "source_revision_ref":evidence.source_revision_ref,"shared_producer_guard":true,"proof_payment_created":false}));
    }
    let pin=read_indexed_jmd_entity_revision(&db,&a[2],&a[3],&a[4],q,rev)?;
    if pin["revision"].as_u64()!=Some(rev){return Err("foreign sealed revision".into());}
    if job["phase"]=="acquire"{
-     let (receipt,bytes)=fetch_exact_entity_json(q,rev)?;
+     let Some((bytes,called))=public_entity_json(&db,q,rev)? else{
+         return emit(json!({"status":"held_public_exact_product_in_flight","proof_payment_created":false}));};
+     let receipt=parse_exact_entity_json(q,rev,&bytes)?;
      record_indexed_jmd_input(&db,&a[2],q,rev,&bytes)?;
-     return emit(json!({"status":"input_checkpointed","job":job,"receipt":receipt,
+     return emit(json!({"status":"input_checkpointed","job":job,"receipt":receipt,"provider_called":called,
        "independent_referee_paid":false,"proof_payment_created":false}));
    }
    return replay(root,&db,&a[2],&a[3],&a[4],q,&a[5],&a[6],Some(job));
  }
  if a.len()!=9||a[8]!="--commit"{return Err("jmd-replay-indexed CONSUMER CAMPAIGN OPERATION QID GOLDEN_ROOT GOLDEN_HEAD --commit".into());}
  replay(root,&db,&a[2],&a[3],&a[4],&a[5],&a[6],&a[7],None)
+}
+fn public_entity_json(db:&sensiblaw_pg_source_store::DatabaseConfig,q:&str,rev:u64)->Res<Option<(Vec<u8>,bool)>>{
+ use sensiblaw_pg_source_store::{acquire_public_wikidata_product,PublicWikidataProduct,PublicWikidataRepresentation};
+ let result=acquire_public_wikidata_product(db,PublicWikidataRepresentation::EntityDataJson,q,rev,||
+    fetch_exact_entity_json(q,rev).map(|(_,b)|b))?;
+ match result{
+    PublicWikidataProduct::Busy=>Ok(None),
+    PublicWikidataProduct::Reused(b)=>Ok(Some((b,false))),
+    PublicWikidataProduct::Acquired(b)=>Ok(Some((b,true))),
+    PublicWikidataProduct::ProviderError(e)=>Err(e.into()),
+ }
 }
 fn replay(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,q:&str,golden_root:&str,head:&str,job:Option<&Value>)->Res<()>{
  if !head_valid(head){return Err("invalid golden head".into());}
@@ -423,9 +454,11 @@ fn replay(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str
  if job.is_some_and(|j|j["revision"].as_u64()!=Some(rev)){return Err("changed dispatched entity revision".into());}
  let (bytes,acquired)=match read_indexed_jmd_input(db,c,q,rev)?{
    Some(b)=>(b,false),
-   None=>{if job.is_some(){return Err("dispatch replay requires durable input".into());}let (_,b)=fetch_exact_entity_json(q,rev)?;
+   None=>{if job.is_some(){return Err("dispatch replay requires durable input".into());}
+      let Some((b,called))=public_entity_json(db,q,rev)? else{
+          return emit(json!({"status":"held_public_exact_product_in_flight","proof_payment_created":false}));};
       parse_exact_entity_json(q,rev,&b)?;
-      record_indexed_jmd_input(db,c,q,rev,&b)?;(b,true)}
+      record_indexed_jmd_input(db,c,q,rev,&b)?;(b,called)}
  };
  let original=parse_exact_entity_json(q,rev,&bytes)?;
  let digest=sha(&bytes);

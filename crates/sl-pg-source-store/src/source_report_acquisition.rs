@@ -590,6 +590,7 @@ pub fn inspect_native_indexed_pg_preflight(config:&DatabaseConfig)->Result<Value
       "ingest.source_report_candidate_delta","ingest.source_report_campaign_adoption",
       "ingest.source_report_campaign_route","ingest.source_report_acquisition",
       "ingest.source_report_acquisition_render","ingest.source_report_campaign_import_bytes",
+      "ingest.source_report_campaign_import_payload","ingest.source_report_public_wikidata_product",
       "ingest.source_report_provider_workset","ingest.source_report_provider_workset_key",
       "ingest.source_report_source_representation","ingest.source_report_discovery_scope",
       "ingest.source_report_discovery_enrichment","ingest.source_report_sealed_entity_provider",

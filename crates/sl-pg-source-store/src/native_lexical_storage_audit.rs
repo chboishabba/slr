@@ -208,6 +208,7 @@ pub fn inspect_native_lexical_storage(config:&DatabaseConfig,revision:&str,parse
           ('ingest','source_report_discovery_enrichment'),
           ('ingest','source_report_campaign_import'),
           ('ingest','source_report_campaign_import_bytes'),
+          ('ingest','source_report_public_wikidata_product'),
           ('ingest','source_report_campaign_import_record'),
           ('ingest','source_report_candidate_incidence'),
           ('ingest','source_report_candidate_delta'),
