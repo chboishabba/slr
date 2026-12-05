@@ -10484,7 +10484,7 @@ fn prepare_native_anaphor_slice(tx:&mut postgres::Transaction<'_>,numeric_run_re
          HAVING bool_and(t.run_ref=$1 AND t.document_ref=$2
                        AND t.representation_version=2)
             AND max(t.end_char)<=$4",
-        &[&numeric_run_ref,doc,&source,
+        &[&numeric_run_ref,&doc,&source,
           &(focus_start)])?;
     tx.execute(
         "CREATE TEMP TABLE native_numeric_transport_delta ON COMMIT DROP AS

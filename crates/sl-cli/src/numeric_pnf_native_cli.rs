@@ -280,8 +280,8 @@ pub fn run(args:&[String])->Result<(),String>{
             let config=load_database_config(None).map_err(|e|e.to_string())?;
             let input=sensiblaw_pg_source_store::inspect_native_source_report_inputs(&config,revision,parser_run,consumer)
                 .map_err(|e|e.to_string())?;
-            if input["relations"]["source_revision_ref"]!=revision||input["relations"]["parser_run_ref"]!=parser_run
-                ||input["relations"]["source_sha256"]!=sha||input["names"]["consumer_ref"]!=consumer{
+            if input["relations"]["source_revision_ref"]!=*revision||input["relations"]["parser_run_ref"]!=*parser_run
+                ||input["relations"]["source_sha256"]!=*sha||input["names"]["consumer_ref"]!=*consumer{
                 return Err("foreign original report reference".into());
             }
             let cap=sensiblaw_proof_search_loop::world_observation::compact_native_source_report_inputs(&input)
