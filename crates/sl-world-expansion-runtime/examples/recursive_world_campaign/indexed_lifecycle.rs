@@ -996,13 +996,22 @@ fn recurrent_numeric_progress(phase:&str,result:&Value)->bool{
     }
 }
 
+// The command binds the initial traversal mode, not every later sweep.
+ // A producer-triggered full fallback must survive bounded invocations.
+fn recurrent_affected_pass(raw:&Value,initial:bool)->Res<bool>{
+    match raw.get("affected_pass"){
+        None=>Ok(initial),
+        Some(v)=>v.as_bool().ok_or_else(||"invalid recurrent affected-pass cursor".into()),
+    }
+}
+
 fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,golden_root:&str,
     cursor:&str,acquire:bool,affected_only:bool)->Res<Value>{
     use sensiblaw_pg_source_store::{next_deferred_provider_operation,next_indexed_affected_numeric_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric_checked_after};
     const PHASES:[&str;9]=["registered-catchup","enrichment","numeric","formal-admission","formal-source","focused-acquisition","h9-retained-discovery","h9-provider","mp-source-panel"];
     if cursor.len()>4096{return Err("recurrent cursor bound".into());}
     let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
-    let mut affected_pass=affected_only||raw["affected_pass"]==true;
+    let mut affected_pass=recurrent_affected_pass(&raw,affected_only)?;
     let mut sweep_changed=raw["numeric_sweep_changed"]==true;
     let mut producer_changed=raw["producer_sweep_changed"]==true;
     let next_operation=|after:&str,affected:bool|if affected{
@@ -1135,4 +1144,13 @@ fn affected_recurrence_requires_actual_progress_not_traversal(){
     assert!(!recurrent_numeric_progress("formal-source",&json!({"status":"execution_failed","provider_called":true})));
     assert!(recurrent_numeric_progress("focused-acquisition",&json!({"stream":{"completed_delta":1}})));
     assert!(!recurrent_numeric_progress("focused-acquisition",&json!({"stream":{"completed_delta":0,"provider_operations":1}})));
+}
+
+#[cfg(test)]
+#[test]
+fn producer_full_fallback_survives_sparse_command_resume(){
+    assert!(recurrent_affected_pass(&Value::Null,true).unwrap());
+    assert!(!recurrent_affected_pass(&json!({"affected_pass":false}),true).unwrap());
+    assert!(recurrent_affected_pass(&json!({"affected_pass":true}),false).unwrap());
+    assert!(recurrent_affected_pass(&json!({"affected_pass":"false"}),true).is_err());
 }
