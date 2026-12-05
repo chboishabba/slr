@@ -2255,6 +2255,14 @@ pub fn dispatch_indexed_registered_numeric(config:&crate::DatabaseConfig,c:&str,
     dispatch_indexed_registered_numeric_after(config,c,g,op,"")
 }
 pub fn dispatch_indexed_registered_numeric_after(config:&crate::DatabaseConfig,c:&str,g:&str,op:&str,after:&str)->Result<serde_json::Value,String>{
+    dispatch_indexed_registered_numeric_checked_after(config,c,g,op,after,None)
+}
+
+/// The selected local horizon and its actual signed identity output are
+/// published in one transaction. Reuse the existing envelope owner, then
+/// nominate consumers of the changed object coordinates, not every fibre.
+pub fn dispatch_indexed_registered_numeric_checked_after(config:&crate::DatabaseConfig,c:&str,g:&str,op:&str,after:&str,
+    checker:Option<&dyn Fn(&serde_json::Value)->Result<serde_json::Value,String>>)->Result<serde_json::Value,String>{
     use serde_json::json;
     if after.len()>4096{return Err("numeric cursor bound".into());}
     let cursor:(i16,i64,String,String,String,String)=if after.is_empty(){(0,0,String::new(),String::new(),String::new(),String::new())}
@@ -2285,7 +2293,7 @@ pub fn dispatch_indexed_registered_numeric_after(config:&crate::DatabaseConfig,c
             AND i.source_revision_ref=$2 AND i.parser_run_ref=$3)
         GROUP BY q.horizon ORDER BY q.horizon",&[&c,&revision,&parser]).map_err(pg)?
         .into_iter().map(|r|json!({"horizon":r.get::<_,i16>(0),"pending":r.get::<_,i64>(1)})).collect::<Vec<_>>();
-    let rows=tx.query("SELECT DISTINCT i.demand_id,i.run_ref,i.document_ref,i.query_ref,i.policy_ref,q.horizon
+    let rows=tx.query("SELECT DISTINCT i.demand_id,i.run_ref,i.document_ref,i.query_ref,i.policy_ref,q.horizon,i.source_sha256
         FROM execution.slr_native_consumer_source_interval i
         JOIN execution.semantic_pnf_consumer_horizon_work_queue q USING(demand_id,consumer_ref,query_ref,policy_ref)
         JOIN ingest.generic_source_revision gs ON gs.source_revision_ref=i.source_revision_ref
@@ -2309,7 +2317,7 @@ pub fn dispatch_indexed_registered_numeric_after(config:&crate::DatabaseConfig,c
     // earlier H3 work permanently prevent a later eligible H6 fibre.
     for (position,row) in rows.into_iter().take(32).enumerate(){
     let demand:i64=row.get(0);let run:String=row.get(1);let doc:String=row.get(2);
-    let query:String=row.get(3);let policy:String=row.get(4);let horizon:i16=row.get(5);
+    let query:String=row.get(3);let policy:String=row.get(4);let horizon:i16=row.get(5);let source_sha:String=row.get(6);
     last_cursor=Some(serde_json::to_string(&(horizon,demand,&run,&doc,&query,&policy)).map_err(|e|e.to_string())?);
     if let Err(reason)=crate::generic_source_content_store::check_scoped_source_selection_tx(&mut tx,c,&query,&policy,&revision){
         held.push(json!({"status":"held_source_selection","reason":reason,"demand_id":demand,"horizon":horizon}));
@@ -2328,11 +2336,37 @@ pub fn dispatch_indexed_registered_numeric_after(config:&crate::DatabaseConfig,c
     let result=if horizon==3{advance_registered_planner_h3_tx(&mut tx,demand,&run,&doc,c,&query,&policy)}
         else{advance_registered_native_h6_tx(&mut tx,demand,&run,&doc,c,&query,&policy)}.map_err(|e|e.to_string())?;
     crate::generic_source_content_store::check_scoped_source_selection_tx(&mut tx,c,&query,&policy,&revision)?;
-    // Even a held producer can commit a genuine validity-journal change;
-    // return this observation rather than rolling back discovered debt.
+    // Successful selected steps and committed validity changes publish
+    // actual signed outputs through the same checked journal. Unchanged
+    // output does not nominate more work.
+    let changed_validity=result["current_validity"]["state_rows_changed"].as_u64().unwrap_or(0)>0;
+    let paid=result["h3_processed"]==true||result["h6_processed"]==true
+        ||result["h6_evidence_inserted"].as_i64().unwrap_or(0)>0||changed_validity;
+    let projection=if paid{
+        let delta=record_native_identity_projection_checked_tx(&mut tx,&run,&doc,&source_sha,demand,c,&query,&policy,checker)
+            .map_err(|e|e.to_string())?;
+        let mut atoms=BTreeSet::new();
+        if delta["before_revision"]!=delta["after_revision"]{
+            let owner:Option<i64>=tx.query_one("SELECT source_object_id FROM execution.semantic_pnf_demand WHERE demand_id=$1",&[&demand]).map_err(pg)?.get(0);
+            if let Some(id)=owner{atoms.insert(id);}
+            for change in delta["changes"].as_array().ok_or("missing signed projection changes")?{
+                if change["target_kind"]==1{
+                    atoms.insert(change["target_id"].as_i64().ok_or("missing changed object")?);
+                }
+            }
+        }
+        let ids=atoms.into_iter().collect::<Vec<_>>();let kinds=vec![2i16;ids.len()];
+        let affected:i64=if ids.is_empty(){0}else{
+            tx.query_one("SELECT execution.slr_nominate_native_changed_atoms($1,$2)",&[&kinds,&ids]).map_err(pg)?.get(0)
+        };
+        Some(json!({"delta":delta,"changed_object_ids":ids,"affected_queue_rows":affected,
+            "global_transitive_closure_paid":false}))
+    }else{None};
+    crate::generic_source_content_store::check_scoped_source_selection_tx(&mut tx,c,&query,&policy,&revision)?;
     tx.commit().map_err(pg)?;
     return Ok(json!({"status":"registered_numeric_step_observed","operation_ref":op,"source_revision_ref":revision,
         "query_ref":query,"policy_ref":policy,"horizon":horizon,"pending_horizons_before":counts,"step":result,
+        "signed_projection":projection,
         "held_before_step":held,"next_after":if position+1<count{last_cursor}else{None},"numeric_closure_paid":false,"candidate_only":true}));
     }
     tx.rollback().map_err(pg)?;
@@ -7017,7 +7051,25 @@ pub fn query_native_demand_fibre_tx(tx:&mut postgres::Transaction<'_>,run:&str,d
 
     let source=tx.query_one("SELECT locator,encode(content_sha256,'hex') FROM execution.semantic_parser_source WHERE run_ref=$1 AND document_ref=$2",&[&run,&doc])?;
     let locator:String=source.get(0);let actual_sha:String=source.get(1);
-    let bytes=std::fs::read(&locator).map_err(|_|NativeNumericAuditError::ForeignSource)?;
+    let has_owner:bool=tx.query_one("SELECT to_regclass('ingest.generic_source_revision') IS NOT NULL",&[])?.get(0);
+    let canonical=if has_owner{
+        tx.query_opt("SELECT r.source_revision_ref FROM ingest.generic_source_revision r
+            WHERE r.document_ref=$1 AND r.content_digest_ref='sha256:'||$2
+            ORDER BY r.source_revision_ref LIMIT 1",&[&doc,&source_sha])?
+    }else{None};
+    let bytes=if let Some(row)=canonical{
+        let revision:String=row.get(0);
+        let (binding,text)=crate::generic_source_content_store::load_generic_text_source_on_client(tx,&revision)
+            .map_err(|e|NativeNumericAuditError::Database(e.to_string()))?;
+        if binding.document_ref!=doc||binding.content_digest_ref!=format!("sha256:{source_sha}"){
+            return Err(NativeNumericAuditError::ForeignSource);
+        }
+        text.into_bytes()
+    }else{
+        // Historical non-generic reference runs retain their original file
+        // inverse. A registered canonical source never falls back to disk.
+        std::fs::read(&locator).map_err(|_|NativeNumericAuditError::ForeignSource)?
+    };
     if actual_sha!=source_sha||hex(&Sha256::digest(&bytes))!=source_sha{
         return Err(NativeNumericAuditError::ForeignSource);
     }

@@ -960,7 +960,7 @@ fn retained_h9_search_inverse_holds_empty_and_partial_without_erasing_candidates
 // and rebuilt by starting a fresh sweep of the live PG registry.
 fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,golden_root:&str,
     cursor:&str,acquire:bool)->Res<Value>{
-    use sensiblaw_pg_source_store::{next_deferred_provider_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric_after};
+    use sensiblaw_pg_source_store::{next_deferred_provider_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric_checked_after};
     const PHASES:[&str;8]=["registered-catchup","enrichment","numeric","formal-admission","formal-source","focused-acquisition","h9-retained-discovery","h9-provider"];
     if cursor.len()>4096{return Err("recurrent cursor bound".into());}
     let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
@@ -980,7 +980,8 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
     let result=match phase{
         0=>catchup_native_registered_source_work(db,c,g,&op,&after,32)?,
         1=>publish_deferred_enrichment(db,c,g,&op,4)?,
-        2=>dispatch_indexed_registered_numeric_after(db,c,g,&op,&after)?,
+        2=>dispatch_indexed_registered_numeric_checked_after(db,c,g,&op,&after,
+            Some(&sensiblaw_proof_search_loop::incremental_envelope::recompose_native_identity_projection))?,
         3=>super::indexed_jmd::admit_ready_applications(db,c,g,&op,head,&after,1)?,
         4 if acquire=>super::indexed_jmd::dispatch_jmd_value(root,db,c,g,&op,golden_root,head)?,
         5 if acquire=>{

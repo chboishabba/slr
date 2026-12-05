@@ -1098,3 +1098,20 @@ No new durable semantic table. Provider counts in returned observations are
 successful-path acquisition counts, not full transfer or failure metrics.
 Actual snapshot pin/deployment, source-scoped SQL and local parity untested.
 No CI or operator execution; no claim of GWB acceptance.
+
+
+## Recurrent signed numerical output (pre-run)
+
+Selected H3/H6 work records the actual checked identity projection in its
+own transaction using the existing identity head/row/delta and envelope
+owner. Changed output emits exact original object coordinates (source
+object and changed represented object targets) to the existing m094
+reverse-incidence wake receiver; unchanged output emits no new wake.
+Initial publication and signed removals are output changes. The recurrent
+runtime supplies the existing incremental envelope checker. Canonical
+registered sources reopen bytes from the PG source owner instead of a
+parser scratch file. Historical non-generic runs retain their legacy inverse.
+This is an actual propagation edge, not global producer/cycle closure.
+Remaining H9 property-to-context projection, non-planner H3, generic book
+registration, MP/ITIR integration and live nonvacuous convergence require
+further implementation/acceptance. No local DB or Rust execution.
