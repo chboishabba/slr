@@ -1074,3 +1074,27 @@ snapshot-first adapter is connected. Independently authorized formal-event
 acquisition continues unchanged; shared retained results may serve both.
 This corrects the preceding source-only focus integration, not a new policy.
 No local compilation or DB execution.
+
+
+## Scoped native H9 transport and lease (GWB pre-run)
+
+Native Rust worker ports the original SensibLaw m096/103/105/107/113/114
+physical-request contract and ZelphCliSnapshotQueryBackend, using existing
+PG request, world, candidate, evidence, canonical byte and wake owners.
+Only actual registered source intervals with current active H9 observers
+and a completed H6 predecessor can nominate provider 1 discovery/property
+requests. Reprobe cache under request lock; acquire a bounded lease; no
+transaction spans I/O; recheck exact lease, request coordinates, freshness
+and reviewed source scope before atomic projection and original completion.
+The recurrent dispatcher has an eighth explicitly authorized provider phase.
+Configure SLR_H9_ZELPH_EXECUTABLE, SLR_H9_SNAPSHOT_MANIFEST,
+SLR_H9_SNAPSHOT_REF and SLR_H9_SNAPSHOT_EPOCH with the actual trusted snapshot
+manifest metadata. Snapshot floor is checked before I/O; live fallback only
+on a successful snapshot miss or a too-old snapshot. Exact latest EntityData
+uses the existing public byte coalescer. Native QID property evidence respects
+best rank; snapshot supports original QID/integer values; dates, qualifiers,
+other typed values, identity proof, empty images and errors remain unpaid.
+No new durable semantic table. Provider counts in returned observations are
+successful-path acquisition counts, not full transfer or failure metrics.
+Actual snapshot pin/deployment, source-scoped SQL and local parity untested.
+No CI or operator execution; no claim of GWB acceptance.

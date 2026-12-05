@@ -961,7 +961,7 @@ fn retained_h9_search_inverse_holds_empty_and_partial_without_erasing_candidates
 fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,golden_root:&str,
     cursor:&str,acquire:bool)->Res<Value>{
     use sensiblaw_pg_source_store::{next_deferred_provider_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric_after};
-    const PHASES:[&str;7]=["registered-catchup","enrichment","numeric","formal-admission","formal-source","focused-acquisition","h9-retained-discovery"];
+    const PHASES:[&str;8]=["registered-catchup","enrichment","numeric","formal-admission","formal-source","focused-acquisition","h9-retained-discovery","h9-provider"];
     if cursor.len()>4096{return Err("recurrent cursor bound".into());}
     let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
     let (op,phase,after)=if raw.is_null(){
@@ -997,10 +997,11 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
             if let Some(next)=value["next_after"].as_i64(){value["next_after"]=json!(next.to_string());}
             value
         }
-        4|5=>json!({"status":"held_explicit_acquisition_authorization_required","provider_called":false}),
+        7 if acquire=>super::indexed_h9::dispatch(root,db,c,g,&op,if after.is_empty(){0}else{after.parse()?})?,
+        4|5|7=>json!({"status":"held_explicit_acquisition_authorization_required","provider_called":false}),
         _=>return Err("invalid recurrent phase".into()),
     };
-    let page=if matches!(phase,0|2|3|6){result["next_after"].as_str()}else{None};
+    let page=if matches!(phase,0|2|3|6|7){result["next_after"].as_str()}else{None};
     let next=if let Some(page)=page{
         Some((op.clone(),phase,page.to_owned()))
     }else if phase+1<PHASES.len(){Some((op.clone(),phase+1,String::new()))}

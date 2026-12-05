@@ -1,0 +1,161 @@
+//! Native port of SensibLaw ZelphCliSnapshotQueryBackend and the
+//! WikidataLateProvider typed Q/P lane. The external executable is the
+//! existing Zelph query engine, not a Python semantic implementation.
+use super::*;
+use sensiblaw_pg_source_store::{DatabaseConfig,NativeH9Request,NativeH9Value,NativeH9Product,
+    PublicWikidataRepresentation,PublicWikidataProduct};
+use std::process::{Command,Stdio};
+use std::io::Read;
+
+fn epoch()->Res<i64>{Ok(i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs())?)}
+fn quote(s:&str)->Res<String>{
+    if s.is_empty()||s.chars().any(char::is_control)||s.len()>4096{return Err("invalid Zelph query text".into());}
+    Ok(format!("\"{}\"",s.replace('\\',"\\\\").replace('"',"\\\"")))
+}
+fn entity_id(s:&str)->Option<i64>{s.strip_prefix('Q')?.parse::<i64>().ok().filter(|v|*v>0)}
+fn values_from_entity(q:&str,rev:u64,p:i64,raw:&[u8])->Res<Vec<NativeH9Value>>{
+    parse_exact_entity_json(q,rev,raw)?;
+    let v:Value=serde_json::from_slice(raw)?;
+    let key=format!("P{p}");
+    let Some(rows)=v["entities"][q]["claims"].get(&key) else{return Ok(vec![]);};
+    let rows=rows.as_array().ok_or("invalid property claims")?;
+    let preferred=rows.iter().any(|s|s["rank"]=="preferred");
+    let mut out=BTreeSet::new();
+    for s in rows{
+        if s["rank"]=="deprecated"||(preferred&&s["rank"]!="preferred"){continue;}
+        if !matches!(s["rank"].as_str(),Some("normal"|"preferred")){return Err("unknown Wikidata rank".into());}
+        let snak=&s["mainsnak"];
+        if snak["property"]!=key||snak["snaktype"]!="value"{return Err("held_nonvalue_or_foreign_property".into());}
+        let value=&snak["datavalue"]["value"];
+        // No coercion of quantity units, dates, qualifiers, non-item ids or
+        // arbitrary strings into a numeric coordinate. Those stay residual.
+        if snak["datatype"]!="wikibase-item"||value["entity-type"]!="item"{
+            return Err("held_unsupported_property_value".into());
+        }
+        let id=value["id"].as_str().and_then(entity_id).ok_or("invalid property item")?;
+        if value["numeric-id"].as_i64()!=Some(id){return Err("foreign property numeric item".into());}
+        out.insert(NativeH9Value::Entity(id));
+    }
+    Ok(out.into_iter().collect())
+}
+fn snapshot_values(q:&NativeH9Request,output:&str)->Res<Vec<NativeH9Value>>{
+    if q.kind==1{
+        if output.contains("No node found with name"){return Ok(vec![]);}
+        let mut out=Vec::new();
+        let prefix="https://www.wikidata.org/wiki/Q";
+        for part in output.split(prefix).skip(1){
+            let digits=part.bytes().take_while(|b|b.is_ascii_digit()).count();
+            let Some(id)=part.get(..digits).and_then(|s|s.parse::<i64>().ok()).filter(|x|*x>0) else{continue;};
+            let v=NativeH9Value::Entity(id);if !out.contains(&v){out.push(v);}
+            if out.len()==8{break;}
+        }
+        return Ok(out);
+    }
+    let mut in_results=false;let mut out=BTreeSet::new();
+    for line in output.lines().map(str::trim){
+        if line=="?value"{in_results=true;continue;}
+        if !in_results||line.is_empty(){continue;}
+        if line.starts_with("--"){break;}
+        let cell=line.split('\t').next().ok_or("invalid snapshot result")?.trim();
+        let first=cell.split_whitespace().next().ok_or("empty snapshot value")?;
+        if let Some(id)=entity_id(first){out.insert(NativeH9Value::Entity(id));}
+        else if let Ok(x)=cell.parse::<i64>(){out.insert(NativeH9Value::Numeric(x));}
+        else{return Err("held_unsupported_snapshot_property_value".into());}
+    }
+    if !in_results{return Err("missing snapshot query result header".into());}
+    Ok(out.into_iter().collect())
+}
+fn snapshot(root:&Path,q:&NativeH9Request,exe:&str,source:&str,reference:&str,source_epoch:i64)->Res<Option<NativeH9Product>>{
+    if q.floor.is_some_and(|x|x>source_epoch){return Ok(None);}
+    let source=quote(source)?;
+    let body=if q.kind==1{
+        format!(".lang en\n.load-partial {source} left=none right=none nameOfNode=none\n.node {}\n.quit\n",
+           quote(q.label.as_deref().ok_or("missing discovery label")?)?)
+    }else{
+        let id=q.subject.filter(|x|*x>0).ok_or("missing property subject")?;
+        let p=q.property.filter(|x|*x>0).ok_or("missing property id")?;
+        format!(".load-partial {source} nameOfNode=none nodeOfName=none\n.import sparql\nsparql\nSELECT ?value WHERE {{ wd:Q{id} wdt:P{p} ?value . }}\n\n.quit\n")
+    };
+    let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let dir=root.join(format!("h9-snapshot-{}-{nonce}",std::process::id()));fs::create_dir(&dir)?;
+    let result=(||->Res<Option<NativeH9Product>>{
+        let input=dir.join("input");fs::write(&input,body)?;
+        let output=dir.join("output");let log=fs::OpenOptions::new().write(true).create_new(true).open(&output)?;
+        let err=dir.join("stderr");let error=fs::OpenOptions::new().write(true).create_new(true).open(&err)?;
+        let status=Command::new("timeout").args(["--kill-after=1s","20s",exe])
+          .stdin(Stdio::from(fs::File::open(input)?)).stdout(Stdio::from(log)).stderr(Stdio::from(error)).status()?;
+        let mut raw=Vec::new();fs::File::open(output)?.take(4*1024*1024+1).read_to_end(&mut raw)?;
+        let mut stderr=Vec::new();fs::File::open(err)?.take(1024*1024+1).read_to_end(&mut stderr)?;
+        if raw.len()>4*1024*1024||stderr.len()>1024*1024{return Err("snapshot result byte bound".into());}
+        let stdout=std::str::from_utf8(&raw)?;
+        let diagnostic=std::str::from_utf8(&stderr)?;
+        if !status.success()||stdout.contains("Error in line")||diagnostic.contains("Error in line"){
+            return Err("held_snapshot_execution_failed".into());
+        }
+        let values=snapshot_values(q,stdout)?;
+        if values.is_empty(){return Ok(None);}
+        Ok(Some(NativeH9Product{values,source_ref:format!("zelph-hf:{reference}"),source_epoch:Some(source_epoch),
+          provider_revision:None,raw,provider_calls:1}))
+    })();
+    fs::remove_dir_all(&dir)?;result
+}
+fn live(db:&DatabaseConfig,q:&NativeH9Request,prior_calls:u32)->Res<NativeH9Product>{
+    let observed=epoch()?;
+    if q.floor.is_some_and(|x|x>observed){return Err("held_future_freshness_floor".into());}
+    let session=sensiblaw_wikimedia_candidate_provider::WikimediaRetrievalSession::new();
+    if q.kind==1{
+        let (receipt,raw)=session.search(q.label.as_deref().ok_or("missing discovery label")?,"en",None)?;
+        let mut values=Vec::new();
+        for row in receipt["candidates"].as_array().ok_or("missing discovery alternatives")?.iter().take(8){
+            values.push(NativeH9Value::Entity(row["qid_candidate"].as_str().and_then(entity_id).ok_or("invalid search candidate")?));
+        }
+        return Ok(NativeH9Product{values,source_ref:"wikidata:wbsearchentities:en".into(),source_epoch:Some(observed),
+            provider_revision:None,raw,provider_calls:prior_calls+1});
+    }
+    let id=q.subject.filter(|x|*x>0).ok_or("missing subject")?;let pid=q.property.filter(|x|*x>0).ok_or("missing property")?;
+    let qid=format!("Q{id}");let revision=session.latest_revision(&qid)?;
+    let product=sensiblaw_pg_source_store::acquire_public_wikidata_product(db,PublicWikidataRepresentation::EntityDataJson,&qid,revision,
+        ||fetch_exact_entity_json(&qid,revision).map(|(_,b)|b))?;
+    let (raw,calls)=match product{
+        PublicWikidataProduct::Reused(b)=>(b,1),
+        PublicWikidataProduct::Acquired(b)=>(b,2),
+        PublicWikidataProduct::Busy=>return Err("held_public_exact_product_in_flight".into()),
+        PublicWikidataProduct::ProviderError(e)=>return Err(e.into()),
+    };
+    let values=values_from_entity(&qid,revision,pid,&raw)?;
+    Ok(NativeH9Product{values,source_ref:format!("wikidata:{qid}:oldid:{revision}:P{pid}"),source_epoch:Some(observed),
+        provider_revision:Some(i64::try_from(revision)?),raw,provider_calls:prior_calls+calls})
+}
+pub(super) fn dispatch(root:&Path,db:&DatabaseConfig,c:&str,g:&str,op:&str,after:i64)->Res<Value>{
+    // Explicit trusted snapshot configuration, not a guessed date or
+    // mutable branch. Only manifest/partial loads permitted on this path.
+    let config=(std::env::var("SLR_H9_ZELPH_EXECUTABLE"),std::env::var("SLR_H9_SNAPSHOT_MANIFEST"),
+        std::env::var("SLR_H9_SNAPSHOT_REF"),std::env::var("SLR_H9_SNAPSHOT_EPOCH"));
+    let (Ok(exe),Ok(source),Ok(reference),Ok(age))=config else{
+        return Ok(json!({"status":"held_missing_snapshot_configuration","next_after":null,"h9_processed":false}));
+    };
+    let age:i64=age.parse()?;
+    if age<=0||age>epoch()?||reference.trim().is_empty()||!(source.ends_with(".json")||source.starts_with("hf://")){
+        return Err("invalid H9 snapshot configuration".into());
+    }
+    let worker=format!("slr-h9:{}:{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos());
+    Ok(sensiblaw_pg_source_store::execute_scoped_native_h9(db,c,g,op,after,&worker,|q|{
+        let result=(||->Res<NativeH9Product>{
+            let attempted=q.floor.map_or(true,|floor|floor<=age);
+            if let Some(p)=snapshot(root,q,&exe,&source,&reference,age)?{return Ok(p);}
+            live(db,q,u32::from(attempted))
+        })();
+        result.map_err(|e|e.to_string())
+    })?)
+}
+#[cfg(test)]
+#[test]
+fn entity_property_keeps_best_rank_and_does_not_coerce_dates(){
+    let raw=br#"{"entities":{"Q1":{"id":"Q1","lastrevid":7,"claims":{"P39":[
+      {"rank":"normal","mainsnak":{"property":"P39","snaktype":"value","datatype":"wikibase-item","datavalue":{"value":{"entity-type":"item","id":"Q3","numeric-id":3}}}},
+      {"rank":"preferred","mainsnak":{"property":"P39","snaktype":"value","datatype":"wikibase-item","datavalue":{"value":{"entity-type":"item","id":"Q2","numeric-id":2}}}}
+    ],"P580":[{"rank":"normal","mainsnak":{"property":"P580","snaktype":"value","datatype":"time"}}]}}}}"#;
+    assert_eq!(values_from_entity("Q1",7,39,raw).unwrap(),vec![NativeH9Value::Entity(2)]);
+    assert!(values_from_entity("Q1",7,580,raw).is_err());
+    assert!(values_from_entity("Q1",8,39,raw).is_err());
+}

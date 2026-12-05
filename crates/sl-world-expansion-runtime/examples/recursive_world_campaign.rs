@@ -22,6 +22,8 @@ mod indexed_select;
 mod indexed_lifecycle;
 #[path="recursive_world_campaign/indexed_jmd.rs"]
 mod indexed_jmd;
+#[path="recursive_world_campaign/indexed_h9.rs"]
+mod indexed_h9;
 #[derive(Serialize,Deserialize)]
 struct State{
     schema:String, consumer:String,bounds:Bounds,
