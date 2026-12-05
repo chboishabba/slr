@@ -362,10 +362,29 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
      let prior=pg.read("entity",&key)?;
      let cached=match prior{Some(b)=>Some(b),None=>super::indexed_lifecycle::exact_compatible_entity(q,rev,pg.compatible_entity_candidates(&key)?)?};
      let provider_called=cached.is_none();
+     use sensiblaw_world_expansion_runtime::sprint1_acquisition_machine::{ProducerExecutionPlan,Sprint1AcquisitionError};
+     use sensiblaw_world_expansion_runtime::recursive_mention_bridge::EntityCheckpoint;
+     use sensiblaw_world_expansion_runtime::sprint1_producers::execute_exact_identity_product;
+     let work=job["registered_work"].as_array().and_then(|w|w.first()).ok_or("missing registered acquisition work")?;
+     let selected=ProducerExecutionPlan{
+         residual_ref:required(&work["demand"],"residual_ref")?.into(),
+         move_ref:required(work,"work_ref")?.into(),
+         producer:sensiblaw_route_selector::ProducerFamily::IdentitySource,
+         target_ref:format!("wikidata:{q}:oldid:{rev}"),
+     };
+     let (acquired,evidence)=execute_exact_identity_product(&selected,q,rev,||{
+         if let Some(b)=cached.as_ref(){
+             let (actual,record):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(b)
+                 .map_err(|e|Sprint1AcquisitionError::Provider(e.to_string()))?;
+             if actual!=q{return Err(Sprint1AcquisitionError::Provider("foreign cached QID".into()));}
+             record.map(Into::into).map_err(Sprint1AcquisitionError::Provider)
+         }else{
+             let session=sensiblaw_wikimedia_candidate_provider::WikimediaRetrievalSession::new();
+             session.entity_at_revision(q,rev).map_err(|e|Sprint1AcquisitionError::Provider(e.to_string()))
+         }
+     })?;
      let bytes=if let Some(b)=cached{b}else{
-         let session=sensiblaw_wikimedia_candidate_provider::WikimediaRetrievalSession::new();
-         let acquired=session.entity_at_revision(q,rev)?;
-         let result:Result<sensiblaw_world_expansion_runtime::recursive_mention_bridge::EntityCheckpoint,String>=Ok(acquired.into());
+         let result:Result<EntityCheckpoint,String>=Ok(acquired.into());
          serde_json::to_vec(&(q,result))?
      };
      if pg.register_exact_jmd_entity(q,rev,&a[6])?!=key{return Err("changed exact entity coordinate".into());}
@@ -373,7 +392,8 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
      pg.record("entity",&key,None,&bytes)?;
      pg.complete("entity",&key,&digest,&[])?;
      return emit(json!({"status":"exact_entity_checkpointed","qid":q,"revision":rev,
-       "provider_called":provider_called,"payload_sha256":digest,"proof_payment_created":false}));
+       "provider_called":provider_called,"payload_sha256":digest,"producer_evidence_ref":evidence.evidence_ref,
+       "source_revision_ref":evidence.source_revision_ref,"shared_producer_guard":true,"proof_payment_created":false}));
    }
    let pin=read_indexed_jmd_entity_revision(&db,&a[2],&a[3],&a[4],q,rev)?;
    if pin["revision"].as_u64()!=Some(rev){return Err("foreign sealed revision".into());}

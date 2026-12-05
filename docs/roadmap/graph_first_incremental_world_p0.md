@@ -795,3 +795,17 @@ JMD input lookup accepts both key shapes. Broad discovery holds on pending
 exact keys instead of acquiring a latest substitute. No new table or controller.
 Cross-consumer authorization, stale debt retirement, retry classification and
 automatic dispatch remain open. Source-written regression, no compile/PG/CI.
+
+## M1 shared producer guard for exact registered source acquisition
+
+The existing Sprint1ProducerController now shares its original candidate-only
+execution guard between registered owned and selected borrowed typed adapters.
+Exact JMD identity acquisition lowers the actual registered residual/work and
+revision into that ABI; the existing identity evidence constructor checks the
+actual returned product, and the original RDF inverse checks exact revision
+and bytes. Cache hits use the same guard, not a second producer. Retain raw
+bytes for original PG CAS. Exact keys must belong to a source-published
+workset even on record replay. Regression source rejects foreign plan before
+fetch and wrong revision after fetch. Full route selector and physical plan,
+ordinary discovery producer integration and cross-consumer access policy
+remain open; not a new controller or storage owner. No tests executed.

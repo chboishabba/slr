@@ -351,6 +351,13 @@ fn record_provider_on_client(db:&mut Client,c:&str,g:&str,operation:&str,
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
     lock_workset_source(&mut tx,c,g,operation)?;
+    if kind=="entity"&&entity_key(key)?.1.is_some(){
+        let allowed:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM ingest.source_report_provider_workset_key k
+          JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
+          WHERE k.consumer_ref=$1 AND k.campaign_ref=$2 AND k.operation_ref=$3 AND k.kind='entity'
+            AND k.record_key=$4 AND s.source_published)",&[&c,&g,&operation,&key]).map_err(pg)?.get(0);
+        if !allowed{return Err("exact entity key is not registered in published scope".into());}
+    }
     let old=read_on_tx(&mut tx,c,g,kind,key)?;
     if old.as_ref().is_some_and(|(_,h,b)|h==&sha&&b==bytes){
         tx.rollback().map_err(pg)?;
