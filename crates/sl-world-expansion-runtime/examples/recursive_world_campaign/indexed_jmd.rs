@@ -212,8 +212,85 @@ fn checked(raw:&Value,b:&[u8],q:&str,rev:u64,digest:&str,status:i32)->Res<Value>
  if !matches!(status,0|3)||(status==0)!=(result["status"]=="checked"){return Err("golden runner status mismatch".into());}
  Ok(result)
 }
+/// Bounded observation page of actual registered work with durable exact
+/// inputs. A comprehensive replay is not required when the registered
+/// statement preimage already exists. The cursor is not completion state.
+fn ready_application_page(plan:&Value,after:&str,limit:usize)->Res<(Vec<(String,String,u64,String)>,bool)>{
+    if !(1..=16).contains(&limit)||after.len()>128{return Err("invalid ready application page bound".into());}
+    let mut ready=std::collections::BTreeMap::new();
+    for job in plan["jobs"].as_array().ok_or("missing indexed jobs")?{
+        if !matches!(job["phase"].as_str(),Some("reopen"|"replay")){continue;}
+        let q=required(job,"qid")?;
+        let rev=job["revision"].as_u64().ok_or("missing ready revision")?;
+        for item in job["registered_work"].as_array().ok_or("missing ready work")?{
+            let work=required(item,"work_ref")?;
+            if work.len()!=64||!work.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+                return Err("invalid ready work identity".into());
+            }
+            let key=format!("{q}:{rev:020}:{work}");
+            if key.as_str()<=after{continue;}
+            if ready.insert(key,(q.to_owned(),rev,work.to_owned())).is_some(){
+                return Err("duplicate ready application coordinate".into());
+            }
+        }
+    }
+    let more=ready.len()>limit;
+    Ok((ready.into_iter().take(limit).map(|(k,(q,r,w))|(k,q,r,w)).collect(),more))
+}
+
+/// The runtime role can only admit an already authenticated application.
+/// Regenerate singleton preparation directly from PG, never a local
+/// candidate manifest or independent-service credential.
+fn admit_ready_applications(db:&sensiblaw_pg_source_store::DatabaseConfig,
+    c:&str,g:&str,op:&str,head:&str,after:&str,limit:usize)->Res<Value>{
+    use sensiblaw_world_expansion_runtime::jmd_demand_source::prepare_indexed_entity_batch_factored;
+    let plan=plan_indexed_jmd_registered_work(db,c,g,op,head)?;
+    let (page,more)=ready_application_page(&plan,after,limit)?;
+    let mut outcomes=Vec::new();
+    let mut admitted=0usize;
+    for (key,q,rev,work) in &page{
+        let (_,manifest)=prepare_indexed_entity_batch_factored(db,c,g,op,q,*rev,head,&[work.clone()])?;
+        let r=&manifest["work_receipts"][work];
+        let status=required(r,"status")?;
+        let outcome=if status=="candidate_source_prepared"{
+            let expected=required(&manifest["preparation_dependency_readset"]["work_snapshot_sha256"],work)?;
+            let candidate=&r["receipt"]["mathematical_candidate_product_preimage"];
+            let result=sensiblaw_pg_source_store::record_native_registered_jmd_available_product(
+                db,c,g,work,op,q,*rev,head,expected,candidate)?;
+            if result["status"]=="authenticated_formal_wake_recorded"{admitted+=1;}
+            result
+        }else{json!({"status":status,"proof_payment_created":false})};
+        outcomes.push(json!({"cursor":key,"qid":q,"revision":rev,"work_ref":work,"outcome":outcome}));
+    }
+    let next=if more{page.last().map(|(k,_,_,_)|k.as_str())}else{None};
+    Ok(json!({"schema":"slr.indexed-jmd-ready-admission-page.v1",
+        "consumer_ref":c,"campaign_ref":g,"operation_ref":op,"golden_head":head,
+        "after":after,"next_after":next,"page_exhausted":!more,"attempted":page.len(),
+        "authenticated_wake_receipts":admitted,"outcomes":outcomes,
+        "independent_issuance_performed":false,"global_frontier_complete":false}))
+}
+
+#[cfg(test)]
+#[test]
+fn ready_application_pages_keep_unpaid_coordinates_and_skip_missing_input(){
+    let a="a".repeat(64);let b="b".repeat(64);let c="c".repeat(64);
+    let plan=json!({"jobs":[
+        {"qid":"Q2","revision":2,"phase":"reopen","registered_work":[{"work_ref":c}]},
+        {"qid":"Q1","revision":2,"phase":"replay","registered_work":[{"work_ref":b},{"work_ref":a}]},
+        {"qid":"Q0","revision":2,"phase":"acquire","registered_work":[{"work_ref":a}]}]});
+    let (first,more)=ready_application_page(&plan,"",1).unwrap();
+    assert!(more);assert_eq!(first[0].3,a);
+    let (second,more)=ready_application_page(&plan,&first[0].0,2).unwrap();
+    assert!(!more);assert_eq!(second.len(),2);assert_eq!(second[0].3,b);assert_eq!(second[1].3,c);
+    assert!(ready_application_page(&plan,"",0).is_err());
+}
+
 pub(super) fn run(root:&Path,a:&[String])->Res<()>{
  let db=load_database_config(None)?;
+ if a[1]=="jmd-admit-indexed-ready"{
+   if a.len()!=9||a[8]!="--commit"{return Err("jmd-admit-indexed-ready CONSUMER CAMPAIGN OPERATION GOLDEN_HEAD AFTER LIMIT --commit".into());}
+   return emit(admit_ready_applications(&db,&a[2],&a[3],&a[4],&a[5],&a[6],a[7].parse()?)?);
+ }
  if a[1]=="jmd-issue-indexed-independent"{
    if a.len()!=11||a[10]!="--commit"{return Err("jmd-issue-indexed-independent CONSUMER CAMPAIGN OPERATION QID REV GOLDEN_HEAD GOLDEN_ROOT WORK_REF --commit".into());}
    return independent_issue(root,&db,&a[2],&a[3],&a[4],&a[5],a[6].parse()?,&a[7],&a[8],&a[9]);

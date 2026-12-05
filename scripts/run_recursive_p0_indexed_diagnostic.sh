@@ -134,16 +134,10 @@ if [[ "$mode" == --indexed-cycle ]];then
     stage cycle-jmd-dispatch "$DRIVER" "$export_dir" jmd-dispatch-indexed "$C" "$G" "$OP" "$SLR_GOLDEN_LEAN_ROOT" "$SLR_GOLDEN_LEAN_HEAD" --commit
   fi
   stage cycle-jmd-after "$DRIVER" "$scratch/b" jmd-plan-indexed "$C" "$G" "$OP" "$SLR_GOLDEN_LEAN_HEAD"
-  # Prepare one retained ready work item and check the original independent receipt owner.
-  if job="$(jq -cer '[.jobs[]|select(.phase=="reopen" and (.registered_work|length)>0)]|first // empty' "$OUT/cycle-jmd-after.json")";then
-    q="$(jq -er '.qid' <<<"$job")"; rev="$(jq -er '.revision' <<<"$job")"
-    work="$(jq -er '.registered_work[0].work_ref' <<<"$job")"
-    stage cycle-jmd-prepare "$DRIVER" "$export_dir" jmd-compile-indexed-factored-batch "$C" "$G" "$OP" "$q" "$rev" "$SLR_GOLDEN_LEAN_HEAD" "$work" --commit
-    if jq -e --arg w "$work" '.manifest.work_receipts[$w].status=="candidate_source_prepared"' "$OUT/cycle-jmd-prepare.json" >/dev/null;then
-      manifest="$(jq -er '.directory' "$OUT/cycle-jmd-prepare.json")/manifest.json"
-      stage cycle-jmd-admit "$DRIVER" "$export_dir" jmd-admit-indexed-available "$manifest" "$work" --commit
-    fi
-  fi
+  # Runtime admission rederives exact singleton preparations directly from PG.
+  # A held first work item does not prevent other members of this bounded page.
+  stage cycle-jmd-admit-page "$DRIVER" "$scratch/b" jmd-admit-indexed-ready "$C" "$G" "$OP" "$SLR_GOLDEN_LEAN_HEAD" "" 4 --commit
+  jq -e '.schema=="slr.indexed-jmd-ready-admission-page.v1" and .independent_issuance_performed==false and .global_frontier_complete==false' "$OUT/cycle-jmd-admit-page.json" >/dev/null
   stage cycle-focus-after "$DRIVER" "$scratch/b" plan-deferred-acquisition-focus "$C" "$G" "$OP"
   stage cycle-debt-after "$DRIVER" "$scratch/b" inspect-deferred-discovery "$C" "$G"
   jq -e --arg op "$OP" --slurpfile before "$OUT/cycle-debt-a.json" '

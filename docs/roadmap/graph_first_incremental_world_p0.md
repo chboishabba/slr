@@ -906,3 +906,25 @@ pinned import closure and immutable artifact retention/GC are explicit
 prerequisites; generated locator is SLR-specific, not legacy ITIR Git fetch.
 No Rust/PG/Nix execution yet. General independent Agda/Lean routing outside
 JMD and complete recurrent numerical closure remain outstanding.
+
+
+## Native ready application page and issuer privilege repair (pre-run)
+
+The runtime command `jmd-admit-indexed-ready C G OP HEAD AFTER LIMIT --commit`
+selects a bounded, ordered page of actual registered exact input/work tuples
+from the original JMD plan. It regenerates singleton factored preparations
+(the same shape as independent issuance) directly from PG and invokes the
+existing serializable application receiver. Missing independent receipt or
+missing preimage remains held while subsequent page members are visited.
+A retained exact input with a stored preimage does not need comprehensive
+replay first. The returned next_after is a paging observation, never a
+completion receipt; fresh passes can discover earlier arrivals. Unexpected
+source/guard errors refuse; previous individually committed applications
+remain replayable. The scoped diagnostic uses a four-item native page instead
+of a first-job manifest handoff. This is not yet global recurrent scheduling:
+caller must traverse pages and retained operations and revisit held work.
+The independent issuer role guard now also excludes column-level writes and
+trigger privileges on the named demand/evidence/nomination tables, CREATE on
+their schemas, and CREATEROLE. Deployment remains a separately administered
+trust boundary. Source fixture checks deterministic ready paging and no
+missing-input selection. No compilation, live DB, kernel or CI execution.

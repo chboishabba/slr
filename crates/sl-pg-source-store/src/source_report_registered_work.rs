@@ -439,12 +439,17 @@ fn require_jmd_issuer(tx:&mut Transaction<'_>)->Result<(),String>{
       AND has_table_privilege(current_user,'formal.referee_receipt','SELECT')
       AND has_table_privilege(current_user,'formal.referee_receipt','INSERT')
       AND NOT EXISTS(SELECT 1 FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER')
-        AND (r.rolsuper OR has_table_privilege(r.oid,'formal.referee_receipt','UPDATE,DELETE,TRUNCATE,TRIGGER')
+        AND (r.rolsuper OR r.rolcreaterole OR has_table_privilege(r.oid,'formal.referee_receipt','UPDATE,DELETE,TRUNCATE,TRIGGER')
           OR has_any_column_privilege(r.oid,'formal.referee_receipt','UPDATE')
           OR has_schema_privilege(r.oid,'formal','CREATE')
-          OR has_table_privilege(r.oid,'formal_bridge.demand','INSERT,UPDATE,DELETE,TRUNCATE')
-          OR has_table_privilege(r.oid,'formal_bridge.evidence','INSERT,UPDATE,DELETE,TRUNCATE')
-          OR has_table_privilege(r.oid,'execution.slr_source_report_registered_work','INSERT,UPDATE,DELETE,TRUNCATE')))",
+          OR has_table_privilege(r.oid,'formal_bridge.demand','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+          OR has_any_column_privilege(r.oid,'formal_bridge.demand','INSERT,UPDATE')
+          OR has_table_privilege(r.oid,'formal_bridge.evidence','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+          OR has_any_column_privilege(r.oid,'formal_bridge.evidence','INSERT,UPDATE')
+          OR has_table_privilege(r.oid,'execution.slr_source_report_registered_work','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+          OR has_any_column_privilege(r.oid,'execution.slr_source_report_registered_work','INSERT,UPDATE')
+          OR has_schema_privilege(r.oid,'formal_bridge','CREATE')
+          OR has_schema_privilege(r.oid,'execution','CREATE')))",
       &[]).map_err(pg)?.get(0);
     if !allowed{return Err("held_independent_issuer_role_required".into());}
     Ok(())
