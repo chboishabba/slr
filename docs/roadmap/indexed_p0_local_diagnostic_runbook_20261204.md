@@ -207,3 +207,15 @@ numeric horizons, including later registered horizons, and that repeated
 withdrawal writes no additional rows. These are acceptance requirements, not
 executed results. Existing exact-head build/schema migration and integrated
 run hold remain binding.
+
+## Scoped cycle: local diagnostic after exact-head build and migration
+
+This is not full production release. Keep the existing adopted consumer, campaign, and operation. Stop concurrent writers during the observation. Build with `scripts/build_recursive_p0_indexed_diagnostic.sh`; set `SLR_P0_BUILD_RECEIPT` to the resulting exact-head receipt. Resolve `SLR_WORLD_DRIVER` from `.driver_path`; apply existing `install-indexed-pg --commit` and `jmd-install-indexed --commit` explicitly with the operator migration role; use the ordinary runtime role afterward. Run the existing `--diagnostic --preflight` first. Then:
+
+```bash
+bash scripts/run_recursive_p0_acceptance.sh --diagnostic --indexed-cycle "$op" --commit
+# Explicitly permit bounded acquisition and registered JMD replay:
+bash scripts/run_recursive_p0_acceptance.sh --diagnostic --indexed-cycle "$op" --commit --acquire
+```
+
+`op` is the original operation from the recovered pin or exact deferred workset, never a new adoption. Set `SLR_GOLDEN_LEAN_ROOT` and `SLR_GOLDEN_LEAN_HEAD` to the original pinned checkout. Each stage has an external timeout, native persistent checkpoints, private observation receipts; `cycle.json` marks only a scoped cycle observation, never completion of proof or discovery. Repeat against PG state; retain candidate exports for independent referee. Do not mistake an empty focus, held numerical producer, or absent independent receipt for success. Existing full integrated hold remains binding. Source-written, no local execution.

@@ -4,7 +4,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode="${1:---preflight}"
-[[ "$#" -le 1 && ( "$mode" == --preflight || "$mode" == --warm-commit || "$mode" == --warm-read-only ) ]] || exit 2
+cycle_op=""
+cycle_acquire=false
+if [[ "$mode" == --indexed-cycle ]];then
+  [[ "$#" == 3 || "$#" == 4 ]] && [[ "$3" == --commit ]] || exit 2
+  cycle_op="$2"; [[ -n "$cycle_op" ]] || exit 2
+  if [[ "$#" == 4 ]];then [[ "$4" == --acquire ]] || exit 2;cycle_acquire=true;fi
+else
+  [[ "$#" -le 1 && ( "$mode" == --preflight || "$mode" == --warm-commit || "$mode" == --warm-read-only ) ]] || exit 2
+fi
 # Backward compatible historical name; both warm modes are read-only.
 if [[ "$mode" == --warm-commit ]];then mode=--warm-read-only;fi
 : "${SLR_EXPECTED_HEAD:?pin SLR checkout}"
@@ -85,6 +93,72 @@ if [[ "$unfinished" == true && "${SLR_REQUIRE_RETAINED_RENDER:-0}" == 1 ]];then
   render_recovered=true
 elif [[ "${SLR_REQUIRE_RETAINED_RENDER:-0}" == 1 ]];then
   printf '%s\n' 'HOLD: retained rendering requires unfinished acquired operation' >&2; exit 3
+fi
+# A scoped recurrent cycle is an operator fixture, never a global completion gate.
+if [[ "$mode" == --indexed-cycle ]];then
+  : "${SLR_GOLDEN_LEAN_ROOT:?pinned golden checkout}"
+  : "${SLR_GOLDEN_LEAN_HEAD:?pinned golden revision}"
+  [[ "$(git -C "$SLR_GOLDEN_LEAN_ROOT" rev-parse HEAD)" == "$SLR_GOLDEN_LEAN_HEAD" ]]
+  [[ -z "$(git -C "$SLR_GOLDEN_LEAN_ROOT" status --porcelain --untracked-files=no)" ]]
+  C="$SLR_CONSUMER_REF"; G="$SLR_CAMPAIGN_REF"; OP="$cycle_op"
+  # Persistent output is an export only. All resume decisions reopen PG.
+  export_dir="$(mktemp -d "$OUT/cycle-export.XXXXXXXX")"
+  rm -f "$OUT/cycle.json" "$OUT"/cycle-*.json "$OUT"/cycle-*.json.tmp "$OUT"/cycle-*.stderr.log
+  stage cycle-debt-before "$DRIVER" "$scratch/a" inspect-deferred-discovery "$C" "$G"
+  if ! jq -e --arg op "$OP" 'any(.worksets[]; .operation_ref==$op)' "$OUT/cycle-debt-before.json" >/dev/null;then
+    [[ "$unfinished" == true ]] || { echo 'HOLD: requested operation not retained' >&2;exit 3; }
+    jq -e --arg op "$OP" '.operation_ref==$op' "$pa" >/dev/null
+    stage cycle-publish "$DRIVER" "$scratch/a" publish-indexed-active-source "$C" "$G" "$OP" --commit
+    jq -e --arg op "$OP" '.operation_ref==$op and .workset_present==true and .provider_called==false' "$OUT/cycle-publish.json" >/dev/null
+  fi
+  stage cycle-debt-a "$DRIVER" "$scratch/a" inspect-deferred-discovery "$C" "$G"
+  stage cycle-debt-b "$DRIVER" "$scratch/b" inspect-deferred-discovery "$C" "$G"
+  jq -e --arg op "$OP" --slurpfile b "$OUT/cycle-debt-b.json" '
+    [.worksets[]|select(.operation_ref==$op)] as $a |
+    ($a|length)==1 and $a==[$b[0].worksets[]|select(.operation_ref==$op)]' "$OUT/cycle-debt-a.json" >/dev/null
+  stage cycle-scope "$DRIVER" "$scratch/b" inspect-indexed "$C" "$G"
+  jq -e --slurpfile before "$OUT/scope.json" '.attempted_routes==$before[0].attempted_routes' "$OUT/cycle-scope.json" >/dev/null
+  stage cycle-catchup "$DRIVER" "$scratch/b" catchup-indexed-registered-work "$C" "$G" "$OP" "" 32 --commit
+  stage cycle-focus "$DRIVER" "$scratch/b" plan-deferred-acquisition-focus "$C" "$G" "$OP"
+  if [[ "$cycle_acquire" == true ]];then
+    stage cycle-retrieve "$DRIVER" "$scratch/b" retrieve-deferred-focus "$C" "$G" "$OP" --acquire 32 60
+  fi
+  stage cycle-enrichment "$DRIVER" "$scratch/b" publish-deferred-enrichment "$C" "$G" "$OP" 4 --commit
+  stage cycle-catchup-after "$DRIVER" "$scratch/b" catchup-indexed-registered-work "$C" "$G" "$OP" "" 32 --commit
+  stage cycle-numeric "$DRIVER" "$scratch/b" dispatch-indexed-numeric "$C" "$G" "$OP" --commit
+  stage cycle-jmd-plan "$DRIVER" "$scratch/b" jmd-plan-indexed "$C" "$G" "$OP" "$SLR_GOLDEN_LEAN_HEAD"
+  # Explicit acquire also permits exact registered acquisition and bounded JMD replay.
+  if [[ "$cycle_acquire" == true ]] && jq -e 'any(.jobs[]; .phase=="acquire" or .phase=="replay" or .phase=="held_missing_sealed_entity")' "$OUT/cycle-jmd-plan.json" >/dev/null;then
+    stage cycle-jmd-dispatch "$DRIVER" "$export_dir" jmd-dispatch-indexed "$C" "$G" "$OP" "$SLR_GOLDEN_LEAN_ROOT" "$SLR_GOLDEN_LEAN_HEAD" --commit
+  fi
+  stage cycle-jmd-after "$DRIVER" "$scratch/b" jmd-plan-indexed "$C" "$G" "$OP" "$SLR_GOLDEN_LEAN_HEAD"
+  # Prepare one retained ready work item and check the original independent receipt owner.
+  if job="$(jq -cer '[.jobs[]|select(.phase=="reopen" and (.registered_work|length)>0)]|first // empty' "$OUT/cycle-jmd-after.json")";then
+    q="$(jq -er '.qid' <<<"$job")"; rev="$(jq -er '.revision' <<<"$job")"
+    work="$(jq -er '.registered_work[0].work_ref' <<<"$job")"
+    stage cycle-jmd-prepare "$DRIVER" "$export_dir" jmd-compile-indexed-factored-batch "$C" "$G" "$OP" "$q" "$rev" "$SLR_GOLDEN_LEAN_HEAD" "$work" --commit
+    if jq -e --arg w "$work" '.manifest.work_receipts[$w].status=="candidate_source_prepared"' "$OUT/cycle-jmd-prepare.json" >/dev/null;then
+      manifest="$(jq -er '.directory' "$OUT/cycle-jmd-prepare.json")/manifest.json"
+      stage cycle-jmd-admit "$DRIVER" "$export_dir" jmd-admit-indexed-available "$manifest" "$work" --commit
+    fi
+  fi
+  stage cycle-focus-after "$DRIVER" "$scratch/b" plan-deferred-acquisition-focus "$C" "$G" "$OP"
+  stage cycle-debt-after "$DRIVER" "$scratch/b" inspect-deferred-discovery "$C" "$G"
+  jq -e --arg op "$OP" --slurpfile before "$OUT/cycle-debt-a.json" '
+    [.worksets[]|select(.operation_ref==$op)] as $a |
+    [$before[0].worksets[]|select(.operation_ref==$op)] as $b |
+    ($a|length)==1 and ($b|length)==1 and $a[0].binding==$b[0].binding
+    and $a[0].source_only_step_ref==$b[0].source_only_step_ref
+    and $a[0].completed_keys >= $b[0].completed_keys and $a[0].total_keys >= $b[0].total_keys' "$OUT/cycle-debt-after.json" >/dev/null
+  [[ "$driver_sha" == "$(sha256sum "$DRIVER"|cut -d' ' -f1)" ]]
+  jq -n --arg head "$SLR_EXPECTED_HEAD" --arg op "$OP" --arg c "$C" --arg g "$G" --arg exports "$export_dir" --argjson acq "$cycle_acquire" \
+    '{schema:"slr.indexed-p0-scoped-cycle.v1",checkout_head:$head,operation_ref:$op,consumer_ref:$c,campaign_ref:$g,
+      observation_exports:$exports,explicit_acquisition_enabled:$acq,scoped_cycle_observed:true,
+      full_workload_acceptance_paid:false,global_frontier_complete:false,independent_issuance_paid:false,
+      integrated_release_paid:false}' >"$OUT/cycle.json.tmp"
+  mv "$OUT/cycle.json.tmp" "$OUT/cycle.json"
+  cat "$OUT/cycle.json"
+  exit 0
 fi
 warm=false
 if [[ "$mode" == --warm-read-only ]];then

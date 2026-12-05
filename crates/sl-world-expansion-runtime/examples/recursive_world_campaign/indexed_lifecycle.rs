@@ -692,12 +692,13 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             emit(out)
         }
         "publish-indexed-active-source"=>{
-            if a.len()!=5||a[4]!="--commit"{return Err("publish-indexed-active-source CONSUMER CAMPAIGN --commit".into());}
+            if !matches!(a.len(),5|6)||a.last().map(String::as_str)!=Some("--commit"){return Err("publish-indexed-active-source CONSUMER CAMPAIGN [EXPECTED_OPERATION] --commit".into());}
             let db=load_database_config(None)?;let c=&a[2];let g=&a[3];
             let Some(active)=sensiblaw_pg_source_store::reopen_active_provider_workset_binding(&db,c,g)? else{
                 return emit(json!({"workset_present":false,"candidate_only":true,"provider_called":false}));
             };
             let op=required(&active,"operation_ref")?;
+            if a.len()==6&&op!=a[4]{return Err("active source operation changed".into());}
             let representation=ensure_indexed_representation(&db,c,g,&active)?;
             let mut result=sensiblaw_pg_source_store::advance_native_represented_source(&db,c,g,op)?;
             result["representation"]=representation;

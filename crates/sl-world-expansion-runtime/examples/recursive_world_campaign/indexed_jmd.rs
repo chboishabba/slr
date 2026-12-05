@@ -452,13 +452,13 @@ fn replay(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str
  }else{read_indexed_jmd_entity(db,c,g,op,q)?};
  let rev=pin["revision"].as_u64().ok_or("missing pinned entity revision")?;
  if job.is_some_and(|j|j["revision"].as_u64()!=Some(rev)){return Err("changed dispatched entity revision".into());}
- let (bytes,acquired)=match read_indexed_jmd_input(db,c,q,rev)?{
-   Some(b)=>(b,false),
+ let (bytes,acquired,provider_called)=match read_indexed_jmd_input(db,c,q,rev)?{
+   Some(b)=>(b,false,false),
    None=>{if job.is_some(){return Err("dispatch replay requires durable input".into());}
       let Some((b,called))=public_entity_json(db,q,rev)? else{
           return emit(json!({"status":"held_public_exact_product_in_flight","proof_payment_created":false}));};
       parse_exact_entity_json(q,rev,&b)?;
-      record_indexed_jmd_input(db,c,q,rev,&b)?;(b,called)}
+      record_indexed_jmd_input(db,c,q,rev,&b)?;(b,true,called)}
  };
  let original=parse_exact_entity_json(q,rev,&bytes)?;
  let digest=sha(&bytes);
@@ -493,7 +493,7 @@ fn replay(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str
  let mut receipt=checked(&raw,&artifact,q,rev,&digest,status)?;
  receipt["pin"]=pin;receipt["golden_head"]=json!(head);receipt["input_sha256"]=json!(digest);
  receipt["artifact_sha256"]=json!(sha(&artifact));receipt["exact_replay"]=json!(reused);
- receipt["input_acquired"]=json!(acquired);receipt["proof_payment_created"]=json!(false);
+ receipt["input_acquired"]=json!(acquired);receipt["provider_called"]=json!(provider_called);receipt["proof_payment_created"]=json!(false);
  receipt["registered_job"]=json!(job);receipt["automatic_dispatch_paid"]=json!(job.is_some());receipt["candidate_only"]=json!(true);
  emit(receipt)
 }
