@@ -35,8 +35,8 @@ jq -e --arg h "$SLR_GOLDEN_LEAN_HEAD" --arg p "$SLR_TRUSTED_JMD_NIX_ENVIRONMENT_
 state="$root/issuer-cursor.json"
 cursor=""
 if [[ -f "$state" ]];then
-  cursor="$(jq -c --arg c "$SLR_ISSUER_CONSUMER" --arg g "$SLR_ISSUER_CAMPAIGN" --arg h "$SLR_GOLDEN_LEAN_HEAD" --arg p "$SLR_TRUSTED_JMD_NIX_ENVIRONMENT_SHA256" '
-    if .consumer_ref==$c and .campaign_ref==$g and .golden_head==$h and .environment_sha256==$p
+  cursor="$(jq -c --arg c "$SLR_ISSUER_CONSUMER" --arg g "$SLR_ISSUER_CAMPAIGN" --arg h "$SLR_GOLDEN_LEAN_HEAD" --arg p "$SLR_TRUSTED_JMD_NIX_ENVIRONMENT_SHA256" --arg driver "$SLR_ISSUER_DRIVER_SHA256" '
+    if .driver_sha256==$driver and .consumer_ref==$c and .campaign_ref==$g and .golden_head==$h and .environment_sha256==$p
        and has("cursor") and (.cursor==null or (.cursor|type=="object"))
     then .cursor else error("foreign issuer checkpoint") end' "$state")"
   [[ "$cursor" != null ]] || cursor=""
@@ -47,7 +47,7 @@ jq -e --arg c "$SLR_ISSUER_CONSUMER" --arg g "$SLR_ISSUER_CAMPAIGN" '
  .schema=="slr.independent-jmd-recurrent-step.v1" and .consumer_ref==$c and .campaign_ref==$g
  and .global_frontier_complete==false and has("next_cursor") and
  (.next_cursor==null or (.next_cursor|type=="object"))' "$tmp/step.json" >/dev/null
-jq -n --arg c "$SLR_ISSUER_CONSUMER" --arg g "$SLR_ISSUER_CAMPAIGN" --arg h "$SLR_GOLDEN_LEAN_HEAD" --arg p "$SLR_TRUSTED_JMD_NIX_ENVIRONMENT_SHA256" --slurpfile s "$tmp/step.json" '
- {consumer_ref:$c,campaign_ref:$g,golden_head:$h,environment_sha256:$p,cursor:$s[0].next_cursor}' >"$tmp/cursor.json"
+jq -n --arg c "$SLR_ISSUER_CONSUMER" --arg g "$SLR_ISSUER_CAMPAIGN" --arg h "$SLR_GOLDEN_LEAN_HEAD" --arg p "$SLR_TRUSTED_JMD_NIX_ENVIRONMENT_SHA256" --arg driver "$SLR_ISSUER_DRIVER_SHA256" --slurpfile s "$tmp/step.json" '
+ {consumer_ref:$c,campaign_ref:$g,golden_head:$h,environment_sha256:$p,driver_sha256:$driver,cursor:$s[0].next_cursor}' >"$tmp/cursor.json"
 mv -f -- "$tmp/cursor.json" "$state"
 cat "$tmp/step.json"

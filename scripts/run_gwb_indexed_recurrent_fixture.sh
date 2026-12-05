@@ -48,17 +48,48 @@ C="$SLR_CONSUMER_REF";G="$SLR_CAMPAIGN_REF"
 stage scope-before "$DRIVER" "$RUN/scratch" inspect-indexed "$C" "$G"
 jq -e --arg c "$C" --arg g "$G" '.consumer_ref==$c and .campaign_ref==$g and
  .candidate_only==true and .attempted>=2221' "$RUN/scope-before.json" >/dev/null
+# Keep the exact traversal coordinate across bounded invocations. It is
+# not semantic state: a crash before rename safely replays the PG transition.
+state="$OUT/gwb-recurrent-cursor.json"
+attempted="$(jq -er '.attempted|select(type=="number" and floor==.)' "$RUN/scope-before.json")"
+binding="$(jq -nc --arg h "$SLR_EXPECTED_HEAD" --arg gh "$SLR_GOLDEN_LEAN_HEAD" \
+ --arg c "$C" --arg g "$G" --arg bc "$SLR_GWB_BOOK_CONSUMER" --arg r "$rev" --arg p "$parser" --arg sha "$source_sha" \
+ --arg driver "$(jq -er .driver_sha256 "$SLR_P0_BUILD_RECEIPT")" --arg cli "$(jq -er .cli_sha256 "$SLR_P0_BUILD_RECEIPT")" \
+ --argjson n "$attempted" --argjson acquire "$([[ ${#acq[@]} == 1 ]] && echo true || echo false)" \
+ '{head:$h,golden_head:$gh,consumer:$c,campaign:$g,book_consumer:$bc,book_revision:$r,book_parser:$p,book_sha:$sha,driver_sha:$driver,cli_sha:$cli,attempted:$n,acquire:$acquire}')"
 article="";book_cursor="";article_done=false;book_done=false
+if [[ -f "$state" ]];then
+ jq -e --argjson binding "$binding" '
+   .schema=="slr.gwb-recurrent-cursor.v1" and .binding==$binding and
+   ([.article,.book]|all(has("cursor") and (.done|type=="boolean") and
+      (if .done then .cursor==null else (.cursor=="" or (.cursor|type=="object")) end)))' "$state" >/dev/null
+ article="$(jq -c '.article.cursor' "$state")";[[ "$article" != '""' ]] || article=""
+ book_cursor="$(jq -c '.book.cursor' "$state")";[[ "$book_cursor" != '""' ]] || book_cursor=""
+ article_done="$(jq -r '.article.done' "$state")";book_done="$(jq -r '.book.done' "$state")"
+fi
+checkpoint(){
+ local a="$article" b="$book_cursor"
+ [[ -n "$a" ]] || a='""'; [[ -n "$b" ]] || b='""'
+ jq -n --argjson binding "$binding" --argjson a "$a" --argjson b "$b" \
+    --argjson ad "$article_done" --argjson bd "$book_done" \
+    '{schema:"slr.gwb-recurrent-cursor.v1",binding:$binding,article:{cursor:$a,done:$ad},book:{cursor:$b,done:$bd}}' >"$RUN/cursor.tmp"
+ mv -f -- "$RUN/cursor.tmp" "$state"
+}
+checkpoint
 for ((i=1;i<=STEPS;i++));do
  if [[ "$article_done" == false ]];then
    stage "article-$i" "$DRIVER" "$RUN/scratch" dispatch-indexed-recurrent "$C" "$G" "$SLR_GOLDEN_LEAN_HEAD" "$SLR_GOLDEN_LEAN_ROOT" "$article" --commit "${acq[@]}"
+   jq -e 'has("next_cursor") and (.next_cursor==null or (.next_cursor|type=="object")) and .global_frontier_complete==false' "$RUN/article-$i.json" >/dev/null
    article="$(jq -c '.next_cursor' "$RUN/article-$i.json")"
    [[ "$article" != null ]] || article_done=true
+   checkpoint
  fi
  if [[ "$book_done" == false ]];then
    stage "book-$i" "$DRIVER" "$RUN/scratch" dispatch-registered-source-recurrent "$SLR_GWB_BOOK_CONSUMER" "$rev" "$parser" "$book_cursor" --commit "${acq[@]}"
+   jq -e 'has("next_cursor") and (.next_cursor==null or (.next_cursor|type=="object")) and .global_frontier_complete==false' "$RUN/book-$i.json" >/dev/null
    book_cursor="$(jq -c '.next_cursor' "$RUN/book-$i.json")"
    [[ "$book_cursor" != null ]] || book_done=true
+   checkpoint
  fi
  [[ "$article_done" != true || "$book_done" != true ]] || break
 done
@@ -67,6 +98,13 @@ jq -e --slurpfile b "$RUN/scope-before.json" '.attempted==$b[0].attempted' "$RUN
 stage article-mp "$DRIVER" "$RUN/scratch" mp-audit-indexed "$C"
 stage book-mp "$DRIVER" "$RUN/scratch" mp-audit-indexed "$SLR_GWB_BOOK_CONSUMER"
 holds=()
+for audit in article-mp book-mp;do
+ if ! jq -e '.schema=="slr.native-indexed-mp-explicit-audit.v2" and .full_rebuild_reference_checked==true
+   and .transpose_support_frequency_scope_hashes_checked==true and (.owner_order|type=="array" and length>0)
+   and .whole_campaign_mp_coverage_paid==false and .candidate_only==true' "$RUN/$audit.json" >/dev/null;then
+    holds+=("$audit-nonvacuous-reference")
+ fi
+done
 if [[ -n "${SLR_GWB_PARITY_PUBLICATION:-}" ]];then
  jq -e --arg r "$rev" --arg p "$parser" --arg s "$source_sha" '.schema=="slr.native-source-relation-prefix.v1"
  and .source_revision_ref==$r and .parser_run_ref==$p and .source_sha256==$s and .candidate_only==true and .world_truth_paid==false
@@ -88,7 +126,7 @@ printf '%s\n' "${holds[@]}" >"$RUN/holds.txt"
 reference_observed=false
 if [[ ${#holds[@]} == 0 ]];then reference_observed=true;fi
 holds_json="$(jq -n --args '$ARGS.positional' "${holds[@]}")"
-jq -n --arg head "$SLR_EXPECTED_HEAD" --argjson a "$article" --argjson b "$book_cursor" \
+jq -n --arg head "$SLR_EXPECTED_HEAD" --argjson a "${article:-null}" --argjson b "${book_cursor:-null}" \
  --argjson ad "$article_done" --argjson bd "$book_done" --argjson observed "$reference_observed" --argjson holds "$holds_json" \
  '{schema:"slr.gwb-indexed-recurrent-fixture.v1",runtime_head:$head,article_next_cursor:$a,book_next_cursor:$b,
  article_sweep_exhausted:$ad,book_sweep_exhausted:$bd,adopted_attempt_count_unchanged:true,
