@@ -1148,3 +1148,30 @@ an alternative. Require local manifest bytes pinned by
 SLR_H9_SNAPSHOT_SHA256 in addition to source-ref/epoch configuration; the
 actual remote shard integrity and freshness metadata remain deployment
 requirements. Source fixtures not run; no live PG or Rust toolchain here.
+
+
+## Independent recurrent issuer and GWB-only integrated fixture
+
+The trusted issuer now traverses retained operations with its own bounded
+cursor, issuing or reopening one exact ready application per work unit via
+the existing protected independent issuer. It is not run under the ordinary
+runtime role. The original kernel/receipt and source-currentness checks are
+unchanged. A sweep boundary is not global proof closure.
+
+The GWB-only operator fixture is reachable through run_recursive_p0_acceptance.sh
+--gwb --commit [--acquire]. It interleaves bounded original campaign and
+pinned generic book steps, observes unchanged adopted attempt count, audits
+original indexed MP, compares an explicitly supplied original book reference
+publication with exact source/parser/hash pins and invokes the original typed
+query consumers. The build receipt optionally includes the same-head native
+CLI (SLR_BUILD_GWB=1). The fixture creates observations only and never
+asserts acceptance: its terminal exit remains HOLD. No six-workload gate,
+new campaign or parser execution. The original reference publication and
+independent pair locators must be supplied from real evidence; the historical
+partial book receipt cannot stand in for whole-document reference parity.
+
+Remaining: live GWB registration inventory and unsupported H9 representations,
+non-planner H3 producer execution, full transitive changed-output convergence,
+complete book reference/source coverage, ITIR native integrated readback,
+trusted issuer deployment, actual compilation and local PG/kernel execution.
+No executed acceptance and no operator run release in this tranche.

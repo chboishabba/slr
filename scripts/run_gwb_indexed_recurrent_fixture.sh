@@ -43,7 +43,7 @@ stage(){ local name="$1";shift;printf '[gwb] %s\n' "$name" >&2
  jq -e 'type=="object"' "$RUN/$name.json.tmp" >/dev/null
  mv "$RUN/$name.json.tmp" "$RUN/$name.json"; }
 book=artifacts/gwb/v8-receipt-inspection.json
-rev="$(jq -er .source_revision_ref "$book")";parser="$(jq -er .parser_run_ref "$book")"
+rev="$(jq -er .source_revision_ref "$book")";parser="$(jq -er .parser_run_ref "$book")";source_sha="$(jq -er .source_sha256 "$book")"
 C="$SLR_CONSUMER_REF";G="$SLR_CAMPAIGN_REF"
 stage scope-before "$DRIVER" "$RUN/scratch" inspect-indexed "$C" "$G"
 jq -e --arg c "$C" --arg g "$G" '.consumer_ref==$c and .campaign_ref==$g and
@@ -68,8 +68,8 @@ stage article-mp "$DRIVER" "$RUN/scratch" mp-audit-indexed "$C"
 stage book-mp "$DRIVER" "$RUN/scratch" mp-audit-indexed "$SLR_GWB_BOOK_CONSUMER"
 holds=()
 if [[ -n "${SLR_GWB_PARITY_PUBLICATION:-}" ]];then
- jq -e --arg r "$rev" --arg p "$parser" '.schema=="slr.native-source-relation-prefix.v1"
- and .source_revision_ref==$r and .parser_run_ref==$p and .candidate_only==true and .world_truth_paid==false
+ jq -e --arg r "$rev" --arg p "$parser" --arg s "$source_sha" '.schema=="slr.native-source-relation-prefix.v1"
+ and .source_revision_ref==$r and .parser_run_ref==$p and .source_sha256==$s and .candidate_only==true and .world_truth_paid==false
  and ([.numeric_run_ref,.document_ref,.snapshot_ref,.packet_sha256,.source_sha256]|all(type=="string" and length>0))' "$SLR_GWB_PARITY_PUBLICATION" >/dev/null
  mapfile -t args < <(jq -r --arg c "$SLR_GWB_BOOK_CONSUMER" '[.source_revision_ref,.parser_run_ref,$c,.numeric_run_ref,.document_ref,.snapshot_ref,.packet_sha256,.source_sha256][]' "$SLR_GWB_PARITY_PUBLICATION")
  if ! stage source-parity "$BIN" numeric-pnf-native source-report-discovery-parity "${args[@]}" ||

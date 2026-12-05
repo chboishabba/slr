@@ -287,7 +287,7 @@ fn ready_application_pages_keep_unpaid_coordinates_and_skip_missing_input(){
 
 // Separate trusted issuer sweep. The cursor is only an observation of where
 // to continue; each issuance reopens and checks the current PG demand.
-fn issue_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,golden_root:&str,cursor:&str)->Res<Value>{
+fn issue_recurrent(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,head:&str,golden_root:&str,cursor:&str)->Res<Value>{
     use sensiblaw_pg_source_store::{check_native_jmd_issuer,next_deferred_provider_operation};
     check_native_jmd_issuer(db)?;
     if cursor.len()>4096{return Err("issuer cursor bound".into());}
