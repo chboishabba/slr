@@ -12,7 +12,40 @@ fn quote(s:&str)->Res<String>{
     if s.is_empty()||s.chars().any(char::is_control)||s.len()>4096{return Err("invalid Zelph query text".into());}
     Ok(format!("\"{}\"",s.replace('\\',"\\\\").replace('"',"\\\"")))
 }
-fn entity_id(s:&str)->Option<i64>{s.strip_prefix('Q')?.parse::<i64>().ok().filter(|v|*v>0)}
+fn entity_id(s:&str)->Option<i64>{
+    let digits=s.strip_prefix('Q')?;
+    if digits.starts_with('0')||digits.is_empty()||!digits.bytes().all(|b|b.is_ascii_digit()){return None;}
+    digits.parse::<i64>().ok().filter(|v|*v>0)
+}
+fn exact_decimal_integer(s:&str)->Option<i64>{
+    let (whole,fraction)=s.split_once('.').unwrap_or((s,""));
+    if !fraction.bytes().all(|b|b==b'0')||s.ends_with('.') {return None;}
+    let digits=whole.strip_prefix('+').or_else(||whole.strip_prefix('-')).unwrap_or(whole);
+    if digits.is_empty()||!digits.bytes().all(|b|b.is_ascii_digit()){return None;}
+    whole.parse().ok()
+}
+fn exact_unitless_quantity(v:&Value)->Option<i64>{
+    if v["unit"]!="1"{return None;}
+    let amount=exact_decimal_integer(v["amount"].as_str()?)?;
+    for key in ["lowerBound","upperBound"]{
+        if let Some(bound)=v.get(key){
+            if exact_decimal_integer(bound.as_str()?)!=Some(amount){return None;}
+        }
+    }
+    Some(amount)
+}
+fn snapshot_property_value(cell:&str)->Option<NativeH9Value>{
+    let id=if let Some((id,suffix))=cell.split_once(char::is_whitespace){
+        let suffix=suffix.trim();
+        if !suffix.starts_with('(')||!suffix.ends_with(')'){return None;}
+        id
+    }else{cell};
+    if let Some(q)=entity_id(id){return Some(NativeH9Value::Entity(q));}
+    if !cell.is_empty()&&cell.bytes().all(|b|b.is_ascii_digit()){
+        return cell.parse::<i64>().ok().map(NativeH9Value::Numeric);
+    }
+    None
+}
 fn values_from_entity(q:&str,rev:u64,p:i64,raw:&[u8])->Res<Vec<NativeH9Value>>{
     parse_exact_entity_json(q,rev,raw)?;
     let v:Value=serde_json::from_slice(raw)?;
@@ -29,12 +62,18 @@ fn values_from_entity(q:&str,rev:u64,p:i64,raw:&[u8])->Res<Vec<NativeH9Value>>{
         let value=&snak["datavalue"]["value"];
         // No coercion of quantity units, dates, qualifiers, non-item ids or
         // arbitrary strings into a numeric coordinate. Those stay residual.
-        if snak["datatype"]!="wikibase-item"||value["entity-type"]!="item"{
-            return Err("held_unsupported_property_value".into());
+        match snak["datatype"].as_str(){
+            Some("wikibase-item") if value["entity-type"]=="item"=>{
+                let id=value["id"].as_str().and_then(entity_id).ok_or("invalid property item")?;
+                if value["numeric-id"].as_i64()!=Some(id){return Err("foreign property numeric item".into());}
+                out.insert(NativeH9Value::Entity(id));
+            }
+            Some("quantity")=>{
+                out.insert(NativeH9Value::Numeric(exact_unitless_quantity(value)
+                    .ok_or("held_noninteger_unit_or_uncertain_quantity")?));
+            }
+            _=>return Err("held_unsupported_property_value".into()),
         }
-        let id=value["id"].as_str().and_then(entity_id).ok_or("invalid property item")?;
-        if value["numeric-id"].as_i64()!=Some(id){return Err("foreign property numeric item".into());}
-        out.insert(NativeH9Value::Entity(id));
     }
     Ok(out.into_iter().collect())
 }
@@ -59,10 +98,7 @@ fn snapshot_values(q:&NativeH9Request,output:&str)->Res<Vec<NativeH9Value>>{
         if !in_results||line.is_empty(){continue;}
         if line.starts_with("--"){break;}
         let cell=line.split('\t').next().ok_or("invalid snapshot result")?.trim();
-        let first=cell.split_whitespace().next().ok_or("empty snapshot value")?;
-        if let Some(id)=entity_id(first){out.insert(NativeH9Value::Entity(id));}
-        else if let Ok(x)=cell.parse::<i64>(){out.insert(NativeH9Value::Numeric(x));}
-        else{return Err("held_unsupported_snapshot_property_value".into());}
+        out.insert(snapshot_property_value(cell).ok_or("held_unsupported_snapshot_property_value")?);
     }
     if !in_results{return Err("missing snapshot query result header".into());}
     Ok(out.into_iter().collect())
@@ -91,7 +127,16 @@ fn snapshot(root:&Path,q:&NativeH9Request,exe:&str,source:&str,reference:&str,so
         if raw.len()>4*1024*1024||stderr.len()>1024*1024{return Err("snapshot result byte bound".into());}
         let stdout=std::str::from_utf8(&raw)?;
         let diagnostic=std::str::from_utf8(&stderr)?;
-        if !status.success()||stdout.contains("Error in line")||diagnostic.contains("Error in line"){
+        let missing=q.kind==1&&stdout.split_once("__SL_H9_BEGIN__")
+            .and_then(|(_,tail)|tail.split_once("__SL_H9_END__"))
+            .is_some_and(|(body,_)|body.contains("No node found with name"));
+        // Original Zelph backend permits the scoped node-miss diagnostic.
+        // Errors outside that query window remain execution failures.
+        let outside_error=stdout.split_once("__SL_H9_BEGIN__")
+            .and_then(|(before,tail)|tail.split_once("__SL_H9_END__").map(|(_,after)|(before,after)))
+            .map_or(true,|(a,b)|a.contains("Error in line")||b.contains("Error in line"));
+        if !status.success()||outside_error||diagnostic.contains("Error in line")
+            ||(stdout.contains("Error in line")&&!missing){
             return Err("held_snapshot_execution_failed".into());
         }
         let values=snapshot_values(q,stdout)?;
@@ -185,4 +230,18 @@ fn snapshot_marker_scope_does_not_admit_banner_qid(){
     let output="https://www.wikidata.org/wiki/Q999\n__SL_H9_BEGIN__\nhttps://www.wikidata.org/wiki/Q42\n__SL_H9_END__";
     assert_eq!(snapshot_values(&q,output).unwrap(),vec![NativeH9Value::Entity(42)]);
     assert!(snapshot_values(&q,"https://www.wikidata.org/wiki/Q999").is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn original_snapshot_and_exact_quantity_contract(){
+    assert_eq!(snapshot_property_value("Q42 (Douglas Adams)"),Some(NativeH9Value::Entity(42)));
+    assert_eq!(snapshot_property_value("42"),Some(NativeH9Value::Numeric(42)));
+    for invalid in ["Q+42","Q042","Q42 arbitrary","Q42 (name) extra","-42","42.0"]{
+        assert_eq!(snapshot_property_value(invalid),None);
+    }
+    assert_eq!(exact_unitless_quantity(&json!({"amount":"+42.000","unit":"1","lowerBound":"+42","upperBound":"+42"})),Some(42));
+    for invalid in [json!({"amount":"+42.01","unit":"1"}),json!({"amount":"+42","unit":"http://www.wikidata.org/entity/Q11573"}),json!({"amount":"+42","unit":"1","lowerBound":"+41","upperBound":"+43"})]{
+        assert_eq!(exact_unitless_quantity(&invalid),None);
+    }
 }

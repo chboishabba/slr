@@ -61,7 +61,7 @@ fn scoped_rows(tx:&mut Transaction<'_>,c:&str,revision:&str,parser:&str,after:i6
         AND encode(ps.content_sha256,'hex')=i.source_sha256
         AND req.provider_id=1 AND req.request_kind IN(1,2)
         AND (($5::bigint IS NOT NULL AND req.request_id=$5) OR ($5 IS NULL AND req.request_id>$4 AND
-          (req.request_state IN(1,3,6) OR (req.request_state=4 AND req.lease_expires_at<CURRENT_TIMESTAMP))))
+          (req.request_state IN(1,2,3,6) OR (req.request_state=4 AND req.lease_expires_at<CURRENT_TIMESTAMP))))
         AND EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue h6
           WHERE h6.demand_id=i.demand_id AND h6.consumer_ref=i.consumer_ref AND h6.query_ref=i.query_ref
             AND h6.policy_ref=i.policy_ref AND h6.horizon=6 AND h6.work_state=2)
@@ -69,7 +69,9 @@ fn scoped_rows(tx:&mut Transaction<'_>,c:&str,revision:&str,parser:&str,after:i6
         AND EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_external_need n WHERE n.demand_id=m.demand_id
           AND n.consumer_ref=m.consumer_ref AND n.query_ref=m.query_ref AND n.policy_ref=m.policy_ref AND n.need_kind=m.need_kind
           AND n.provider_id=req.provider_id AND n.need_revision=req.request_revision AND n.active
-          AND n.label_symbol_id=req.label_symbol_id)
+          AND d.lexical_symbol_id=req.label_symbol_id
+          AND (req.request_kind=1 OR (n.need_kind=2 AND n.axis_kind=req.axis_kind
+            AND n.provider_property_numeric_id=req.provider_property_numeric_id)))
       GROUP BY req.request_id,label.symbol_text,subject.provider_numeric_id,i.source_revision_ref
       ORDER BY req.request_id LIMIT 33",&[&c,&revision,&parser,&after,&exact]).map_err(pg)
 }
@@ -132,7 +134,7 @@ where F:FnOnce(&NativeH9Request)->Result<NativeH9Product,String>{
         if !current_scope(&mut tx,c,&source,&scopes)?{continue;}
         let locked=tx.query_opt("SELECT label_symbol_id,world_entity_id FROM execution.semantic_pnf_external_request
           WHERE request_id=$1 AND request_revision=$2 AND minimum_source_epoch IS NOT DISTINCT FROM $3
-            AND (request_state IN(1,3,6) OR (request_state=4 AND lease_expires_at<CURRENT_TIMESTAMP))
+            AND (request_state IN(1,2,3,6) OR (request_state=4 AND lease_expires_at<CURRENT_TIMESTAMP))
           FOR UPDATE SKIP LOCKED",&[&q.request_id,&q.revision,&q.floor]).map_err(pg)?;
         let Some(locked)=locked else{continue;};
         let label:Option<i64>=locked.get(0);let world:Option<i64>=locked.get(1);
@@ -153,6 +155,8 @@ where F:FnOnce(&NativeH9Request)->Result<NativeH9Product,String>{
             return Ok(json!({"status":"h9_cache_reopened","request":q,"request_completed":done,
               "provider_calls":0,"next_after":next,"h9_processed":false}));
         }
+        // A stale state-2 marker is not evidence. Reprobe above, then lease
+        // exactly the same request if no compatible retained image exists.
         let changed=tx.execute("UPDATE execution.semantic_pnf_external_request SET request_state=4,lease_owner=$2,
           lease_expires_at=CURRENT_TIMESTAMP+interval '120 seconds',attempt_count=attempt_count+1,updated_at=CURRENT_TIMESTAMP
           WHERE request_id=$1",&[&q.request_id,&worker]).map_err(pg)?;
@@ -177,8 +181,9 @@ where F:FnOnce(&NativeH9Request)->Result<NativeH9Product,String>{
         request(row)==q&&current_scope(&mut tx,c,&row.get::<_,String>(8),&row.get::<_,Value>(9))?
     }else{false};
     if !still_current{
-        tx.execute("UPDATE execution.semantic_pnf_external_request SET request_state=1,lease_owner=NULL,
-          lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE request_id=$1",&[&q.request_id]).map_err(pg)?;
+        tx.execute("UPDATE execution.semantic_pnf_external_request SET request_state=CASE WHEN EXISTS(
+          SELECT 1 FROM execution.semantic_pnf_external_request_active_member_v1 m WHERE m.request_id=$1)
+          THEN 1 ELSE 8 END,lease_owner=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE request_id=$1",&[&q.request_id]).map_err(pg)?;
         tx.commit().map_err(pg)?;
         return Ok(json!({"status":"held_h9_observer_or_freshness_changed","request":q,"next_after":next,"h9_processed":false}));
     }

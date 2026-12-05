@@ -799,7 +799,7 @@ fn scoped_h9_discovery_rows(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,bindin
             WHERE n.demand_id=m.demand_id AND n.consumer_ref=m.consumer_ref
               AND n.query_ref=m.query_ref AND n.policy_ref=m.policy_ref AND n.need_kind=m.need_kind
               AND n.provider_id=req.provider_id AND n.need_revision=req.request_revision
-              AND n.label_symbol_id=req.label_symbol_id AND n.active)
+              AND d.lexical_symbol_id=req.label_symbol_id AND n.active)
         GROUP BY req.request_id,req.label_symbol_id,req.request_revision,k.record_key,k.payload_sha256
         ORDER BY req.request_id LIMIT $6",&[&c,&g,&op,binding,&after,&limit]).map_err(pg)
 }
