@@ -537,3 +537,34 @@ pub fn inspect_native_indexed_batch_moments(config:&crate::DatabaseConfig,consum
       "whole_campaign_mp_coverage_paid":false});
     tx.rollback()?;Ok(out)
 }
+
+/// Read the existing indexed owner and an immutable source-inventory pin.
+/// A warm pin observation is not an independent full-row rebuild.
+pub(crate) fn inspect_indexed_source_panel(config:&crate::DatabaseConfig,consumer:&str,
+    revision:&str,parser:&str,sha:&str,inventory:Option<&str>)->Result<Value,Error>{
+    let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start()?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'")?;
+    let installed:bool=tx.query_one("SELECT to_regclass('ingest.slr_source_batch_mp_head') IS NOT NULL
+        AND to_regclass('ingest.slr_source_batch_mp_support') IS NOT NULL",&[])?.get(0);
+    if !installed{return Ok(json!({"status":"held_missing_indexed_mp_owner"}));}
+    let head=tx.query_opt("SELECT revision,state_format,panel_sha256,panel FROM ingest.slr_source_batch_mp_head
+        WHERE consumer_ref=$1",&[&consumer])?;
+    let Some(head)=head else{return Ok(json!({"status":"held_missing_indexed_mp_owner"}));};
+    if head.get::<_,String>(1)!="indexed-v2"{return Ok(json!({"status":"held_missing_indexed_mp_owner"}));}
+    let panel=read_panel(&head.get::<_,Value>(3))?;
+    validate_panel(&panel)?;
+    if head.get::<_,String>(2)!=panel_digest(&panel)?{return Err(invariant());}
+    let key=digest(&(revision,parser,sha))?;
+    let row=tx.query_opt("SELECT source_revision_ref,parser_run_ref,source_sha256,inventory_sha256,scope_rows_sha256
+        FROM ingest.slr_source_batch_mp_scope WHERE consumer_ref=$1 AND scope_ref=$2",&[&consumer,&key])?;
+    let present=if let Some(row)=row{
+        if row.get::<_,String>(0)!=revision||row.get::<_,String>(1)!=parser||row.get::<_,String>(2)!=sha
+          ||row.get::<_,Option<String>>(4).is_none(){return Err(invariant());}
+        inventory.is_some_and(|i|row.get::<_,String>(3)==i)
+    }else{false};
+    tx.rollback()?;
+    Ok(json!({"status":if present{"retained_indexed_mp_scope_matches"}else{"indexed_mp_scope_requires_observation"},
+       "scope_ref":key,"revision":head.get::<_,i64>(0),"integer_panel":panel_value(&panel),
+       "full_reference_rebuilt":false,"writes_database":false,"candidate_only":true}))
+}

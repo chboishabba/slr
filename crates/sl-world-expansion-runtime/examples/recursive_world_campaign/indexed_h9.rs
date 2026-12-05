@@ -39,6 +39,8 @@ fn values_from_entity(q:&str,rev:u64,p:i64,raw:&[u8])->Res<Vec<NativeH9Value>>{
     Ok(out.into_iter().collect())
 }
 fn snapshot_values(q:&NativeH9Request,output:&str)->Res<Vec<NativeH9Value>>{
+    let (_,tail)=output.split_once("__SL_H9_BEGIN__").ok_or("missing snapshot query marker")?;
+    let (output,_)=tail.split_once("__SL_H9_END__").ok_or("missing snapshot end marker")?;
     if q.kind==1{
         if output.contains("No node found with name"){return Ok(vec![]);}
         let mut out=Vec::new();
@@ -69,12 +71,12 @@ fn snapshot(root:&Path,q:&NativeH9Request,exe:&str,source:&str,reference:&str,so
     if q.floor.is_some_and(|x|x>source_epoch){return Ok(None);}
     let source=quote(source)?;
     let body=if q.kind==1{
-        format!(".lang en\n.load-partial {source} left=none right=none nameOfNode=none\n.node {}\n.quit\n",
+        format!(".lang en\n.load-partial {source} left=none right=none nameOfNode=none\n%(print \"__SL_H9_BEGIN__\")\n.node {}\n%(print \"__SL_H9_END__\")\n.quit\n",
            quote(q.label.as_deref().ok_or("missing discovery label")?)?)
     }else{
         let id=q.subject.filter(|x|*x>0).ok_or("missing property subject")?;
         let p=q.property.filter(|x|*x>0).ok_or("missing property id")?;
-        format!(".load-partial {source} nameOfNode=none nodeOfName=none\n.import sparql\nsparql\nSELECT ?value WHERE {{ wd:Q{id} wdt:P{p} ?value . }}\n\n.quit\n")
+        format!(".load-partial {source} nameOfNode=none nodeOfName=none\n.import sparql\n%(print \"__SL_H9_BEGIN__\")\nsparql\nSELECT ?value WHERE {{ wd:Q{id} wdt:P{p} ?value . }}\n\n%(print \"__SL_H9_END__\")\n.quit\n")
     };
     let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
     let dir=root.join(format!("h9-snapshot-{}-{nonce}",std::process::id()));fs::create_dir(&dir)?;
@@ -141,9 +143,16 @@ fn dispatch_bound(root:&Path,db:&DatabaseConfig,c:&str,g:&str,op:&str,direct:Opt
         return Ok(json!({"status":"held_missing_snapshot_configuration","next_after":null,"h9_processed":false}));
     };
     let age:i64=age.parse()?;
-    if age<=0||age>epoch()?||reference.trim().is_empty()||!(source.ends_with(".json")||source.starts_with("hf://")){
-        return Err("invalid H9 snapshot configuration".into());
+    if age<=0||age>epoch()?||reference.trim().is_empty()||!source.ends_with(".json"){
+        return Err("H9 requires a local pinned partial-load manifest and actual source epoch".into());
     }
+    let expected=std::env::var("SLR_H9_SNAPSHOT_SHA256")?;
+    let manifest=fs::canonicalize(&source)?;
+    if fs::metadata(&manifest)?.len()>64*1024*1024||sha(&fs::read(&manifest)?)!=expected{
+        return Err("held_snapshot_manifest_digest_mismatch".into());
+    }
+    let source=manifest.to_str().ok_or("invalid manifest path")?.to_owned();
+    let reference=format!("{reference}:manifest-sha256:{expected}");
     let worker=format!("slr-h9:{}:{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos());
     let fetch=|q:&NativeH9Request|{
         let result=(||->Res<NativeH9Product>{
@@ -167,4 +176,13 @@ fn entity_property_keeps_best_rank_and_does_not_coerce_dates(){
     assert_eq!(values_from_entity("Q1",7,39,raw).unwrap(),vec![NativeH9Value::Entity(2)]);
     assert!(values_from_entity("Q1",7,580,raw).is_err());
     assert!(values_from_entity("Q1",8,39,raw).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn snapshot_marker_scope_does_not_admit_banner_qid(){
+    let q=NativeH9Request{request_id:1,kind:1,label:Some("test".into()),subject:None,property:None,axis:None,revision:1,floor:None};
+    let output="https://www.wikidata.org/wiki/Q999\n__SL_H9_BEGIN__\nhttps://www.wikidata.org/wiki/Q42\n__SL_H9_END__";
+    assert_eq!(snapshot_values(&q,output).unwrap(),vec![NativeH9Value::Entity(42)]);
+    assert!(snapshot_values(&q,"https://www.wikidata.org/wiki/Q999").is_err());
 }

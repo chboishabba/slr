@@ -967,7 +967,7 @@ fn retained_h9_search_inverse_holds_empty_and_partial_without_erasing_candidates
 fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,golden_root:&str,
     cursor:&str,acquire:bool)->Res<Value>{
     use sensiblaw_pg_source_store::{next_deferred_provider_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric_checked_after};
-    const PHASES:[&str;8]=["registered-catchup","enrichment","numeric","formal-admission","formal-source","focused-acquisition","h9-retained-discovery","h9-provider"];
+    const PHASES:[&str;9]=["registered-catchup","enrichment","numeric","formal-admission","formal-source","focused-acquisition","h9-retained-discovery","h9-provider","mp-source-panel"];
     if cursor.len()>4096{return Err("recurrent cursor bound".into());}
     let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
     let (op,phase,after)=if raw.is_null(){
@@ -1005,6 +1005,12 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
             value
         }
         7 if acquire=>super::indexed_h9::dispatch(root,db,c,g,&op,if after.is_empty(){0}else{after.parse()?})?,
+        8=>{
+            let representation=sensiblaw_pg_source_store::inspect_native_source_representation(db,c,g,&op)?
+                .ok_or("missing sealed source representation")?;
+            sensiblaw_pg_source_store::materialize_native_candidate_delta_panel_if_needed(db,c,required(&representation,"delta_ref")?,
+                &sensiblaw_proof_search_loop::world_observation::source_report_batch_feature_row)?
+        }
         4|5|7=>json!({"status":"held_explicit_acquisition_authorization_required","provider_called":false}),
         _=>return Err("invalid recurrent phase".into()),
     };
@@ -1037,14 +1043,16 @@ fn dispatch_source_recurrent(root:&Path,db:&DatabaseConfig,c:&str,revision:&str,
             Some(&sensiblaw_proof_search_loop::incremental_envelope::recompose_native_identity_projection))?,
         1 if acquire=>super::indexed_h9::dispatch_source(root,db,c,revision,parser,if after.is_empty(){0}else{after.parse()?})?,
         1=>json!({"status":"held_explicit_acquisition_authorization_required","provider_called":false}),
+        2=>sensiblaw_pg_source_store::materialize_native_registered_source_panel(db,c,revision,parser,
+            &sensiblaw_proof_search_loop::world_observation::source_report_batch_feature_row)?,
         _=>return Err("invalid source recurrent phase".into())
     };
     let next=if let Some(after)=result["next_after"].as_str(){Some((phase,after))}
-        else if phase==0{Some((1,""))}else{None};
+        else if phase<2{Some((phase+1,""))}else{None};
     let next=next.map(|(phase,after)|json!({"consumer_ref":c,"source_revision_ref":revision,"parser_run_ref":parser,
         "acquire":acquire,"phase":phase,"after":after}));
     Ok(json!({"schema":"slr.registered-source-recurrent-step.v1","consumer_ref":c,"source_revision_ref":revision,
-        "parser_run_ref":parser,"phase":if phase==0{"numeric"}else{"h9-provider"},
+        "parser_run_ref":parser,"phase":match phase{0=>"numeric",1=>"h9-provider",_=>"mp-source-panel"},
         "result":result,"next_cursor":next,"sweep_exhausted":next.is_none(),
         "global_frontier_complete":false,"full_workload_acceptance_paid":false}))
 }

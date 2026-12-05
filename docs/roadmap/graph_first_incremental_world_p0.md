@@ -1131,3 +1131,20 @@ numerical interval hashes. This continues already registered book work;
 missing original registration or incomplete parser scope still needs its
 original producer, not an automatic invented demand. No live GWB inventory
 or local DB/compile execution performed.
+
+
+## Recurrent original batch MP and snapshot pin guard
+
+Add the existing indexed batch panel to article and generic source recurrence.
+For an article with a sealed exact inventory, inspect the existing scope pin
+and panel digest first; matching retained inventory requires no source rebuild.
+Missing scope invokes the same indexed signed row producer. Generic sources
+use the same original source report batch image (complete recorded parser
+coverage required). Missing indexed migration remains a hold, not silently
+created in the hot path. This is MP over original PNF batches, not a new
+identity-conditioned feature model. Full reference audit still explicit.
+H9 Zelph output is limited to explicit query markers; a banner QID is not
+an alternative. Require local manifest bytes pinned by
+SLR_H9_SNAPSHOT_SHA256 in addition to source-ref/epoch configuration; the
+actual remote shard integrity and freshness metadata remain deployment
+requirements. Source fixtures not run; no live PG or Rust toolchain here.

@@ -6668,6 +6668,43 @@ pub fn materialize_native_candidate_delta_panel(
         "candidate_only":true,"proof_payment_created":false}))
 }
 
+
+/// Generic retained-source MP producer, sharing the original batch-panel
+/// kernel with the article route. Source-specific semantics are not added.
+pub fn materialize_native_registered_source_panel(
+    config:&crate::DatabaseConfig,consumer:&str,revision:&str,parser:&str,
+    feature:&dyn Fn(&serde_json::Value)->Option<BTreeSet<String>>,
+)->Result<serde_json::Value,NativeNumericAuditError>{
+    let bad=||NativeNumericAuditError::ForeignSource;
+    let (source,_)=crate::generic_source_content_store::load_generic_text_source(config,revision).map_err(|_|bad())?;
+    let sha=source.content_digest_ref.strip_prefix("sha256:").ok_or_else(bad)?;
+    let status=crate::native_batch_moments::inspect_indexed_source_panel(config,consumer,revision,parser,sha,None)?;
+    if status["status"]=="held_missing_indexed_mp_owner"{return Ok(status);}
+    let (_,_,moments,graph)=query_native_source_report_transaction(config,revision,parser,consumer,
+        sha,&source.source_ref,&source.acquisition_receipt_ref,Some((feature,None,false)),|_,_,_|Ok(None))?;
+    if graph.is_some(){return Err(bad());}
+    Ok(serde_json::json!({"schema":"slr.native-registered-source-panel.v1",
+        "source_revision_ref":revision,"parser_run_ref":parser,"consumer_ref":consumer,
+        "moments":moments,"candidate_only":true,"full_reference_rebuilt":false}))
+}
+
+/// Retained sealed article source has an exact immutable inventory pin.
+pub fn materialize_native_candidate_delta_panel_if_needed(
+    config:&crate::DatabaseConfig,consumer:&str,delta_ref:&str,
+    feature:&dyn Fn(&serde_json::Value)->Option<BTreeSet<String>>,
+)->Result<serde_json::Value,NativeNumericAuditError>{
+    let sealed=crate::source_report_candidate_delta::reopen_native_source_candidate_delta(config,consumer,delta_ref)
+        .map_err(NativeNumericAuditError::CandidateGraphDelta)?;
+    let bad=||NativeNumericAuditError::ForeignSource;
+    let revision=sealed["source_revision_ref"].as_str().ok_or_else(bad)?;
+    let parser=sealed["parser_run_ref"].as_str().ok_or_else(bad)?;
+    let sha=sealed["source_sha256"].as_str().ok_or_else(bad)?;
+    let inventory=sealed["inventory_sha256"].as_str().ok_or_else(bad)?;
+    let status=crate::native_batch_moments::inspect_indexed_source_panel(config,consumer,revision,parser,sha,Some(inventory))?;
+    if status["status"]!="indexed_mp_scope_requires_observation"{return Ok(status);}
+    materialize_native_candidate_delta_panel(config,consumer,delta_ref,feature)
+}
+
 /// Same original source and checked PNF owners, but a bounded parser job
 /// window. All names and factors use the same borrowed evidence and the
 /// same read-only transaction. No global coverage or absence is paid.
