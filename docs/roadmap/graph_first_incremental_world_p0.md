@@ -953,3 +953,14 @@ reopening immutable artifact bytes. No new table, no transaction during
 kernel execution. Durable compiled bytes in the canonical corpus owner and
 Nix-cache restoration still need to be wired; existing Nix root must survive
 GC for reuse. Source-written, no executed acceptance.
+
+## Canonical checked module bytes (pre-run)
+
+Retain all generated compiled module parts by binary identity in the existing
+corpus.canonical_content owner, in the same serializable transaction as the
+protected application. The protected product binds the full module inventory.
+On reuse reopen actual PG bytes, restore collected immutable Nix cache at
+its original address, and compare every generated module before reuse.
+No new byte table. Old products without complete inventory remain held.
+Separate trusted issuer SELECT/INSERT on canonical content required; binary
+encoding schema and Nix restoration require local acceptance. No run/CI.

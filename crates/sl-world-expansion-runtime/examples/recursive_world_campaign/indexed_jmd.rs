@@ -759,7 +759,7 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
 fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,
     q:&str,rev:u64,head:&str,golden_root:&str,work:&str)->Res<()>{
     use std::os::unix::fs::{PermissionsExt,MetadataExt};
-    use sensiblaw_pg_source_store::{NativeJmdIssuerFence,check_native_jmd_issuer,read_issuer_compatible_jmd_product,issue_native_jmd_application};
+    use sensiblaw_pg_source_store::{NativeJmdIssuerFence,check_native_jmd_issuer,read_issuer_compatible_jmd_product,read_issuer_jmd_artifacts,issue_native_jmd_application};
     use sensiblaw_world_expansion_runtime::jmd_demand_source::{prepare_indexed_entity_batch_factored,reopen_factored_preparation,observe_resolved_import_bytes};
     check_native_jmd_issuer(db)?;
     let root=fs::canonicalize(root)?;
@@ -784,9 +784,23 @@ fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:
         return emit(json!({"status":"held_compatible_independent_producer_busy","kernel_invocations":0,"proof_payment_created":false}));
     };
     let reused=read_issuer_compatible_jmd_product(db,candidate,&trusted)?;
-    let (product,kernel_invocations)=if let Some(product)=reused{
-        reopen_nix_checked_artifact(&product,&trusted,Path::new(required(&product,"artifact_root")?))?;
-        (product,0)
+    let (product,kernel_invocations,compiled)=if let Some(product)=reused{
+        let bytes=read_issuer_jmd_artifacts(db,&product)?;
+        let expected_root=required(&product,"artifact_root")?;
+        if !Path::new(expected_root).try_exists()?{
+            let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+            let stage=root.join(format!("restore-checked-{}-{nonce}",std::process::id()));
+            fs::create_dir(&stage)?;
+            let bundle=stage.join("checked-artifacts");fs::create_dir(&bundle)?;
+            for (name,raw) in &bytes{write_atomic(&bundle.join(name),raw)?;}
+            let retained=nix_observe(&["store","add-path","--offline",bundle.to_str().ok_or("invalid bundle path")?])?;
+            if std::str::from_utf8(&retained)?.trim()!=expected_root{return Err("changed immutable artifact cache identity".into());}
+        }
+        for (name,raw) in &bytes{
+            if fs::read(Path::new(expected_root).join(name))?!=*raw{return Err("foreign immutable compiled module".into());}
+        }
+        reopen_nix_checked_artifact(&product,&trusted,Path::new(expected_root))?;
+        (product,0,None)
     }else{
         let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
         let batch=root.join(format!("independent-source-{}-{nonce}",std::process::id()));
@@ -808,6 +822,7 @@ fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:
         let mut artifacts=BTreeMap::<String,String>::new();
         let bundle=batch.join("checked-artifacts");fs::create_dir(&bundle)?;
         let mut all_compiled=BTreeMap::<String,Value>::new();
+        let mut compiled_bytes=BTreeMap::<String,Vec<u8>>::new();let mut compiled_total=0usize;
         for h in sources.keys(){
             let mut parts=BTreeMap::<String,String>::new();
             for kind in ["olean","olean.private","olean.server"]{
@@ -816,7 +831,10 @@ fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:
                 if fs::metadata(&file)?.len()>64*1024*1024{return Err("independent compiled byte bound".into());}
                 let bytes=fs::read(&file)?;let digest=sha(&bytes);
                 if kind=="olean"&&attempt["outcomes"][h]["olean_sha256"]!=digest{return Err("independent artifact changed".into());}
+                compiled_total=compiled_total.checked_add(bytes.len()).ok_or("compiled byte overflow")?;
+                if compiled_total>256*1024*1024{return Err("compiled bundle bound".into());}
                 write_atomic(&bundle.join(&name),&bytes)?;
+                compiled_bytes.insert(name,bytes);
                 parts.insert(kind.into(),digest.clone());
                 if h==leaf{artifacts.insert(kind.into(),digest);}
             }
@@ -825,7 +843,7 @@ fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:
         let artifact=artifacts.get("olean").ok_or("missing independent leaf artifact")?;
         let dependency=sha(&serde_json::to_vec(&json!({"schema":"slr.independent-jmd-dependencies.v1",
             "environment_sha256":trusted,"source_dag":manifest["factored_source_dag"],
-            "compiled_modules":all_compiled,"resolved_import_inventory":imports["inventory"]}))?);
+            "compiled_modules":&all_compiled,"resolved_import_inventory":imports["inventory"]}))?);
         // Immutable Nix execution cache, not another mutable runtime store.
         let path=bundle.to_str().ok_or("invalid artifact bundle path")?;
         let retained=nix_observe(&["store","add-path","--offline",path])?;
@@ -836,13 +854,13 @@ fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:
             "dependency_digest":dependency,"toolchain_sha256":env.identity["lean_toolchain_sha256"],
             "elaborated_type_sha256":theorem["elaborated_type_sha256"],"proof_witness_sha256":theorem["proof_witness_sha256"],
             "axiom_policy":"slr.lean-standard-axioms.v1","axioms":theorem["axioms"],
-            "nix_environment_sha256":trusted,"compiled_artifacts":artifacts,"artifact_root":artifact_root});
+            "nix_environment_sha256":trusted,"compiled_artifacts":artifacts,"compiled_module_content":all_compiled,"artifact_root":artifact_root});
         reopen_nix_checked_artifact(&product,&trusted,Path::new(artifact_root))?;
-        (product,sources.len()+1)
+        (product,sources.len()+1,Some(compiled_bytes))
     };
     check_head(&golden,head)?;
     if reopen_factored_preparation(db,&manifest)?["status"]!="preparation_current_at_reopen"{return Err("held_changed_independent_preparation".into());}
-    let mut issued=issue_native_jmd_application(db,c,g,op,q,rev,head,work,expected,candidate,&product)?;
+    let mut issued=issue_native_jmd_application(db,c,g,op,q,rev,head,work,expected,candidate,&product,compiled.as_ref())?;
     issued["kernel_invocations"]=json!(kernel_invocations);
     issued["compatible_checked_product_reused"]=json!(kernel_invocations==0);
     emit(issued)

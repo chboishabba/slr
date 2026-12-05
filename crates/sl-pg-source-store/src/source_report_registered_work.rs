@@ -504,12 +504,88 @@ pub fn read_issuer_compatible_jmd_product(config:&DatabaseConfig,candidate:&Valu
     tx.rollback().map_err(pg)?;Ok(result)
 }
 
+/// Every generated module part belongs to the protected product, not the
+/// application. The original corpus byte owner is the durable payload.
+fn compiled_inventory(product:&Value)->Result<std::collections::BTreeMap<String,String>,String>{
+    let rows=product["compiled_module_content"].as_object().ok_or("held_missing_compiled_inventory")?;
+    let leaf=field(product,"leaf_source_sha256")?;
+    if rows.is_empty()||rows.len()>129||rows.get(leaf)!=Some(&product["compiled_artifacts"]){
+        return Err("foreign compiled inventory".into());}
+    let mut files=std::collections::BTreeMap::new();
+    for (module,parts) in rows{
+        if module.len()!=64||!sha256_coordinate(module){return Err("invalid compiled module coordinate".into());}
+        let parts=parts.as_object().ok_or("invalid compiled module parts")?;
+        if !parts.contains_key("olean")||parts.keys().any(|k|!matches!(k.as_str(),"olean"|"olean.private"|"olean.server")){
+            return Err("invalid compiled artifact parts".into());}
+        for (kind,h) in parts{
+            let h=h.as_str().filter(|s|s.len()==64&&sha256_coordinate(s)).ok_or("invalid compiled digest")?;
+            files.insert(format!("Jmd_{module}.{kind}"),h.to_owned());
+        }
+    }
+    Ok(files)
+}
+fn read_compiled_bytes(tx:&mut Transaction<'_>,digest:&str)->Result<Vec<u8>,String>{
+    let key=format!("canonical:sha256:{digest}");
+    let row=tx.query_opt("SELECT payload,uncompressed_byte_length,encode(content_sha256,'hex'),encoding_ref,normalization_ref,compression_ref
+      FROM corpus.canonical_content WHERE canonical_ref=$1",&[&key]).map_err(pg)?.ok_or("held_missing_checked_artifact_bytes")?;
+    let size:i64=row.get(1);
+    if !(1..=64*1024*1024).contains(&size)||row.get::<_,String>(2)!=digest
+        ||row.get::<_,String>(3)!="binary"||row.get::<_,String>(4)!="identity"||row.get::<_,Option<String>>(5).is_some(){
+        return Err("foreign checked artifact canonical coordinate".into());}
+    let bytes:Vec<u8>=row.get::<_,Option<Vec<u8>>>(0).ok_or("held_evicted_checked_artifact_bytes")?;
+    if bytes.len() as i64!=size||format!("{:x}",Sha256::digest(&bytes))!=digest{return Err("changed compiled bytes".into());}
+    Ok(bytes)
+}
+pub fn read_issuer_jmd_artifacts(config:&DatabaseConfig,product:&Value)->Result<std::collections::BTreeMap<String,Vec<u8>>,String>{
+    let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    require_jmd_issuer(&mut tx)?;
+    let h=hash(product)?;
+    let exists:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM formal.referee_receipt
+      WHERE receipt_json->'slr_checked_product_binding'->>'checked_product_sha256'=$1
+        AND receipt_json->'slr_checked_product_binding'->'product'=$2)",&[&h,product]).map_err(pg)?.get(0);
+    if !exists{return Err("unissued checked product".into());}
+    let mut out=std::collections::BTreeMap::new();let mut total=0usize;
+    for (name,digest) in compiled_inventory(product)?{
+        let bytes=read_compiled_bytes(&mut tx,&digest)?;
+        total=total.checked_add(bytes.len()).ok_or("compiled bytes overflow")?;
+        if total>256*1024*1024{return Err("compiled bundle bound".into());}
+        out.insert(name,bytes);
+    }
+    tx.rollback().map_err(pg)?;Ok(out)
+}
+fn retain_compiled_bytes(tx:&mut Transaction<'_>,product:&Value,bytes:Option<&std::collections::BTreeMap<String,Vec<u8>>>)->Result<(),String>{
+    let files=compiled_inventory(product)?;
+    if let Some(bytes)=bytes{
+        if files.len()!=bytes.len(){return Err("compiled bundle membership mismatch".into());}
+        let mut total=0usize;
+        for (name,digest) in &files{
+            let raw=bytes.get(name).ok_or("missing compiled member")?;
+            total=total.checked_add(raw.len()).ok_or("compiled bytes overflow")?;
+            if raw.is_empty()||raw.len()>64*1024*1024||total>256*1024*1024{return Err("compiled bundle bound".into());}
+            let sha=Sha256::digest(raw);
+            if format!("{sha:x}")!=*digest{return Err("foreign compiled digest".into());}
+            let key=format!("canonical:sha256:{digest}");let size=raw.len() as i64;
+            tx.execute("INSERT INTO corpus.canonical_content(canonical_ref,content_sha256,encoding_ref,normalization_ref,compression_ref,payload,uncompressed_byte_length)
+              VALUES($1,$2,'binary','identity',NULL,$3,$4) ON CONFLICT(content_sha256,encoding_ref,normalization_ref) DO NOTHING",
+              &[&key,&&sha[..],&raw,&size]).map_err(pg)?;
+        }
+    }
+    for (name,digest) in files{
+        let raw=read_compiled_bytes(tx,&digest)?;
+        if bytes.and_then(|m|m.get(&name)).is_some_and(|b|b!=&raw){return Err("compiled canonical collision".into());}
+    }
+    Ok(())
+}
+
 /// Issue only from the separately deployed trusted native referee. This
 /// function is not callable by the normal runtime role. The trusted caller
 /// regenerated source and checked the kernel, or reopened a protected exact
 /// product; a fresh live preparation is checked again in the write tx.
 pub fn issue_native_jmd_application(config:&DatabaseConfig,c:&str,g:&str,op:&str,q:&str,rev:u64,
-    head:&str,work:&str,expected:&str,candidate:&Value,product:&Value)->Result<Value,String>{
+    head:&str,work:&str,expected:&str,candidate:&Value,product:&Value,
+    compiled:Option<&std::collections::BTreeMap<String,Vec<u8>>>)->Result<Value,String>{
     let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
@@ -560,6 +636,7 @@ pub fn issue_native_jmd_application(config:&DatabaseConfig,c:&str,g:&str,op:&str
         "slr_premise_binding":premise,"slr_checked_product_binding":{"schema":"slr.checked-product-binding.v1",
             "checked_product_sha256":checked,"product":product},"slr_jmd_application_binding":app});
     validate_checked_product(&receipt,candidate,&checked,work,expected,&d.demand_ref,&d.statement_digest,artifact)?;
+    retain_compiled_bytes(&mut tx,product,compiled)?;
     let inserted=tx.execute("INSERT INTO formal.referee_receipt(repo,sha,path,canonical_thread_id,receipt_json)
         VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",&[&repo,&head,&path,&thread,&receipt]).map_err(pg)?;
     let actual:Value=tx.query_one("SELECT receipt_json FROM formal.referee_receipt WHERE repo=$1 AND sha=$2 AND path=$3 AND canonical_thread_id=$4",
