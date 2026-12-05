@@ -928,3 +928,16 @@ trigger privileges on the named demand/evidence/nomination tables, CREATE on
 their schemas, and CREATEROLE. Deployment remains a separately administered
 trust boundary. Source fixture checks deterministic ready paging and no
 missing-input selection. No compilation, live DB, kernel or CI execution.
+
+## Original horizon receiver re-entry
+
+Audit original SensibLaw m110/m207: H3/H6 acknowledge only the original
+represented scope; H9 is not acknowledged by that function. Add exact
+planner-only H3 re-entry of an already observed candidate-only fibre; check
+all current universe members, original membership inverse, authority and
+prior outcome, then invoke the original H3 dependency/preference/advance
+owners. H9 reopens original structural admission and physical request
+coordinates without inventing external needs or marking H9 complete.
+Named-topic/foreign H3 producer, multi-demand scoped advance, original H9
+provider execution and automatic general signed convergence remain held.
+Source-written, not compiled or executed.

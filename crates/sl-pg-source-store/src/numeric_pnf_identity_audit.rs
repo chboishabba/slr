@@ -2104,9 +2104,80 @@ pub(crate) fn advance_registered_native_h6_tx(
         "current_validity":after,"candidate_only":true,"typed_coverage_paid":false,"formal_payment_paid":false}))
 }
 
-/// One bounded dispatch from the actual registered numerical queue.
-/// The original H6 producer owns acknowledgement. No generic closure is
-/// inferred from no ready H6 row, and unsupported H3/H9 debt stays pending.
+/// Re-enter only the original fully represented planner-owned H3 fibre.
+/// Unknown/native-specific producer atoms require their actual producer, not
+/// an acknowledgement based on a ready bit or equal candidate counts.
+fn advance_registered_planner_h3_tx(tx:&mut postgres::Transaction<'_>,demand:i64,run_ref:&str,doc_ref:&str,
+    consumer:&str,query:&str,policy:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let row=tx.query_one("SELECT r.run_id,r.document_id FROM execution.semantic_pnf_demand d
+      JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+      WHERE d.demand_id=$1 AND r.run_ref=$2 AND r.document_ref=$3",&[&demand,&run_ref,&doc_ref])?;
+    let run:i64=row.get(0);let doc:i64=row.get(1);
+    let held=|reason:&str|json!({"status":reason,"demand_id":demand,"h3_processed":false,"candidate_only":true,"formal_payment_paid":false});
+    let foreign:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue w
+      JOIN execution.semantic_pnf_demand d USING(demand_id) JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+      WHERE r.run_id=$1 AND r.document_id=$2 AND w.consumer_ref=$3 AND w.query_ref=$4 AND w.policy_ref=$5 AND w.demand_id<>$6)",
+      &[&run,&doc,&consumer,&query,&policy,&demand])?.get(0);
+    if foreign{return Ok(held("held_multi_demand_scope_requires_joint_advance"));}
+    let ready:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue
+      WHERE demand_id=$1 AND consumer_ref=$2 AND query_ref=$3 AND policy_ref=$4 AND horizon=3 AND work_state=1)",
+      &[&demand,&consumer,&query,&policy])?.get(0);
+    if !ready{return Ok(held("no_ready_h3_work"));}
+    ensure_native_h6_current_authority(tx,demand)?;
+    let inventory=native_h3_owner_inventory(tx,demand)?;
+    if !inventory.known_owner_inventory_exact||inventory.native_owned_atom_count!=0||!inventory.other_owner_evidence_ids.is_empty(){
+        return Ok(held("held_h3_requires_original_producer_revalidation"));}
+    let exact:bool=tx.query_one("SELECT execution.slr_native_candidate_only_authority_absent($1)
+      AND NOT EXISTS(SELECT 1 FROM execution.semantic_pnf_candidate_evidence e WHERE e.demand_id=$1 AND e.horizon=3 AND e.evidence_family<>1)
+      AND NOT EXISTS(SELECT 1 FROM execution.semantic_pnf_candidate_universe u WHERE u.demand_id=$1
+        AND NOT EXISTS(SELECT 1 FROM execution.slr_native_current_candidate_evidence_v1 e
+          WHERE e.demand_id=u.demand_id AND e.target_kind=u.target_kind AND e.target_id=u.target_id
+            AND e.horizon=3 AND e.evidence_family=1 AND e.evidence_ref='planner-membership:'||u.target_kind::text||':'||u.target_id::text))
+      AND EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_outcome o
+        WHERE o.demand_id=$1 AND o.consumer_ref=$2 AND o.query_ref=$3 AND o.policy_ref=$4 AND o.horizon=3
+          AND NOT o.proof_unique AND NOT o.consumer_sufficient)",&[&demand,&consumer,&query,&policy])?.get(0);
+    // This is re-entry of an already represented H3 outcome, never a
+    // substitute for first materialization of a source-specific producer.
+    if !exact{return Ok(held("held_missing_exact_prior_planner_h3"));}
+    let validity=reopen_native_h6_validity(tx,demand)?;
+    if !validity.current_projection_exact||!validity.original_consumer_authority_reconciled
+        ||validity.durable_nonmonotone_authority_pending{return Ok(held("held_h3_current_authority"));}
+    register_native_h3_dependencies(tx,demand,consumer,query,policy)?;
+    tx.query_one("SELECT execution.slr_refresh_native_preference($1,3::smallint)",&[&demand])?;
+    tx.query_one("SELECT execution.advance_numeric_pnf_horizon_work_for_consumer($1,$2,3::smallint,$3,$4,$5)",
+        &[&run,&doc,&consumer,&query,&policy])?;
+    let advanced:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue
+      WHERE demand_id=$1 AND consumer_ref=$2 AND query_ref=$3 AND policy_ref=$4 AND horizon=3 AND work_state=2)",
+      &[&demand,&consumer,&query,&policy])?.get(0);
+    if !advanced{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    Ok(json!({"status":"registered_planner_h3_reentered","demand_id":demand,"h3_processed":true,
+        "candidate_only":true,"typed_coverage_paid":false,"formal_payment_paid":false}))
+}
+
+/// H9 is an observation of the original explicit external contract and
+/// request frontier. No external need or provider completion is invented.
+fn inspect_registered_native_h9_tx(tx:&mut postgres::Transaction<'_>,demand:i64,run:&str,doc:&str,
+    consumer:&str,query:&str,policy:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let observed=observe_native_h9_readiness(tx,demand,run,doc)?;
+    let requests=tx.query("SELECT DISTINCT r.request_id,r.request_kind,r.request_state
+      FROM execution.semantic_pnf_external_request_member m JOIN execution.semantic_pnf_external_request r USING(request_id)
+      WHERE m.demand_id=$1 AND m.consumer_ref=$2 AND m.query_ref=$3 AND m.policy_ref=$4
+      ORDER BY r.request_id LIMIT 257",&[&demand,&consumer,&query,&policy])?;
+    let more=requests.len()>256;
+    let requests=requests.into_iter().take(256).map(|r|json!({"request_id":r.get::<_,i64>(0),
+        "request_kind":r.get::<_,i16>(1),"request_state":r.get::<_,i16>(2)})).collect::<Vec<_>>();
+    let admitted=observed.original_admission_rows.iter().any(|r|r.demand_id==demand
+        &&r.consumer_ref==consumer&&r.query_ref==query&&r.policy_ref==policy&&r.admitted);
+    Ok(json!({"status":if admitted{"held_original_h9_external_producer"}else{"held_no_admitted_h9_external_contract"},
+        "demand_id":demand,"h9_readiness":observed,"external_requests":requests,"more_external_requests":more,
+        "h9_processed":false,"provider_execution_performed":false,"formal_payment_paid":false,"candidate_only":true}))
+}
+
+/// One bounded dispatch from actual registered numerical work. Re-enter
+/// original planner H3 where its exact prior represented fibre is available;
+/// H6 invokes the original producer; H9 retains explicit admission debt.
 pub fn dispatch_indexed_registered_numeric(config:&crate::DatabaseConfig,c:&str,g:&str,op:&str)->Result<serde_json::Value,String>{
     use serde_json::json;
     let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
@@ -2135,7 +2206,7 @@ pub fn dispatch_indexed_registered_numeric(config:&crate::DatabaseConfig,c:&str,
             AND i.source_revision_ref=$2 AND i.parser_run_ref=$3)
         GROUP BY q.horizon ORDER BY q.horizon",&[&c,&revision,&parser]).map_err(pg)?
         .into_iter().map(|r|json!({"horizon":r.get::<_,i16>(0),"pending":r.get::<_,i64>(1)})).collect::<Vec<_>>();
-    let row=tx.query_opt("SELECT DISTINCT i.demand_id,i.run_ref,i.document_ref,i.query_ref,i.policy_ref
+    let rows=tx.query("SELECT DISTINCT i.demand_id,i.run_ref,i.document_ref,i.query_ref,i.policy_ref,q.horizon
         FROM execution.slr_native_consumer_source_interval i
         JOIN execution.semantic_pnf_consumer_horizon_work_queue q USING(demand_id,consumer_ref,query_ref,policy_ref)
         JOIN ingest.generic_source_revision gs ON gs.source_revision_ref=i.source_revision_ref
@@ -2143,33 +2214,43 @@ pub fn dispatch_indexed_registered_numeric(config:&crate::DatabaseConfig,c:&str,
         JOIN execution.semantic_pnf_demand d USING(demand_id)
         JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
         WHERE i.consumer_ref=$1 AND i.source_revision_ref=$2 AND i.parser_run_ref=$3
-          AND q.horizon=6 AND q.work_state=1 AND gs.document_ref=i.document_ref
+          AND q.horizon IN(3,6,9) AND q.work_state=1 AND gs.document_ref=i.document_ref
           AND gs.content_digest_ref='sha256:'||i.source_sha256 AND encode(p.content_sha256,'hex')=i.source_sha256
           AND r.run_ref=i.run_ref AND r.document_ref=i.document_ref
-          AND EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue h3
-            WHERE h3.demand_id=q.demand_id AND h3.consumer_ref=q.consumer_ref AND h3.query_ref=q.query_ref
-              AND h3.policy_ref=q.policy_ref AND h3.horizon=3 AND h3.work_state=2)
-        ORDER BY i.demand_id,i.run_ref,i.document_ref,i.query_ref,i.policy_ref LIMIT 1",
+          AND (q.horizon=3 OR EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue prior
+            WHERE prior.demand_id=q.demand_id AND prior.consumer_ref=q.consumer_ref AND prior.query_ref=q.query_ref
+              AND prior.policy_ref=q.policy_ref AND prior.horizon=q.horizon-3 AND prior.work_state=2))
+        ORDER BY q.horizon,i.demand_id,i.run_ref,i.document_ref,i.query_ref,i.policy_ref LIMIT 33",
         &[&c,&revision,&parser]).map_err(pg)?;
-    let Some(row)=row else{
-        tx.rollback().map_err(pg)?;
-        return Ok(json!({"status":"no_eligible_registered_h6_step","operation_ref":op,"pending_horizons":counts,
-            "numeric_closure_paid":false,"candidate_only":true}));
-    };
+    let more=rows.len()>32;
+    let mut held=Vec::new();
+    // Bound one mutating producer per work unit. Do not let unsupported
+    // earlier H3 work permanently prevent a later eligible H6 fibre.
+    for row in rows.into_iter().take(32){
     let demand:i64=row.get(0);let run:String=row.get(1);let doc:String=row.get(2);
-    let query:String=row.get(3);let policy:String=row.get(4);
+    let query:String=row.get(3);let policy:String=row.get(4);let horizon:i16=row.get(5);
     if let Err(reason)=crate::generic_source_content_store::check_scoped_source_selection_tx(&mut tx,c,&query,&policy,&revision){
-        tx.rollback().map_err(pg)?;
-        return Ok(json!({"status":"held_source_selection","reason":reason,"operation_ref":op,"demand_id":demand,
-            "pending_horizons":counts,"numeric_closure_paid":false,"candidate_only":true}));
+        held.push(json!({"status":"held_source_selection","reason":reason,"demand_id":demand,"horizon":horizon}));
+        continue;
     }
     tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))",&[&run,&doc]).map_err(pg)?;
-    let result=advance_registered_native_h6_tx(&mut tx,demand,&run,&doc,c,&query,&policy).map_err(|e|e.to_string())?;
+    if horizon==9{
+        let observed=inspect_registered_native_h9_tx(&mut tx,demand,&run,&doc,c,&query,&policy).map_err(|e|e.to_string())?;
+        held.push(observed);continue;
+    }
+    let result=if horizon==3{advance_registered_planner_h3_tx(&mut tx,demand,&run,&doc,c,&query,&policy)}
+        else{advance_registered_native_h6_tx(&mut tx,demand,&run,&doc,c,&query,&policy)}.map_err(|e|e.to_string())?;
     crate::generic_source_content_store::check_scoped_source_selection_tx(&mut tx,c,&query,&policy,&revision)?;
+    // Even a held producer can commit a genuine validity-journal change;
+    // return this observation rather than rolling back discovered debt.
     tx.commit().map_err(pg)?;
-    Ok(json!({"status":"registered_numeric_step_observed","operation_ref":op,"source_revision_ref":revision,
-        "query_ref":query,"policy_ref":policy,"pending_horizons_before":counts,"step":result,
-        "numeric_closure_paid":false,"candidate_only":true}))
+    return Ok(json!({"status":"registered_numeric_step_observed","operation_ref":op,"source_revision_ref":revision,
+        "query_ref":query,"policy_ref":policy,"horizon":horizon,"pending_horizons_before":counts,"step":result,
+        "held_before_step":held,"numeric_closure_paid":false,"candidate_only":true}));
+    }
+    tx.rollback().map_err(pg)?;
+    Ok(json!({"status":"held_or_no_eligible_registered_numeric_step","operation_ref":op,"pending_horizons":counts,
+        "held":held,"more_candidates":more,"numeric_closure_paid":false,"candidate_only":true}))
 }
 
 fn process_original_native_consumer_horizons(
