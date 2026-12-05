@@ -1229,6 +1229,8 @@ pub(crate) fn bind_source_enrichment_on_tx(tx:&mut Transaction<'_>,c:&str,revisi
                 if prior.get::<_,String>(0)!=sha||prior.get::<_,bool>(3)
                     ||!prev.as_array().ok_or("invalid prior image")?.iter().all(|e|current.contains(e))
                     ||!debt.iter().all(|e|prev_missing.as_array().is_some_and(|m|m.contains(e)))
+                    ||!current.iter().all(|e|prev.as_array().is_some_and(|p|p.contains(e))
+                        ||prev_missing.as_array().is_some_and(|m|m.contains(&e["record_key"])))
                     ||current.len()<=prev.as_array().ok_or("invalid prior image")?.len(){
                     return Err("nonmonotone discovery contribution".into());}
                 // Preserve the exact original total candidate-key image.

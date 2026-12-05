@@ -636,8 +636,12 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             emit(result)
         }
         "nominate-represented-source-work"=>{
-            if a.len()!=6||a[5]!="--commit"{return Err("nominate-represented-source-work CONSUMER CAMPAIGN OPERATION --commit".into());}
+            if !matches!(a.len(),6|7)||a.last().map(String::as_str)!=Some("--commit"){
+                return Err("nominate-represented-source-work CONSUMER CAMPAIGN OPERATION [DEMAND] --commit".into());}
             let db=load_database_config(None)?;
+            if a.len()==7{
+                return emit(sensiblaw_pg_source_store::nominate_native_registered_demand(&db,&a[2],&a[3],&a[4],&a[5])?);
+            }
             emit(sensiblaw_pg_source_store::nominate_native_represented_source_work(&db,&a[2],&a[3],&a[4])?)
         }
         "advance-indexed-source"=>{

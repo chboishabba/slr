@@ -841,3 +841,15 @@ Source-only implementation; no partial search-page publication yet, still
 full source report reopening per bounded contribution, and full signed
 consumer convergence remains unpaid. Explicit migration/fixture acceptance
 required; no Rust/PG/CI execution.
+
+## Pre-run B/C: selected late-registration inverse and contribution hardening
+
+Existing nominate-represented-source-work accepts an optional exact live
+formal DEMAND. Reopen the original formal registry by key, then check only
+its source revisions against the representation and sealed entity inverse.
+Nominate that demand through the same immutable owner; no provider call,
+full discovery inventory scan or synthetic evidence. Missing match holds.
+This is an explicit receiver for the late-registration event, not automatic
+registration-to-all-consumers dispatch. Tighten partial enrichment successor
+check so each new entity must have belonged to the prior missing image, not
+just preserve its cardinality. No new table/queue, no executed tests.

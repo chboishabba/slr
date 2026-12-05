@@ -146,9 +146,16 @@ fn nominate_on_anchor(tx:&mut Transaction<'_>,consumer:&str,revision:&str,g:&str
     // direct registered-source incidence. No replacement is inferred here.
     let demands=sensiblaw_formal_proof_bridge::load_open_source_demands_tx(
         tx,consumer,&[revision.to_owned()]).map_err(|e|e.to_string())?;
+    nominate_selected_on_anchor(tx,consumer,revision,g,op,step,representation,provider,demands)
+}
+fn nominate_selected_on_anchor(tx:&mut Transaction<'_>,consumer:&str,revision:&str,g:&str,op:&str,
+    step:&Value,representation:Option<&str>,provider:Option<(&str,&str)>,
+    demands:Vec<sensiblaw_formal_proof_bridge::FormalProofDemand>)->Result<Value,String>{
     if demands.len()>4096{return Err("registered source demand bound exceeded".into());}
     let mut payload=Vec::new();
     for d in demands{
+        if d.consumer_ref!=consumer||!d.source_revision_refs.iter().any(|r|r==revision){
+            return Err("foreign registered source demand".into());}
         let id=d.demand_ref.clone();
         let mut v=json!({"schema":"slr.registered-source-publication-work.v1","consumer_ref":consumer,
             "campaign_ref":g,"operation_ref":op,"step_ref":step,"source_revision_ref":revision,
@@ -239,6 +246,50 @@ pub fn nominate_native_represented_source_work(config:&DatabaseConfig,c:&str,g:&
     let result=nominate_represented_source_work_on_tx(&mut tx,c,&revision,g,op,&delta)?;
     tx.commit().map_err(pg)?;Ok(result)
 }
+/// Catch up a newly registered exact demand using its actual source refs,
+/// not a scan of the operation's discovery inventory. Reuse the same
+/// immutable nomination owner. A missing exact product is not a payment.
+pub fn nominate_native_registered_demand(config:&DatabaseConfig,c:&str,g:&str,op:&str,demand:&str)->Result<Value,String>{
+    let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    let row=tx.query_opt("SELECT r.delta_ref,d.source_revision_ref
+      FROM ingest.source_report_source_representation r
+      JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+      JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
+      JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+      WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.operation_ref=$3 AND d.sealed FOR UPDATE OF h",
+      &[&c,&g,&op]).map_err(pg)?.ok_or("missing sealed representation scope")?;
+    let delta:String=row.get(0);let article:String=row.get(1);
+    let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(&mut tx,&[demand.to_owned()]).map_err(|e|e.to_string())?;
+    let d=demands.first().ok_or("missing live registered demand")?;
+    if d.consumer_ref!=c{return Err("foreign registered consumer".into());}
+    if d.source_revision_refs.len()>128{return Err("registered source reference bound".into());}
+    if d.source_revision_refs.iter().any(|s|s==&article){
+        let result=nominate_selected_on_anchor(&mut tx,c,&article,g,op,&Value::Null,Some(&delta),None,demands)?;
+        tx.commit().map_err(pg)?;return Ok(result);
+    }
+    let mut matched=None;
+    for revision in &d.source_revision_refs{
+        let Some((q,rev))=crate::indexed_jmd_checkpoint::wikidata_pin(revision) else{continue;};
+        let Some(pin)=crate::indexed_jmd_checkpoint::read_indexed_jmd_entity_tx(&mut tx,c,g,op,q,Some(rev))? else{continue;};
+        let sha=field(&pin,"provider_sha256")?;
+        let plain=serde_json::to_string(q).map_err(|e|e.to_string())?;
+        let exact=serde_json::to_string(&(q,rev)).map_err(|e|e.to_string())?;
+        let key:String=tx.query_one("SELECT record_key FROM ingest.source_report_sealed_entity_provider
+          WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND payload_sha256=$4
+            AND record_key IN ($5,$6) ORDER BY record_key COLLATE \"C\" LIMIT 1",
+          &[&c,&g,&op,&sha,&plain,&exact]).map_err(pg)?.get(0);
+        matched=Some((revision.clone(),key,sha.to_owned()));break;
+    }
+    let Some((revision,key,sha))=matched else{
+        tx.rollback().map_err(pg)?;
+        return Ok(json!({"status":"held_no_compatible_sealed_registered_source","demand_ref":demand,"candidate_only":true,"proof_payment_created":false}));
+    };
+    let result=nominate_selected_on_anchor(&mut tx,c,&revision,g,op,&Value::Null,Some(&delta),Some((&key,&sha)),demands)?;
+    tx.commit().map_err(pg)?;Ok(result)
+}
+
 /// Exact historical nomination readback only. Consumers must reopen the
 /// original live demand and use the existing authenticated wake/coverage
 /// owner; this receipt is never authority or a payment.

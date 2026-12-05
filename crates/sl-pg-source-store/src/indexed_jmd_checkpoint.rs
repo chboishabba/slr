@@ -52,7 +52,7 @@ fn read_indexed_jmd_entity_requested(db:&DatabaseConfig,c:&str,g:&str,op:&str,qi
  let pin=read_indexed_jmd_entity_tx(&mut tx,c,g,op,qid,rev)?.ok_or("no compatible sealed entity provider record")?;
  tx.rollback().map_err(pg)?;Ok(pin)
 }
-fn read_indexed_jmd_entity_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,qid:&str,rev:Option<u64>)->Result<Option<Value>,String>{
+pub(crate) fn read_indexed_jmd_entity_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,qid:&str,rev:Option<u64>)->Result<Option<Value>,String>{
  let key=serde_json::to_string(qid).map_err(|e|e.to_string())?;
  let exact=rev.map(|r|serde_json::to_string(&(qid,r))).transpose().map_err(|e|e.to_string())?;
  let rows=tx.query("SELECT DISTINCT p.payload_sha256,b.byte_count FROM ingest.source_report_sealed_entity_provider p
@@ -139,7 +139,7 @@ pub fn record_indexed_jmd_replay(db:&DatabaseConfig,c:&str,q:&str,rev:u64,head:&
 
 
 /// Strict source-coordinate inverse; never infer a revision from a QID or text.
-fn wikidata_pin(s:&str)->Option<(&str,u64)>{
+pub(crate) fn wikidata_pin(s:&str)->Option<(&str,u64)>{
  let mut parts=s.split(':');
  if parts.next()? != "wikidata"{return None;}
  let q=parts.next()?;
