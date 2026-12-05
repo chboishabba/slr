@@ -2379,6 +2379,54 @@ pub fn dispatch_indexed_registered_numeric_checked_after(config:&crate::Database
     checker:Option<&dyn Fn(&serde_json::Value)->Result<serde_json::Value,String>>)->Result<serde_json::Value,String>{
     dispatch_registered_numeric_bound_after(config,c,g,op,None,after,checker)
 }
+/// Read the original registered work queue for an exact source/parser pair.
+ /// No scheduling, acquisition, proof payment or mutation.
+pub fn inspect_registered_numeric_source_frontier(config:&crate::DatabaseConfig,c:&str,revision:&str,parser:&str,
+    after:&str,limit:i64)->Result<serde_json::Value,String>{
+    use serde_json::json;
+    if !(1..=100).contains(&limit)||after.len()>4096{return Err("invalid frontier page bound".into());}
+    let cursor:(i16,i64,String,String,String,String)=if after.is_empty(){
+        (0,0,String::new(),String::new(),String::new(),String::new())
+    }else{serde_json::from_str(after).map_err(|e|e.to_string())?};
+    let pg=|e:postgres::Error|e.to_string();
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    registered_source_scope_tx(&mut tx,c,"","",Some((revision,parser)))?;
+    let rows=tx.query("SELECT DISTINCT i.demand_id,i.run_ref,i.document_ref,i.query_ref,i.policy_ref,
+            q.horizon,i.source_sha256,q.work_state
+        FROM execution.slr_native_consumer_source_interval i
+        JOIN execution.semantic_pnf_consumer_horizon_work_queue q USING(demand_id,consumer_ref,query_ref,policy_ref)
+        JOIN ingest.generic_source_revision gs ON gs.source_revision_ref=i.source_revision_ref
+        JOIN execution.semantic_parser_source p ON p.run_ref=i.run_ref AND p.document_ref=i.document_ref
+        JOIN execution.semantic_pnf_demand d USING(demand_id)
+        JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+        WHERE i.consumer_ref=$1 AND i.source_revision_ref=$2 AND i.parser_run_ref=$3
+          AND gs.document_ref=i.document_ref AND gs.content_digest_ref='sha256:'||i.source_sha256
+          AND encode(p.content_sha256,'hex')=i.source_sha256 AND r.run_ref=i.run_ref AND r.document_ref=i.document_ref
+          AND (q.horizon,i.demand_id,i.run_ref,i.document_ref,i.query_ref,i.policy_ref)>($4,$5,$6,$7,$8,$9)
+        ORDER BY q.horizon,i.demand_id,i.run_ref,i.document_ref,i.query_ref,i.policy_ref LIMIT $10",
+        &[&c,&revision,&parser,&cursor.0,&cursor.1,&cursor.2,&cursor.3,&cursor.4,&cursor.5,&(limit+1)]).map_err(pg)?;
+    let more=rows.len()>limit as usize;
+    let mut page=Vec::new();let mut next=None;
+    for row in rows.into_iter().take(limit as usize){
+        let demand:i64=row.get(0);let run:String=row.get(1);let doc:String=row.get(2);
+        let query:String=row.get(3);let policy:String=row.get(4);let horizon:i16=row.get(5);
+        let sha:String=row.get(6);let state:i16=row.get(7);
+        let selection=crate::generic_source_content_store::check_scoped_source_selection_tx(&mut tx,c,&query,&policy,revision);
+        let hold=match selection{Ok(())=>false,Err(e) if e=="guarded query source selection no longer current"=>true,Err(e)=>return Err(e)};
+        next=Some(serde_json::to_string(&(horizon,demand,&run,&doc,&query,&policy)).map_err(|e|e.to_string())?);
+        page.push(json!({"demand_id":demand,"numeric_run_ref":run,"document_ref":doc,"query_ref":query,
+            "policy_ref":policy,"horizon":horizon,"source_sha256":sha,"work_state":state,"held_source_selection":hold}));
+    }
+    tx.commit().map_err(pg)?;
+    Ok(json!({"schema":"slr.registered-numeric-source-frontier.v1","consumer_ref":c,
+        "source_revision_ref":revision,"parser_run_ref":parser,"rows":page,
+        "next_after":if more{next}else{None},"candidate_only":true,"numeric_closure_paid":false,
+        "creates_semantic_authority":false,"writes_database":false,"shared_transaction_snapshot":true}))
+}
+
 pub fn dispatch_registered_numeric_source_checked_after(config:&crate::DatabaseConfig,c:&str,revision:&str,parser:&str,after:&str,
     checker:Option<&dyn Fn(&serde_json::Value)->Result<serde_json::Value,String>>)->Result<serde_json::Value,String>{
     dispatch_registered_numeric_bound_after(config,c,"","",Some((revision,parser)),after,checker)

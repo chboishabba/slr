@@ -495,6 +495,12 @@ pub fn run(args:&[String])->Result<(),String>{
                 .map_err(|e|e.to_string())?;
             print_json(&result)
         }
+        [subcommand,consumer,revision,parser,after,limit] if subcommand=="registered-source-frontier"=>{
+            let config=load_database_config(None).map_err(|e|e.to_string())?;
+            let limit=limit.parse::<i64>().map_err(|_|"invalid frontier limit")?;
+            print_json(&sensiblaw_pg_source_store::inspect_registered_numeric_source_frontier(
+                &config,consumer,revision,parser,after,limit)?)
+        }
         [subcommand,run,doc,source_sha,demand] if subcommand=="demand-fibre"=>{
             let url=env::var("SENSIBLAW_DATABASE_URL").map_err(|_|"numeric demand fibre requires SENSIBLAW_DATABASE_URL")?;
             let id=demand.parse::<i64>().map_err(|_|"invalid demand id")?;
