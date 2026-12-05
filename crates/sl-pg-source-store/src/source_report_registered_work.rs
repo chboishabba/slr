@@ -460,6 +460,21 @@ pub fn check_native_jmd_issuer(config:&DatabaseConfig)->Result<(),String>{
     require_jmd_issuer(&mut tx)?;tx.rollback().map_err(pg)
 }
 
+/// Coalesce an exact checked mathematical product before any kernel work.
+/// The original PG connection owns the lock; process exit releases it.
+pub struct NativeJmdIssuerFence{_db:postgres::Client}
+impl NativeJmdIssuerFence{
+    pub fn try_open(config:&DatabaseConfig,candidate:&Value,environment:&str)->Result<Option<Self>,String>{
+        if !sha256_coordinate(environment){return Err("invalid trusted environment".into());}
+        let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
+        let mut tx=db.transaction().map_err(pg)?;
+        require_jmd_issuer(&mut tx)?;tx.rollback().map_err(pg)?;
+        let key=format!("slr:independent-jmd:{}:{environment}",hash(candidate)?);
+        let locked:bool=db.query_one("SELECT pg_try_advisory_lock(hashtextextended($1,53))",&[&key]).map_err(pg)?.get(0);
+        Ok(if locked{Some(Self{_db:db})}else{None})
+    }
+}
+
 /// Look up a previously issued mathematical product, never a foreign
 /// application. The issuer must rebind a current exact preparation.
 pub fn read_issuer_compatible_jmd_product(config:&DatabaseConfig,candidate:&Value,environment:&str)->Result<Option<Value>,String>{
@@ -469,7 +484,7 @@ pub fn read_issuer_compatible_jmd_product(config:&DatabaseConfig,candidate:&Valu
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
     require_jmd_issuer(&mut tx)?;
     let sha=hash(candidate)?;
-    let rows=tx.query("SELECT DISTINCT receipt_json->'slr_checked_product_binding'->'product'
+    let rows=tx.query("SELECT DISTINCT ON (receipt_json->'slr_checked_product_binding'->'product') receipt_json
       FROM formal.referee_receipt WHERE receipt_json @> jsonb_build_object(
         'status','verified','kernel_handoff_eligible',true,'authority_kind','isolated_kernel_check',
         'candidate_only',false,'establishes_proof',true,
@@ -478,7 +493,14 @@ pub fn read_issuer_compatible_jmd_product(config:&DatabaseConfig,candidate:&Valu
           'candidate_product_sha256',$1::text,'nix_environment_sha256',$2::text)))
       LIMIT 2",&[&sha,&environment]).map_err(pg)?;
     if rows.len()>1{return Err("conflicting independently issued mathematical products".into());}
-    let result=rows.first().map(|r|r.get::<_,Value>(0));
+    let result=if let Some(row)=rows.first(){
+        let raw:Value=row.get(0);let app=&raw["slr_jmd_application_binding"];
+        let product=&raw["slr_checked_product_binding"]["product"];
+        validate_checked_product(&raw,candidate,field(app,"checked_product_sha256")?,
+          field(app,"work_ref")?,field(app,"preparation_readset_sha256")?,field(app,"demand_ref")?,
+          field(&candidate["coordinates"],"statement_digest")?,field(product,"artifact_digest")?)?;
+        Some(product.clone())
+    }else{None};
     tx.rollback().map_err(pg)?;Ok(result)
 }
 

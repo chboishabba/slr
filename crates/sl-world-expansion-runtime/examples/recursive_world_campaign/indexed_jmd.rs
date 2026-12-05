@@ -759,7 +759,7 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
 fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,
     q:&str,rev:u64,head:&str,golden_root:&str,work:&str)->Res<()>{
     use std::os::unix::fs::{PermissionsExt,MetadataExt};
-    use sensiblaw_pg_source_store::{check_native_jmd_issuer,read_issuer_compatible_jmd_product,issue_native_jmd_application};
+    use sensiblaw_pg_source_store::{NativeJmdIssuerFence,check_native_jmd_issuer,read_issuer_compatible_jmd_product,issue_native_jmd_application};
     use sensiblaw_world_expansion_runtime::jmd_demand_source::{prepare_indexed_entity_batch_factored,reopen_factored_preparation,observe_resolved_import_bytes};
     check_native_jmd_issuer(db)?;
     let root=fs::canonicalize(root)?;
@@ -780,6 +780,9 @@ fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:
     let candidate=&r["receipt"]["mathematical_candidate_product_preimage"];
     let expected=required(&manifest["preparation_dependency_readset"]["work_snapshot_sha256"],work)?;
     let leaf=required(&candidate["coordinates"],"lean_source_sha256")?;
+    let Some(_fence)=NativeJmdIssuerFence::try_open(db,candidate,&trusted)? else{
+        return emit(json!({"status":"held_compatible_independent_producer_busy","kernel_invocations":0,"proof_payment_created":false}));
+    };
     let reused=read_issuer_compatible_jmd_product(db,candidate,&trusted)?;
     let (product,kernel_invocations)=if let Some(product)=reused{
         reopen_nix_checked_artifact(&product,&trusted,Path::new(required(&product,"artifact_root")?))?;

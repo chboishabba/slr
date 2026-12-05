@@ -941,3 +941,15 @@ coordinates without inventing external needs or marking H9 complete.
 Named-topic/foreign H3 producer, multi-demand scoped advance, original H9
 provider execution and automatic general signed convergence remain held.
 Source-written, not compiled or executed.
+
+### Exact independent execution coalescing
+
+The original PG connection now holds a nonblocking exact mathematical
+candidate/environment fence across compatible lookup, kernel execution and
+protected application issuance. Interruption releases the fence; other
+issuers hold instead of duplicating the expensive product. Reused product
+is validated against its actual protected old application and handoff before
+reopening immutable artifact bytes. No new table, no transaction during
+kernel execution. Durable compiled bytes in the canonical corpus owner and
+Nix-cache restoration still need to be wired; existing Nix root must survive
+GC for reuse. Source-written, no executed acceptance.
