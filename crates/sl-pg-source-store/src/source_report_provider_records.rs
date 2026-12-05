@@ -750,6 +750,68 @@ mod retrieval_audit_tests{
 /// Reuse one PostgreSQL connection for a bounded retrieval slice. Every
 /// method retains its original transaction, snapshot, lock and CAS semantics;
 /// the HTTP caller never holds a transaction across an external request.
+
+// SensibLaw m103/m105/m113: original numeric H9 label cache and active
+// observer owner. The existing exact English search workset is an
+// acquisition source, not a second H9 request queue or an identity proof.
+fn scoped_h9_discovery_rows(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,binding:&Value,
+    after:i64,limit:i64)->Result<Vec<postgres::Row>,String>{
+    let installed=tx.query_one("SELECT
+      to_regclass('execution.slr_native_consumer_source_interval') IS NOT NULL,
+      to_regclass('execution.semantic_pnf_external_request_active_member_v1') IS NOT NULL",
+      &[]).map_err(pg)?;
+    if !installed.get::<_,bool>(0){return Ok(Vec::new());}
+    if !installed.get::<_,bool>(1){return Err("partial original H9 schema".into());}
+    tx.query("SELECT req.request_id,req.label_symbol_id,req.request_revision,k.record_key,
+          k.payload_sha256,jsonb_agg(DISTINCT jsonb_build_array(m.query_ref,m.policy_ref))
+        FROM ingest.source_report_provider_workset w
+        JOIN ingest.source_report_discovery_scope ds USING(consumer_ref,campaign_ref,operation_ref)
+        JOIN ingest.source_report_provider_workset_key k USING(consumer_ref,campaign_ref,operation_ref)
+        JOIN execution.slr_native_consumer_source_interval i
+          ON i.consumer_ref=w.consumer_ref AND i.source_revision_ref=w.binding->>'source_revision_ref'
+          AND i.parser_run_ref=w.binding->>'parser_run_ref'
+        JOIN ingest.generic_source_revision gs ON gs.source_revision_ref=i.source_revision_ref
+        JOIN execution.semantic_parser_source p ON p.run_ref=i.run_ref AND p.document_ref=i.document_ref
+        JOIN execution.semantic_pnf_external_request_active_member_v1 m
+          ON m.demand_id=i.demand_id AND m.consumer_ref=i.consumer_ref
+          AND m.query_ref=i.query_ref AND m.policy_ref=i.policy_ref
+        JOIN execution.semantic_pnf_external_request req USING(request_id)
+        JOIN execution.semantic_symbol label ON label.symbol_id=req.label_symbol_id
+        JOIN execution.semantic_pnf_consumer_horizon_work_queue h9
+          ON h9.demand_id=i.demand_id AND h9.consumer_ref=i.consumer_ref
+          AND h9.query_ref=i.query_ref AND h9.policy_ref=i.policy_ref AND h9.horizon=9 AND h9.work_state=1
+        WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3 AND w.binding=$4
+          AND ds.source_published AND k.kind='search' AND k.record_key::jsonb->>'language'='en'
+          AND k.record_key::jsonb->>'literal'=label.symbol_text
+          AND gs.document_ref=i.document_ref AND gs.content_digest_ref='sha256:'||i.source_sha256
+          AND encode(p.content_sha256,'hex')=i.source_sha256
+          AND req.provider_id=1 AND req.request_kind=1 AND req.minimum_source_epoch IS NULL
+          AND (req.request_state IN(1,3,6) OR (req.request_state=4 AND req.lease_expires_at<CURRENT_TIMESTAMP))
+          AND req.request_id>$5
+          AND EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue h6
+            WHERE h6.demand_id=i.demand_id AND h6.consumer_ref=i.consumer_ref
+              AND h6.query_ref=i.query_ref AND h6.policy_ref=i.policy_ref AND h6.horizon=6 AND h6.work_state=2)
+          AND NOT execution.numeric_pnf_consumer_stop_at_horizon(i.demand_id,i.consumer_ref,i.query_ref,i.policy_ref,6::smallint)
+          AND EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_external_need n
+            WHERE n.demand_id=m.demand_id AND n.consumer_ref=m.consumer_ref
+              AND n.query_ref=m.query_ref AND n.policy_ref=m.policy_ref AND n.need_kind=m.need_kind
+              AND n.provider_id=req.provider_id AND n.need_revision=req.request_revision
+              AND n.label_symbol_id=req.label_symbol_id AND n.active)
+        GROUP BY req.request_id,req.label_symbol_id,req.request_revision,k.record_key,k.payload_sha256
+        ORDER BY req.request_id LIMIT $6",&[&c,&g,&op,binding,&after,&limit]).map_err(pg)
+}
+fn current_h9_observer(tx:&mut Transaction<'_>,c:&str,binding:&Value,scopes:&Value)->Result<bool,String>{
+    let revision=binding["source_revision_ref"].as_str().ok_or("missing H9 source revision")?;
+    for pair in scopes.as_array().ok_or("missing H9 observer scopes")?{
+        let query=pair[0].as_str().ok_or("missing H9 query")?;
+        let policy=pair[1].as_str().ok_or("missing H9 policy")?;
+        if crate::generic_source_content_store::check_scoped_source_selection_tx(tx,c,query,policy,revision).is_ok(){
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub struct NativeProviderWorksetSession<'a>{
     db:Client,consumer:&'a str,campaign:&'a str,operation:&'a str,binding:&'a Value,
 }
@@ -788,6 +850,98 @@ impl<'a> NativeProviderWorksetSession<'a>{
     }
     /// Select only exact nominated pending search keys, never mark the
     /// complement completed. Key membership remains in the original owner.
+
+    /// Existing exact acquisition keys required by actual admitted H9
+    /// discovery requests. No new key is inferred from a proper noun.
+    /// A positive freshness floor cannot consume unknown-age search bytes.
+    pub fn h9_discovery_focus(&mut self)->Result<Vec<String>,String>{
+        let mut tx=self.db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+        tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+        let rows=scoped_h9_discovery_rows(&mut tx,self.consumer,self.campaign,self.operation,self.binding,0,10001)?;
+        if rows.len()>10000{return Err("H9 exact discovery focus bound exceeded".into());}
+        let mut keys=std::collections::BTreeSet::new();
+        for row in rows{
+            if current_h9_observer(&mut tx,self.consumer,self.binding,&row.get(5))?{
+                keys.insert(row.get::<_,String>(3));
+            }
+        }
+        tx.rollback().map_err(pg)?;Ok(keys.into_iter().collect())
+    }
+    /// Project a bounded retained search into the original m105 label
+    /// candidate fibre and m113 completion/wake owner atomically. No provider
+    /// I/O, new cache, or caller-supplied search payload. A typed inverse
+    /// supplied by the existing runtime checks the reopened immutable bytes.
+    pub fn project_h9_discovery<F>(&mut self,after:i64,decode:F)->Result<Value,String>
+    where F:Fn(&str,&[u8])->Result<Option<Vec<(i64,i32)>>,String>{
+        if after<0{return Err("invalid H9 discovery page".into());}
+        let mut tx=self.db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
+        tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+        let rows=scoped_h9_discovery_rows(&mut tx,self.consumer,self.campaign,self.operation,self.binding,after,33)?;
+        let count=rows.len();
+        let mut held=Vec::new();let mut last=None;
+        for (position,row) in rows.into_iter().take(32).enumerate(){
+            let request:i64=row.get(0);let label:i64=row.get(1);let revision:i64=row.get(2);
+            let key:String=row.get(3);let sealed:Option<String>=row.get(4);let scopes:Value=row.get(5);
+            last=Some(request);
+            if !current_h9_observer(&mut tx,self.consumer,self.binding,&scopes)?{
+                held.push(json!({"request_id":request,"status":"held_source_selection"}));continue;
+            }
+            let payload=if let Some(digest)=sealed{
+                let bytes=crate::source_report_campaign_import::read_bytes(&mut tx,self.consumer,&digest)?;
+                if hash(&bytes)!=digest{return Err("retained H9 search digest mismatch".into());}
+                Some((digest,bytes))
+            }else{read_on_tx(&mut tx,self.consumer,self.campaign,"search",&key)?.map(|(_,d,b)|(d,b))};
+            let Some((digest,bytes))=payload else{
+                held.push(json!({"request_id":request,"status":"held_missing_retained_search"}));continue;
+            };
+            if bytes.len()>64*1024*1024{return Err("retained H9 search byte bound".into());}
+            let Some(candidates)=decode(&key,&bytes)? else{
+                held.push(json!({"request_id":request,"status":"held_incomplete_or_empty_retained_search"}));continue;
+            };
+            let mut seen=std::collections::BTreeSet::new();
+            if candidates.is_empty()||candidates.len()>8||candidates.iter().enumerate().any(|(n,(q,rank))|
+              *q<=0||*rank!=n as i32||!seen.insert(*q)){
+                return Err("invalid bounded H9 candidate image".into());
+            }
+            // No transaction crosses a transport call. Lock the actual
+            // physical request; never complete another worker's live lease.
+            let locked=tx.query_opt("SELECT request_id FROM execution.semantic_pnf_external_request
+              WHERE request_id=$1 AND request_kind=1 AND provider_id=1 AND label_symbol_id=$2
+                AND request_revision=$3 AND minimum_source_epoch IS NULL
+                AND (request_state IN(1,3,6) OR (request_state=4 AND lease_expires_at<CURRENT_TIMESTAMP))
+              FOR UPDATE SKIP LOCKED",&[&request,&label,&revision]).map_err(pg)?;
+            if locked.is_none(){
+                held.push(json!({"request_id":request,"status":"held_request_changed_or_leased"}));continue;
+            }
+            let provenance=format!("slr:retained-wikidata-search:sha256:{digest}");
+            let unknown_epoch:Option<i64>=None;
+            for (qid,rank) in &candidates{
+                tx.execute("INSERT INTO execution.semantic_pnf_world_entity_numeric(provider_id,provider_numeric_id)
+                   VALUES(1,$1) ON CONFLICT(provider_id,provider_numeric_id) DO NOTHING",&[qid]).map_err(pg)?;
+                let entity:i64=tx.query_one("SELECT world_entity_id FROM execution.semantic_pnf_world_entity_numeric
+                   WHERE provider_id=1 AND provider_numeric_id=$1",&[qid]).map_err(pg)?.get(0);
+                let ok:bool=tx.query_one("SELECT execution.upsert_numeric_pnf_label_world_candidate($1,$2,$3,$4,$5,$6)",
+                    &[&label,&entity,rank,&revision,&unknown_epoch,&provenance]).map_err(pg)?.get(0);
+                if !ok{return Err("original H9 candidate projection refused".into());}
+            }
+            if !current_h9_observer(&mut tx,self.consumer,self.binding,&scopes)?{
+                return Err("changed H9 source selection".into());
+            }
+            let completed:bool=tx.query_one("SELECT execution.complete_numeric_pnf_external_request($1,$2)",
+                &[&request,&unknown_epoch]).map_err(pg)?.get(0);
+            if !completed{return Err("original H9 request completion refused; roll back projection".into());}
+            tx.commit().map_err(pg)?;
+            return Ok(json!({"status":"retained_h9_discovery_completed","request_id":request,"search_key":key,
+                "search_payload_sha256":digest,"candidate_count":candidates.len(),"held_before_step":held,
+                "provider_calls":0,"request_completed":true,"identity_paid":false,"h9_processed":false,
+                "next_after":if position+1<count{last}else{None}}));
+        }
+        tx.rollback().map_err(pg)?;
+        Ok(json!({"status":"held_or_no_retained_h9_discovery","held":held,"provider_calls":0,
+            "request_completed":false,"identity_paid":false,"h9_processed":false,
+            "next_after":if count>32{last}else{None}}))
+    }
+
     pub fn pending_focused_search_keys(&mut self,keys:&[String])->Result<Vec<String>,String>{
         self.pending_focused_keys("search",keys)
     }

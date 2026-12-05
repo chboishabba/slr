@@ -1030,3 +1030,34 @@ INSERT on protected receipt and canonical byte owner), including column
 privileges and schema CREATE. Source fixture checks compiled inventory.
 Actual deployment account, trusted Nix closure and DB privileges remain
 operator/admin prerequisites, not performed here. No tests executed.
+
+
+## GWB-first release boundary and retained H9 discovery weld
+
+GWB is the controlling integrated acceptance workload (historical adopted
+2221 routes, 3742 recovered regions, 50200 retained factors and zero warm
+mutations; not current-head measurements). Finish its actual registered
+Wiki/book/temporal/H3/H6/H9/JMD/MP/ITIR dependencies before broader producer
+coverage; no GWB-specific semantic rule. Other workloads and every possible
+producer are subsequent acceptance, not GWB implementation blockers.
+
+Connect original SensibLaw m103/m105/m113 H9 discovery (provider 1, default
+eight candidates) to the existing source workset. Exact live numeric
+observer, original registered interval, H6 outcome/stop gate, source hash,
+review selection and English seed membership determine focus. The recurrent
+phase reopens actual PG retained bytes and uses the existing typed raw-page
+inverse, then projects bounded alternatives and completes the original
+physical request/wakes its active observers in one serializable transaction.
+No new store, no provider call in the projection, no source-age fabrication,
+no identity or H9 closure. A positive freshness floor, missing seed,
+unsupported property/identity request or empty/failed incomplete prefix
+remains pending. Focus can use the existing explicitly authorized provider
+stream for missing retained search pages. Page cursors are observations;
+request state remains the scheduling authority. Pure inverse fixture
+covers ordered alternatives, partial, empty and foreign records.
+
+Remaining GWB blockers: actual live demand inventory (not observable from
+Git alone), snapshot-first provider misses and property evidence projection,
+registered book/source continuity, transitive changed-output convergence,
+independent issuer provisioning and exact GWB reference-equivalence fixture.
+No local Rust/PG/provider/kernel/CI execution; operator hold retained.

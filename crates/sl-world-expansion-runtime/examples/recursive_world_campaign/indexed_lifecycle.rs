@@ -182,7 +182,9 @@ fn focused_search_plan(db:&DatabaseConfig,c:&str,g:&str,active:&Value)->Res<Valu
     let mut session=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(db,c,g,op,binding)?;
     let seed=session.exact_seed_search_keys()?.into_iter().collect::<BTreeSet<_>>();
     if focus.keys().any(|k|!seed.contains(k)){return Err("focused acquisition outside original seed".into());}
-    let keys=focus.keys().cloned().collect::<Vec<_>>();
+    let h9_keys=session.h9_discovery_focus()?;
+    let keys=focus.keys().cloned().chain(h9_keys.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    if keys.iter().any(|k|!seed.contains(k)){return Err("H9 focus outside original seed".into());}
     let pending=session.pending_focused_search_keys(&keys)?;
     let mut retained=Vec::new();
     for (key,w) in focus{
@@ -190,7 +192,7 @@ fn focused_search_plan(db:&DatabaseConfig,c:&str,g:&str,active:&Value)->Res<Valu
     }
     Ok(json!({"schema":"slr.formal-event-acquisition-focus.v1","consumer_ref":c,"campaign_ref":g,"operation_ref":op,
         "delta_ref":representation["delta_ref"],"binding":binding,"focused_keys":keys,"pending_focused_keys":pending,
-        "witnesses":retained,"original_search_keys":seed.len(),"unfocused_search_keys":seed.len()-keys.len(),
+        "witnesses":retained,"h9_discovery_keys":h9_keys,"original_search_keys":seed.len(),"unfocused_search_keys":seed.len()-keys.len(),
         "formal_event_bindings":witness,"formal_frontier_complete":false,"acquisition_sufficiency_paid":false,
         "deferred_not_completed":true,"candidate_only":true,"proof_payment_created":false}))
 }
@@ -908,13 +910,57 @@ fn publish_deferred_enrichment(db:&DatabaseConfig,c:&str,g:&str,op:&str,limit:i6
 
 }
 
+
+ // Original SensibLaw WikidataLateProvider defaults to eight candidates.
+ // Reuse the existing checked raw page inverse and retain every distinct
+ // alternative in provider order up to that bound; a failed/empty
+ // response is not negative evidence. No invented source epoch.
+fn decode_retained_h9_discovery(key:&str,bytes:&[u8])->Result<Option<Vec<(i64,i32)>>,String>{
+    let expected:SearchKey=serde_json::from_str(key).map_err(|e|e.to_string())?;
+    let (actual,result):(SearchKey,Result<MentionSearch,String>)=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
+    if expected!=actual||expected.language!="en"{return Err("foreign H9 discovery search".into());}
+    let Ok(search)=result else{return Ok(None);};
+    let pages=search.checked_pages(&expected)?;
+    let mut seen=BTreeSet::new();let mut candidates=Vec::new();
+    for (page,_) in pages{
+        for hit in page["candidates"].as_array().ok_or("missing H9 checked candidates")?{
+            let q=hit["qid_candidate"].as_str().and_then(|s|s.strip_prefix('Q'))
+                .and_then(|n|n.parse::<i64>().ok()).filter(|n|*n>0).ok_or("invalid numeric H9 QID")?;
+            if seen.insert(q){candidates.push((q,candidates.len() as i32));}
+            if candidates.len()==8{return Ok(Some(candidates));}
+        }
+    }
+    if candidates.is_empty()||search.continuation_error.is_some()||search.needs_page(){return Ok(None);}
+    Ok(Some(candidates))
+}
+
+#[cfg(test)]
+#[test]
+fn retained_h9_search_inverse_holds_empty_and_partial_without_erasing_candidates(){
+    let key=SearchKey{literal:"Bush".into(),language:"en".into()};
+    let k=serde_json::to_string(&key).unwrap();
+    let make=|raw:&[u8]|{
+        let receipt=sensiblaw_wikimedia_candidate_provider::parse_name_search_candidates(&key.literal,&key.language,raw).unwrap();
+        serde_json::to_vec(&(&key,Ok::<MentionSearch,String>(MentionSearch{
+            receipt,raw:raw.to_vec(),continuation_pages:vec![],continuation_error:None}))).unwrap()
+    };
+    let terminal=make(br#"{"success":1,"search":[{"id":"Q2"},{"id":"Q1"}]}"#);
+    assert_eq!(decode_retained_h9_discovery(&k,&terminal).unwrap(),Some(vec![(2,0),(1,1)]));
+    let partial=make(br#"{"success":1,"search":[{"id":"Q2"}],"search-continue":10}"#);
+    assert!(decode_retained_h9_discovery(&k,&partial).unwrap().is_none());
+    let empty=make(br#"{"success":1,"search":[]}"#);
+    assert!(decode_retained_h9_discovery(&k,&empty).unwrap().is_none());
+    let foreign=serde_json::to_string(&SearchKey{literal:"Other".into(),language:"en".into()}).unwrap();
+    assert!(decode_retained_h9_discovery(&foreign,&terminal).is_err());
+}
+
 // One bounded unit of the existing recurrent native lifecycle. All
 // authority stays in the original owners; a traversal cursor can be lost
 // and rebuilt by starting a fresh sweep of the live PG registry.
 fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,golden_root:&str,
     cursor:&str,acquire:bool)->Res<Value>{
     use sensiblaw_pg_source_store::{next_deferred_provider_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric_after};
-    const PHASES:[&str;6]=["registered-catchup","enrichment","numeric","formal-admission","formal-source","focused-acquisition"];
+    const PHASES:[&str;7]=["registered-catchup","enrichment","numeric","formal-admission","formal-source","focused-acquisition","h9-retained-discovery"];
     if cursor.len()>4096{return Err("recurrent cursor bound".into());}
     let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
     let (op,phase,after)=if raw.is_null(){
@@ -943,10 +989,17 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
             let progress=pg.inspect()?.ok_or("lost recurrent retrieval workset")?;
             stream_retrieval(&mut pg,progress,16,60,started,Some(&keys))?
         }
+        6=>{
+            let page=if after.is_empty(){0}else{after.parse::<i64>()?};
+            let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(db,c,g,&op,&active["binding"])?;
+            let mut value=pg.project_h9_discovery(page,decode_retained_h9_discovery)?;
+            if let Some(next)=value["next_after"].as_i64(){value["next_after"]=json!(next.to_string());}
+            value
+        }
         4|5=>json!({"status":"held_explicit_acquisition_authorization_required","provider_called":false}),
         _=>return Err("invalid recurrent phase".into()),
     };
-    let page=if matches!(phase,0|2|3){result["next_after"].as_str()}else{None};
+    let page=if matches!(phase,0|2|3|6){result["next_after"].as_str()}else{None};
     let next=if let Some(page)=page{
         Some((op.clone(),phase,page.to_owned()))
     }else if phase+1<PHASES.len(){Some((op.clone(),phase+1,String::new()))}
