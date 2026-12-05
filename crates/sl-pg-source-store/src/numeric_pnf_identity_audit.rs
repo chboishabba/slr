@@ -2800,25 +2800,34 @@ fn observe_native_h9_readiness(
 // Original binding_candidate_sets.py paragraph/quotation prefix rules.
 // Codepoint coordinates, not UTF-8 byte offsets. These are parser-anchor
 // observations, not proof of reporting scope or mention-identity factor type.
-fn source_binding_context(text:&str,offset:i64)->Option<(usize,usize)>{
-    let n=usize::try_from(offset).ok()?;
+fn source_binding_contexts(text:&str,offsets:impl IntoIterator<Item=i64>)
+    ->Result<BTreeMap<i64,(usize,usize)>,NativeNumericAuditError>{
+    let offsets=offsets.into_iter().collect::<BTreeSet<_>>();
+    let mut chars=text.chars();
     let mut straight=0usize;let mut left=0usize;let mut right=0usize;
     let mut paragraphs=0usize;let mut previous_newline=false;
-    let mut count=0usize;
-    for ch in text.chars().take(n){
-        count+=1;
-        match ch {
-            '"' => straight+=1,
-            '“' => left+=1,
-            '”' => right+=1,
-            _ => {}
+    let mut count=0usize;let mut out=BTreeMap::new();
+    for offset in offsets{
+        let n=usize::try_from(offset).map_err(|_|NativeNumericAuditError::ForeignSource)?;
+        while count<n{
+            let ch=chars.next().ok_or(NativeNumericAuditError::ForeignSource)?;
+            count+=1;
+            match ch {
+                '"' => straight+=1,
+                '“' => left+=1,
+                '”' => right+=1,
+                _ => {}
+            }
+            // Original Python nonoverlapping newline-pair count.
+            if ch=='\n'&&previous_newline{paragraphs+=1;previous_newline=false;}
+            else{previous_newline=ch=='\n';}
         }
-        // Python str.count("\n\n") counts non-overlapping pairs.
-        if ch=='\n'&&previous_newline{paragraphs+=1;previous_newline=false;}
-        else{previous_newline=ch=='\n';}
+        out.insert(offset,(paragraphs,straight%2+left.saturating_sub(right)));
     }
-    if count!=n{return None;}
-    Some((paragraphs,straight%2+left.saturating_sub(right)))
+    Ok(out)
+}
+fn source_binding_context(text:&str,offset:i64)->Option<(usize,usize)>{
+    source_binding_contexts(text,[offset]).ok()?.get(&offset).copied()
 }
 
 #[derive(Debug,Clone,Serialize)]
@@ -3502,6 +3511,7 @@ fn original_mention_binding_campaign(
         if n>0{prefix_uncovered_ranges.push((a,offset,n));}
     }
     let spans=nominal_span_indices(&tokens);
+    let contexts=source_binding_contexts(&text,spans.keys().map(|(a,_)|tokens[*a].start))?;
     let mut support=exact_mention_support_index(tx,run_ref,doc)?;
     let noun:i64=tx.query_one("SELECT execution.ensure_semantic_symbol(14::smallint,'mention.noun')",&[])?.get(0);
     let proper:i64=tx.query_one("SELECT execution.ensure_semantic_symbol(14::smallint,'mention.proper_noun')",&[])?.get(0);
@@ -3562,7 +3572,7 @@ fn original_mention_binding_campaign(
                 objects.push(id);support.insert(key,objects.clone());created+=1;
             }
         }
-        let ctx=source_binding_context(&text,first.start).ok_or(NativeNumericAuditError::ForeignSource)?;
+        let ctx=*contexts.get(&first.start).ok_or(NativeNumericAuditError::ForeignSource)?;
         // Mention factor metadata contains mention_ref, not a relation ref.
         // The original reference factor's clause/reporting metadata has not
         // been reconstructed, so this is a parser-coordinate fallback path.
@@ -3668,9 +3678,17 @@ fn bridge_morphology(rows:&[String])->Vec<(String,String)> {
     }
     values.into_iter().collect()
 }
+#[cfg(test)]
 fn bridge_anchor(
     key:String,kind:&str,ids:&[i64],objects:Vec<i64>,
     tokens:&BTreeMap<i64,BridgeToken>,text:&str,relation:Option<(&str,&str)>,
+)->Result<NativeBindingAnchorV2,NativeNumericAuditError>{
+    let contexts=source_binding_contexts(text,tokens.values().map(|t|t.start))?;
+    bridge_anchor_with_context(key,kind,ids,objects,tokens,&contexts,relation)
+}
+fn bridge_anchor_with_context(
+    key:String,kind:&str,ids:&[i64],objects:Vec<i64>,
+    tokens:&BTreeMap<i64,BridgeToken>,contexts:&BTreeMap<i64,(usize,usize)>,relation:Option<(&str,&str)>,
 )->Result<NativeBindingAnchorV2,NativeNumericAuditError>{
     let mut support=ids.iter().map(|id|tokens.get(id).ok_or(NativeNumericAuditError::ForeignSource))
         .collect::<Result<Vec<_>,_>>()?;
@@ -3681,7 +3699,7 @@ fn bridge_anchor(
     if support.iter().any(|t|t.sentence_id!=first.sentence_id){
         return Err(NativeNumericAuditError::ForeignSource);
     }
-    let (paragraph,quotation)=source_binding_context(text,first.start).ok_or(NativeNumericAuditError::ForeignSource)?;
+    let (paragraph,quotation)=*contexts.get(&first.start).ok_or(NativeNumericAuditError::ForeignSource)?;
     let clause=match relation{
         Some((name,"predicate"|"composition"))=>Some(format!("clause:{name}")),
         _=>Some(format!("clause:sentence:{}:unresolved",first.sentence)),
@@ -4116,10 +4134,11 @@ fn materialize_native_binding_bridge(
     // check; it must not be the sole owner of this Level-1 source carrier.
     let (numeric_relation_factors_inserted,numeric_relation_objects_inserted)=
         materialize_native_numeric_relation_arguments(tx,run_ref,doc,&relations,&tokens,focus_token,demand)?;
+    let contexts=source_binding_contexts(&source,tokens.values().map(|t|t.start))?;
     let mut anchors=Vec::new();
     for span in &campaign.represented_spans{
-        let anchor=bridge_anchor(span.original_mention_ref.clone(),"semantic.mention_identity",
-            &span.token_ids,span.exact_object_ids.clone(),&tokens,&source,None)?;
+        let anchor=bridge_anchor_with_context(span.original_mention_ref.clone(),"semantic.mention_identity",
+            &span.token_ids,span.exact_object_ids.clone(),&tokens,&contexts,None)?;
         if anchor.start_char!=span.start_char||anchor.end_char!=span.end_char||anchor.pos!=span.anchor_pos{
             return Err(NativeNumericAuditError::ForeignSource);
         }
@@ -4132,7 +4151,7 @@ fn materialize_native_binding_bridge(
         let ids=relation.roles.iter().map(|(_,id)|*id).collect::<Vec<_>>();
         let meta=Some((name.as_str(),relation.relation_type));
         let (_,kind,_,_)=relation_declaration(relation.relation_type).ok_or(NativeNumericAuditError::ForeignSource)?;
-        let a=bridge_anchor(name.clone(),kind,&ids,vec![],&tokens,&source,meta)?;
+        let a=bridge_anchor_with_context(name.clone(),kind,&ids,vec![],&tokens,&contexts,meta)?;
         // Original structural binder tests first-token precedence; retain the
         // entire relation support separately, including discontinuities.
         // Keep the entire containing sentence relation carrier, including
@@ -4144,14 +4163,14 @@ fn materialize_native_binding_bridge(
             let key=format!("{name}:role:{ordinal}:{role}:{id}");
             let role_kind=if relation.relation_type=="predicate"{format!("semantic.argument.{role}")}else{
                 format!("semantic.relation_role.{}.{role}",relation.relation_type)};
-            let a=bridge_anchor(key.clone(),&role_kind,&[*id],vec![],&tokens,&source,meta)?;
+            let a=bridge_anchor_with_context(key.clone(),&role_kind,&[*id],vec![],&tokens,&contexts,meta)?;
             if *id==focus_token&&relation.relation_type=="predicate"&&matches!(*role,"subject"|"object"|"argument"){
                 focus_keys.push(key);anchors.push(a);
             }else{anchors.push(a);}
         }
         if relation.relation_type=="predicate"{
             let key=format!("{name}:feature:action_meta");
-            let a=bridge_anchor(key,"semantic.predicate_inflection",&[relation.head_token_id],vec![],&tokens,&source,meta)?;
+            let a=bridge_anchor_with_context(key,"semantic.predicate_inflection",&[relation.head_token_id],vec![],&tokens,&contexts,meta)?;
             anchors.push(a);
         }
     }
@@ -11522,4 +11541,21 @@ fn native_binding_retained_focus_a_b_a_replay(){
         tx.execute("DELETE FROM slr_native_h3_desired",&[]).unwrap();
     }
     tx.rollback().unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn binding_context_fold_retains_exact_unicode_prefix_coordinates(){
+    let s="A\n\n\n\n“B” \"C\"\n\n”D";
+    let n=s.chars().count() as i64;
+    let offsets=(0..=n).rev().chain([0,3,n]);
+    let all=source_binding_contexts(s,offsets).unwrap();
+    for i in 0..=n{
+        let prefix=s.chars().take(i as usize).collect::<String>();
+        let left=prefix.matches('“').count();let right=prefix.matches('”').count();
+        assert_eq!(all[&i],(prefix.matches("\n\n").count(),
+            prefix.matches('"').count()%2+left.saturating_sub(right)));
+    }
+    assert!(source_binding_contexts(s,[-1]).is_err());
+    assert!(source_binding_contexts(s,[n+1]).is_err());
 }

@@ -542,7 +542,7 @@ $$;
 -- native suffix wake receiver for every actual evidence insertion, including
 -- non-planner producers. m163 retains its independent global index owner.
 CREATE OR REPLACE FUNCTION execution.slr_wake_native_inserted_evidence()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $slr_inserted_evidence$
 DECLARE written bigint;
 BEGIN
     WITH changed AS MATERIALIZED (
@@ -556,7 +556,7 @@ BEGIN
       INTO written FROM changed;
     RETURN NULL;
 END;
-$;
+$slr_inserted_evidence$;
 DROP TRIGGER IF EXISTS semantic_pnf_candidate_evidence_consumer_wakeup ON execution.semantic_pnf_candidate_evidence;
 DROP TRIGGER IF EXISTS slr_native_candidate_evidence_consumer_wakeup_batch ON execution.semantic_pnf_candidate_evidence;
 CREATE TRIGGER slr_native_candidate_evidence_consumer_wakeup_batch
