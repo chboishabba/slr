@@ -29,3 +29,13 @@ V0 partial: interface and adjacent codec owner recovered; actual original Vesper
 ## Immediate integrated acceptance scope — 2026-12-05
 
 Operator correction: the immediate SLR integrated specimens are GWB **and Vesper via JMD**. V0–V4 remain the existing original-producer contract, scoped initially to the actual Vesper demands needed by this specimen. GWB-only observation and indexed Wikidata JMD proofs cannot substitute for this leg. Recover the actual original producer/export first; use common PG acquisition, representation, proof-product retention, issuer/admission and changed-output owners without a second execution architecture. Full unrelated producer coverage is not a prerequisite to the bounded two-specimen run. No new implementation or executed acceptance asserted by this scope correction.
+
+### V0 recheck (2026-12-05)
+
+Studio main advanced to [22120181](https://github.com/meta-introspector/vesper-studio/tree/22120181fcb3bd96994ee7b0acdee9de7af8bca9).
+The full tree still contains only README, licence, playbooks and example
+support files. The releases list is empty. The deployment URLs still cannot
+be opened with the available web access. No original evaluator or exported
+proof object acquired. No invented producer ABI or structural-as-proof
+substitution. The joint acceptance hold is a real external-source boundary,
+not a reason to expand unrelated source semantics.

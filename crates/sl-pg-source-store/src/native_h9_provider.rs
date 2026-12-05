@@ -69,7 +69,10 @@ fn scoped_rows(tx:&mut Transaction<'_>,c:&str,revision:&str,parser:&str,after:i6
         AND EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_external_need n WHERE n.demand_id=m.demand_id
           AND n.consumer_ref=m.consumer_ref AND n.query_ref=m.query_ref AND n.policy_ref=m.policy_ref AND n.need_kind=m.need_kind
           AND n.provider_id=req.provider_id AND n.need_revision=req.request_revision AND n.active
-          AND d.lexical_symbol_id=req.label_symbol_id
+          AND n.label_symbol_id=req.label_symbol_id AND n.anchor_object_id IS NOT NULL
+          AND EXISTS(SELECT 1 FROM execution.semantic_pnf_h9_preferred_entity_anchor_v1 a
+            WHERE a.demand_id=n.demand_id AND a.source_object_id=n.anchor_object_id
+              AND a.label_symbol_id=n.label_symbol_id)
           AND (req.request_kind=1 OR (n.need_kind=2 AND n.axis_kind=req.axis_kind
             AND n.provider_property_numeric_id=req.provider_property_numeric_id)))
       GROUP BY req.request_id,label.symbol_text,subject.provider_numeric_id,i.source_revision_ref

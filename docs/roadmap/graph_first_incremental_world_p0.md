@@ -1195,3 +1195,13 @@ The original m096 need row has no label_symbol_id. Both retained and provider H9
 ## Reenter original native anaphor candidate producer
 
 The registered executor now recovers the exact original native anaphor focus from numeric demand/token/source owners (same original he/PRON/recency/open-world contract, not an invented universal anaphor model). The historical source-answer route and selected registered route share the same extracted occurrence, nominal head, morphology and binding bridge producer. Reopen canonical PG bytes for its source inverses. Separate native occurrence candidate_generation from planner membership in inventory classification. Reconcile actual desired H3 validity and current H6 journal, retire only original candidate-only debt under drained exact representation, use selected m110 queue owner for both historical and recurrent routes, revalidate native H3 before H6. Incomplete and unsupported fibres remain held. Partial signed changed outputs now publish journal/wakes too. Source-only implementation; no Rust, SQL, kernel or operator execution. Other original non-planner producer contracts remain explicit residuals.
+
+## Correct H9 structural anchor after full migration audit
+
+Correction to the previous m096-only schema note: m119 adds label_symbol_id
+and anchor_object_id; m124/m128 derive the current ambiguity-safe occurrence
+anchor. The m110 demand.lexical_symbol_id substitution is therefore NOT valid
+for the actual migrated runtime. Restore the exact need label and additionally
+require the live preferred structural anchor at both retained and live H9
+selection. Retain the cache-state/typed-quantity changes. No lexical fallback
+or new semantic heuristic. This supersedes the preceding schema assertion.
