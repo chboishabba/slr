@@ -511,6 +511,14 @@ pub fn query_source_report_manifest_native(path:&Path,expected_manifest:&str,ind
 }
 
 fn native_window_capsule(m:&Value,w:&Value,reader:&mut dyn FnMut(usize,usize)->Result<Value,String>)->Result<Value,String>{
+    let cap=observe_native_window_capsule(m,w,reader)?;
+    if cap["original_input_sha256"]!=w["original_input_sha256"]{
+        return Err("native reopened original digest mismatch".into());
+    }
+    Ok(cap)
+}
+
+fn observe_native_window_capsule(m:&Value,w:&Value,reader:&mut dyn FnMut(usize,usize)->Result<Value,String>)->Result<Value,String>{
             // Last window may have fewer selected jobs than the requested
             // size (64 in the original book export). Recover the original
             // requested size from the first full window, not its short tail.
@@ -529,11 +537,49 @@ fn native_window_capsule(m:&Value,w:&Value,reader:&mut dyn FnMut(usize,usize)->R
                 return Err("native reopened scope mismatch".into());
             }
             let cap=crate::world_observation::compact_native_source_report_inputs(&input).map_err(|e|format!("{e:?}"))?;
-            if cap["original_input_sha256"]!=w["original_input_sha256"]{
-                return Err("native reopened original digest mismatch".into());
-            }
             Ok(cap)
+}
 
+/// Compare the retained original manifest against actual PG-backed report
+/// inputs, with bounded memory and no historical shard files or regeneration.
+/// Each invocation owns a read-only repeatable-read snapshot; only a single
+/// call covering the full manifest can claim same-snapshot full reference.
+pub fn verify_native_source_report_reference_page(path:&Path,expected:&str,revision:&str,
+    parser_run:&str,consumer:&str,first:usize,limit:usize,
+    reader:&mut dyn FnMut(usize,usize)->Result<Value,String>)->Result<Value,String>{
+    if !(1..=128).contains(&limit){return Err("reference page bound must be 1..128 windows".into());}
+    let m=manifest(path,expected)?;
+    if m["source_revision_ref"]!=revision||m["parser_run_ref"]!=parser_run||m["consumer_ref"]!=consumer{
+        return Err("foreign reference scope".into());
+    }
+    let windows=arr(&m,"windows")?;
+    if first>=windows.len(){return Err("reference page begins outside manifest".into());}
+    let end=first.checked_add(limit).ok_or("reference page overflow")?.min(windows.len());
+    let mut rows=Vec::with_capacity(end-first);
+    let mut covered=0usize;let mut matched=0usize;
+    for (ordinal,w) in windows.iter().enumerate().take(end).skip(first){
+        let cap=observe_native_window_capsule(&m,w,reader)?;
+        let actual=str_field(&cap,"original_input_sha256")?;
+        let expected_input=str_field(w,"original_input_sha256")?;
+        // Exact capsule inverse validation uses the actual source digest, not
+        // the historical digest on a changed window.
+        let _=PreparedNativeSourceReport::from_capsule(&cap,actual).map_err(|e|format!("{e:?}"))?;
+        let count=num(w,"selected_regions")?;
+        covered=covered.checked_add(count).ok_or("region coverage overflow")?;
+        let equal=actual==expected_input;
+        if equal{matched+=1;}
+        rows.push(json!({"ordinal":ordinal,"first_region":w["first_region"],"selected_regions":count,
+            "expected_input_sha256":expected_input,"actual_input_sha256":actual,"exact_recorded_reference_equal":equal}));
+    }
+    let all=first==0&&end==windows.len()&&matched==windows.len()&&covered==num(&m,"total_parser_job_regions")?;
+    Ok(json!({"schema":"slr.native-source-report-reference-page.v1","manifest_sha256":expected,
+        "source_revision_ref":revision,"parser_run_ref":parser_run,"consumer_ref":consumer,
+        "source_sha256":m["source_sha256"],"first_ordinal":first,"window_count":windows.len(),
+        "observed_windows":rows,"matched_windows":matched,"selected_regions":covered,
+        "total_parser_job_regions":m["total_parser_job_regions"],
+        "next_ordinal":if end<windows.len(){Some(end)}else{None},
+        "same_snapshot_full_recorded_reference_equal":all,"shared_read_only_transaction":true,
+        "semantic_coverage_paid":false,"world_truth_paid":false,"writes_database":false}))
 }
 
 fn query_source_report_manifest_with_loader(path:&Path,expected_manifest:&str,index_path:&Path,expected_index:&str,

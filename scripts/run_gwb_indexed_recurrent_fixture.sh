@@ -105,6 +105,41 @@ for audit in article-mp book-mp;do
     holds+=("$audit-nonvacuous-reference")
  fi
 done
+# Original C04 reference inventory: do not substitute the old numeric
+# prefix or regenerate the historical reference from the current database.
+reference_dir=artifacts/gwb/c04-prepared-report-20261130
+article_ref="$reference_dir/article-batch.json"
+article_capsule="$reference_dir/article-capsule-receipt.json"
+book_manifest="$reference_dir/book-window-export-manifest.json"
+manifest_digest=sha256:d22f7c9445eb15baa565b76962ce17833e5a2ac51a2614a26d0e0ed93bdd40df
+article_digest=sha256:0356bb5c3b012505041d8eb74c8029b11edcdc4cb143b247477646e22599442d
+if [[ -f "$article_ref" && -f "$article_capsule" ]] &&
+ jq -e --arg d "$article_digest" '.original_input_sha256==$d' "$article_capsule" >/dev/null &&
+ jq -e '.historical_reports|length>0' "$article_ref" >/dev/null;then
+ mapfile -t aargs < <(jq -er '.historical_reports[0].report|[.source_revision_ref,.parser_run_ref,.consumer_ref,.source_sha256][]' "$article_ref")
+ if ! stage original-article-reference "$BIN" numeric-pnf-native verify-source-report-reference "${aargs[@]}" "$article_digest" ||
+    ! jq -e --arg d "$article_digest" '.schema=="slr.native-source-report-reference.v1" and
+      .expected_input_sha256==$d and .actual_input_sha256==$d and .exact_recorded_reference_equal==true
+      and .writes_database==false and .semantic_coverage_paid==false' "$RUN/original-article-reference.json" >/dev/null;then
+   holds+=(original-article-reference)
+ fi
+else holds+=(missing-original-article-reference);fi
+if [[ -f "$book_manifest" ]] &&
+ jq -e --arg d "$manifest_digest" --arg r "$rev" --arg p "$parser" --arg s "$source_sha" --arg c "$SLR_GWB_BOOK_CONSUMER" '
+ .manifest_sha256==$d and .manifest.source_revision_ref==$r and .manifest.parser_run_ref==$p
+ and .manifest.source_sha256==$s and .manifest.consumer_ref==$c and .manifest.total_parser_job_regions==6730
+ and (.manifest.windows|length)==106' "$book_manifest" >/dev/null;then
+ # A timeout is an explicit hold. The same CLI supports bounded page checks
+ # for diagnosing changed windows; their union is not a common snapshot.
+ if ! stage original-book-reference "$BIN" numeric-pnf-native verify-source-report-reference-page "$book_manifest" "$manifest_digest" "$rev" "$parser" "$SLR_GWB_BOOK_CONSUMER" 0 106 ||
+    ! jq -e --arg d "$manifest_digest" '.schema=="slr.native-source-report-reference-page.v1"
+      and .manifest_sha256==$d and .same_snapshot_full_recorded_reference_equal==true
+      and .shared_read_only_transaction==true and .selected_regions==6730 and .matched_windows==106
+      and (.observed_windows|length)==106 and .next_ordinal==null and .writes_database==false
+      and .semantic_coverage_paid==false' "$RUN/original-book-reference.json" >/dev/null;then
+   holds+=(original-book-reference)
+ fi
+else holds+=(missing-or-foreign-original-book-reference);fi
 if [[ -n "${SLR_GWB_PARITY_PUBLICATION:-}" ]];then
  jq -e --arg r "$rev" --arg p "$parser" --arg s "$source_sha" '.schema=="slr.native-source-relation-prefix.v1"
  and .source_revision_ref==$r and .parser_run_ref==$p and .source_sha256==$s and .candidate_only==true and .world_truth_paid==false
