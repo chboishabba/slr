@@ -538,6 +538,32 @@ BEGIN
 END;
 $$;
 
+-- m139's row trigger reopens only the minimum horizon. Reuse the
+-- native suffix wake receiver for every actual evidence insertion, including
+-- non-planner producers. m163 retains its independent global index owner.
+CREATE OR REPLACE FUNCTION execution.slr_wake_native_inserted_evidence()
+RETURNS trigger LANGUAGE plpgsql AS $
+DECLARE written bigint;
+BEGIN
+    WITH changed AS MATERIALIZED (
+        SELECT 6::smallint AS kind,evidence_id AS id FROM inserted_evidence
+        UNION SELECT 4::smallint,source_region_id FROM inserted_evidence WHERE source_region_id IS NOT NULL
+        UNION SELECT 5::smallint,source_interface_id FROM inserted_evidence WHERE source_interface_id IS NOT NULL
+    )
+    SELECT execution.slr_nominate_native_changed_atoms(
+        COALESCE(array_agg(kind ORDER BY kind,id),ARRAY[]::smallint[]),
+        COALESCE(array_agg(id ORDER BY kind,id),ARRAY[]::bigint[]))
+      INTO written FROM changed;
+    RETURN NULL;
+END;
+$;
+DROP TRIGGER IF EXISTS semantic_pnf_candidate_evidence_consumer_wakeup ON execution.semantic_pnf_candidate_evidence;
+DROP TRIGGER IF EXISTS slr_native_candidate_evidence_consumer_wakeup_batch ON execution.semantic_pnf_candidate_evidence;
+CREATE TRIGGER slr_native_candidate_evidence_consumer_wakeup_batch
+AFTER INSERT ON execution.semantic_pnf_candidate_evidence
+REFERENCING NEW TABLE AS inserted_evidence
+FOR EACH STATEMENT EXECUTE FUNCTION execution.slr_wake_native_inserted_evidence();
+
 CREATE OR REPLACE FUNCTION execution.slr_wake_native_validity_delta()
 RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE written bigint;

@@ -1147,7 +1147,39 @@ pub(crate) fn record_native_identity_projection_checked_tx(tx:&mut postgres::Tra
             packet["original_demand"],packet["original_region"],packet["constraints"],
             packet["frontier_resolution"],packet["proper_name_overflow"],common
         ]))?});
-    persist_identity_projection_delta_tx(tx,&scope,&context,&rows,checker)
+    let mut delta=persist_identity_projection_delta_tx(tx,&scope,&context,&rows,checker)?;
+    let mut objects=BTreeSet::new();
+    let mut factors=BTreeSet::new();
+    if delta["before_revision"]!=delta["after_revision"]{
+        if let Some(id)=source_id{objects.insert(id);}
+        for change in delta["changes"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?{
+            let id=change["target_id"].as_i64().filter(|x|*x>0).ok_or(NativeNumericAuditError::ForeignSource)?;
+            match change["target_kind"].as_i64(){
+                Some(1)=>{objects.insert(id);},
+                Some(2)=>{factors.insert(id);},
+                _=>(),
+            }
+        }
+    }
+    let objects=objects.into_iter().collect::<Vec<_>>();
+    let factors=factors.into_iter().collect::<Vec<_>>();
+    // All publication callers now share the same atomic reverse-incidence
+    // receiver. Do not wake from an unchanged observation or guess an edge.
+    let affected:i64=if objects.is_empty()&&factors.is_empty(){0}else{
+        tx.query_one("WITH changed AS (
+            SELECT 2::smallint AS kind,id FROM unnest($1::bigint[]) AS o(id)
+            UNION SELECT 1::smallint,s.token_id FROM execution.semantic_pnf_object_token_support s WHERE s.object_id=ANY($1::bigint[])
+            UNION SELECT 1::smallint,s.token_id FROM execution.semantic_pnf_factor_token_support s WHERE s.factor_id=ANY($2::bigint[])
+          ) SELECT execution.slr_nominate_native_changed_atoms(
+            COALESCE(array_agg(kind ORDER BY kind,id),ARRAY[]::smallint[]),
+            COALESCE(array_agg(id ORDER BY kind,id),ARRAY[]::bigint[])) FROM changed",
+            &[&objects,&factors])?.get(0)
+    };
+    delta["changed_object_ids"]=json!(objects);
+    delta["changed_factor_ids"]=json!(factors);
+    delta["affected_queue_rows"]=json!(affected);
+    delta["global_transitive_closure_paid"]=json!(false);
+    Ok(delta)
 }
 
 pub fn record_native_identity_projection(url:&str,run:&str,doc:&str,source_sha:&str,
@@ -2522,21 +2554,9 @@ fn dispatch_registered_numeric_bound_after(config:&crate::DatabaseConfig,c:&str,
     let projection=if paid{
         let delta=record_native_identity_projection_checked_tx(&mut tx,&run,&doc,&source_sha,demand,c,&query,&policy,checker)
             .map_err(|e|e.to_string())?;
-        let mut atoms=BTreeSet::new();
-        if delta["before_revision"]!=delta["after_revision"]{
-            let owner:Option<i64>=tx.query_one("SELECT source_object_id FROM execution.semantic_pnf_demand WHERE demand_id=$1",&[&demand]).map_err(pg)?.get(0);
-            if let Some(id)=owner{atoms.insert(id);}
-            for change in delta["changes"].as_array().ok_or("missing signed projection changes")?{
-                if change["target_kind"]==1{
-                    atoms.insert(change["target_id"].as_i64().ok_or("missing changed object")?);
-                }
-            }
-        }
-        let ids=atoms.into_iter().collect::<Vec<_>>();let kinds=vec![2i16;ids.len()];
-        let affected:i64=if ids.is_empty(){0}else{
-            tx.query_one("SELECT execution.slr_nominate_native_changed_atoms($1,$2)",&[&kinds,&ids]).map_err(pg)?.get(0)
-        };
-        Some(json!({"delta":delta,"changed_object_ids":ids,"affected_queue_rows":affected,
+        Some(json!({"changed_object_ids":delta["changed_object_ids"],
+            "changed_factor_ids":delta["changed_factor_ids"],
+            "affected_queue_rows":delta["affected_queue_rows"],"delta":delta,
             "global_transitive_closure_paid":false}))
     }else{None};
     crate::generic_source_content_store::check_scoped_source_selection_tx(&mut tx,c,&query,&policy,&revision)?;
