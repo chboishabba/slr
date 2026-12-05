@@ -23,7 +23,7 @@ CREATE INDEX IF NOT EXISTS slr_native_binding_scope_head_snapshot_idx
 CREATE OR REPLACE VIEW execution.slr_native_binding_scope_projection
 WITH (security_invoker=true) AS
 SELECT p.factor_revision_ref,p.run_ref,p.document_ref,p.snapshot_ref,p.span_ref,
-       p.token_ids,p.object_ids,p.active,p.source_key,r.factor_ref AS order_ref
+       p.token_ids,p.object_ids,p.active,p.source_key,r.factor_ref AS order_ref,true AS reference_anchor
 FROM execution.slr_native_binding_anchor_projection p
 JOIN algebra.factor_revision r USING(factor_revision_ref)
 WHERE p.snapshot_ref <> 'slr-native-binding-shared:v3'
@@ -33,7 +33,7 @@ SELECT p.factor_revision_ref,p.run_ref,p.document_ref,m.snapshot_ref,p.span_ref,
        p.active AND EXISTS(SELECT 1 FROM execution.slr_native_binding_scope_head h
                            WHERE h.snapshot_ref=m.snapshot_ref AND h.run_ref=p.run_ref
                              AND h.document_ref=p.document_ref) AS active,
-       p.source_key,m.order_ref
+       p.source_key,m.order_ref,m.reference_anchor
 FROM execution.slr_native_binding_scope_member m
 JOIN execution.slr_native_binding_anchor_projection p USING(factor_revision_ref)
 WHERE p.snapshot_ref='slr-native-binding-shared:v3';
@@ -184,7 +184,7 @@ WITH reference_anchor AS (
      AND scope.document_ref = anchor.document_ref
      AND scope.snapshot_ref = p_snapshot_ref AND scope.active
     WHERE anchor.factor_revision_ref = p_reference_factor_revision_ref
-      AND (p_snapshot_ref IS NULL OR scope.factor_revision_ref IS NOT NULL)
+      AND (p_snapshot_ref IS NULL OR (scope.factor_revision_ref IS NOT NULL AND scope.reference_anchor))
 ),
 kind_candidates AS (
     SELECT
@@ -315,7 +315,7 @@ BEGIN
         FROM execution.binding_candidate_set_build b
         JOIN execution.slr_native_binding_scope_projection p
           ON p.factor_revision_ref=b.reference_factor_revision_ref
-         AND p.snapshot_ref=b.document_pnf_index_ref AND p.active
+         AND p.snapshot_ref=b.document_pnf_index_ref AND p.active AND p.reference_anchor
         WHERE b.reference_factor_revision_ref=p_reference_factor_revision_ref
           AND b.referential_type_ref=p_referential_type_ref
           AND b.accessibility_declaration_ref=p_accessibility_declaration_ref

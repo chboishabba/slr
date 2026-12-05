@@ -4188,7 +4188,11 @@ fn materialize_native_binding_bridge(
     // migration. Do not weaken the original foreign-parser refusal.
     tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-native-binding-document:v2'),hashtext($1))",&[&doc])?;
     if !tx.query_one("SELECT to_regclass('execution.slr_native_binding_scope_head') IS NOT NULL
-      AND to_regclass('execution.slr_native_binding_scope_projection') IS NOT NULL
+      AND to_regclass('execution.slr_native_binding_scope_member') IS NOT NULL
+      AND EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('execution.slr_native_binding_scope_projection')
+         AND attname='reference_anchor' AND NOT attisdropped)
+      AND COALESCE(position('scope.reference_anchor' in (SELECT prosrc FROM pg_proc WHERE oid=
+        to_regprocedure('resolution.slr_query_binding_candidates_in_scope(text,text,text,text,text,integer)'))),0)>0
       AND COALESCE(position('slr_binding_scope_guard_v3' in (SELECT prosrc FROM pg_proc WHERE oid=
         to_regprocedure('resolution.query_binding_candidates(text,text,text,text,integer)'))),0)>0",&[])?.get::<_,bool>(0){
         tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-native-binding-scope-install:v3'))",&[])?;
@@ -4596,7 +4600,7 @@ fn materialize_native_binding_set_v2(
 )->Result<NativeBindingSetBridgeReceipt,NativeNumericAuditError>{
     let access="binding-accessibility:document-structural:v0_3";
     let compat="binding-compatibility:pnf-kind-morphology:v0_3";
-    let n:i64=tx.query_one("SELECT count(*)::bigint FROM pnf.factor_anchor WHERE document_ref=$1",&[&doc])?.get(0);
+    let n=exact_binding_scope_size(tx,snapshot,doc)?;
     let full=exact_scoped_binding_members(tx,snapshot,revision,typ,access,compat,
         i32::try_from(n.max(1)).map_err(|_|NativeNumericAuditError::ForeignSource)?)?;
     let members=exact_scoped_binding_members(tx,snapshot,revision,typ,access,compat,64)?;
@@ -4632,7 +4636,11 @@ fn materialize_native_binding_set_v2(
     let stored=tx.query("SELECT candidate_factor_ref,accessibility_path_ref FROM resolution.binding_candidate_member
         WHERE candidate_set_ref=$1 ORDER BY ordinal",&[&set])?
         .iter().map(|r|(r.get::<_,String>(0),r.get::<_,String>(1))).collect::<Vec<_>>();
-    if !original_index_member_parity(&stored,&members){return Err(NativeNumericAuditError::ForeignSource);}
+    if !original_index_member_parity(&stored,&members)
+        ||!stored.iter().map(|(factor,path)|(factor.as_str(),path.as_str()))
+            .eq(members.iter().map(|(_,factor,path,_)|(factor.as_str(),path.as_str()))){
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
     Ok(NativeBindingSetBridgeReceipt{referential_type:typ.into(),candidate_set_ref:set,
         persisted_member_count:members.len(),full_index_member_count:full.len(),
         cap_deferred_count:full.len().saturating_sub(64)})
@@ -4646,7 +4654,7 @@ fn persist_native_index_evidence(
     sets:&[NativeBindingSetBridgeReceipt],
 )->Result<(u64,usize),NativeNumericAuditError>{
     let mut inserted=0u64;let mut outside=BTreeSet::new();
-    let n:i64=tx.query_one("SELECT count(*)::bigint FROM pnf.factor_anchor WHERE document_ref=$1",&[&doc])?.get(0);
+    let n=exact_binding_scope_size(tx,snapshot,doc)?;
     let limit=i32::try_from(n.max(1)).map_err(|_|NativeNumericAuditError::ForeignSource)?;
     for set in sets.iter().filter(|s|s.referential_type=="entity_reference"){
         let rows=tx.query(
@@ -5891,7 +5899,7 @@ fn reopen_focus_relation_correspondence(
                       &[&rev,&doc])?.get(0);
                     let mut sets=Vec::new();
                     if active&&anchor_current&&candidate_exact{
-                        let n:i64=tx.query_one("SELECT count(*)::bigint FROM pnf.factor_anchor WHERE document_ref=$1",&[&doc])?.get(0);
+                        let n=exact_binding_scope_size(tx,snapshot,doc)?;
                         let limit=i32::try_from(n.max(1)).map_err(|_|NativeNumericAuditError::ForeignSource)?;
                         let rows=tx.query("SELECT s.candidate_set_ref,s.generator_build_ref,s.referential_type_ref,
                           s.accessibility_declaration_ref,s.compatibility_declaration_ref,s.member_count,s.candidate_set_sha256,b.build_key_sha256
@@ -10979,6 +10987,11 @@ fn binding_projection_query_one(tx:&mut postgres::Transaction<'_>,sql:&str,args:
     let sql=binding_projection_sql(tx,sql)?;
     Ok(tx.query_one(sql.as_str(),args)?)
 }
+fn exact_binding_scope_size(tx:&mut postgres::Transaction<'_>,snapshot:&str,doc:&str)
+    ->Result<i64,NativeNumericAuditError>{
+    Ok(binding_projection_query_one(tx,"SELECT count(*)::bigint FROM execution.slr_native_binding_anchor_projection
+        WHERE document_ref=$1 AND snapshot_ref=$2 AND active",&[&doc,&snapshot])?.get(0))
+}
 fn current_legacy_binding_scope(tx:&mut postgres::Transaction<'_>,run:&str,doc:&str)
     ->Result<Option<String>,NativeNumericAuditError>{
     let rows=tx.query("SELECT DISTINCT snapshot_ref FROM execution.slr_native_binding_anchor_projection
@@ -11016,6 +11029,11 @@ fn exact_scoped_binding_members(
     let scope_valid:bool=binding_projection_query_one(tx,"SELECT EXISTS(SELECT 1 FROM execution.slr_native_binding_anchor_projection
         WHERE snapshot_ref=$1 AND factor_revision_ref=$2 AND active)",&[&snapshot,&revision])?.get(0);
     if !scope_valid{return Err(NativeNumericAuditError::ForeignSource);}
+    if snapshot.starts_with("slr-native-binding-index:v3:")&&!tx.query_one("SELECT EXISTS(
+        SELECT 1 FROM execution.slr_native_binding_scope_member WHERE snapshot_ref=$1
+          AND factor_revision_ref=$2 AND reference_anchor)",&[&snapshot,&revision])?.get::<_,bool>(0){
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
     Ok(tx.query("SELECT candidate_factor_revision_ref,candidate_factor_ref,accessibility_path_ref,distance_tokens
         FROM resolution.slr_query_binding_candidates_in_scope($1,$2,$3,$4,$5,$6)",
         &[&snapshot,&revision,&typ,&access,&compat,&limit])?.iter()
@@ -11179,7 +11197,8 @@ pub fn reuse_original_binding_and_identity_owners(
                 }else{None};
                 // Upper bound by actual factor anchors, not arbitrary guessed
                 // candidate cap. Keep original query semantics and ordering.
-                let n:i64=tx.query_one("SELECT count(*)::bigint FROM pnf.factor_anchor WHERE document_ref=$1",&[doc])?.get(0);
+                let n=if let Some(scope)=native_scope.as_deref(){exact_binding_scope_size(&mut tx,scope,doc)?}
+                    else{tx.query_one("SELECT count(*)::bigint FROM pnf.factor_anchor WHERE document_ref=$1",&[doc])?.get::<_,i64>(0)};
                 let limit=i32::try_from(n.max(1)).map_err(|_|NativeNumericAuditError::ForeignSource)?;
                 let (capped,full)=if let Some(scope)=native_scope.as_deref(){
                     (exact_scoped_binding_members(&mut tx,scope,&revision,&typ,&access,&compat,64)?,
