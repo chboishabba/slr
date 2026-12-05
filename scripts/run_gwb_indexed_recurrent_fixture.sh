@@ -16,7 +16,7 @@ if [[ "$#" == 2 ]];then [[ "$2" == --acquire ]] || exit 2;acq=(--acquire);fi
 : "${SLR_P0_OUT:?private observation directory}"
 [[ "$(git rev-parse HEAD)" == "$SLR_EXPECTED_HEAD" ]]
 [[ "$(git -C "$SLR_GOLDEN_LEAN_ROOT" rev-parse HEAD)" == "$SLR_GOLDEN_LEAN_HEAD" ]]
-[[ -z "$(git status --porcelain --untracked-files=no)" ]]
+[[ -z "$(git status --porcelain --untracked-files=no -- . ':(exclude)Cargo.lock')" ]]
 [[ -z "$(git -C "$SLR_GOLDEN_LEAN_ROOT" status --porcelain --untracked-files=no)" ]]
 for c in jq timeout sha256sum flock realpath mktemp;do command -v "$c" >/dev/null;done
 jq -e --arg h "$SLR_EXPECTED_HEAD" --arg l "$(sha256sum Cargo.lock|cut -d' ' -f1)" '
