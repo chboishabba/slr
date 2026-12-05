@@ -414,6 +414,61 @@ impl GapWorldGraph {
 /// Original residuals remain immutable; only the routing copy is extended.
 /// A source-local relation ID is accepted only in an explicitly listed revision.
 /// No closed obligation/payment pointer or similarity can manufacture an anchor.
+fn registered_event_nodes(graph:&GapWorldGraph,d:&Value)->Result<BTreeSet<Node>,RouteError>{
+    let bad=||RouteError::InvalidAnchor;
+    let sources=d["source_revision_refs"].as_array().ok_or_else(bad)?;
+    let deps=d["dependent_refs"].as_array().ok_or_else(bad)?;
+    // Preserve original fail-closed malformed-event behaviour without
+    // rescanning the world for every matching open demand.
+    if graph.malformed_event{return Err(bad());}
+    let mut matched=BTreeSet::new();
+    for dep in deps.iter().filter_map(Value::as_str){
+        if let Some(node)=graph.coordinate_index.get(dep).filter(|n|n.kind==NodeKind::Event){
+            let (revision,_)=event_pair(node).ok_or_else(bad)?;
+            if sources.contains(&json!(revision)){matched.insert(node.clone());}
+        }
+        // A bare relation ID only binds within one explicitly pinned
+        // source. Index parsed pairs as well as exact coordinates to
+        // retain historical noncanonical JSON spellings if present.
+        if sources.len()==1{
+            if let Some(source)=sources[0].as_str(){
+                if let Some(nodes)=graph.event_index.get(&(source.to_owned(),dep.to_owned())){
+                    matched.extend(nodes.iter().cloned());
+                }
+            }
+        }
+    }
+    Ok(matched)
+}
+
+/// Live formal-registry projection. Unlike the historical route comparator,
+/// a newly registered open demand does not need a matching archived residual.
+/// Only original dependent event coordinates in a pinned source are admitted.
+pub fn bind_live_formal_event_dependencies(graph:&GapWorldGraph,consumer:&str,formal:&Value)->Result<Value,RouteError>{
+    let bad=||RouteError::InvalidAnchor;
+    if formal["schema"]!="slr.source-report-observed-formal-frontier.v1"||
+        formal["consumer_ref"]!=consumer||!formal["source_revision_ref"].is_null(){return Err(bad());}
+    let open=formal["protected_open_obligation_refs"].as_array().ok_or_else(bad)?;
+    let demands=formal["demands"].as_array().ok_or_else(bad)?;
+    let mut bindings=Vec::new();let mut unbound=Vec::new();
+    for d in demands{
+        if !open.contains(&d["obligation_ref"]){continue;}
+        if d["consumer_ref"]!=consumer||d["candidate_only"]!=true||
+           ["demand_ref","residual_ref","proposition_ref"].iter().any(|k|d[*k].as_str().map_or(true,|s|s.trim().is_empty())){
+            return Err(bad());}
+        let matched=registered_event_nodes(graph,d)?;
+        if matched.is_empty(){unbound.push(d["demand_ref"].clone());}
+        for node in matched{
+            let (revision,relation)=event_pair(&node).ok_or_else(bad)?;
+            bindings.push(json!({"demand_ref":d["demand_ref"],"residual_ref":d["residual_ref"],
+                "source_revision_ref":revision,"relation_ref":relation,"event_coordinate":node.coordinate()}));
+        }
+    }
+    Ok(json!({"bindings":bindings,"unmatched_open_demands":unbound,
+        "protected_open_obligation_refs":open,"live_registry_only":true,
+        "candidate_only":true,"proof_payment_created":false}))
+}
+
 pub fn bind_original_event_dependencies(residuals:&[ProofResidual],graph:&GapWorldGraph,
     consumer:&str,formal:&Value)->Result<(Vec<ProofResidual>,Value),RouteError>{
     let bad=||RouteError::InvalidAnchor;
@@ -430,28 +485,7 @@ pub fn bind_original_event_dependencies(residuals:&[ProofResidual],graph:&GapWor
         let Some(r)=derived.iter_mut().find(|r|d["residual_ref"]==r.residual_ref&&d["proposition_ref"]==r.proposition_ref)
             else{unbound.push(d["demand_ref"].clone());continue;};
         if r.status!=ResidualStatus::Open{continue;}
-        let sources=d["source_revision_refs"].as_array().ok_or_else(bad)?;
-        let deps=d["dependent_refs"].as_array().ok_or_else(bad)?;
-        // Preserve original fail-closed malformed-event behaviour without
-        // rescanning the world for every matching open demand.
-        if graph.malformed_event{return Err(bad());}
-        let mut matched=BTreeSet::new();
-        for dep in deps.iter().filter_map(Value::as_str){
-            if let Some(node)=graph.coordinate_index.get(dep).filter(|n|n.kind==NodeKind::Event){
-                let (revision,_)=event_pair(node).ok_or_else(bad)?;
-                if sources.contains(&json!(revision)){matched.insert(node.clone());}
-            }
-            // A bare relation ID only binds within one explicitly pinned
-            // source. Index parsed pairs as well as exact coordinates to
-            // retain historical noncanonical JSON spellings if present.
-            if sources.len()==1{
-                if let Some(source)=sources[0].as_str(){
-                    if let Some(nodes)=graph.event_index.get(&(source.to_owned(),dep.to_owned())){
-                        matched.extend(nodes.iter().cloned());
-                    }
-                }
-            }
-        }
+        let matched=registered_event_nodes(graph,d)?;
         for node in matched{
             let (revision,relation)=event_pair(&node).ok_or_else(bad)?;
             let exact=node.coordinate();

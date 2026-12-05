@@ -150,10 +150,9 @@ fn focused_search_plan(db:&DatabaseConfig,c:&str,g:&str,active:&Value)->Res<Valu
     let delta=reopen_native_source_candidate_delta(db,c,required(&representation,"delta_ref")?)?;
     let associations:Vec<Association>=serde_json::from_value(delta["delta"]["associations"].clone())?;
     let graph=GapWorldGraph::from_associations(associations.clone()).map_err(|e|format!("{e:?}"))?;
-    let rows=sensiblaw_pg_source_store::read_native_candidate_adopted_residuals(db,c,g)?;
-    let residuals:Vec<ProofResidual>=rows.into_iter().map(serde_json::from_value).collect::<Result<_,_>>()?;
     let formal=sensiblaw_pg_source_store::inspect_consumer_formal_frontier(db,c)?;
-    let (_,witness)=bind_original_event_dependencies(&residuals,&graph,c,&formal).map_err(|e|format!("{e:?}"))?;
+    let witness=sensiblaw_proof_search_loop::gap_world_routes::bind_live_formal_event_dependencies(&graph,c,&formal)
+        .map_err(|e|format!("{e:?}"))?;
     let mut event_residuals=BTreeMap::<String,BTreeSet<String>>::new();
     for b in witness["bindings"].as_array().ok_or("missing formal event bindings")?{
         if b["source_revision_ref"]==revision{

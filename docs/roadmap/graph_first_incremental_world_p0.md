@@ -853,3 +853,8 @@ This is an explicit receiver for the late-registration event, not automatic
 registration-to-all-consumers dispatch. Tighten partial enrichment successor
 check so each new entity must have belonged to the prior missing image, not
 just preserve its cardinality. No new table/queue, no executed tests.
+
+
+## Pre-run live formal focus (M1/M7)
+
+The exact event-coordinate matcher in gap_world_routes now serves both historical residual binding and a live formal-registry projection. Focused acquisition uses actual protected open demands and their original pinned event dependencies, no archived residual membership prerequisite. Closed obligations excluded, unbound open demands retained, no invented residual/proposition or proof payment. Historical route comparator unchanged. This removes one concrete late-registration bypass; it is not general live numerical residual maintenance or transitive signed output closure. Source-written only.
