@@ -1276,3 +1276,7 @@ reopenable. This tranche does not yet enable simultaneous active snapshots
 or establish transitive convergence. Vesper external dependency unchanged.
 
 Source-written regression checks closed-region focus eligibility against the original full grammar for distinct regions, auxiliary subjects, objects and unsupported pronoun roles. Not executed.
+
+## Explicit original binder scope before candidate cap
+
+The native producer and original binding inverses now pass the exact build snapshot to a scoped lowering of pinned SensibLaw m009, retaining the original declarations, accessibility CASE, morphology intersection, distance/factor order and LIMIT. Both reference and candidate incidence are restricted before ordering or truncation; filtering a capped document-wide result would be incorrect. The original unscoped query is retained for original non-native owners and historical single-chart databases. Additive function installation in the existing binding owner. This is the first executable edge of independent focus membership, not yet stable physical anchor sharing: the existing retirement guard remains until the shared membership owner and all current readers are welded. No SQL or Rust execution. GWB/Vesper scope unchanged.
