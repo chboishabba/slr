@@ -54,11 +54,12 @@ fn read_indexed_jmd_entity_requested(db:&DatabaseConfig,c:&str,g:&str,op:&str,qi
 }
 fn read_indexed_jmd_entity_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,qid:&str,rev:Option<u64>)->Result<Option<Value>,String>{
  let key=serde_json::to_string(qid).map_err(|e|e.to_string())?;
- let rows=tx.query("SELECT p.payload_sha256,b.byte_count FROM ingest.source_report_sealed_entity_provider p
+ let exact=rev.map(|r|serde_json::to_string(&(qid,r))).transpose().map_err(|e|e.to_string())?;
+ let rows=tx.query("SELECT DISTINCT p.payload_sha256,b.byte_count FROM ingest.source_report_sealed_entity_provider p
  JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
- WHERE p.consumer_ref=$1 AND p.campaign_ref=$2 AND p.operation_ref=$3 AND p.record_key=$4 LIMIT 3",
- &[&c,&g,&op,&key]).map_err(pg)?;
- if rows.len()>2{return Err("ambiguous sealed entity history".into());}
+ WHERE p.consumer_ref=$1 AND p.campaign_ref=$2 AND p.operation_ref=$3 AND (p.record_key=$4 OR p.record_key=$5) LIMIT 5",
+ &[&c,&g,&op,&key,&exact]).map_err(pg)?;
+ if rows.len()>4{return Err("ambiguous sealed entity history".into());}
  let mut pin=None;
  for row in rows{
     let digest:String=row.get(0);let size:i64=row.get(1);
@@ -169,7 +170,7 @@ pub fn plan_indexed_jmd_registered_work(db:&DatabaseConfig,c:&str,g:&str,op:&str
  tx.rollback().map_err(pg)?;
  Ok(result)
 }
-fn plan_indexed_jmd_registered_work_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,head:&str)->Result<Value,String>{
+pub(crate) fn plan_indexed_jmd_registered_work_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,head:&str)->Result<Value,String>{
  use std::collections::{BTreeMap,BTreeSet};
  if !hex(head,40)||[c,g,op].iter().any(|s|s.trim().is_empty()){return Err("invalid JMD scope".into());}
  let rows=tx.query("SELECT w.work_ref,w.nomination,w.demand_ref,w.source_revision_ref,w.published_step_ref,

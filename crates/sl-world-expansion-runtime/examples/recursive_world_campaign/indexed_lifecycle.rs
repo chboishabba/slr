@@ -98,7 +98,7 @@ fn source_ledger(db:&DatabaseConfig,c:&str,g:&str,packet:&ArticlePacket,html:&[u
     }
     Ok(SourceLedger{ledger,keys,qids,refs})
 }
-fn exact_compatible_entity(qid:&str,revision:u64,candidates:Vec<Vec<u8>>)->Res<Option<Vec<u8>>>{
+pub(super) fn exact_compatible_entity(qid:&str,revision:u64,candidates:Vec<Vec<u8>>)->Res<Option<Vec<u8>>>{
     let mut selected:Option<Vec<u8>>=None;
     for bytes in candidates{
         let (actual,result):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(&bytes)?;
@@ -244,6 +244,10 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
             if focus.is_some()&&focused_next.is_none(){break;}
             let (kind,key)=if let Some((kind,key))=&focused_next{(*kind,key.as_str())}
                 else{(required(&progress["next"],"kind")?,required(&progress["next"],"key")?)};
+            // Explicit registered dispatch owns historical acquisition.
+            if kind=="entity"&&serde_json::from_str::<Value>(key)?.is_array(){
+                held=Some("exact revision requires registered JMD dispatch".into());break;
+            }
             let prior=pg_stream.read(kind,key)?;
             let prior_sha=prior.as_ref().map(|b|sha(b));
             let mut called=false;
@@ -301,7 +305,8 @@ fn stream_retrieval(pg_stream:&mut sensiblaw_pg_source_store::NativeProviderWork
                             }
                             missing
                         }else{pg_stream.missing_entity_keys(limit)?};
-                        let qids=keys.iter().map(|k|serde_json::from_str::<String>(k)).collect::<Result<Vec<_>,_>>()?;
+                        let qids=keys.iter().map(|k|serde_json::from_str::<Value>(k)).collect::<Result<Vec<_>,_>>()?
+                            .into_iter().filter_map(|v|v.as_str().map(str::to_owned)).collect::<Vec<_>>();
                         if qids.len()>1 && qids.contains(&qid){
                             revision_batch_requests+=1;
                             match session.latest_revisions(&qids){

@@ -187,7 +187,7 @@ pub(crate) fn nominate_completed_entity_work_on_tx(tx:&mut Transaction<'_>,c:&st
         AND p.record_key=$4 AND p.payload_sha256=$5",&[&c,&g,&op,&key,&sha]).map_err(pg)? else{
         return Ok(json!({"status":"held_missing_representation_anchor","candidate_only":true}));
     };
-    let qid:String=serde_json::from_str(key).map_err(|e|e.to_string())?;
+    let (qid,exact)=crate::source_report_provider_records::entity_key(key)?;
     if format!("{:x}",Sha256::digest(bytes))!=sha{return Err("changed entity payload".into());}
     let wire:Value=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
     if wire[0]!=qid{return Err("foreign completed entity key".into());}
@@ -195,6 +195,7 @@ pub(crate) fn nominate_completed_entity_work_on_tx(tx:&mut Transaction<'_>,c:&st
         return Ok(json!({"status":"held_provider_failure","candidate_only":true}));
     }
     let pin=crate::indexed_jmd_checkpoint::decode_entity_pin(bytes,&qid,sha)?;
+    if exact.is_some()&&pin["revision"].as_u64()!=exact{return Err("foreign exact acquisition revision".into());}
     let revision=field(&pin,"source_revision_ref")?;
     let delta:String=row.get(0);
     nominate_on_anchor(tx,c,revision,g,op,&Value::Null,Some(&delta),Some((key,sha)))
@@ -209,14 +210,14 @@ pub(crate) fn verify_registered_entity_anchor_on_tx(tx:&mut Transaction<'_>,n:&V
     }
     let c=field(n,"consumer_ref")?;let g=field(n,"campaign_ref")?;let op=field(n,"operation_ref")?;
     let key=field(n,"provider_entity_key")?;let sha=field(n,"provider_sha256")?;
-    let qid:String=serde_json::from_str(key).map_err(|e|e.to_string())?;
+    let (qid,exact)=crate::source_report_provider_records::entity_key(key)?;
     let found:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM ingest.source_report_sealed_entity_provider
       WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND record_key=$4 AND payload_sha256=$5)",
       &[&c,&g,&op,&key,&sha]).map_err(pg)?.get(0);
     if !found{return Err("registered entity no longer sealed".into());}
     let bytes=crate::source_report_campaign_import::read_bytes(tx,c,sha)?;
     let pin=crate::indexed_jmd_checkpoint::decode_entity_pin(&bytes,&qid,sha)?;
-    if pin["source_revision_ref"]!=n["source_revision_ref"]{return Err("foreign registered entity revision".into());}
+    if (exact.is_some()&&pin["revision"].as_u64()!=exact)||pin["source_revision_ref"]!=n["source_revision_ref"]{return Err("foreign registered entity revision".into());}
     Ok(())
 }
 

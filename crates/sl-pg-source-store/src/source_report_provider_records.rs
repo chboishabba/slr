@@ -218,14 +218,38 @@ CREATE OR REPLACE VIEW ingest.source_report_sealed_entity_provider AS
 "#;
 fn pg(e:postgres::Error)->String{format!("{e:?}")}
 fn hash(b:&[u8])->String{format!("{:x}",Sha256::digest(b))}
+/// Original candidate QID keys and explicit exact formal revision keys.
+pub(crate) fn entity_key(key:&str)->Result<(String,Option<u64>),String>{
+    let value:Value=serde_json::from_str(key).map_err(|e|e.to_string())?;
+    let (q,rev)=if let Some(q)=value.as_str(){(q,None)}
+        else{let a=value.as_array().filter(|a|a.len()==2).ok_or("invalid exact entity key")?;
+            (a[0].as_str().ok_or("missing entity QID")?,Some(a[1].as_u64().filter(|n|*n>0).ok_or("invalid entity revision")?))};
+    if !q.strip_prefix('Q').is_some_and(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit())){
+        return Err("invalid entity coordinate".into());}
+    if let Some(r)=rev{
+        if serde_json::to_string(&(q,r)).map_err(|e|e.to_string())?!=key{return Err("noncanonical exact entity key".into());}
+    }
+    Ok((q.to_owned(),rev))
+}
+fn check_provider_pair(kind:&str,key:&str,pair:&[Value],bytes:&[u8])->Result<(),String>{
+    if kind=="entity"{
+        let (q,rev)=entity_key(key)?;
+        if pair[0]!=q{return Err("foreign provider record QID".into());}
+        if let Some(rev)=rev{
+            let pin=crate::indexed_jmd_checkpoint::decode_entity_pin(bytes,&q,&hash(bytes))?;
+            if pin["revision"].as_u64()!=Some(rev){return Err("foreign exact provider revision".into());}
+        }
+    }else if pair[0]!=serde_json::from_str::<Value>(key).map_err(|e|e.to_string())?{
+        return Err("foreign provider record key".into());}
+    Ok(())
+}
 fn scope(c:&str,g:&str,kind:&str,key:&str)->Result<(),String>{
     if [c,g,key].iter().any(|s|s.trim().is_empty())||!matches!(kind,"search"|"entity"){return Err("invalid provider record scope".into());}
     let v:Value=serde_json::from_str(key).map_err(|e|e.to_string())?;
     if kind=="search"{
         if v["literal"].as_str().map_or(true,|s|s.is_empty())||v["language"].as_str().map_or(true,|s|s.is_empty()){
             return Err("invalid search coordinate".into());}
-    }else if v.as_str().map_or(true,|s|!s.starts_with('Q')||s.len()<2||!s[1..].bytes().all(|b|b.is_ascii_digit())){
-        return Err("invalid entity coordinate".into());}
+    }else{entity_key(key)?;}
     Ok(())
 }
 fn read_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,kind:&str,key:&str)->Result<Option<(i64,String,Vec<u8>)>,String>{
@@ -319,8 +343,7 @@ fn record_provider_on_client(db:&mut Client,c:&str,g:&str,operation:&str,
     if operation.is_empty()||bytes.len()>crate::source_report_campaign_import::IMPORT_MAX_BYTES{return Err("invalid provider payload bound".into());}
     let payload:Value=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
     let pair=payload.as_array().filter(|a|a.len()==2).ok_or("invalid provider key/value pair")?;
-    if pair[0]!=serde_json::from_str::<Value>(key).map_err(|e|e.to_string())?{
-        return Err("foreign provider record key".into());}
+    check_provider_pair(kind,key,pair,bytes)?;
     let result=pair[1].as_object().filter(|m|m.len()==1).ok_or("invalid provider outcome")?;
     if !(result.get("Ok").is_some_and(Value::is_object)||result.get("Err").and_then(Value::as_str).is_some_and(|s|!s.is_empty())){
         return Err("invalid provider result".into());}
@@ -404,7 +427,9 @@ pub fn initialize_native_provider_workset(config:&DatabaseConfig,c:&str,g:&str,o
     if searches.len()>10000||subjects.len()>10000{return Err("source workset cap".into());}
     let mut keys=std::collections::BTreeSet::new();
     for (kind,items) in [("search",searches),("entity",subjects)]{
-        for key in items{scope(c,g,kind,key)?;keys.insert((kind,key.as_str()));}
+        for key in items{scope(c,g,kind,key)?;
+            if kind=="entity"&&entity_key(key)?.1.is_some(){return Err("formal exact key outside original seed".into());}
+            keys.insert((kind,key.as_str()));}
     }
     let seed=hash(&serde_json::to_vec(&(binding,&keys)).map_err(|e|e.to_string())?);
     let rows=keys.iter().map(|(kind,key)|json!({"kind":kind,"record_key":key})).collect::<Vec<_>>();
@@ -473,7 +498,9 @@ fn complete_workset_on_client(db:&mut Client,c:&str,g:&str,op:&str,binding:&Valu
     workset_binding(binding)?;scope(c,g,kind,key)?;
     if (kind!="search"&&!entities.is_empty())||entities.len()>10000{return Err("invalid retrieval expansion".into());}
     let mut distinct=std::collections::BTreeSet::new();
-    for e in entities{scope(c,g,"entity",e)?;distinct.insert(e);}
+    for e in entities{scope(c,g,"entity",e)?;
+        if entity_key(e)?.1.is_some(){return Err("formal exact key outside search expansion".into());}
+        distinct.insert(e);}
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
     lock_workset_source(&mut tx,c,g,op)?;
@@ -482,6 +509,10 @@ fn complete_workset_on_client(db:&mut Client,c:&str,g:&str,op:&str,binding:&Valu
     if header.get::<_,Value>(0)!=*binding{return Err("foreign retrieval workset binding".into());}
     let current=read_on_tx(&mut tx,c,g,kind,key)?.ok_or("missing durable provider result")?;
     if current.1!=sha{return Err("provider result changed before workset advance".into());}
+    if kind=="entity"&&entity_key(key)?.1.is_some(){
+        let wire:Value=serde_json::from_slice(&current.2).map_err(|e|e.to_string())?;
+        check_provider_pair(kind,key,wire.as_array().filter(|a|a.len()==2).ok_or("invalid exact entity result")?,&current.2)?;
+    }
     let old:Option<String>=tx.query_one("SELECT payload_sha256 FROM ingest.source_report_provider_workset_key
         WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND kind=$4 AND record_key=$5",
         &[&c,&g,&op,&kind,&key]).map_err(pg)?.get(0);
@@ -645,9 +676,7 @@ pub fn audit_native_provider_workset(config:&DatabaseConfig,c:&str,g:&str,op:&st
             if !typed.is_empty()&&consumed.saturating_add(size)>crate::source_report_campaign_import::IMPORT_MAX_BYTES{more=true;break;}
             let raw=crate::source_report_campaign_import::read_bytes(&mut tx,c,&sha)?;
             let payload:Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
-            if payload[0]!=serde_json::from_str::<Value>(&key).map_err(|e|e.to_string())?{
-                return Err("audit payload key mismatch".into());
-            }
+            check_provider_pair(&kind,&key,payload.as_array().filter(|a|a.len()==2).ok_or("invalid audit provider pair")?,&raw)?;
             let state=classify_retrieval_payload(&kind,&payload[1])?;
             if completed&&state=="search_pending_page"{return Err("completed key retains pending page".into());}
             consumed=consumed.checked_add(raw.len()).ok_or("audit byte count overflow")?;
@@ -682,6 +711,13 @@ fn classify_retrieval_payload(kind:&str,result:&Value)->Result<&'static str,Stri
 #[cfg(test)]
 mod retrieval_audit_tests{
     use super::*;
+    #[test]
+    fn exact_entity_coordinate_is_distinct_and_canonical(){
+        assert_eq!(entity_key("\"Q7\"").unwrap(),("Q7".into(),None));
+        assert_eq!(entity_key("[\"Q7\",9]").unwrap(),("Q7".into(),Some(9)));
+        assert!(entity_key("[\"Q7\",0]").is_err());
+        assert!(entity_key("[\"Q7\", 9]").is_err());
+    }
     #[test]
     fn distinguishes_terminal_partial_and_failure(){
         let mut r=json!({"Ok":{"receipt":{"provider_continuation":10},"continuation_pages":[]}});
@@ -834,19 +870,49 @@ impl<'a> NativeProviderWorksetSession<'a>{
     /// consumer. No cross-consumer permission inference. The typed receiver
     /// must check exact requested revision, original receipt and bytes.
     /// Bounded cache misses never mean evidence absence.
+    /// Insert only a live, explicitly registered missing revision after
+    /// source publication. The original discovery seed is immutable.
+    pub fn register_exact_jmd_entity(&mut self,q:&str,rev:u64,head:&str)->Result<String,String>{
+        let key=serde_json::to_string(&(q,rev)).map_err(|e|e.to_string())?;
+        entity_key(&key)?;
+        let mut tx=self.db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
+        tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+        lock_workset_source(&mut tx,self.consumer,self.campaign,self.operation)?;
+        let row=tx.query_one("SELECT w.binding,w.total_keys,w.search_keys FROM ingest.source_report_provider_workset w
+          JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
+          WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3 AND s.source_published FOR UPDATE OF w",
+          &[&self.consumer,&self.campaign,&self.operation]).map_err(pg)?;
+        if row.get::<_,Value>(0)!=*self.binding{return Err("foreign exact acquisition binding".into());}
+        let plan=crate::indexed_jmd_checkpoint::plan_indexed_jmd_registered_work_tx(&mut tx,self.consumer,self.campaign,self.operation,head)?;
+        if !plan["jobs"].as_array().is_some_and(|jobs|jobs.iter().any(|j|j["qid"]==q&&j["revision"].as_u64()==Some(rev)&&j["phase"]=="held_missing_sealed_entity")){
+            return Err("no live exact missing revision demand".into());}
+        let added=tx.execute("INSERT INTO ingest.source_report_provider_workset_key(consumer_ref,campaign_ref,operation_ref,kind,record_key)
+            VALUES($1,$2,$3,'entity',$4) ON CONFLICT DO NOTHING",
+            &[&self.consumer,&self.campaign,&self.operation,&key]).map_err(pg)?;
+        if added==1{
+            let total=row.get::<_,i64>(1)+1;
+            if total>20000||total-row.get::<_,i64>(2)>10000{return Err("exact acquisition workset cap".into());}
+            tx.execute("UPDATE ingest.source_report_provider_workset SET total_keys=$4 WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3",
+              &[&self.consumer,&self.campaign,&self.operation,&total]).map_err(pg)?;
+        }
+        tx.commit().map_err(pg)?;Ok(key)
+    }
     pub fn compatible_entity_candidates(&mut self,key:&str)->Result<Vec<Vec<u8>>,String>{
         scope(self.consumer,self.campaign,"entity",key)?;
+        let (qid,rev)=entity_key(key)?;
+        let plain=serde_json::to_string(&qid).map_err(|e|e.to_string())?;
+        let exact=rev.is_some();
         let mut tx=self.db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
         tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
         let rows=tx.query("SELECT DISTINCT x.payload_sha256,b.byte_count FROM (
             SELECT r.payload_sha256 FROM ingest.source_report_provider_record r
-              WHERE r.consumer_ref=$1 AND r.campaign_ref<>$2 AND r.kind='entity' AND r.record_key=$3
+              WHERE r.consumer_ref=$1 AND (r.campaign_ref<>$2 OR $5) AND r.kind='entity' AND r.record_key IN ($3,$4)
             UNION
             SELECT i.payload_sha256 FROM ingest.source_report_campaign_import_record i
               JOIN ingest.source_report_campaign_adoption a USING(consumer_ref,campaign_ref,manifest_ref)
-              WHERE i.consumer_ref=$1 AND i.campaign_ref<>$2 AND i.kind='entity' AND i.record_key=$3
+              WHERE i.consumer_ref=$1 AND (i.campaign_ref<>$2 OR $5) AND i.kind='entity' AND i.record_key IN ($3,$4)
           ) x JOIN ingest.source_report_campaign_import_bytes b ON b.consumer_ref=$1 AND b.payload_sha256=x.payload_sha256
-          ORDER BY x.payload_sha256 LIMIT 16",&[&self.consumer,&self.campaign,&key]).map_err(pg)?;
+          ORDER BY x.payload_sha256 LIMIT 16",&[&self.consumer,&self.campaign,&key,&plain,&exact]).map_err(pg)?;
         let mut total=0usize;let mut out=Vec::new();
         for row in rows{
             let sha:String=row.get(0);let size=usize::try_from(row.get::<_,i64>(1)).map_err(|_|"invalid retained provider size")?;

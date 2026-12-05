@@ -348,10 +348,33 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    let jobs=plan["jobs"].as_array().ok_or("missing indexed jobs")?;
    // Prefer source acquisition, then one uncached replay. Cached artifacts
    // remain outstanding for independent admission, not endlessly re-executed.
-   let next=jobs.iter().find(|j|j["phase"]=="acquire").or_else(||jobs.iter().find(|j|j["phase"]=="replay"));
+   let next=jobs.iter().find(|j|j["phase"]=="acquire").or_else(||jobs.iter().find(|j|j["phase"]=="replay"))
+       .or_else(||jobs.iter().find(|j|j["phase"]=="held_missing_sealed_entity"));
    let Some(job)=next else{return emit(json!({"status":"no_uncached_registered_replay","plan":plan,"proof_payment_created":false,"formal_closure_paid":false}));};
    let q=required(job,"qid")?;
    let rev=job["revision"].as_u64().ok_or("missing planned revision")?;
+   if job["phase"]=="held_missing_sealed_entity"{
+     let (c,g,op)=(&a[2],&a[3],&a[4]);
+     let active=sensiblaw_pg_source_store::reopen_provider_workset_binding(&db,c,g,Some(op.as_str()))?
+         .ok_or("missing exact acquisition workset")?;
+     let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(&db,c,g,op,&active["binding"])?;
+     let key=pg.register_exact_jmd_entity(q,rev,&a[6])?;
+     let prior=pg.read("entity",&key)?;
+     let cached=match prior{Some(b)=>Some(b),None=>super::indexed_lifecycle::exact_compatible_entity(q,rev,pg.compatible_entity_candidates(&key)?)?};
+     let provider_called=cached.is_none();
+     let bytes=if let Some(b)=cached{b}else{
+         let session=sensiblaw_wikimedia_candidate_provider::WikimediaRetrievalSession::new();
+         let acquired=session.entity_at_revision(q,rev)?;
+         let result:Result<sensiblaw_world_expansion_runtime::recursive_mention_bridge::EntityCheckpoint,String>=Ok(acquired.into());
+         serde_json::to_vec(&(q,result))?
+     };
+     if pg.register_exact_jmd_entity(q,rev,&a[6])?!=key{return Err("changed exact entity coordinate".into());}
+     let digest=sha(&bytes);
+     pg.record("entity",&key,None,&bytes)?;
+     pg.complete("entity",&key,&digest,&[])?;
+     return emit(json!({"status":"exact_entity_checkpointed","qid":q,"revision":rev,
+       "provider_called":provider_called,"payload_sha256":digest,"proof_payment_created":false}));
+   }
    let pin=read_indexed_jmd_entity_revision(&db,&a[2],&a[3],&a[4],q,rev)?;
    if pin["revision"].as_u64()!=Some(rev){return Err("foreign sealed revision".into());}
    if job["phase"]=="acquire"{

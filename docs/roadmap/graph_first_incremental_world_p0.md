@@ -783,3 +783,15 @@ exhaustive native comparator remains explicit, not the ordinary source lane.
 No new store or queue. Deferred reasoning/acquisition dispatch still requires
 integration; source-lane exit 3 is not a paid recurrent loop. Source-written,
 not compiled or executed. Run hold retained.
+
+## Pre-run A/C: exact registered revision acquisition
+
+Missing exact JMD pins nominate a canonical (QID,revision) key in the same
+source-only published workset, guarded by the actual live registered plan.
+Original QID keys, seed and completed products are unchanged. Dispatch checks
+same-consumer retained products before requesting the exact historical RDF,
+then checkpoints through the existing provider CAS/completion. Original sealed
+JMD input lookup accepts both key shapes. Broad discovery holds on pending
+exact keys instead of acquiring a latest substitute. No new table or controller.
+Cross-consumer authorization, stale debt retirement, retry classification and
+automatic dispatch remain open. Source-written regression, no compile/PG/CI.
