@@ -438,7 +438,7 @@ fn require_jmd_issuer(tx:&mut Transaction<'_>)->Result<(),String>{
       AND has_table_privilege(current_user,'formal.referee_receipt','SELECT')
       AND has_table_privilege(current_user,'formal.referee_receipt','INSERT')
       AND NOT EXISTS(SELECT 1 FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER')
-        AND (r.rolsuper OR r.rolcreaterole OR has_table_privilege(r.oid,'formal.referee_receipt','UPDATE,DELETE,TRUNCATE,TRIGGER')
+        AND (r.rolsuper OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR has_table_privilege(r.oid,'formal.referee_receipt','UPDATE,DELETE,TRUNCATE,TRIGGER')
           OR has_any_column_privilege(r.oid,'formal.referee_receipt','UPDATE')
           OR has_schema_privilege(r.oid,'formal','CREATE')
           OR has_table_privilege(r.oid,'formal_bridge.demand','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')

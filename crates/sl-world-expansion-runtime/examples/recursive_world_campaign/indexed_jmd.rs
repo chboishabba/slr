@@ -319,8 +319,57 @@ fn issue_recurrent(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&s
         "global_frontier_complete":false}))
 }
 
+// Administrative preflight and real issuance use the same pinned environment.
+// On Linux the process owner is the effective uid for an ordinary dumpable
+// service. A root-owned/non-dumpable process fails closed.
+#[cfg(target_os="linux")]
+fn issuer_private_root(root:&Path)->Res<std::path::PathBuf>{
+    use std::os::unix::fs::{MetadataExt,PermissionsExt};
+    let root=fs::canonicalize(root)?;
+    let meta=fs::metadata(&root)?;
+    let uid=fs::metadata("/proc/self")?.uid();
+    if uid==0||!meta.is_dir()||meta.uid()!=uid||meta.permissions().mode()&0o777!=0o700{
+        return Err("independent issuer requires non-root owner and private 0700 root".into());
+    }
+    Ok(root)
+}
+#[cfg(not(target_os="linux"))]
+fn issuer_private_root(_:&Path)->Res<std::path::PathBuf>{
+    Err("independent issuer requires Linux isolated deployment".into())
+}
+fn issuer_environment(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,head:&str,golden_root:&str)
+    ->Res<(std::path::PathBuf,std::path::PathBuf,NixLeanEnvironment,String)>{
+    sensiblaw_pg_source_store::check_native_jmd_issuer(db)?;
+    let root=issuer_private_root(root)?;
+    let trusted=std::env::var("SLR_TRUSTED_JMD_NIX_ENVIRONMENT_SHA256")?;
+    if trusted.len()!=64||!trusted.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+        return Err("invalid trusted Nix environment digest".into());}
+    let golden=fs::canonicalize(golden_root)?;
+    check_head(&golden,head)?;
+    let env=NixLeanEnvironment::resolve(&golden,head)?;
+    if sha(&serde_json::to_vec(&env.identity)?)!=trusted{return Err("held_trusted_nix_environment_mismatch".into());}
+    Ok((root,golden,env,trusted))
+}
 pub(super) fn run(root:&Path,a:&[String])->Res<()>{
  let db=load_database_config(None)?;
+ if a[1]=="jmd-inspect-issuer-environment"{
+   if a.len()!=4{return Err("jmd-inspect-issuer-environment GOLDEN_HEAD GOLDEN_ROOT".into());}
+   sensiblaw_pg_source_store::check_native_jmd_issuer(&db)?;
+   issuer_private_root(root)?;
+   let golden=fs::canonicalize(&a[3])?;
+   check_head(&golden,&a[2])?;
+   let env=NixLeanEnvironment::resolve(&golden,&a[2])?;
+   return emit(json!({"schema":"slr.independent-jmd-environment-observation.v1","golden_head":a[2],
+       "environment_sha256":sha(&serde_json::to_vec(&env.identity)?),
+       "environment":env.identity,"proof_payment_created":false,"writes_database":false}));
+ }
+ if a[1]=="jmd-preflight-independent"{
+   if a.len()!=4{return Err("jmd-preflight-independent GOLDEN_HEAD GOLDEN_ROOT".into());}
+   let (_,_,_,trusted)=issuer_environment(root,&db,&a[2],&a[3])?;
+   return emit(json!({"schema":"slr.independent-jmd-preflight.v1","golden_head":a[2],
+       "environment_sha256":trusted,"issuer_role_checked":true,"private_root_checked":true,
+       "proof_payment_created":false,"writes_database":false}));
+ }
  if a[1]=="jmd-admit-indexed-ready"{
    if a.len()!=9||a[8]!="--commit"{return Err("jmd-admit-indexed-ready CONSUMER CAMPAIGN OPERATION GOLDEN_HEAD AFTER LIMIT --commit".into());}
    return emit(admit_ready_applications(&db,&a[2],&a[3],&a[4],&a[5],&a[6],a[7].parse()?)?);
@@ -811,21 +860,10 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
 fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,
     q:&str,rev:u64,head:&str,golden_root:&str,work:&str)->Res<Value>{
     use std::os::unix::fs::{PermissionsExt,MetadataExt};
-    use sensiblaw_pg_source_store::{NativeJmdIssuerFence,check_native_jmd_issuer,read_issuer_compatible_jmd_product,read_issuer_existing_jmd_application,read_issuer_jmd_artifacts,issue_native_jmd_application};
+    use sensiblaw_pg_source_store::{NativeJmdIssuerFence,read_issuer_compatible_jmd_product,read_issuer_existing_jmd_application,read_issuer_jmd_artifacts,issue_native_jmd_application};
     use sensiblaw_world_expansion_runtime::jmd_demand_source::{prepare_indexed_entity_batch_factored,reopen_factored_preparation,observe_resolved_import_bytes};
-    check_native_jmd_issuer(db)?;
-    let root=fs::canonicalize(root)?;
+    let (root,golden,env,trusted)=issuer_environment(root,db,head,golden_root)?;
     let meta=fs::metadata(&root)?;
-    if !meta.is_dir()||meta.permissions().mode()&0o077!=0{return Err("independent issuer requires a private 0700 root".into());}
-    // The separately administered service pins the complete immutable
-    // environment digest, not merely the Lean version or user PATH.
-    let trusted=std::env::var("SLR_TRUSTED_JMD_NIX_ENVIRONMENT_SHA256")?;
-    if trusted.len()!=64||!trusted.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
-        return Err("invalid trusted Nix environment digest".into());}
-    let golden=fs::canonicalize(golden_root)?;
-    check_head(&golden,head)?;
-    let env=NixLeanEnvironment::resolve(&golden,head)?;
-    if sha(&serde_json::to_vec(&env.identity)?)!=trusted{return Err("held_trusted_nix_environment_mismatch".into());}
     let (sources,manifest)=prepare_indexed_entity_batch_factored(db,c,g,op,q,rev,head,&[work.to_owned()])?;
     let r=&manifest["work_receipts"][work];
     if r["status"]!="candidate_source_prepared"{return Ok(json!({"status":"held_independent_preparation","proof_payment_created":false}));}

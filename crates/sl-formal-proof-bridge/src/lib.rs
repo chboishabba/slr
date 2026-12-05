@@ -587,7 +587,7 @@ fn require_read_only_referee_store(tx:&mut Transaction<'_>)->Result<(),FormalPro
          AND NOT EXISTS(SELECT 1 FROM pg_roles r
            WHERE (pg_has_role(current_user,r.oid,'MEMBER')
                OR pg_has_role(session_user,r.oid,'MEMBER')) AND (
-             r.rolsuper OR has_table_privilege(r.oid,'formal.referee_receipt','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+             r.rolsuper OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR has_table_privilege(r.oid,'formal.referee_receipt','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
              OR has_any_column_privilege(r.oid,'formal.referee_receipt','INSERT,UPDATE')
              OR has_schema_privilege(r.oid,'formal','CREATE')))",
         &[])?.get(0);
