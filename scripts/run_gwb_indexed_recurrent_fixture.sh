@@ -47,7 +47,7 @@ rev="$(jq -er .source_revision_ref "$book")";parser="$(jq -er .parser_run_ref "$
 C="$SLR_CONSUMER_REF";G="$SLR_CAMPAIGN_REF"
 stage scope-before "$DRIVER" "$RUN/scratch" inspect-indexed "$C" "$G"
 jq -e --arg c "$C" --arg g "$G" '.consumer_ref==$c and .campaign_ref==$g and
- .candidate_only==true and (.routes|length)==2221 and .attempted>=1' "$RUN/scope-before.json" >/dev/null
+ .candidate_only==true and .attempted>=1 and .unfinished_acquisition==true' "$RUN/scope-before.json" >/dev/null
 # Keep the exact traversal coordinate across bounded invocations. It is
 # not semantic state: a crash before rename safely replays the PG transition.
 state="$OUT/gwb-recurrent-cursor.json"
