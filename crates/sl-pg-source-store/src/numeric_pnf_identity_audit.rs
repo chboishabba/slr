@@ -2219,13 +2219,11 @@ fn reenter_registered_native_anaphor_tx(tx:&mut postgres::Transaction<'_>,demand
     // The original structural binder accepts only a projected predicate
     // participant. Test the existing grammar before any producer writes;
     // a pronoun with no supported role is a held fibre, not a failed sweep.
-    let prefix=load_native_relation_prefix(tx,run,doc,sha,focus.1,false)?;
-    if !native_binding_focus_role_present(&prefix.relations,focus.1){
+    if !native_binding_focus_role_on_tx(tx,run,doc,sha,focus.1)?{
         return Ok(json!({"status":"held_original_native_h3_missing_predicate_role",
             "demand_id":demand,"h3_processed":false,"native_h3_revalidated":false,
             "candidate_only":true,"typed_coverage_paid":false,"formal_payment_paid":false}));
     }
-    drop(prefix);
     tx.batch_execute("CREATE TEMP TABLE slr_native_h3_desired(evidence_id bigint PRIMARY KEY) ON COMMIT DROP")?;
     let slice=prepare_native_anaphor_slice(tx,run,doc,sha,demand,focus.0,focus.1,focus.2,32)?;
     let changed=slice.inputs_changed();
@@ -4065,6 +4063,40 @@ fn native_binding_focus_role_present(relations:&[ProjectedRelation],focus_token:
         *id==focus_token&&matches!(*role,"subject"|"object"|"argument")))
 }
 
+// The original predicate grammar is region-local on a closed dependency
+// chart. This is only an eligibility probe; the producer still checks
+// exact canonical bytes, original receipts and the complete prefix.
+fn native_binding_focus_role_on_tx(tx:&mut postgres::Transaction<'_>,run:&str,doc:&str,sha:&str,focus:i64)
+    ->Result<bool,NativeNumericAuditError>{
+    let rows=tx.query("SELECT t.token_id,r.region_id,t.lemma_symbol_id,t.head_token_id,t.start_char,t.end_char,
+        orth.symbol_text,lemma.symbol_text,pos.symbol_text,dep.symbol_text
+      FROM execution.semantic_parser_token t
+      JOIN execution.semantic_pnf_sentence_region l ON l.sentence_id=t.sentence_id
+      JOIN execution.semantic_pnf_region r ON r.region_id=l.region_id
+      JOIN execution.semantic_symbol orth ON orth.symbol_id=t.orth_symbol_id
+      JOIN execution.semantic_symbol lemma ON lemma.symbol_id=t.lemma_symbol_id
+      JOIN execution.semantic_symbol pos ON pos.symbol_id=t.pos_symbol_id
+      JOIN execution.semantic_symbol dep ON dep.symbol_id=t.dependency_symbol_id
+      JOIN execution.semantic_parser_source src ON src.run_ref=t.run_ref AND src.document_ref=t.document_ref
+      WHERE t.run_ref=$1 AND t.document_ref=$2 AND t.representation_version=2
+        AND r.run_ref=$1 AND r.document_ref=$2 AND r.region_kind=1 AND r.closure_state IN (2,3)
+        AND encode(src.content_sha256,'hex')=$3
+        AND t.sentence_id=(SELECT f.sentence_id FROM execution.semantic_parser_token f
+          WHERE f.token_id=$4 AND f.run_ref=$1 AND f.document_ref=$2 AND f.representation_version=2)
+      ORDER BY t.start_char,t.end_char,t.token_id",&[&run,&doc,&sha,&focus])?;
+    let tokens=rows.iter().map(|r|NativeRelationToken{
+        id:r.get(0),region:r.get(1),lemma_id:r.get(2),head:r.get(3),start:r.get(4),end:r.get(5),
+        orth:r.get(6),lemma:r.get(7),pos:r.get(8),dep:r.get::<_,String>(9).to_ascii_lowercase(),
+    }).collect::<Vec<_>>();
+    let region=tokens.iter().find(|t|t.id==focus&&t.pos=="PRON")
+        .map(|t|t.region).ok_or(NativeNumericAuditError::ForeignSource)?;
+    let ids=tokens.iter().map(|t|t.id).collect::<BTreeSet<_>>();
+    if ids.len()!=tokens.len()||tokens.iter().any(|t|t.region!=region||!ids.contains(&t.head)){
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
+    Ok(native_binding_focus_role_present(&native_relation_grammar(&tokens),focus))
+}
+
 fn materialize_native_binding_bridge(
     tx:&mut postgres::Transaction<'_>,run_ref:&str,doc:&str,sha:&str,
     focus_token:i64,demand:i64,campaign:&NativeMentionBindingCampaign,
@@ -5112,8 +5144,8 @@ fn reopen_native_original_relation_packet_on_tx(
         WHERE run_ref=$1 AND document_ref=$2",&[&run,&doc])?;
     let locator:String=src.get(0);
     let sha:String=src.get(1);
-    let bytes=std::fs::read(locator).map_err(|_|NativeNumericAuditError::ForeignSource)?;
-    if hex(&Sha256::digest(&bytes))!=sha||doc!=format!("document:sha256:{sha}"){
+    let bytes=reopen_numeric_source_bytes(tx,doc,&sha,&locator)?;
+    if doc!=format!("document:sha256:{sha}"){
         return Err(NativeNumericAuditError::ForeignSource);
     }
     validate_reopened_relation_packet(&packet,doc,&sha,&bytes)?;
@@ -6092,8 +6124,8 @@ fn current_focus_relation_correspondence(
     let source=tx.query_one("SELECT locator,encode(content_sha256,'hex') FROM execution.semantic_parser_source
         WHERE run_ref=$1 AND document_ref=$2",&[&run,doc])?;
     let locator:String=source.get(0);let sha:String=source.get(1);
-    let bytes=std::fs::read(locator).map_err(|_|NativeNumericAuditError::ForeignSource)?;
-    if sha!=answer.source_content_sha256||hex(&Sha256::digest(&bytes))!=sha{
+    let bytes=reopen_numeric_source_bytes(tx,doc,&sha,&locator)?;
+    if sha!=answer.source_content_sha256{
         return Err(NativeNumericAuditError::ForeignSource);
     }
     validate_reopened_relation_packet(&packet,doc,&sha,&bytes)?;
@@ -8127,8 +8159,7 @@ fn projected_relation_probe(
         FROM execution.semantic_parser_source WHERE run_ref=$1 AND document_ref=$2",
         &[&run_ref,&document_ref])?;
     let locator:String=source.get(0);let sha:String=source.get(1);
-    let bytes=std::fs::read(locator).map_err(|_|NativeNumericAuditError::ForeignSource)?;
-    if hex(&Sha256::digest(&bytes))!=sha{return Err(NativeNumericAuditError::ForeignSource);}
+    let bytes=reopen_numeric_source_bytes(tx,document_ref,&sha,&locator)?;
     let text=String::from_utf8(bytes).map_err(|_|NativeNumericAuditError::ForeignSource)?;
     let chars=text.chars().collect::<Vec<_>>();
     let rows=tx.query(
@@ -9494,8 +9525,7 @@ fn publish_checked_document_identity(
         WHERE run_ref=$1 AND document_ref=$2 AND encode(content_sha256,'hex')=$3",
         &[&run_ref,&answer.source_document_ref,&answer.source_content_sha256])?;
     let locator:String=source.get(0);
-    let bytes=std::fs::read(locator).map_err(|_|NativeNumericAuditError::ForeignSource)?;
-    if hex(&Sha256::digest(&bytes))!=answer.source_content_sha256{return Err(NativeNumericAuditError::ForeignSource);}
+    let bytes=reopen_numeric_source_bytes(tx,&answer.source_document_ref,&answer.source_content_sha256,&locator)?;
     let text=std::str::from_utf8(&bytes).map_err(|_|NativeNumericAuditError::ForeignSource)?;
     let chars=text.chars().collect::<Vec<_>>();
     let mut covered=vec![false;chars.len()];
@@ -10891,11 +10921,9 @@ pub fn reuse_original_binding_and_identity_owners(
           WHERE run_ref=$1 AND document_ref=$2",
         &[&numeric_run,&answer.source_document_ref])?;
     let path:String=src.get(0);
-    let bytes=std::fs::read(path).map_err(|_|NativeNumericAuditError::ForeignSource)?;
-    let sha=hex(&Sha256::digest(&bytes));
-    if sha!=answer.source_content_sha256||sha!=src.get::<_,String>(1){
-        return Err(NativeNumericAuditError::ForeignSource);
-    }
+    let sha:String=src.get(1);
+    if sha!=answer.source_content_sha256{return Err(NativeNumericAuditError::ForeignSource);}
+    let bytes=reopen_numeric_source_bytes(&mut tx,&answer.source_document_ref,&sha,&path)?;
     let source=String::from_utf8(bytes).map_err(|_|NativeNumericAuditError::ForeignSource)?;
     let start=i32::try_from(answer.original_focus_span[0]).map_err(|_|NativeNumericAuditError::ForeignSource)?;
     let end=i32::try_from(answer.original_focus_span[1]).map_err(|_|NativeNumericAuditError::ForeignSource)?;

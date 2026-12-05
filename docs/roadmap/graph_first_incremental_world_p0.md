@@ -1245,3 +1245,32 @@ The native driver now supports dispatch-indexed-affected-recurrent, choosing onl
 
 
 Full MP/reference comparisons now run only after both retained traversal lanes exhaust, preventing repeated full book/reference scans during small bounded mutation invocations. Stage JSON validation refuses under conditional callers. Extended restart regression covers sparse restart persistence, refusal of mid-sweep restart and deferral of full audit work; source-written, not executed at this head. Runbook updated. No new schema or acceptance authority.
+
+
+## Focus-local grammar eligibility and canonical binding inverse
+
+The original predicate grammar depends on the closed region dependency
+chart, not all earlier relation rows. Recurrent eligibility now reads the
+exact containing sentence/region token chart (source hash, run, document,
+PRON, closed region, unique IDs and closed heads) and uses the same original
+grammar. The full prefix and canonical relation packet still get checked
+by the existing producer before publication. Unsupported roles stay held.
+Reopen original relation packets, current focus correspondence, relation
+rollback probes, whole-source proof checks and original binding reuse
+through the existing canonical PG byte inverse rather than scratch paths;
+historical non-generic source fallback remains unchanged. No runtime tests.
+
+The remaining multi-focus defect is explicit in materialize_native_binding_bridge:
+the prefix digest keys physical anchors, and every distinct snapshot retires
+all other document anchors and supersedes their builds. The pinned original
+SensibLaw m009 query is document-wide with limit after accessibility/morphology.
+Do not merely drop retirement or filter an already capped result. The next
+weld must preserve exact source-anchor identity (including ordered support,
+metadata and relation reduction payload), independent focus/snapshot membership,
+and original scoped query parity before the cap. A shared physical anchor
+is not a shared candidate fibre or semantic admission. Require A-B-A with
+distinct prefix scopes, unchanged sibling builds, exact candidate/order and
+inverse parity, no duplicated compatible anchor payload, and zero unnecessary
+replay mutations. Existing legacy history and original binder must remain
+reopenable. This tranche does not yet enable simultaneous active snapshots
+or establish transitive convergence. Vesper external dependency unchanged.
