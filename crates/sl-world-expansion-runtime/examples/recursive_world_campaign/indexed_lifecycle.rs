@@ -183,7 +183,8 @@ fn focused_search_plan(db:&DatabaseConfig,c:&str,g:&str,active:&Value)->Res<Valu
     let seed=session.exact_seed_search_keys()?.into_iter().collect::<BTreeSet<_>>();
     if focus.keys().any(|k|!seed.contains(k)){return Err("focused acquisition outside original seed".into());}
     let h9_keys=session.h9_discovery_focus()?;
-    let keys=focus.keys().cloned().chain(h9_keys.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    let formal_keys=focus.keys().cloned().collect::<Vec<_>>();
+    let keys=formal_keys.iter().cloned().chain(h9_keys.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
     if keys.iter().any(|k|!seed.contains(k)){return Err("H9 focus outside original seed".into());}
     let pending=session.pending_focused_search_keys(&keys)?;
     let mut retained=Vec::new();
@@ -192,7 +193,7 @@ fn focused_search_plan(db:&DatabaseConfig,c:&str,g:&str,active:&Value)->Res<Valu
     }
     Ok(json!({"schema":"slr.formal-event-acquisition-focus.v1","consumer_ref":c,"campaign_ref":g,"operation_ref":op,
         "delta_ref":representation["delta_ref"],"binding":binding,"focused_keys":keys,"pending_focused_keys":pending,
-        "witnesses":retained,"h9_discovery_keys":h9_keys,"original_search_keys":seed.len(),"unfocused_search_keys":seed.len()-keys.len(),
+        "witnesses":retained,"h9_discovery_keys":h9_keys,"formal_provider_focused_keys":formal_keys,"original_search_keys":seed.len(),"unfocused_search_keys":seed.len()-keys.len(),
         "formal_event_bindings":witness,"formal_frontier_complete":false,"acquisition_sufficiency_paid":false,
         "deferred_not_completed":true,"candidate_only":true,"proof_payment_created":false}))
 }
@@ -701,7 +702,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             if !execute{return emit(plan);}
             let steps:usize=a[5+offset].parse()?;let seconds:u64=a[6+offset].parse()?;
             if !(1..=1024).contains(&steps)||!(30..=75).contains(&seconds){return Err("invalid focus bounds".into());}
-            let keys:Vec<String>=serde_json::from_value(plan["focused_keys"].clone())?;
+            let keys:Vec<String>=serde_json::from_value(plan["formal_provider_focused_keys"].clone())?;
             let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(&db,c,g,required(&active,"operation_ref")?,&active["binding"])?;
             let progress=pg.inspect()?.ok_or("lost focus workset")?;
             let mut progress=stream_retrieval(&mut pg,progress,steps,seconds,started,Some(&keys))?;
@@ -984,7 +985,7 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
         4 if acquire=>super::indexed_jmd::dispatch_jmd_value(root,db,c,g,&op,golden_root,head)?,
         5 if acquire=>{
             let plan=focused_search_plan(db,c,g,&active)?;
-            let keys:Vec<String>=serde_json::from_value(plan["focused_keys"].clone())?;
+            let keys:Vec<String>=serde_json::from_value(plan["formal_provider_focused_keys"].clone())?;
             let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(db,c,g,&op,&active["binding"])?;
             let progress=pg.inspect()?.ok_or("lost recurrent retrieval workset")?;
             stream_retrieval(&mut pg,progress,16,60,started,Some(&keys))?

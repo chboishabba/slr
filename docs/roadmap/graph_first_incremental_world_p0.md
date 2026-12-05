@@ -1061,3 +1061,16 @@ Git alone), snapshot-first provider misses and property evidence projection,
 registered book/source continuity, transitive changed-output convergence,
 independent issuer provisioning and exact GWB reference-equivalence fixture.
 No local Rust/PG/provider/kernel/CI execution; operator hold retained.
+
+
+H9 retained projection hardening: preserve original numeric demand-region
+coordinates; propagate unexpected selection errors instead of reporting a
+held selection; intern the bounded QID image set-wise and invoke m105 in a
+single statement. Expose actual H9 provider-native request coordinates,
+active-observer state, revision and freshness floor in the native numerical
+receipt. Separate H9 retained focus from formal provider focus: H9-exclusive
+live misses do not acquire through the article stream before the original
+snapshot-first adapter is connected. Independently authorized formal-event
+acquisition continues unchanged; shared retained results may serve both.
+This corrects the preceding source-only focus integration, not a new policy.
+No local compilation or DB execution.

@@ -2147,17 +2147,30 @@ fn inspect_registered_native_h9_tx(tx:&mut postgres::Transaction<'_>,demand:i64,
     consumer:&str,query:&str,policy:&str)->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::json;
     let observed=observe_native_h9_readiness(tx,demand,run,doc)?;
-    let requests=tx.query("SELECT DISTINCT r.request_id,r.request_kind,r.request_state
+    let requests=tx.query("SELECT DISTINCT r.request_id,r.request_kind,r.request_state,r.provider_id,
+        label.symbol_text,subject.provider_numeric_id,r.provider_property_numeric_id,r.axis_kind,
+        r.request_revision,r.minimum_source_epoch,
+        EXISTS(SELECT 1 FROM execution.semantic_pnf_external_request_active_member_v1 a
+          WHERE a.request_id=r.request_id AND a.demand_id=m.demand_id AND a.consumer_ref=m.consumer_ref
+            AND a.query_ref=m.query_ref AND a.policy_ref=m.policy_ref AND a.need_kind=m.need_kind)
       FROM execution.semantic_pnf_external_request_member m JOIN execution.semantic_pnf_external_request r USING(request_id)
+      LEFT JOIN execution.semantic_symbol label ON label.symbol_id=r.label_symbol_id
+      LEFT JOIN execution.semantic_pnf_world_entity_numeric subject
+        ON subject.world_entity_id=r.world_entity_id AND subject.provider_id=r.provider_id
       WHERE m.demand_id=$1 AND m.consumer_ref=$2 AND m.query_ref=$3 AND m.policy_ref=$4
       ORDER BY r.request_id LIMIT 257",&[&demand,&consumer,&query,&policy])?;
     let more=requests.len()>256;
     let requests=requests.into_iter().take(256).map(|r|json!({"request_id":r.get::<_,i64>(0),
-        "request_kind":r.get::<_,i16>(1),"request_state":r.get::<_,i16>(2)})).collect::<Vec<_>>();
+        "request_kind":r.get::<_,i16>(1),"request_state":r.get::<_,i16>(2),"provider_id":r.get::<_,i16>(3),
+        "label_text":r.get::<_,Option<String>>(4),"provider_subject_numeric_id":r.get::<_,Option<i64>>(5),
+        "provider_property_numeric_id":r.get::<_,Option<i64>>(6),"axis_kind":r.get::<_,Option<i16>>(7),
+        "request_revision":r.get::<_,i64>(8),"minimum_source_epoch":r.get::<_,Option<i64>>(9),
+        "active_observer":r.get::<_,bool>(10)})).collect::<Vec<_>>();
     let admitted=observed.original_admission_rows.iter().any(|r|r.demand_id==demand
         &&r.consumer_ref==consumer&&r.query_ref==query&&r.policy_ref==policy&&r.admitted);
     Ok(json!({"status":if admitted{"held_original_h9_external_producer"}else{"held_no_admitted_h9_external_contract"},
-        "demand_id":demand,"h9_readiness":observed,"external_requests":requests,"more_external_requests":more,
+        "demand_id":demand,"run_ref":run,"document_ref":doc,"consumer_ref":consumer,"query_ref":query,"policy_ref":policy,
+        "h9_readiness":observed,"external_requests":requests,"more_external_requests":more,
         "h9_processed":false,"provider_execution_performed":false,"formal_payment_paid":false,"candidate_only":true}))
 }
 

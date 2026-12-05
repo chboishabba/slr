@@ -772,6 +772,9 @@ fn scoped_h9_discovery_rows(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,bindin
           AND i.parser_run_ref=w.binding->>'parser_run_ref'
         JOIN ingest.generic_source_revision gs ON gs.source_revision_ref=i.source_revision_ref
         JOIN execution.semantic_parser_source p ON p.run_ref=i.run_ref AND p.document_ref=i.document_ref
+        JOIN execution.semantic_pnf_demand d ON d.demand_id=i.demand_id
+        JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+          AND r.run_ref=i.run_ref AND r.document_ref=i.document_ref
         JOIN execution.semantic_pnf_external_request_active_member_v1 m
           ON m.demand_id=i.demand_id AND m.consumer_ref=i.consumer_ref
           AND m.query_ref=i.query_ref AND m.policy_ref=i.policy_ref
@@ -805,8 +808,10 @@ fn current_h9_observer(tx:&mut Transaction<'_>,c:&str,binding:&Value,scopes:&Val
     for pair in scopes.as_array().ok_or("missing H9 observer scopes")?{
         let query=pair[0].as_str().ok_or("missing H9 query")?;
         let policy=pair[1].as_str().ok_or("missing H9 policy")?;
-        if crate::generic_source_content_store::check_scoped_source_selection_tx(tx,c,query,policy,revision).is_ok(){
-            return Ok(true);
+        match crate::generic_source_content_store::check_scoped_source_selection_tx(tx,c,query,policy,revision){
+            Ok(())=>return Ok(true),
+            Err(reason) if reason=="guarded query source selection no longer current"=>(),
+            Err(reason)=>return Err(reason),
         }
     }
     Ok(false)
@@ -915,14 +920,17 @@ impl<'a> NativeProviderWorksetSession<'a>{
             }
             let provenance=format!("slr:retained-wikidata-search:sha256:{digest}");
             let unknown_epoch:Option<i64>=None;
-            for (qid,rank) in &candidates{
-                tx.execute("INSERT INTO execution.semantic_pnf_world_entity_numeric(provider_id,provider_numeric_id)
-                   VALUES(1,$1) ON CONFLICT(provider_id,provider_numeric_id) DO NOTHING",&[qid]).map_err(pg)?;
-                let entity:i64=tx.query_one("SELECT world_entity_id FROM execution.semantic_pnf_world_entity_numeric
-                   WHERE provider_id=1 AND provider_numeric_id=$1",&[qid]).map_err(pg)?.get(0);
-                let ok:bool=tx.query_one("SELECT execution.upsert_numeric_pnf_label_world_candidate($1,$2,$3,$4,$5,$6)",
-                    &[&label,&entity,rank,&revision,&unknown_epoch,&provenance]).map_err(pg)?.get(0);
-                if !ok{return Err("original H9 candidate projection refused".into());}
+            let (qids,ranks):(Vec<i64>,Vec<i32>)=candidates.iter().copied().unzip();
+            tx.execute("INSERT INTO execution.semantic_pnf_world_entity_numeric(provider_id,provider_numeric_id)
+                SELECT 1,qid FROM unnest($1::bigint[]) q(qid) ORDER BY qid
+                ON CONFLICT(provider_id,provider_numeric_id) DO NOTHING",&[&qids]).map_err(pg)?;
+            let projected=tx.query_one("SELECT count(*)::bigint,
+                bool_and(execution.upsert_numeric_pnf_label_world_candidate($3,e.world_entity_id,v.rank,$4,$5,$6))
+                FROM unnest($1::bigint[],$2::integer[]) v(qid,rank)
+                JOIN execution.semantic_pnf_world_entity_numeric e ON e.provider_id=1 AND e.provider_numeric_id=v.qid",
+                &[&qids,&ranks,&label,&revision,&unknown_epoch,&provenance]).map_err(pg)?;
+            if projected.get::<_,i64>(0)!=candidates.len() as i64||projected.get::<_,Option<bool>>(1)!=Some(true){
+                return Err("original H9 candidate projection refused".into());
             }
             if !current_h9_observer(&mut tx,self.consumer,self.binding,&scopes)?{
                 return Err("changed H9 source selection".into());
