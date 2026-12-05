@@ -3698,6 +3698,10 @@ fn bridge_anchor(
         clause,reporting,coordination,morphology:first.morphology.clone(),
     })
 }
+fn shared_native_binding_anchor_suffix(chart:&str,anchor:&NativeBindingAnchorV2,closure:&str,relation_payload:Option<&str>)
+    ->Result<String,NativeNumericAuditError>{
+    bridge_digest(&("shared-native-binding-anchor:v3",chart,anchor,closure,relation_payload))
+}
 fn bridge_digest<T:Serialize>(value:&T)->Result<String,NativeNumericAuditError>{
     let bytes=serde_json::to_vec(value).map_err(|_|NativeNumericAuditError::ForeignSource)?;
     Ok(hex(&Sha256::digest(bytes)))
@@ -4159,7 +4163,9 @@ fn materialize_native_binding_bridge(
     // anchor metadata, exact source and inverse object IDs; never a count key.
     let tape=tokens.values().map(|t|(t.id,t.sentence_id,t.ordinal,t.start,t.end,t.head,
         &t.pos,&t.dep,&t.morphology)).collect::<Vec<_>>();
-    let snapshot=format!("slr-native-binding-index:v2:{}",bridge_digest(&("consumer-prefix:v5",run_ref,doc,sha,tape,&anchors,&relation_reductions,&question_mode,missing_original_tags,&original_relation_packet.packet_sha256))?);
+    let legacy_snapshot=format!("slr-native-binding-index:v2:{}",bridge_digest(&("consumer-prefix:v5",run_ref,doc,sha,tape,&anchors,&relation_reductions,&question_mode,missing_original_tags,&original_relation_packet.packet_sha256))?);
+    let snapshot=format!("slr-native-binding-index:v3:{}",bridge_digest(&("focus-membership:v1",focus_token,&legacy_snapshot))?);
+    let chart=bridge_digest(&("shared-native-binding-chart:v3",run_ref,doc,sha))?;
     // Explicit projection/history tables on the existing numeric DB. Old
     // immutable factor/revision/member/span rows are never deleted. Only
     // mutable anchor index rows are retired, after saving their exact JSON.
@@ -4178,13 +4184,16 @@ fn materialize_native_binding_bridge(
          ALTER TABLE execution.slr_native_binding_anchor_projection ADD COLUMN IF NOT EXISTS source_key text;
          CREATE INDEX IF NOT EXISTS slr_native_binding_projection_doc_idx
             ON execution.slr_native_binding_anchor_projection(document_ref,active,snapshot_ref);")?;
-    if !tx.query_one("SELECT to_regprocedure('resolution.slr_query_binding_candidates_in_scope(text,text,text,text,text,integer)') IS NOT NULL",&[])?.get::<_,bool>(0){
+    // Serialize existing document chart publication and the one-time scope
+    // migration. Do not weaken the original foreign-parser refusal.
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-native-binding-document:v2'),hashtext($1))",&[&doc])?;
+    if !tx.query_one("SELECT to_regclass('execution.slr_native_binding_scope_head') IS NOT NULL
+      AND to_regclass('execution.slr_native_binding_scope_projection') IS NOT NULL
+      AND COALESCE(position('slr_binding_scope_guard_v3' in (SELECT prosrc FROM pg_proc WHERE oid=
+        to_regprocedure('resolution.query_binding_candidates(text,text,text,text,integer)'))),0)>0",&[])?.get::<_,bool>(0){
+        tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-native-binding-scope-install:v3'))",&[])?;
         tx.batch_execute(include_str!("numeric_pnf_binding_scope.sql"))?;
     }
-    // A genuine legacy producer's index is not ours to retire or mix with a
-    // different token coordinate chart. Reject instead of contaminating it.
-    // The old binder scopes its index by document, not parser run.
-    tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-native-binding-document:v2'),hashtext($1))",&[&doc])?;
     let foreign:bool=tx.query_one(
         "SELECT EXISTS(SELECT 1 FROM pnf.factor_anchor a WHERE a.document_ref=$1
           AND a.factor_revision_ref NOT LIKE 'factor-revision:native-binding:%'
@@ -4202,29 +4211,24 @@ fn materialize_native_binding_bridge(
     if legacy && tx.query_one("SELECT count(DISTINCT run_ref)::bigint FROM execution.semantic_parser_source WHERE document_ref=$1",&[&doc])?.get::<_,i64>(0)!=1{
         return Err(NativeNumericAuditError::ForeignSource);
     }
-    tx.execute(
-        "INSERT INTO execution.slr_native_binding_anchor_history(factor_revision_ref,document_ref,anchor_payload)
-         SELECT a.factor_revision_ref,a.document_ref,to_jsonb(a) FROM pnf.factor_anchor a
-         WHERE a.document_ref=$1 AND (a.factor_revision_ref LIKE 'factor-revision:native-binding:%'
-            OR EXISTS(SELECT 1 FROM execution.slr_native_binding_anchor_projection p
-                 WHERE p.factor_revision_ref=a.factor_revision_ref AND p.snapshot_ref<>$2))
-         ON CONFLICT DO NOTHING",&[&doc,&snapshot])?;
-    tx.execute(
-        "UPDATE execution.binding_candidate_set_build b SET build_state_ref='superseded'
-         WHERE b.build_state_ref='completed' AND EXISTS(
-           SELECT 1 FROM pnf.factor_anchor a WHERE a.factor_revision_ref=b.reference_factor_revision_ref
-           AND a.document_ref=$1 AND (a.factor_revision_ref LIKE 'factor-revision:native-binding:%'
-            OR EXISTS(SELECT 1 FROM execution.slr_native_binding_anchor_projection p
-                WHERE p.factor_revision_ref=a.factor_revision_ref AND p.snapshot_ref<>$2)))",
-        &[&doc,&snapshot])?;
-    let retired=tx.execute(
-        "DELETE FROM pnf.factor_anchor a WHERE a.document_ref=$1
-          AND (a.factor_revision_ref LIKE 'factor-revision:native-binding:%'
-          OR EXISTS(SELECT 1 FROM execution.slr_native_binding_anchor_projection p
-            WHERE p.factor_revision_ref=a.factor_revision_ref AND p.snapshot_ref<>$2))",
-        &[&doc,&snapshot])?;
-    tx.execute("UPDATE execution.slr_native_binding_anchor_projection SET active=false
-        WHERE document_ref=$1 AND snapshot_ref<>$2 AND active",&[&doc,&snapshot])?;
+    // Preserve legacy v2 scope rows; they retain their exact single-chart
+    // inverses. Only the known incompatible v1 index is retired here.
+    tx.execute("INSERT INTO execution.slr_native_binding_anchor_history(factor_revision_ref,document_ref,anchor_payload)
+        SELECT a.factor_revision_ref,a.document_ref,to_jsonb(a) FROM pnf.factor_anchor a
+        WHERE a.document_ref=$1 AND a.factor_revision_ref LIKE 'factor-revision:native-binding:%'
+        ON CONFLICT DO NOTHING",&[&doc])?;
+    tx.execute("UPDATE execution.binding_candidate_set_build b SET build_state_ref='superseded'
+        WHERE b.build_state_ref='completed' AND EXISTS(SELECT 1 FROM pnf.factor_anchor a
+          WHERE a.factor_revision_ref=b.reference_factor_revision_ref AND a.document_ref=$1
+          AND a.factor_revision_ref LIKE 'factor-revision:native-binding:%')",&[&doc])?;
+    let mut retired=tx.execute("DELETE FROM pnf.factor_anchor a WHERE a.document_ref=$1
+          AND a.factor_revision_ref LIKE 'factor-revision:native-binding:%'",&[&doc])?;
+    let prior_scope=tx.query_opt("SELECT run_ref,document_ref,focus_token_id,snapshot_ref
+        FROM execution.slr_native_binding_scope_head WHERE demand_id=$1 FOR UPDATE",&[&demand])?;
+    if prior_scope.as_ref().is_some_and(|r|r.get::<_,String>(0)!=run_ref||r.get::<_,String>(1)!=doc||r.get::<_,i64>(2)!=focus_token){
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
+    let prior_snapshot=prior_scope.map(|r|r.get::<_,String>(3));
     // Preserve the actual relation/role reduction payload and original
     // parser-coordinate inverse. This is candidate algebra, not a change
     // to an already closed immutable numeric Level-1 sentence.
@@ -4262,22 +4266,31 @@ fn materialize_native_binding_bridge(
         &[&run_ref,&doc,&snapshot,&packet_ref])?.get(0);
     if stored!=original_relation_payload{return Err(NativeNumericAuditError::ForeignSource);}
     let mut local_relation_keys=BTreeSet::new();
+    let mut relation_payload_keys=BTreeMap::<String,String>::new();
     for row in &relation_reductions{
+        let digest=bridge_digest(row)?;
+        relation_payload_keys.insert(row.relation_ref.clone(),digest.clone());
         if row.residuals.is_empty(){local_relation_keys.insert(row.relation_ref.clone());}
-        if row.action_meta.is_some(){local_relation_keys.insert(format!("{}:feature:action_meta",row.relation_ref));}
+        if row.action_meta.is_some(){
+            let key=format!("{}:feature:action_meta",row.relation_ref);
+            local_relation_keys.insert(key.clone());
+            relation_payload_keys.insert(key,digest.clone());
+        }
         for role in &row.role_factors{
-            if role["residuals"].as_array().is_some_and(|r|r.is_empty()){
-                let ordinal=role["ordinal"].as_u64().ok_or(NativeNumericAuditError::ForeignSource)?;
-                let name=role["role"].as_str().ok_or(NativeNumericAuditError::ForeignSource)?;
-                let token=role["token_id"].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?;
-                local_relation_keys.insert(format!("{}:role:{ordinal}:{name}:{token}",row.relation_ref));
-            }
+            let ordinal=role["ordinal"].as_u64().ok_or(NativeNumericAuditError::ForeignSource)?;
+            let name=role["role"].as_str().ok_or(NativeNumericAuditError::ForeignSource)?;
+            let token=role["token_id"].as_i64().ok_or(NativeNumericAuditError::ForeignSource)?;
+            let key=format!("{}:role:{ordinal}:{name}:{token}",row.relation_ref);
+            if role["residuals"].as_array().is_some_and(|r|r.is_empty()){local_relation_keys.insert(key.clone());}
+            relation_payload_keys.insert(key,digest.clone());
         }
     }
     let mut references=Vec::new();
+    let mut expected_members=BTreeSet::new();
     let mut relation_factor_keys=BTreeMap::<String,(String,String)>::new();
     for a in &anchors{
-        let suffix=bridge_digest(&(&snapshot,a))?;
+        let closure=if local_relation_keys.contains(&a.key){"locally_closed"}else{"requires_external_resolution"};
+        let suffix=shared_native_binding_anchor_suffix(&chart,a,closure,relation_payload_keys.get(&a.key).map(String::as_str))?;
         let factor=format!("factor:native-binding-v2:{suffix}");
         let revision=format!("factor-revision:native-binding-v2:{suffix}");
         let span=format!("span:native-binding-v2:{suffix}");
@@ -4289,7 +4302,6 @@ fn materialize_native_binding_bridge(
         tx.execute("INSERT INTO corpus.span(span_ref,document_ref,start_char,end_char,start_token,end_token,span_type_ref)
             VALUES($1,$2,$3,$4,$5,$6,'native-binding-factor:v2') ON CONFLICT DO NOTHING",
             &[&span,&doc,&start,&end,&a.ordinal,&a.end_ordinal])?;
-        let closure=if local_relation_keys.contains(&a.key){"locally_closed"}else{"requires_external_resolution"};
         tx.execute("INSERT INTO algebra.factor(factor_ref,document_ref,factor_type_ref,closure_state_ref,factor_sha256)
             VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
             &[&factor,&doc,&a.kind,&closure,&dg])?;
@@ -4309,20 +4321,29 @@ fn materialize_native_binding_bridge(
         }
         tx.execute("INSERT INTO execution.slr_native_binding_anchor_projection
             (factor_revision_ref,run_ref,document_ref,snapshot_ref,span_ref,token_ids,object_ids,active,source_key)
-            VALUES($1,$2,$3,$4,$5,$6,$7,true,$8) ON CONFLICT(factor_revision_ref) DO UPDATE
-            SET active=true,source_key=COALESCE(execution.slr_native_binding_anchor_projection.source_key,EXCLUDED.source_key)
-            WHERE NOT execution.slr_native_binding_anchor_projection.active OR execution.slr_native_binding_anchor_projection.source_key IS NULL",
-            &[&revision,&run_ref,&doc,&snapshot,&span,&a.token_ids,&a.object_ids,&a.key])?;
+            VALUES($1,$2,$3,'slr-native-binding-shared:v3',$4,$5,$6,true,$7)
+            ON CONFLICT(factor_revision_ref) DO UPDATE SET active=true
+            WHERE NOT execution.slr_native_binding_anchor_projection.active",
+            &[&revision,&run_ref,&doc,&span,&a.token_ids,&a.object_ids,&a.key])?;
+        // Preserve the former v2 per-snapshot factor tie-break order exactly,
+        // while storing compatible physical factors only once.
+        let order_ref=format!("factor:native-binding-v2:{}",bridge_digest(&(&legacy_snapshot,a))?);
+        let is_reference=focus_keys.contains(&a.key);
+        tx.execute("INSERT INTO execution.slr_native_binding_scope_member(snapshot_ref,factor_revision_ref,order_ref,reference_anchor)
+            VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",&[&snapshot,&revision,&order_ref,&is_reference])?;
+        if !expected_members.insert((revision.clone(),order_ref,is_reference)){
+            return Err(NativeNumericAuditError::ForeignSource);
+        }
         // Verify inverse on the stored projection, not just insertion count.
         let valid:bool=tx.query_one(
             "SELECT EXISTS(SELECT 1 FROM execution.slr_native_binding_anchor_projection p
               JOIN pnf.factor_anchor a ON a.factor_revision_ref=p.factor_revision_ref
               JOIN corpus.span s ON s.span_ref=p.span_ref
               WHERE p.factor_revision_ref=$1 AND p.run_ref=$2 AND p.document_ref=$3
-                AND p.snapshot_ref=$4 AND p.active AND p.token_ids=$5 AND p.object_ids=$6
-                AND s.document_ref=$3 AND s.start_char=$7 AND s.end_char=$8
-                AND s.start_token=$9 AND s.end_token=$10 AND a.start_token=$9 AND a.end_token=$11 AND p.source_key=$12)",
-            &[&revision,&run_ref,&doc,&snapshot,&a.token_ids,&a.object_ids,&start,&end,&a.ordinal,&a.end_ordinal,&next,&a.key])?.get(0);
+                AND p.snapshot_ref='slr-native-binding-shared:v3' AND p.active AND p.token_ids=$4 AND p.object_ids=$5
+                AND s.document_ref=$3 AND s.start_char=$6 AND s.end_char=$7
+                AND s.start_token=$8 AND s.end_token=$9 AND a.start_token=$8 AND a.end_token=$10 AND p.source_key=$11)",
+            &[&revision,&run_ref,&doc,&a.token_ids,&a.object_ids,&start,&end,&a.ordinal,&a.end_ordinal,&next,&a.key])?.get(0);
         let metadata:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pnf.factor_anchor
             WHERE factor_revision_ref=$1 AND sentence_index=$2 AND paragraph_index=$3 AND quotation_depth=$4
               AND clause_ref IS NOT DISTINCT FROM $5 AND reporting_scope_ref IS NOT DISTINCT FROM $6
@@ -4345,8 +4366,47 @@ fn materialize_native_binding_bridge(
     // Weld the actual source relation fibres to the original algebra
     // alternative, residual and constraint carriers; no bare index anchor
     // can stand in for the original relation-valued candidate.
-    let relation_algebra_rows=materialize_native_relation_algebra(tx,doc,&snapshot,
+    let relation_algebra_rows=materialize_native_relation_algebra(tx,doc,&chart,
         &relation_reductions,question_mode.as_ref(),&relation_factor_keys)?;
+    let stored_members=tx.query("SELECT factor_revision_ref,order_ref,reference_anchor
+        FROM execution.slr_native_binding_scope_member WHERE snapshot_ref=$1",&[&snapshot])?.iter()
+        .map(|r|(r.get::<_,String>(0),r.get::<_,String>(1),r.get::<_,bool>(2))).collect::<BTreeSet<_>>();
+    if stored_members!=expected_members{return Err(NativeNumericAuditError::ForeignSource);}
+    tx.execute("INSERT INTO execution.slr_native_binding_scope_head AS h(demand_id,run_ref,document_ref,focus_token_id,snapshot_ref)
+        VALUES($1,$2,$3,$4,$5) ON CONFLICT(demand_id) DO UPDATE SET snapshot_ref=EXCLUDED.snapshot_ref
+        WHERE h.run_ref=EXCLUDED.run_ref AND h.document_ref=EXCLUDED.document_ref
+          AND h.focus_token_id=EXCLUDED.focus_token_id AND h.snapshot_ref<>EXCLUDED.snapshot_ref",
+        &[&demand,&run_ref,&doc,&focus_token,&snapshot])?;
+    if !tx.query_one("SELECT EXISTS(SELECT 1 FROM execution.slr_native_binding_scope_head WHERE demand_id=$1
+         AND run_ref=$2 AND document_ref=$3 AND focus_token_id=$4 AND snapshot_ref=$5)",
+        &[&demand,&run_ref,&doc,&focus_token,&snapshot])?.get::<_,bool>(0){return Err(NativeNumericAuditError::ForeignSource);}
+    // Only an actually replaced, unreferenced scope loses current builds.
+    // Sibling scopes and shared physical anchor payloads are not retired.
+    if let Some(prior)=prior_snapshot.as_deref().filter(|p|*p!=snapshot.as_str()){
+        tx.execute("UPDATE execution.binding_candidate_set_build b SET build_state_ref='superseded'
+            WHERE b.document_pnf_index_ref=$1 AND b.build_state_ref='completed'
+              AND NOT EXISTS(SELECT 1 FROM execution.slr_native_binding_scope_head h WHERE h.snapshot_ref=$1)",&[&prior])?;
+        tx.execute("INSERT INTO execution.slr_native_binding_anchor_history(factor_revision_ref,document_ref,anchor_payload)
+            SELECT a.factor_revision_ref,a.document_ref,to_jsonb(a) FROM pnf.factor_anchor a
+            JOIN execution.slr_native_binding_scope_member m USING(factor_revision_ref)
+            WHERE m.snapshot_ref=$1 AND NOT EXISTS(
+                SELECT 1 FROM execution.slr_native_binding_scope_member other
+                JOIN execution.slr_native_binding_scope_head h USING(snapshot_ref)
+                WHERE other.factor_revision_ref=a.factor_revision_ref)
+            ON CONFLICT DO NOTHING",&[&prior])?;
+        retired+=tx.execute("DELETE FROM pnf.factor_anchor a USING execution.slr_native_binding_scope_member m
+            WHERE m.snapshot_ref=$1 AND m.factor_revision_ref=a.factor_revision_ref AND NOT EXISTS(
+                SELECT 1 FROM execution.slr_native_binding_scope_member other
+                JOIN execution.slr_native_binding_scope_head h USING(snapshot_ref)
+                WHERE other.factor_revision_ref=a.factor_revision_ref)",&[&prior])?;
+        tx.execute("UPDATE execution.slr_native_binding_anchor_projection p SET active=false
+            WHERE p.active AND p.snapshot_ref='slr-native-binding-shared:v3'
+              AND EXISTS(SELECT 1 FROM execution.slr_native_binding_scope_member m
+                 WHERE m.snapshot_ref=$1 AND m.factor_revision_ref=p.factor_revision_ref)
+              AND NOT EXISTS(SELECT 1 FROM execution.slr_native_binding_scope_member m
+                 JOIN execution.slr_native_binding_scope_head h USING(snapshot_ref)
+                 WHERE m.factor_revision_ref=p.factor_revision_ref)",&[&prior])?;
+    }
     let mut sets=Vec::new();
     for (factor,revision) in references{
         for typ in ["entity_reference","eventuality_reference","proposition_reference"]{
@@ -4363,7 +4423,7 @@ fn materialize_native_binding_bridge(
             FROM resolution.binding_candidate_set s
             CROSS JOIN LATERAL resolution.slr_query_binding_candidates_in_scope($3,s.reference_factor_revision_ref,
                 s.referential_type_ref,s.accessibility_declaration_ref,s.compatibility_declaration_ref,$2) m
-            JOIN execution.slr_native_binding_anchor_projection p ON p.factor_revision_ref=m.candidate_factor_revision_ref AND p.active AND p.snapshot_ref=$3
+            JOIN execution.slr_native_binding_scope_projection p ON p.factor_revision_ref=m.candidate_factor_revision_ref AND p.active AND p.snapshot_ref=$3
             JOIN corpus.span sp ON sp.span_ref=p.span_ref WHERE s.candidate_set_ref=$1",
             &[&set.candidate_set_ref,&i32::try_from(anchors.len()).map_err(|_|NativeNumericAuditError::ForeignSource)?,&snapshot])?;
         for row in rows{indexed_spans.insert((i64::from(row.get::<_,i32>(0)),i64::from(row.get::<_,i32>(1))));}
@@ -4595,7 +4655,7 @@ fn persist_native_index_evidence(
              JOIN execution.binding_candidate_set_build b ON b.candidate_set_ref=s.candidate_set_ref
              CROSS JOIN LATERAL resolution.slr_query_binding_candidates_in_scope($2,s.reference_factor_revision_ref,
                 s.referential_type_ref,s.accessibility_declaration_ref,s.compatibility_declaration_ref,$3) m
-             JOIN execution.slr_native_binding_anchor_projection p
+             JOIN execution.slr_native_binding_scope_projection p
                ON p.factor_revision_ref=m.candidate_factor_revision_ref AND p.active AND p.snapshot_ref=$2
              WHERE s.candidate_set_ref=$1 AND b.document_pnf_index_ref=$2 AND b.build_state_ref='completed'",
             &[&set.candidate_set_ref,&snapshot,&limit])?;
@@ -5184,7 +5244,7 @@ pub(crate) fn edit_numeric_binding(
         AND to_regclass('execution.slr_native_relation_reduction') IS NOT NULL",&[])?.get(0);
     if !installed{return Ok((None,json!({"status":"owner_unavailable"})));}
     if hex(&Sha256::digest(bytes))!=sha{return Err(NativeNumericAuditError::ForeignSource);}
-    let rows=tx.query("SELECT DISTINCT r.run_ref,r.snapshot_ref,r.relation_ref,r.payload
+    let rows=binding_projection_query(tx,"SELECT DISTINCT r.run_ref,r.snapshot_ref,r.relation_ref,r.payload
         FROM execution.slr_native_relation_reduction r
         WHERE r.document_ref=$1 AND r.relation_ref LIKE 'native-original-relation-packet:%'
           AND r.payload->'comparison'->>'source_revision_ref'=$2
@@ -5731,7 +5791,7 @@ fn edit_relation_crosswalk(tx:&mut postgres::Transaction<'_>,b:&EditNumericBindi
     ->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::json;
     let tokens=chart.keys().copied().collect::<Vec<_>>();
-    let rows=tx.query("SELECT p.factor_revision_ref,p.token_ids,r.payload->>'factor_type'
+    let rows=binding_projection_query(tx,"SELECT p.factor_revision_ref,p.token_ids,r.payload->>'factor_type'
         FROM execution.slr_native_binding_anchor_projection p
         JOIN execution.slr_native_relation_reduction r ON r.run_ref=p.run_ref AND r.document_ref=p.document_ref
           AND r.snapshot_ref=p.snapshot_ref AND r.relation_ref=p.source_key
@@ -5808,7 +5868,7 @@ fn reopen_focus_relation_correspondence(
                     return Err(NativeNumericAuditError::ForeignSource);
                 }
                 let key=format!("{native_ref}:role:{ordinal}:subject:{token}");
-                let anchors=tx.query("SELECT p.factor_revision_ref,a.factor_ref,p.active
+                let anchors=binding_projection_query(tx,"SELECT p.factor_revision_ref,a.factor_ref,p.active
                   FROM execution.slr_native_binding_anchor_projection p
                   JOIN algebra.factor_revision a ON a.factor_revision_ref=p.factor_revision_ref
                   JOIN algebra.factor f ON f.factor_ref=a.factor_ref
@@ -5856,7 +5916,7 @@ fn reopen_focus_relation_correspondence(
                             let ordered=capped.iter().enumerate().map(|(i,(_,f,p,_))|(f.clone(),p.clone(),i as i32)).collect::<Vec<_>>();
                             let suffix=bridge_digest(&(snapshot,&rev,&typ,&access,&compat,&full))?;
                             let revisions=full.iter().map(|(r,_,_,_)|r.clone()).collect::<Vec<_>>();
-                            let inverse=tx.query("SELECT p.factor_revision_ref,a.factor_ref,p.token_ids,p.object_ids
+                            let inverse=binding_projection_query(tx,"SELECT p.factor_revision_ref,a.factor_ref,p.token_ids,p.object_ids
                               FROM execution.slr_native_binding_anchor_projection p
                               JOIN algebra.factor_revision a ON a.factor_revision_ref=p.factor_revision_ref
                               WHERE p.run_ref=$1 AND p.document_ref=$2 AND p.snapshot_ref=$3 AND p.active
@@ -6026,7 +6086,7 @@ fn reopen_typed_relation_member(
         "proposition_reference"=>("composition","semantic.embedded_proposition"),
         _=>return Err(NativeNumericAuditError::ForeignSource),
     };
-    let links=tx.query("SELECT p.source_key,r.payload FROM execution.slr_native_binding_anchor_projection p
+    let links=binding_projection_query(tx,"SELECT p.source_key,r.payload FROM execution.slr_native_binding_anchor_projection p
         JOIN execution.slr_native_relation_reduction r ON r.run_ref=p.run_ref AND r.document_ref=p.document_ref
           AND r.snapshot_ref=p.snapshot_ref AND r.relation_ref=p.source_key
         WHERE p.run_ref=$1 AND p.document_ref=$2 AND p.snapshot_ref=$3 AND p.active
@@ -6109,10 +6169,9 @@ fn current_focus_relation_correspondence(
         AND to_regclass('execution.slr_native_relation_reduction') IS NOT NULL",&[])?.get(0);
     if !installed{return Ok(None);}
     let doc=&answer.source_document_ref;
-    let snapshots=tx.query("SELECT DISTINCT snapshot_ref FROM execution.slr_native_binding_anchor_projection
-        WHERE run_ref=$1 AND document_ref=$2 AND active ORDER BY snapshot_ref",&[&run,doc])?;
-    if snapshots.len()!=1{return Ok(None);}
-    let snapshot:String=snapshots[0].get(0);
+    let start=i64::try_from(answer.original_focus_span[0]).map_err(|_|NativeNumericAuditError::ForeignSource)?;
+    let end=i64::try_from(answer.original_focus_span[1]).map_err(|_|NativeNumericAuditError::ForeignSource)?;
+    let Some(snapshot)=current_focus_binding_scope(tx,run,doc,start,end)? else{return Ok(None);};
     let rows=tx.query("SELECT relation_ref,payload FROM execution.slr_native_relation_reduction
         WHERE run_ref=$1 AND document_ref=$2 AND snapshot_ref=$3
         AND relation_ref LIKE 'native-original-relation-packet:%'",&[&run,doc,&snapshot])?;
@@ -6132,8 +6191,6 @@ fn current_focus_relation_correspondence(
         return Err(NativeNumericAuditError::ForeignSource);
     }
     validate_reopened_relation_packet(&packet,doc,&sha,&bytes)?;
-    let start=i64::try_from(answer.original_focus_span[0]).map_err(|_|NativeNumericAuditError::ForeignSource)?;
-    let end=i64::try_from(answer.original_focus_span[1]).map_err(|_|NativeNumericAuditError::ForeignSource)?;
     let mut binding=reopen_focus_relation_correspondence(tx,run,doc,&snapshot,&packet,start,end)?;
     binding["snapshot_ref"]=serde_json::json!(snapshot);
     binding["packet_ref"]=serde_json::json!(key);
@@ -7449,10 +7506,7 @@ pub fn query_native_demand_fibre_tx(tx:&mut postgres::Transaction<'_>,run:&str,d
         AND to_regclass('execution.slr_native_relation_reduction') IS NOT NULL",&[])?.get(0);
     let mut original_source_binding=Value::Null;
     if binding_installed{
-        let snapshots=tx.query("SELECT DISTINCT snapshot_ref FROM execution.slr_native_binding_anchor_projection
-            WHERE run_ref=$1 AND document_ref=$2 AND active ORDER BY snapshot_ref",&[&run,&doc])?;
-        if snapshots.len()==1{
-            let snapshot:String=snapshots[0].get(0);
+        if let Some(snapshot)=current_demand_binding_scope(tx,run,doc,demand_id)?{
             let packets=tx.query("SELECT relation_ref,payload FROM execution.slr_native_relation_reduction
                 WHERE run_ref=$1 AND document_ref=$2 AND snapshot_ref=$3
                 AND relation_ref LIKE 'native-original-relation-packet:%'",&[&run,&doc,&snapshot])?;
@@ -8156,6 +8210,9 @@ fn projected_relation_probe(
     tx:&mut postgres::Transaction<'_>,run:i64,doc:i64,run_ref:&str,document_ref:&str,
     demand:i64,classes:&[NativeNumericDocumentIdentityObservation],
 )->Result<NativeProjectedRelationProbe,NativeNumericAuditError>{
+    let binding_scope=if tx.query_one("SELECT to_regclass('execution.slr_native_binding_anchor_projection') IS NOT NULL",&[])?.get::<_,bool>(0){
+        current_demand_binding_scope(tx,run_ref,document_ref,demand)?
+    }else{None};
     let before_one=level_one_snapshot(tx,run,doc)?;
     let before_three=level_three_snapshot(tx,run,doc)?;
     let source=tx.query_one("SELECT locator,encode(content_sha256,'hex')
@@ -8248,10 +8305,10 @@ fn projected_relation_probe(
         let support=relation.roles.iter().map(|(_,id)|*id).collect::<BTreeSet<_>>();
         let mut source_order=support.iter().copied().collect::<Vec<_>>();
         source_order.sort_by_key(|id|(by_id[id].start,by_id[id].end,*id));
-        let links=probe.query("SELECT factor_revision_ref,token_ids
+        let links=binding_projection_query(&mut probe,"SELECT factor_revision_ref,token_ids
             FROM execution.slr_native_binding_anchor_projection
-            WHERE run_ref=$1 AND document_ref=$2 AND active AND source_key=$3
-            ORDER BY factor_revision_ref",&[&run_ref,&document_ref,&source_relation_ref])?;
+            WHERE run_ref=$1 AND document_ref=$2 AND active AND source_key=$3 AND snapshot_ref=$4
+            ORDER BY factor_revision_ref",&[&run_ref,&document_ref,&source_relation_ref,&binding_scope])?;
         let matching=!links.is_empty()&&links.iter().all(|r|r.get::<_,Vec<i64>>(1)==source_order);
         let revisions=links.iter().map(|r|r.get::<_,String>(0)).collect::<Vec<_>>();
         typed_relation_proof_bridge.push(NativeTypedRelationProofBridge{
@@ -8304,11 +8361,11 @@ fn projected_relation_probe(
              WHERE p.factor_id=$1 AND d.epistemic_level=3 ORDER BY d.derivation_ref",
             &[&relation.numeric_factor_id])?.iter().map(|r|r.get::<_,String>(0)).collect();
     }
-    let indexed=probe.query("SELECT p.factor_revision_ref FROM execution.slr_native_binding_anchor_projection p
+    let indexed=binding_projection_query(&mut probe,"SELECT p.factor_revision_ref FROM execution.slr_native_binding_anchor_projection p
         JOIN pnf.factor_anchor a ON a.factor_revision_ref=p.factor_revision_ref
-        WHERE p.run_ref=$1 AND p.document_ref=$2 AND p.active
+        WHERE p.run_ref=$1 AND p.document_ref=$2 AND p.active AND p.snapshot_ref=$3
           AND a.pnf_kind_ref IN ('semantic.eventuality','semantic.embedded_proposition')
-        ORDER BY p.factor_revision_ref",&[&run_ref,&document_ref])?;
+        ORDER BY p.factor_revision_ref",&[&run_ref,&document_ref,&binding_scope])?;
     let typed_relation_index_members_not_projected=indexed.iter().map(|r|r.get::<_,String>(0))
         .filter(|r|!projected_refs.contains(r)).collect::<Vec<_>>();
     let withdrawal_probes=probe_parser_witness_withdrawals(&mut probe,run,doc,classes)?;
@@ -10907,6 +10964,48 @@ fn exact_original_binding_members(
 // Historical v2 databases without the additive scope function contain only
 // the single active chart. Once installed, every native build is reopened
 // through its explicit scope, including full and capped inverse reads.
+
+fn binding_projection_sql(tx:&mut postgres::Transaction<'_>,sql:&str)->Result<String,NativeNumericAuditError>{
+    let shared:bool=tx.query_one("SELECT to_regclass('execution.slr_native_binding_scope_projection') IS NOT NULL",&[])?.get(0);
+    Ok(if shared{sql.replace("execution.slr_native_binding_anchor_projection","execution.slr_native_binding_scope_projection")}else{sql.to_owned()})
+}
+fn binding_projection_query(tx:&mut postgres::Transaction<'_>,sql:&str,args:&[&(dyn postgres::types::ToSql+Sync)])
+    ->Result<Vec<postgres::Row>,NativeNumericAuditError>{
+    let sql=binding_projection_sql(tx,sql)?;
+    Ok(tx.query(sql.as_str(),args)?)
+}
+fn binding_projection_query_one(tx:&mut postgres::Transaction<'_>,sql:&str,args:&[&(dyn postgres::types::ToSql+Sync)])
+    ->Result<postgres::Row,NativeNumericAuditError>{
+    let sql=binding_projection_sql(tx,sql)?;
+    Ok(tx.query_one(sql.as_str(),args)?)
+}
+fn current_legacy_binding_scope(tx:&mut postgres::Transaction<'_>,run:&str,doc:&str)
+    ->Result<Option<String>,NativeNumericAuditError>{
+    let rows=tx.query("SELECT DISTINCT snapshot_ref FROM execution.slr_native_binding_anchor_projection
+        WHERE run_ref=$1 AND document_ref=$2 AND active AND snapshot_ref<>'slr-native-binding-shared:v3'
+        ORDER BY snapshot_ref",&[&run,&doc])?;
+    Ok(if rows.len()==1{Some(rows[0].get(0))}else{None})
+}
+fn current_demand_binding_scope(tx:&mut postgres::Transaction<'_>,run:&str,doc:&str,demand:i64)
+    ->Result<Option<String>,NativeNumericAuditError>{
+    if tx.query_one("SELECT to_regclass('execution.slr_native_binding_scope_head') IS NOT NULL",&[])?.get::<_,bool>(0){
+        if let Some(r)=tx.query_opt("SELECT snapshot_ref FROM execution.slr_native_binding_scope_head
+            WHERE demand_id=$1 AND run_ref=$2 AND document_ref=$3",&[&demand,&run,&doc])?{return Ok(Some(r.get(0)));}
+    }
+    current_legacy_binding_scope(tx,run,doc)
+}
+fn current_focus_binding_scope(tx:&mut postgres::Transaction<'_>,run:&str,doc:&str,start:i64,end:i64)
+    ->Result<Option<String>,NativeNumericAuditError>{
+    if tx.query_one("SELECT to_regclass('execution.slr_native_binding_scope_head') IS NOT NULL",&[])?.get::<_,bool>(0){
+        let rows=tx.query("SELECT DISTINCT h.snapshot_ref FROM execution.slr_native_binding_scope_head h
+            JOIN execution.semantic_parser_token t ON t.token_id=h.focus_token_id AND t.run_ref=h.run_ref AND t.document_ref=h.document_ref
+            WHERE h.run_ref=$1 AND h.document_ref=$2 AND t.representation_version=2 AND t.start_char=$3 AND t.end_char=$4",
+            &[&run,&doc,&start,&end])?;
+        if !rows.is_empty(){return Ok(if rows.len()==1{Some(rows[0].get(0))}else{None});}
+    }
+    current_legacy_binding_scope(tx,run,doc)
+}
+
 fn exact_scoped_binding_members(
     tx:&mut postgres::Transaction<'_>,snapshot:&str,revision:&str,typ:&str,access:&str,compat:&str,limit:i32,
 )->Result<Vec<(String,String,String,i32)>,NativeNumericAuditError>{
@@ -10914,7 +11013,7 @@ fn exact_scoped_binding_members(
         if !snapshot.starts_with("slr-native-binding-index:v2:"){return Err(NativeNumericAuditError::ForeignSource);}
         return exact_original_binding_members(tx,revision,typ,access,compat,limit);
     }
-    let scope_valid:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM execution.slr_native_binding_anchor_projection
+    let scope_valid:bool=binding_projection_query_one(tx,"SELECT EXISTS(SELECT 1 FROM execution.slr_native_binding_anchor_projection
         WHERE snapshot_ref=$1 AND factor_revision_ref=$2 AND active)",&[&snapshot,&revision])?.get(0);
     if !scope_valid{return Err(NativeNumericAuditError::ForeignSource);}
     Ok(tx.query("SELECT candidate_factor_revision_ref,candidate_factor_ref,accessibility_path_ref,distance_tokens
@@ -10996,8 +11095,9 @@ pub fn reuse_original_binding_and_identity_owners(
             // ordinal guess. Distinct factor revisions remain distinct.
             let has_native_projection:bool=tx.query_one(
                 "SELECT to_regclass('execution.slr_native_binding_anchor_projection') IS NOT NULL",&[])?.get(0);
-            let rows=if has_native_projection{
-                tx.query(
+            let focus_scope=if has_native_projection{current_focus_binding_scope(&mut tx,numeric_run,doc,i64::from(start),i64::from(end))?}else{None};
+            let rows=if let Some(scope)=focus_scope.as_deref(){
+                binding_projection_query(&mut tx,
                     "SELECT DISTINCT s.reference_factor_ref,s.reference_factor_revision_ref,
                         s.candidate_set_ref,s.generator_build_ref,s.referential_type_ref,
                         s.accessibility_declaration_ref,s.compatibility_declaration_ref,s.member_count
@@ -11016,8 +11116,9 @@ pub fn reuse_original_binding_and_identity_owners(
                          AND b.document_pnf_index_ref=p.snapshot_ref AND b.build_state_ref='completed'
                      WHERE s.document_ref=$1 AND sp.start_char=$2 AND sp.end_char=$3
                        AND a.parser_pos_ref='PRON' AND a.pnf_kind_ref LIKE 'semantic.argument%'
+                       AND p.snapshot_ref=$5
                      ORDER BY s.reference_factor_ref,s.reference_factor_revision_ref,s.candidate_set_ref",
-                    &[doc,&start,&end,&numeric_run])?
+                    &[doc,&start,&end,&numeric_run,&scope])?
             }else{Vec::new()};
             // Do not use the known-bad v1 native chart. Genuine non-native
             // original factors remain visible through the historical owner.
@@ -11099,7 +11200,7 @@ pub fn reuse_original_binding_and_identity_owners(
                     let mut snapshot_objects:Vec<i64>=Vec::new();
                     let mut native_inverse=false;
                     let spans=if native&&has_native_projection{
-                        let link=tx.query_one(
+                        let link=binding_projection_query_one(&mut tx,
                             "SELECT s.start_char,s.end_char,p.token_ids,p.object_ids
                              FROM execution.slr_native_binding_anchor_projection p
                              JOIN corpus.span s ON s.span_ref=p.span_ref AND s.document_ref=p.document_ref
@@ -11165,7 +11266,7 @@ pub fn reuse_original_binding_and_identity_owners(
                 }
                 let native_reference=revision.starts_with("factor-revision:native-binding-v2:");
                 let native_reference_verified=if native_reference&&has_native_projection&&same{
-                    tx.query_one("SELECT EXISTS(SELECT 1 FROM execution.slr_native_binding_anchor_projection p
+                    binding_projection_query_one(&mut tx,"SELECT EXISTS(SELECT 1 FROM execution.slr_native_binding_anchor_projection p
                         JOIN corpus.span s ON s.span_ref=p.span_ref AND s.document_ref=p.document_ref
                         JOIN execution.semantic_parser_token t ON t.token_id=p.token_ids[1]
                         JOIN execution.binding_candidate_set_build b ON b.document_pnf_index_ref=p.snapshot_ref
