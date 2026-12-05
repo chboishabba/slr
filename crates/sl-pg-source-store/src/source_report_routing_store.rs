@@ -565,19 +565,74 @@ fn ensure_recursive_licence_schema(tx:&mut Transaction<'_>)->Result<(),String>{
     Ok(())
 }
 
+/// Reopen the original registered numeric slice when a previously live
+/// guarded application is withdrawn. The historical mathematical product is
+/// not invalidated. Unlike issuance, a withdrawal may refer to a now
+/// nonselected source; do not demand current selection or readmit it.
+fn withdrawn_licence_coordinate(licence:&str,consumer:&str,binding:&Value)->Result<Value,String>{
+    if binding["schema"]!="slr.guarded-native-query-licence.v1"||binding["consumer_ref"]!=consumer
+        ||licence!=format!("sha256:{}",crate::numeric_pnf_identity_audit::recorded_factor_cache_digest(binding).map_err(|e|e.to_string())?){
+        return Err("foreign withdrawn licence inverse".into());}
+    let n=&binding["numeric_binding"];
+    if n["schema"]!="slr-native-query-sufficiency-binding-v1"||n["consumer_ref"]!=consumer
+        ||n["policy_ref"]!=""||n["evidence_ref"]!=binding["evidence_ref"]{
+        return Err("foreign withdrawn numeric binding".into());}
+    let id=n["demand_id"].as_i64().filter(|v|*v>0).ok_or("invalid withdrawn demand")?;
+    let h=n["horizon"].as_i64().filter(|v|matches!(*v,3|6|9)).ok_or("invalid withdrawn horizon")?;
+    let sha=field(n,"source_sha256")?;
+    if sha.len()!=64||!sha.bytes().all(|b|b.is_ascii_hexdigit()){return Err("invalid withdrawn source digest".into());}
+    Ok(json!({"run_ref":field(n,"numeric_run_ref")?,"document_ref":field(n,"document_ref")?,
+        "source_revision_ref":field(n,"source_revision_ref")?,"source_sha256":sha,
+        "demand_id":id,"consumer_ref":consumer,"query_ref":field(n,"query_ref")?,
+        "policy_ref":n["policy_ref"],"minimum_horizon":h}))
+}
+fn nominate_withdrawn_licence_work_tx(tx:&mut Transaction<'_>,rows:&[postgres::Row])->Result<u64,String>{
+    if rows.is_empty(){return Ok(0);}
+    if rows.len()>4096{return Err("withdrawal batch exceeds bound".into());}
+    let mut coords=Vec::with_capacity(rows.len());
+    for r in rows{
+        coords.push(withdrawn_licence_coordinate(&r.get::<_,String>(0),&r.get::<_,String>(1),&r.get::<_,Value>(2))?);
+    }
+    let owners=tx.query_one("SELECT to_regclass('execution.slr_native_consumer_source_interval') IS NOT NULL,
+        to_regclass('execution.semantic_pnf_consumer_horizon_work_queue') IS NOT NULL",&[]).map_err(pg)?;
+    if !owners.get::<_,bool>(0)&&!owners.get::<_,bool>(1){return Ok(0);}
+    if !owners.get::<_,bool>(0)||!owners.get::<_,bool>(1){return Err("partial native withdrawal owner schema".into());}
+    // Set-wise exact dependency join. No fabricated demand or queue key; a
+    // later horizon is affected only if it was actually registered.
+    tx.execute("WITH retired AS MATERIALIZED (
+        SELECT DISTINCT * FROM jsonb_to_recordset($1::jsonb) AS x(run_ref text,document_ref text,
+          source_revision_ref text,source_sha256 text,demand_id bigint,consumer_ref text,
+          query_ref text,policy_ref text,minimum_horizon smallint)
+      ), affected AS MATERIALIZED (
+        SELECT DISTINCT w.demand_id,w.consumer_ref,w.query_ref,w.policy_ref,w.horizon
+        FROM retired x JOIN execution.slr_native_consumer_source_interval i
+          ON i.run_ref=x.run_ref AND i.document_ref=x.document_ref AND i.source_revision_ref=x.source_revision_ref
+          AND i.source_sha256=x.source_sha256 AND i.demand_id=x.demand_id AND i.consumer_ref=x.consumer_ref
+          AND i.query_ref=x.query_ref AND i.policy_ref=x.policy_ref
+        JOIN execution.semantic_pnf_consumer_horizon_work_queue w
+          ON w.demand_id=i.demand_id AND w.consumer_ref=i.consumer_ref AND w.query_ref=i.query_ref
+          AND w.policy_ref=i.policy_ref AND w.horizon>=x.minimum_horizon
+      ) UPDATE execution.semantic_pnf_consumer_horizon_work_queue w SET work_state=1,completed_at=NULL
+        FROM affected a WHERE (w.demand_id,w.consumer_ref,w.query_ref,w.policy_ref,w.horizon)
+          =(a.demand_id,a.consumer_ref,a.query_ref,a.policy_ref,a.horizon)
+          AND (w.work_state<>1 OR w.completed_at IS NOT NULL)",&[&json!(coords)]).map_err(pg)
+}
+
 /// A producer revision change retires old proof handles atomically. Later
 /// restoration never resurrects a withdrawn proof.
 pub(crate) fn withdraw_stale_identity_licences_tx(tx:&mut Transaction<'_>,
     scope:&str,revision:i64)->Result<(),String>{
     let installed:bool=tx.query_one("SELECT to_regclass('execution.slr_recursive_query_licence') IS NOT NULL",&[]).map_err(pg)?.get(0);
     if !installed{return Ok(());}
-    tx.execute("WITH retired AS (
+    let rows=tx.query("WITH retired AS (
         UPDATE execution.slr_recursive_query_licence
         SET withdrawn_at=clock_timestamp(),withdrawal_reason='original_projection_revision_changed'
-        WHERE scope_ref=$1 AND projection_revision<>$2 AND withdrawn_at IS NULL RETURNING licence_ref
-      ) INSERT INTO execution.slr_recursive_query_licence_history(licence_ref,event_kind,reason)
-        SELECT licence_ref,'withdrawn','original_projection_revision_changed' FROM retired",
+        WHERE scope_ref=$1 AND projection_revision<>$2 AND withdrawn_at IS NULL RETURNING licence_ref,consumer_ref,binding
+      ), logged AS (INSERT INTO execution.slr_recursive_query_licence_history(licence_ref,event_kind,reason)
+        SELECT licence_ref,'withdrawn','original_projection_revision_changed' FROM retired RETURNING licence_ref)
+      SELECT r.licence_ref,r.consumer_ref,r.binding FROM retired r JOIN logged USING(licence_ref)",
         &[&scope,&revision]).map_err(pg)?;
+    nominate_withdrawn_licence_work_tx(tx,&rows)?;
     Ok(())
 }
 
@@ -589,7 +644,7 @@ pub(crate) fn withdraw_nonselected_source_licences_tx(tx:&mut Transaction<'_>,
     let installed:bool=tx.query_one("SELECT to_regclass('execution.slr_recursive_query_licence') IS NOT NULL",&[])
         .map_err(pg)?.get(0);
     if !installed{return Ok(0);}
-    tx.execute("WITH retired AS (
+    let rows=tx.query("WITH retired AS (
         UPDATE execution.slr_recursive_query_licence l
         SET withdrawn_at=clock_timestamp(),withdrawal_reason='scoped_source_selection_changed'
         WHERE l.consumer_ref=$1 AND l.withdrawn_at IS NULL
@@ -598,20 +653,26 @@ pub(crate) fn withdraw_nonselected_source_licences_tx(tx:&mut Transaction<'_>,
           AND EXISTS(SELECT 1 FROM ingest.generic_source_revision r
             WHERE r.source_revision_ref=l.binding->'numeric_binding'->>'source_revision_ref'
               AND r.source_ref=$4 AND r.provider_ref=$5 AND r.source_revision_ref<>$6)
-        RETURNING licence_ref
-      ) INSERT INTO execution.slr_recursive_query_licence_history(licence_ref,event_kind,reason)
-        SELECT licence_ref,'withdrawn','scoped_source_selection_changed' FROM retired",
-        &[&consumer,&query,&policy,&source,&provider,&selected]).map_err(pg)
+        RETURNING licence_ref,consumer_ref,binding
+      ), logged AS (INSERT INTO execution.slr_recursive_query_licence_history(licence_ref,event_kind,reason)
+        SELECT licence_ref,'withdrawn','scoped_source_selection_changed' FROM retired RETURNING licence_ref)
+      SELECT r.licence_ref,r.consumer_ref,r.binding FROM retired r JOIN logged USING(licence_ref)",
+        &[&consumer,&query,&policy,&source,&provider,&selected]).map_err(pg)?;
+    nominate_withdrawn_licence_work_tx(tx,&rows)?;
+    Ok(rows.len() as u64)
 }
 
 fn withdraw_recursive_query_licence_tx(tx:&mut Transaction<'_>,consumer:&str,licence:&str,reason:&str)->Result<bool,String>{
     if reason.trim().is_empty(){return Err("missing withdrawal reason".into());}
-    let count=tx.execute("WITH retired AS (
+    let rows=tx.query("WITH retired AS (
         UPDATE execution.slr_recursive_query_licence SET withdrawn_at=clock_timestamp(),withdrawal_reason=$3
-        WHERE consumer_ref=$1 AND licence_ref=$2 AND withdrawn_at IS NULL RETURNING licence_ref
-      ) INSERT INTO execution.slr_recursive_query_licence_history(licence_ref,event_kind,reason)
-      SELECT licence_ref,'withdrawn',$3 FROM retired",&[&consumer,&licence,&reason]).map_err(pg)?;
-    Ok(count==1)
+        WHERE consumer_ref=$1 AND licence_ref=$2 AND withdrawn_at IS NULL RETURNING licence_ref,consumer_ref,binding
+      ), logged AS (INSERT INTO execution.slr_recursive_query_licence_history(licence_ref,event_kind,reason)
+      SELECT licence_ref,'withdrawn',$3 FROM retired RETURNING licence_ref)
+      SELECT r.licence_ref,r.consumer_ref,r.binding FROM retired r JOIN logged USING(licence_ref)",
+      &[&consumer,&licence,&reason]).map_err(pg)?;
+    nominate_withdrawn_licence_work_tx(tx,&rows)?;
+    Ok(rows.len()==1)
 }
 
 /// An authenticated new licence is an input change for the existing numeric
@@ -1994,4 +2055,22 @@ pub(crate) fn checked_product_selection_incidence_tx(tx:&mut Transaction<'_>,
     }
     Ok(json!({"status":"direct_checked_application_incidence","applications":applications,
         "transitive_affected_closure_paid":false,"consumer_convergence_paid":false}))
+}
+
+#[cfg(test)]
+mod withdrawn_licence_coordinate_tests {
+    use super::*;
+    #[test]
+    fn withdrawn_coordinate_requires_original_digest_and_consumer(){
+        let b=json!({"schema":"slr.guarded-native-query-licence.v1","consumer_ref":"c","evidence_ref":"e",
+          "numeric_binding":{"schema":"slr-native-query-sufficiency-binding-v1","consumer_ref":"c",
+            "evidence_ref":"e","policy_ref":"","numeric_run_ref":"run","document_ref":"doc",
+            "source_revision_ref":"rev","source_sha256":"a".repeat(64),"demand_id":7,"query_ref":"q","horizon":6}});
+        let licence=format!("sha256:{}",crate::numeric_pnf_identity_audit::recorded_factor_cache_digest(&b).unwrap());
+        let c=withdrawn_licence_coordinate(&licence,"c",&b).unwrap();
+        assert_eq!(c["demand_id"],7);assert_eq!(c["minimum_horizon"],6);
+        assert!(withdrawn_licence_coordinate(&licence,"foreign",&b).is_err());
+        let mut changed=b;changed["numeric_binding"]["horizon"]=json!(3);
+        assert!(withdrawn_licence_coordinate(&licence,"c",&changed).is_err());
+    }
 }

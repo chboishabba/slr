@@ -192,3 +192,18 @@ the original OPERATION coordinate; do not recreate the workset or re-adopt.
 Do not launch the integrated campaign until shared residual dispatch, formal
 issuance and the complete acceptance fixture are ready. Exact-head build and
 schema installation remain unexecuted.
+
+### Additional source-written pre-run checks
+
+The original indexed source lane no longer drains retrieval before publication.
+Use the existing exact adopted operation and preserve the completed key digest
+inventory. A registered JMD missing historical revision now has a distinct
+(QID,revision) key in a source-only published workset; dispatch through
+jmd-dispatch-indexed, never substitute latest or drain broad discovery to pay
+that demand. An exact compatible retained input should require zero network.
+Check foreign revision refusal and duplicate checkpoint recovery. Verify all
+three guarded licence retirement paths reopen only original matching registered
+numeric horizons, including later registered horizons, and that repeated
+withdrawal writes no additional rows. These are acceptance requirements, not
+executed results. Existing exact-head build/schema migration and integrated
+run hold remain binding.

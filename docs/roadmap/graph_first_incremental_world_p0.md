@@ -809,3 +809,18 @@ workset even on record replay. Regression source rejects foreign plan before
 fetch and wrong revision after fetch. Full route selector and physical plan,
 ordinary discovery producer integration and cross-consumer access policy
 remain open; not a new controller or storage owner. No tests executed.
+
+## Pre-run B/C: guarded licence withdrawal into original horizon queue
+
+Existing explicit withdrawal, failed revalidation, source-selection change and
+projection-revision retirement now return the actual newly retired immutable
+licence bindings, journal them and reopen the original registered numeric
+interval/horizon work in the same transaction. Verify the original binding
+hash and consumer, join exact persisted run/document/source/hash/demand/query/
+policy, and set only already registered affected horizons pending, set-wise.
+No new queue, no permanent SQL authority, no deletion of historical proof
+products and no fabricated current successor. Duplicate withdrawal yields
+no rows/work. Missing both numeric owners holds dispatch (no synthetic work);
+partial schema refuses. This is one actual negative application event, not
+all changed-output propagation. Source fixture for inverse/refusal; live
+rollback, actual queue parity and selection successor acceptance remain open.
