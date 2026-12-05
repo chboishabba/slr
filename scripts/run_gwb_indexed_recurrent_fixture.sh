@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# GWB-only bounded native fixture. No new campaign, parser execution, or
+# issuer credentials. Never infer convergence from a sweep boundary.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ "$#" == 1 || "$#" == 2 ]] && [[ "$1" == --commit ]] || exit 2
+acq=()
+if [[ "$#" == 2 ]];then [[ "$2" == --acquire ]] || exit 2;acq=(--acquire);fi
+: "${SLR_EXPECTED_HEAD:?exact checkout}"
+: "${SLR_P0_BUILD_RECEIPT:?exact-head build receipt with SLR_BUILD_GWB=1}"
+: "${SLR_CONSUMER_REF:?original adopted GWB consumer}"
+: "${SLR_CAMPAIGN_REF:?original adopted GWB campaign}"
+: "${SLR_GWB_BOOK_CONSUMER:?original registered book consumer}"
+: "${SLR_GOLDEN_LEAN_HEAD:?pinned golden checkout}"
+: "${SLR_GOLDEN_LEAN_ROOT:?pinned golden checkout}"
+: "${SLR_P0_OUT:?private observation directory}"
+[[ "$(git rev-parse HEAD)" == "$SLR_EXPECTED_HEAD" ]]
+[[ "$(git -C "$SLR_GOLDEN_LEAN_ROOT" rev-parse HEAD)" == "$SLR_GOLDEN_LEAN_HEAD" ]]
+[[ -z "$(git status --porcelain --untracked-files=no)" ]]
+[[ -z "$(git -C "$SLR_GOLDEN_LEAN_ROOT" status --porcelain --untracked-files=no)" ]]
+for c in jq timeout sha256sum flock realpath mktemp;do command -v "$c" >/dev/null;done
+jq -e --arg h "$SLR_EXPECTED_HEAD" --arg l "$(sha256sum Cargo.lock|cut -d' ' -f1)" '
+ .schema=="slr.indexed-p0-local-build.v1" and .checkout_head==$h and .cargo_lock_sha256==$l
+ and .offline_locked_build_completed==true' "$SLR_P0_BUILD_RECEIPT" >/dev/null
+DRIVER="$(jq -er .driver_path "$SLR_P0_BUILD_RECEIPT")"
+BIN="$(jq -er .cli_path "$SLR_P0_BUILD_RECEIPT")"
+[[ -x "$DRIVER" && -x "$BIN" ]]
+verify_bins(){
+ jq -e --arg d "$(sha256sum "$DRIVER"|cut -d' ' -f1)" --arg b "$(sha256sum "$BIN"|cut -d' ' -f1)" '
+ .driver_sha256==$d and .cli_sha256==$b' "$SLR_P0_BUILD_RECEIPT" >/dev/null
+}
+verify_bins
+LIMIT="${SLR_TIMEOUT_SECONDS:-85}";STEPS="${SLR_GWB_STEPS_PER_LANE:-32}"
+[[ "$LIMIT" =~ ^[1-9][0-9]*$ && "$STEPS" =~ ^[1-9][0-9]*$ ]] && ((LIMIT<=85 && STEPS<=1000))
+umask 077;mkdir -p "$SLR_P0_OUT"; OUT="$(realpath "$SLR_P0_OUT")"
+exec 8>"$OUT/gwb-fixture.lock";flock -n 8 || exit 2
+RUN="$(mktemp -d "$OUT/gwb.XXXXXXXX")";mkdir "$RUN/scratch"
+trap 'rm -rf -- "$RUN/scratch"' EXIT
+printf '[gwb] observations: %s\n' "$RUN" >&2
+call(){ timeout --kill-after=5s "${LIMIT}s" "$@"; }
+stage(){ local name="$1";shift;printf '[gwb] %s\n' "$name" >&2
+ call "$@" >"$RUN/$name.json.tmp" 2>"$RUN/$name.stderr" || return $?
+ jq -e 'type=="object"' "$RUN/$name.json.tmp" >/dev/null
+ mv "$RUN/$name.json.tmp" "$RUN/$name.json"; }
+book=artifacts/gwb/v8-receipt-inspection.json
+rev="$(jq -er .source_revision_ref "$book")";parser="$(jq -er .parser_run_ref "$book")"
+C="$SLR_CONSUMER_REF";G="$SLR_CAMPAIGN_REF"
+stage scope-before "$DRIVER" "$RUN/scratch" inspect-indexed "$C" "$G"
+jq -e --arg c "$C" --arg g "$G" '.consumer_ref==$c and .campaign_ref==$g and
+ .candidate_only==true and .attempted>=2221' "$RUN/scope-before.json" >/dev/null
+article="";book_cursor="";article_done=false;book_done=false
+for ((i=1;i<=STEPS;i++));do
+ if [[ "$article_done" == false ]];then
+   stage "article-$i" "$DRIVER" "$RUN/scratch" dispatch-indexed-recurrent "$C" "$G" "$SLR_GOLDEN_LEAN_HEAD" "$SLR_GOLDEN_LEAN_ROOT" "$article" --commit "${acq[@]}"
+   article="$(jq -c '.next_cursor' "$RUN/article-$i.json")"
+   [[ "$article" != null ]] || article_done=true
+ fi
+ if [[ "$book_done" == false ]];then
+   stage "book-$i" "$DRIVER" "$RUN/scratch" dispatch-registered-source-recurrent "$SLR_GWB_BOOK_CONSUMER" "$rev" "$parser" "$book_cursor" --commit "${acq[@]}"
+   book_cursor="$(jq -c '.next_cursor' "$RUN/book-$i.json")"
+   [[ "$book_cursor" != null ]] || book_done=true
+ fi
+ [[ "$article_done" != true || "$book_done" != true ]] || break
+done
+stage scope-after "$DRIVER" "$RUN/scratch" inspect-indexed "$C" "$G"
+jq -e --slurpfile b "$RUN/scope-before.json" '.attempted==$b[0].attempted' "$RUN/scope-after.json" >/dev/null
+stage article-mp "$DRIVER" "$RUN/scratch" mp-audit-indexed "$C"
+stage book-mp "$DRIVER" "$RUN/scratch" mp-audit-indexed "$SLR_GWB_BOOK_CONSUMER"
+holds=()
+if [[ -n "${SLR_GWB_PARITY_PUBLICATION:-}" ]];then
+ jq -e --arg r "$rev" --arg p "$parser" '.schema=="slr.native-source-relation-prefix.v1"
+ and .source_revision_ref==$r and .parser_run_ref==$p and .candidate_only==true and .world_truth_paid==false
+ and ([.numeric_run_ref,.document_ref,.snapshot_ref,.packet_sha256,.source_sha256]|all(type=="string" and length>0))' "$SLR_GWB_PARITY_PUBLICATION" >/dev/null
+ mapfile -t args < <(jq -r --arg c "$SLR_GWB_BOOK_CONSUMER" '[.source_revision_ref,.parser_run_ref,$c,.numeric_run_ref,.document_ref,.snapshot_ref,.packet_sha256,.source_sha256][]' "$SLR_GWB_PARITY_PUBLICATION")
+ if ! stage source-parity "$BIN" numeric-pnf-native source-report-discovery-parity "${args[@]}" ||
+    ! jq -e '.same_snapshot_exact_report_parity==true and .source_local_incidence_parity==true and .incidence_count>0
+ and .writes_database==false and .semantic_payment_created==false' "$RUN/source-parity.json" >/dev/null;then holds+=(source-parity);fi
+else holds+=(missing-original-reference-publication);fi
+if [[ -n "${GWB_FAMILY_REF:-}" ]];then
+ if ! SLR_NATIVE_EXECUTABLE="$BIN" GWB_QUERY_OUT="$RUN/typed-queries" GWB_TIMEOUT_SECONDS="$LIMIT" bash scripts/run_gwb_query_consumers.sh >"$RUN/typed-queries.log" 2>&1;then holds+=(typed-query-authentication);fi
+else holds+=(missing-original-positive-family);fi
+verify_bins
+printf '%s\n' "${holds[@]}" >"$RUN/holds.txt"
+jq -n --arg head "$SLR_EXPECTED_HEAD" --argjson a "$article" --argjson b "$book_cursor" \
+ --argjson ad "$article_done" --argjson bd "$book_done" \
+ '{schema:"slr.gwb-indexed-recurrent-fixture.v1",runtime_head:$head,article_next_cursor:$a,book_next_cursor:$b,
+ article_sweep_exhausted:$ad,book_sweep_exhausted:$bd,adopted_attempt_count_unchanged:true,
+ global_frontier_complete:false,full_workload_acceptance_paid:false}' >"$RUN/fixture.json"
+cat "$RUN/fixture.json"
+printf 'HOLD: bounded GWB fixture only; independent issuance, live convergence and reference acceptance must be established.\n' >&2
+exit 3

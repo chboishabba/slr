@@ -285,6 +285,40 @@ fn ready_application_pages_keep_unpaid_coordinates_and_skip_missing_input(){
     assert!(ready_application_page(&plan,"",0).is_err());
 }
 
+// Separate trusted issuer sweep. The cursor is only an observation of where
+// to continue; each issuance reopens and checks the current PG demand.
+fn issue_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,golden_root:&str,cursor:&str)->Res<Value>{
+    use sensiblaw_pg_source_store::{check_native_jmd_issuer,next_deferred_provider_operation};
+    check_native_jmd_issuer(db)?;
+    if cursor.len()>4096{return Err("issuer cursor bound".into());}
+    let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
+    let (op,after)=if raw.is_null(){
+        let Some(op)=next_deferred_provider_operation(db,c,g,"")? else{
+            return Ok(json!({"schema":"slr.independent-jmd-recurrent-step.v1","next_cursor":null,
+                "sweep_exhausted":true,"global_frontier_complete":false,"result":null}));};
+        (op,String::new())
+    }else{
+        if raw["consumer_ref"]!=c||raw["campaign_ref"]!=g||raw["golden_head"]!=head{
+            return Err("foreign independent issuer cursor".into());}
+        (required(&raw,"operation_ref")?.to_owned(),raw["after"].as_str().ok_or("missing issuer page")?.to_owned())
+    };
+    let plan=plan_indexed_jmd_registered_work(db,c,g,&op,head)?;
+    let (page,more)=ready_application_page(&plan,&after,1)?;
+    let result=if let Some((_,q,rev,work))=page.first(){
+        independent_issue(root,db,c,g,&op,q,*rev,head,golden_root,work)?
+    }else{json!({"status":"independent_issuer_page_exhausted"})};
+    let next=if more{
+        Some((op.clone(),page.last().ok_or("missing issuer continuation")?.0.clone()))
+    }else{
+        next_deferred_provider_operation(db,c,g,&op)?.map(|op|(op,String::new()))
+    };
+    let next=next.map(|(op,after)|json!({"consumer_ref":c,"campaign_ref":g,"golden_head":head,
+        "operation_ref":op,"after":after}));
+    Ok(json!({"schema":"slr.independent-jmd-recurrent-step.v1","consumer_ref":c,"campaign_ref":g,
+        "operation_ref":op,"result":result,"next_cursor":next,"sweep_exhausted":next.is_none(),
+        "global_frontier_complete":false}))
+}
+
 pub(super) fn run(root:&Path,a:&[String])->Res<()>{
  let db=load_database_config(None)?;
  if a[1]=="jmd-admit-indexed-ready"{
@@ -294,6 +328,10 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
  if a[1]=="jmd-issue-indexed-independent"{
    if a.len()!=11||a[10]!="--commit"{return Err("jmd-issue-indexed-independent CONSUMER CAMPAIGN OPERATION QID REV GOLDEN_HEAD GOLDEN_ROOT WORK_REF --commit".into());}
    return emit(independent_issue(root,&db,&a[2],&a[3],&a[4],&a[5],a[6].parse()?,&a[7],&a[8],&a[9])?);
+ }
+ if a[1]=="jmd-issue-indexed-recurrent"{
+   if a.len()!=8||a[7]!="--commit"{return Err("jmd-issue-indexed-recurrent CONSUMER CAMPAIGN GOLDEN_HEAD GOLDEN_ROOT CURSOR_JSON --commit".into());}
+   return emit(issue_recurrent(root,&db,&a[2],&a[3],&a[4],&a[5],&a[6])?);
  }
  if a[1]=="jmd-issue-indexed-ready"{
    if a.len()!=9||a[8]!="--commit"{return Err("jmd-issue-indexed-ready CONSUMER CAMPAIGN OPERATION GOLDEN_HEAD GOLDEN_ROOT AFTER --commit".into());}

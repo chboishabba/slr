@@ -8,6 +8,11 @@ if [[ "${1:-}" == --diagnostic ]];then
   shift
   exec bash "$(dirname "$0")/run_recursive_p0_indexed_diagnostic.sh" "$@"
 fi
+# The GWB-only fixture observes the actual retained campaign, not the six-workload gate.
+if [[ "${1:-}" == --gwb ]];then
+  shift
+  exec bash "$(dirname "$0")/run_gwb_indexed_recurrent_fixture.sh" "$@"
+fi
 # This retained comparator still invokes the legacy article/JMD filesystem
 # lifecycle. It must not be mistaken for the indexed production release gate.
 # Explicit opt-in preserves historical parity work, never production payment.
