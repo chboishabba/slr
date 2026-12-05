@@ -25,3 +25,7 @@ V4 acceptance: same original Vesper executable, at least two distinct registered
 ## Current status
 
 V0 partial: interface and adjacent codec owner recovered; actual original Vesper runtime and exported proof bytes not acquired. V1–V4 blocked at original runtime boundary. No implementation or kernel acceptance asserted by this document. The prior indexed Wikidata shared module is retained unchanged. This is an explicit priority correction: do not close the Vesper prover goal by verifying further example mathematics or by adding a speculative adapter.
+
+## Immediate integrated acceptance scope — 2026-12-05
+
+Operator correction: the immediate SLR integrated specimens are GWB **and Vesper via JMD**. V0–V4 remain the existing original-producer contract, scoped initially to the actual Vesper demands needed by this specimen. GWB-only observation and indexed Wikidata JMD proofs cannot substitute for this leg. Recover the actual original producer/export first; use common PG acquisition, representation, proof-product retention, issuer/admission and changed-output owners without a second execution architecture. Full unrelated producer coverage is not a prerequisite to the bounded two-specimen run. No new implementation or executed acceptance asserted by this scope correction.

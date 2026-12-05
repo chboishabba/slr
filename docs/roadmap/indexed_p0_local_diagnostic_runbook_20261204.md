@@ -258,3 +258,9 @@ privilege on the protected runtime/input schemas. The ordinary runtime
 must have no direct/inherited/SET ROLE access to the issuer privileges.
 The trusted Nix import closure and executable identity are administrator
 pinned, not inferred from the candidate worker. No deployment performed.
+
+## Binding integrated acceptance scope: GWB and Vesper via JMD
+
+The operator's immediate integrated acceptance target includes both GWB and Vesper via JMD. The existing --gwb fixture is a bounded GWB-only observation, not the combined release command. Preserve all original adopted GWB coordinates and progress. Do not run unrelated producers or reset the campaign to manufacture acceptance.
+
+The Vesper leg must use the actual original JMD/Vesper producer and independently justified claim/checker path described in [the Vesper producer ledger](jmd_vesper_prover_20261204.md), reusing the existing native PG acquisition, formal bridge, protected issuer and currentness owners wherever compatible. The existing indexed Wikidata JMD prover and original Vesper evaluator are not interchangeable. The latter's original runtime/exports remain unacquired in the documented audit; no fabricated command, proof receipt or completion is authorized. Retain the integrated hold until both actual legs and their reference/authority fixtures are implemented; local execution and economy measurements are separate acceptance steps.

@@ -1175,3 +1175,13 @@ non-planner H3 producer execution, full transitive changed-output convergence,
 complete book reference/source coverage, ITIR native integrated readback,
 trusted issuer deployment, actual compilation and local PG/kernel execution.
 No executed acceptance and no operator run release in this tranche.
+
+## Binding acceptance scope correction — GWB and Vesper via JMD (2026-12-05)
+
+The immediate integrated acceptance specimens are **GWB and Vesper via JMD**, not GWB alone. The GWB-only fixture above is a bounded leg of that acceptance, not its release gate. Preserve the adopted GWB operation and all already retained products; do not restart acquisition or require unrelated six-workload closure before these two specimens.
+
+Use the already mandated M1/M7 and G0–G4 shared Rust/PG owners for both specimens: compatible physical-product lookup before production, exact residual-directed acquisition, canonical bytes and representation, actual signed changed-output recurrence, independent proof authority, guarded consumer admission and withdrawal. No Vesper-specific semantic store, parallel scheduler or synthetic proof producer. Shared mathematical products do not imply shared consumer authority.
+
+GWB must retain its original article/book source and temporal/query reference requirements. Vesper via JMD must exercise actual original JMD/Vesper proof-bearing input, procedure, result/trace and claim/checker dependencies, with exact provenance and independently justified admission. Merely ingesting example playbooks, running the indexed Wikidata JMD lane, or proving the examples' mathematical subjects is not original Vesper execution. The existing [Vesper producer ledger](jmd_vesper_prover_20261204.md) records the unresolved original evaluator/export acquisition boundary; do not fabricate an ABI or treat structural validation as proof. Scope implementation to the actual demands of the two specimens, not universal producer coverage.
+
+The integrated release requires nonvacuous observations for both legs, including restart/replay, compatible reuse where present, selective changed-output propagation, and the original relevant reference and authority predicates. The GWB-only fixture and independent issuer commands remain useful bounded components; no combined acceptance is implemented or executed by this clarification. Existing physical economy, provider-relative throughput, locality, and subsequent full-production gates remain binding.
