@@ -5,8 +5,7 @@
 \set ON_ERROR_STOP on
 \if :{?runtime_role}
 \else
-  \echo 'runtime_role is required'
-  \quit 3
+  DO $$BEGIN RAISE EXCEPTION 'runtime_role is required'; END$$;
 \endif
 BEGIN;
 SET LOCAL statement_timeout='75s';
@@ -16,9 +15,7 @@ SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=:'runtime_role' AND rolcanlog
   AND :'runtime_role'<>'slr_jmd_issuer' AS valid_runtime \gset
 \if :valid_runtime
 \else
-  \echo 'Invalid runtime login'
-  ROLLBACK;
-  \quit 3
+  DO $$BEGIN RAISE EXCEPTION 'invalid runtime login'; END$$;
 \endif
 SELECT 'CREATE ROLE slr_jmd_issuer LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL'
 WHERE NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='slr_jmd_issuer') \gexec
@@ -28,9 +25,7 @@ SELECT EXISTS(SELECT 1 FROM pg_roles r WHERE r.rolname='slr_jmd_issuer'
   AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)) AS isolated \gset
 \if :isolated
 \else
-  \echo 'Existing issuer role is not isolated'
-  ROLLBACK;
-  \quit 3
+  DO $$BEGIN RAISE EXCEPTION 'existing issuer role is not isolated'; END$$;
 \endif
 -- Exact read dependencies of the present indexed JMD issuer.
 GRANT USAGE ON SCHEMA ingest,execution,formal_bridge,legal_controversy,algebra,corpus,formal TO slr_jmd_issuer;
@@ -54,9 +49,7 @@ SELECT NOT EXISTS(
  AND has_schema_privilege('slr_jmd_issuer',s.oid,'CREATE')) AS writes_isolated \gset
 \if :writes_isolated
 \else
-  \echo 'Issuer has unexpected effective write or schema-create privileges'
-  ROLLBACK;
-  \quit 3
+  DO $$BEGIN RAISE EXCEPTION 'issuer has unexpected effective write or schema-create privileges'; END$$;
 \endif
 -- Every role the actual runtime can assume must be incapable of issuing or
 -- modifying referee rows (including a partial-column insert/update grant).
@@ -68,9 +61,7 @@ SELECT NOT EXISTS(SELECT 1 FROM pg_roles r WHERE pg_has_role(:'runtime_role',r.o
  OR has_schema_privilege(r.oid,'formal','CREATE'))) AS runtime_cannot_issue \gset
 \if :runtime_cannot_issue
 \else
-  \echo 'Runtime has issuer-equivalent privileges; no provisioning committed'
-  ROLLBACK;
-  \quit 3
+  DO $$BEGIN RAISE EXCEPTION 'runtime has issuer-equivalent privileges'; END$$;
 \endif
 -- Do not silently accept SECURITY DEFINER escalation through an existing
 -- application function. Review and restrict the exposed ACL separately.
@@ -87,9 +78,7 @@ SELECT NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.proname
    AND has_schema_privilege(r.oid,n.oid,'USAGE') AND has_function_privilege(r.oid,p.oid,'EXECUTE'))) AS definer_isolated \gset
 \if :definer_isolated
 \else
-  \echo 'Review executable SECURITY DEFINER functions before deploying'
-  ROLLBACK;
-  \quit 3
+  DO $$BEGIN RAISE EXCEPTION 'review executable SECURITY DEFINER functions before deploying'; END$$;
 \endif
 COMMIT;
 \echo 'Issuer role ACLs provisioned; local authentication, immutable executable/environment pins and native preflight still required.'

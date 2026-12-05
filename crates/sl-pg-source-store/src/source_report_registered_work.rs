@@ -453,15 +453,19 @@ fn require_jmd_issuer(tx:&mut Transaction<'_>)->Result<(),String>{
       AND has_table_privilege(current_user,'corpus.canonical_content','INSERT')
       AND NOT EXISTS(
         SELECT 1 FROM pg_roles r CROSS JOIN pg_class t JOIN pg_namespace s ON s.oid=t.relnamespace
-        WHERE pg_has_role(session_user,r.oid,'MEMBER') AND s.nspname IN ('ingest','execution','formal_bridge','legal_controversy','corpus','formal')
+        WHERE pg_has_role(session_user,r.oid,'MEMBER') AND s.nspname IN ('ingest','execution','formal_bridge','legal_controversy','algebra','corpus','formal')
           AND t.relkind IN ('r','p','v','m','f') AND (
             has_table_privilege(r.oid,t.oid,'UPDATE,DELETE,TRUNCATE,TRIGGER')
             OR has_any_column_privilege(r.oid,t.oid,'UPDATE')
             OR ((s.nspname,t.relname) NOT IN (('formal','referee_receipt'),('corpus','canonical_content'))
               AND (has_table_privilege(r.oid,t.oid,'INSERT') OR has_any_column_privilege(r.oid,t.oid,'INSERT')))))
       AND NOT EXISTS(SELECT 1 FROM pg_roles r CROSS JOIN pg_namespace s
-         WHERE pg_has_role(session_user,r.oid,'MEMBER') AND s.nspname IN ('ingest','execution','formal_bridge','legal_controversy','corpus','formal')
-           AND has_schema_privilege(r.oid,s.oid,'CREATE'))",
+         WHERE pg_has_role(session_user,r.oid,'MEMBER') AND s.nspname IN ('ingest','execution','formal_bridge','legal_controversy','algebra','corpus','formal')
+           AND has_schema_privilege(r.oid,s.oid,'CREATE'))
+      AND NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace
+        WHERE p.prosecdef AND s.nspname NOT IN ('pg_catalog','information_schema')
+          AND EXISTS(SELECT 1 FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER')
+            AND has_schema_privilege(r.oid,s.oid,'USAGE') AND has_function_privilege(r.oid,p.oid,'EXECUTE')))",
       &[]).map_err(pg)?.get(0);
     if !allowed{return Err("held_independent_issuer_role_required".into());}
     Ok(())
