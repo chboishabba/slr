@@ -620,7 +620,8 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(&db,c,g,op,binding)?;
             let selected=pg.unpublished_focused_searches(&focus,limit)?;
             let searches=pg.observed_focused_searches(&selected)?.into_iter().collect::<BTreeMap<_,_>>();
-            if searches.len()!=selected.len(){return Err("changed completed enrichment search".into());}
+            // Terminal record without its completion checkpoint stays held.
+            if searches.len()>selected.len(){return Err("foreign enrichment search".into());}
             let mut all_entities=BTreeSet::new();let mut images=BTreeMap::new();
             for (key,bytes) in &searches{
                 let entities=focused_search_entities(key,bytes,false)?;

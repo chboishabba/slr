@@ -865,7 +865,15 @@ impl<'a> NativeProviderWorksetSession<'a>{
             let key:String=row.get(0);
             let raw=if let Some(sha)=row.get::<_,Option<String>>(1){
                 crate::source_report_campaign_import::read_bytes(&mut tx,self.consumer,&sha)?
-            }else{read_on_tx(&mut tx,self.consumer,self.campaign,"search",&key)?.ok_or("missing observed search prefix")?.2};
+            }else{
+                let raw=read_on_tx(&mut tx,self.consumer,self.campaign,"search",&key)?.ok_or("missing observed search prefix")?.2;
+                // A final provider record may exist before its independent
+                // completion checkpoint (e.g. interrupted worker). Do not
+                // publish a terminal image before expansion is registered.
+                let wire:Value=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
+                if !search_prefix_image(&wire)?.0{continue;}
+                raw
+            };
             total=total.checked_add(raw.len()).ok_or("observed search byte overflow")?;
             if total>64*1024*1024{return Err("observed search byte bound".into());}
             result.push((key,raw));
@@ -1272,6 +1280,11 @@ pub(crate) fn bind_source_enrichment_on_tx(tx:&mut Transaction<'_>,c:&str,revisi
         for e in entities.as_array().ok_or("invalid entities")?{image.insert(e["record_key"].as_str().ok_or("missing entity key")?.to_owned());}
         for m in missing.as_array().ok_or("invalid debt")?{image.insert(m.as_str().ok_or("missing debt key")?.to_owned());}
         if observed.0!=pending||observed.1!=pages||observed.2!=image{return Err("foreign search prefix image".into());}
+        let completed:Option<String>=tx.query_one("SELECT payload_sha256 FROM ingest.source_report_provider_workset_key
+          WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND kind='search' AND record_key=$4",
+          &[&c,&g,&op,&key]).map_err(pg)?.get(0);
+        if pending!=completed.is_none()||completed.as_deref().is_some_and(|h|h!=sha){
+            return Err("search prefix/completion checkpoint changed".into());}
         let contribution=hash(&serde_json::to_vec(r).map_err(|e|e.to_string())?);
         // Existing complete legacy receipts retain their original identity.
         // The same readset must not be sealed again in a different batch.
@@ -1341,4 +1354,19 @@ pub(crate) fn bind_source_enrichment_on_tx(tx:&mut Transaction<'_>,c:&str,revisi
       "partial_search_contributions_in_batch":reads.len()-complete,
       "exact_readset":true,"source_head_advanced":false,"exhaustive_discovery_paid":false,"candidate_only":true,
       "proof_payment_created":false,"changed_output_dispatch_paid":false}))
+}
+
+#[cfg(test)]
+mod partial_prefix_tests{
+ use super::*;
+ #[test]
+ fn prefix_debt_is_not_terminal(){
+    let first=json!({"candidates":[{"qid_candidate":"Q7"}],"provider_continuation":10});
+    let mut wire=json!([{"literal":"x","language":"en"},{"Ok":{"receipt":first,"continuation_pages":[],"continuation_error":null}}]);
+    let (pending,pages,image)=search_prefix_image(&wire).unwrap();
+    assert!(pending);assert_eq!(pages,1);assert_eq!(image.len(),1);
+    wire[1]["Ok"]["continuation_pages"]=json!([{"receipt":{"candidates":[{"qid_candidate":"Q8"}],"provider_continuation":null}}]);
+    let (pending,pages,image)=search_prefix_image(&wire).unwrap();
+    assert!(!pending);assert_eq!(pages,2);assert_eq!(image.len(),2);
+ }
 }

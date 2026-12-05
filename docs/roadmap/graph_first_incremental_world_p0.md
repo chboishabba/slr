@@ -976,3 +976,16 @@ image and completed entity members; a pending prefix is never terminal.
 Existing enrichment incidence gains two additive fields, no new table.
 Terminal acquisition, identity and proof authority remain separate. Local
 migration, exact replay, partial-prefix and concurrency acceptance pending.
+
+## Selected numerical fibre advancement and interrupted prefix guard
+
+The native m110 outcome evaluator has one shared SQL kernel with an optional
+exact demand coordinate; the historical scope-wide public ABI delegates to
+it unchanged. The registered H3/H6 dispatcher invokes the selected-fibre
+m110 transition against the existing queue/outcome owner, so one ready
+fibre never acknowledges or requeues an unrelated sibling in a multi-demand
+scope. Native v13 migration guard. A final search record interrupted before
+its workset completion is skipped by prefix publication and rechecked at
+commit; source fixture distinguishes pending prefix from terminal image.
+No database execution, full group parity and output-dependent convergence
+still require acceptance. H9 external execution not paid.

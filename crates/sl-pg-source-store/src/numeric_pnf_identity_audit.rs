@@ -1702,15 +1702,15 @@ pub struct NativeH6ValidityReceipt {
 }
 fn ensure_native_h6_current_authority(tx:&mut postgres::Transaction<'_>,demand:i64)
     ->Result<(),NativeNumericAuditError>{
-    let installed:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='execution' AND p.proname='slr_wake_native_validity_delta' AND p.pronargs=0 AND position('slr_native_h3_authority_debt' in p.prosrc)>0) AND COALESCE(position('candidate_bins' in pg_get_viewdef(to_regclass('execution.semantic_pnf_candidate_evidence_horizon_v1'),true)),0)>0 AND to_regprocedure('execution.slr_produce_native_h6_for_demand(bigint,text,text,text)') IS NOT NULL AND to_regprocedure('execution.slr_suspend_native_authority_on_debt()') IS NOT NULL AND COALESCE(position('semantic_pnf_factor_composition_overflow' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_suspend_native_identity_derivations(bigint[])'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.numeric_pnf_bounded_entity_composition_pairs(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.refresh_numeric_pnf_factor_composition_candidates(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_identity_fibre_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_native_candidate_only_authority_absent(bigint)'))),0)>0 AND COALESCE(position('prior.outcome_state' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.refresh_numeric_pnf_consumer_horizon_outcome(bigint,bigint,smallint,text,text,text)'))),0)>0",&[])?.get(0);
+    let installed:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='execution' AND p.proname='slr_wake_native_validity_delta' AND p.pronargs=0 AND position('slr_native_h3_authority_debt' in p.prosrc)>0) AND COALESCE(position('candidate_bins' in pg_get_viewdef(to_regclass('execution.semantic_pnf_candidate_evidence_horizon_v1'),true)),0)>0 AND to_regprocedure('execution.slr_advance_numeric_pnf_selected_horizon(bigint,bigint,smallint,text,text,text,bigint)') IS NOT NULL AND to_regprocedure('execution.slr_produce_native_h6_for_demand(bigint,text,text,text)') IS NOT NULL AND to_regprocedure('execution.slr_suspend_native_authority_on_debt()') IS NOT NULL AND COALESCE(position('semantic_pnf_factor_composition_overflow' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_suspend_native_identity_derivations(bigint[])'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.numeric_pnf_bounded_entity_composition_pairs(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.refresh_numeric_pnf_factor_composition_candidates(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_identity_fibre_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_native_candidate_only_authority_absent(bigint)'))),0)>0 AND COALESCE(position('prior.outcome_state' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_refresh_numeric_pnf_selected_horizon_outcome(bigint,bigint,smallint,text,text,text,bigint)'))),0)>0",&[])?.get(0);
     if !installed{
         tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-native-h6-current:v1'))",&[])?;
-        let ready:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='execution' AND p.proname='slr_wake_native_validity_delta' AND p.pronargs=0 AND position('slr_native_h3_authority_debt' in p.prosrc)>0) AND COALESCE(position('candidate_bins' in pg_get_viewdef(to_regclass('execution.semantic_pnf_candidate_evidence_horizon_v1'),true)),0)>0 AND to_regprocedure('execution.slr_produce_native_h6_for_demand(bigint,text,text,text)') IS NOT NULL AND to_regprocedure('execution.slr_suspend_native_authority_on_debt()') IS NOT NULL AND COALESCE(position('semantic_pnf_factor_composition_overflow' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_suspend_native_identity_derivations(bigint[])'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.numeric_pnf_bounded_entity_composition_pairs(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.refresh_numeric_pnf_factor_composition_candidates(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_identity_fibre_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_native_candidate_only_authority_absent(bigint)'))),0)>0 AND COALESCE(position('prior.outcome_state' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.refresh_numeric_pnf_consumer_horizon_outcome(bigint,bigint,smallint,text,text,text)'))),0)>0",&[])?.get(0);
+        let ready:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='execution' AND p.proname='slr_wake_native_validity_delta' AND p.pronargs=0 AND position('slr_native_h3_authority_debt' in p.prosrc)>0) AND COALESCE(position('candidate_bins' in pg_get_viewdef(to_regclass('execution.semantic_pnf_candidate_evidence_horizon_v1'),true)),0)>0 AND to_regprocedure('execution.slr_advance_numeric_pnf_selected_horizon(bigint,bigint,smallint,text,text,text,bigint)') IS NOT NULL AND to_regprocedure('execution.slr_produce_native_h6_for_demand(bigint,text,text,text)') IS NOT NULL AND to_regprocedure('execution.slr_suspend_native_authority_on_debt()') IS NOT NULL AND COALESCE(position('semantic_pnf_factor_composition_overflow' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_suspend_native_identity_derivations(bigint[])'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.numeric_pnf_bounded_entity_composition_pairs(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.refresh_numeric_pnf_factor_composition_candidates(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_identity_fibre_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_native_candidate_only_authority_absent(bigint)'))),0)>0 AND COALESCE(position('prior.outcome_state' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_refresh_numeric_pnf_selected_horizon_outcome(bigint,bigint,smallint,text,text,text,bigint)'))),0)>0",&[])?.get(0);
         if !ready{tx.batch_execute(include_str!("numeric_pnf_h6_current_authority.sql"))?;}
     }
     let intact:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM execution.slr_native_h6_current_contract WHERE contract_ref='slr-native-h6-current:v1')
       AND EXISTS(SELECT 1 FROM execution.slr_native_h3_current_contract WHERE contract_ref='slr-native-h3-current:v1')
-      AND EXISTS(SELECT 1 FROM execution.slr_native_current_authority_contract WHERE contract_ref='slr-native-current-authority:v12')
+      AND EXISTS(SELECT 1 FROM execution.slr_native_current_authority_contract WHERE contract_ref='slr-native-current-authority:v13')
       AND to_regclass('execution.slr_native_blocked_composition_group_v1') IS NOT NULL
       AND position('semantic_pnf_factor_composition_overflow' in pg_get_functiondef(
         'execution.slr_suspend_native_identity_derivations(bigint[])'::regprocedure))>0
@@ -1727,7 +1727,7 @@ fn ensure_native_h6_current_authority(tx:&mut postgres::Transaction<'_>,demand:i
       AND position('slr_native_blocked_identity_slot_v1' in pg_get_viewdef(
         'execution.semantic_pnf_factor_identity_support_unique_v1'::regclass))>0
       AND position('prior.outcome_state' in pg_get_functiondef(
-        'execution.refresh_numeric_pnf_consumer_horizon_outcome(bigint,bigint,smallint,text,text,text)'::regprocedure))>0
+        'execution.slr_refresh_numeric_pnf_selected_horizon_outcome(bigint,bigint,smallint,text,text,text,bigint)'::regprocedure))>0
       AND EXISTS(SELECT 1 FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgenabled IN ('O','A')
         AND t.tgrelid='execution.slr_native_h3_authority_debt'::regclass
         AND t.tgfoid='execution.slr_suspend_native_authority_on_debt()'::regprocedure
@@ -1750,7 +1750,7 @@ fn ensure_native_h6_current_authority(tx:&mut postgres::Transaction<'_>,demand:i
       AND position('slr_native_current_candidate_evidence_v1' in pg_get_viewdef('execution.semantic_pnf_candidate_evidence_horizon_v1'::regclass))>0
       AND position('slr_native_current_candidate_evidence_v1' in pg_get_viewdef('execution.semantic_pnf_candidate_evidence_classification_v1'::regclass))>0
       AND position('slr_native_current_candidate_evidence_v1' in pg_get_functiondef(
-         'execution.refresh_numeric_pnf_consumer_horizon_outcome(bigint,bigint,smallint,text,text,text)'::regprocedure))>0",&[])?.get(0);
+         'execution.slr_refresh_numeric_pnf_selected_horizon_outcome(bigint,bigint,smallint,text,text,text,bigint)'::regprocedure))>0",&[])?.get(0);
     if !intact{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
     tx.execute("INSERT INTO execution.slr_native_h6_managed_demand(demand_id) VALUES($1) ON CONFLICT DO NOTHING",&[&demand])?;
     Ok(())
@@ -2036,17 +2036,8 @@ pub(crate) fn advance_registered_native_h6_tx(
         WHERE d.demand_id=$1 AND r.run_ref=$2 AND r.document_ref=$3",
         &[&demand,&run_ref,&document_ref])?;
     let run:i64=row.get(0);let doc:i64=row.get(1);
-    // m110 advances a whole scope. Never acknowledge foreign sibling work.
-    let foreign:bool=tx.query_one("SELECT EXISTS(
-        SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue w
-        JOIN execution.semantic_pnf_demand d USING(demand_id)
-        JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
-        WHERE r.run_id=$1 AND r.document_id=$2 AND w.consumer_ref=$3
-          AND w.query_ref=$4 AND w.policy_ref=$5 AND w.demand_id<>$6)",
-        &[&run,&doc,&consumer,&query,&policy,&demand])?.get(0);
     let held=|reason:&str|json!({"status":reason,"demand_id":demand,"h6_processed":false,
         "typed_coverage_paid":false,"formal_payment_paid":false});
-    if foreign{return Ok(held("held_multi_demand_scope_requires_joint_advance"));}
     let ready=|db:&mut postgres::Transaction<'_>,h:i16,state:i16|
         ->Result<bool,NativeNumericAuditError>{
         Ok(db.query_one("SELECT EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue
@@ -2093,8 +2084,8 @@ pub(crate) fn advance_registered_native_h6_tx(
     let still_authority_free:bool=tx.query_one("SELECT execution.slr_native_candidate_only_authority_absent($1)",&[&demand])?.get(0);
     if still_authority_free&&after.current_projection_exact&&after.original_consumer_authority_reconciled
         &&!after.durable_nonmonotone_authority_pending&&ready(tx,3,2)?&&ready(tx,6,1)?{
-        tx.query_one("SELECT execution.advance_numeric_pnf_horizon_work_for_consumer($1,$2,6::smallint,$3,$4,$5)",
-            &[&run,&doc,&consumer,&query,&policy])?;
+        tx.query_one("SELECT execution.slr_advance_numeric_pnf_selected_horizon($1,$2,6::smallint,$3,$4,$5,$6)",
+            &[&run,&doc,&consumer,&query,&policy,&demand])?;
         advanced=ready(tx,6,2)?;
         if !advanced{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
     }
@@ -2115,11 +2106,6 @@ fn advance_registered_planner_h3_tx(tx:&mut postgres::Transaction<'_>,demand:i64
       WHERE d.demand_id=$1 AND r.run_ref=$2 AND r.document_ref=$3",&[&demand,&run_ref,&doc_ref])?;
     let run:i64=row.get(0);let doc:i64=row.get(1);
     let held=|reason:&str|json!({"status":reason,"demand_id":demand,"h3_processed":false,"candidate_only":true,"formal_payment_paid":false});
-    let foreign:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue w
-      JOIN execution.semantic_pnf_demand d USING(demand_id) JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
-      WHERE r.run_id=$1 AND r.document_id=$2 AND w.consumer_ref=$3 AND w.query_ref=$4 AND w.policy_ref=$5 AND w.demand_id<>$6)",
-      &[&run,&doc,&consumer,&query,&policy,&demand])?.get(0);
-    if foreign{return Ok(held("held_multi_demand_scope_requires_joint_advance"));}
     let ready:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue
       WHERE demand_id=$1 AND consumer_ref=$2 AND query_ref=$3 AND policy_ref=$4 AND horizon=3 AND work_state=1)",
       &[&demand,&consumer,&query,&policy])?.get(0);
@@ -2145,8 +2131,8 @@ fn advance_registered_planner_h3_tx(tx:&mut postgres::Transaction<'_>,demand:i64
         ||validity.durable_nonmonotone_authority_pending{return Ok(held("held_h3_current_authority"));}
     register_native_h3_dependencies(tx,demand,consumer,query,policy)?;
     tx.query_one("SELECT execution.slr_refresh_native_preference($1,3::smallint)",&[&demand])?;
-    tx.query_one("SELECT execution.advance_numeric_pnf_horizon_work_for_consumer($1,$2,3::smallint,$3,$4,$5)",
-        &[&run,&doc,&consumer,&query,&policy])?;
+    tx.query_one("SELECT execution.slr_advance_numeric_pnf_selected_horizon($1,$2,3::smallint,$3,$4,$5,$6)",
+        &[&run,&doc,&consumer,&query,&policy,&demand])?;
     let advanced:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue
       WHERE demand_id=$1 AND consumer_ref=$2 AND query_ref=$3 AND policy_ref=$4 AND horizon=3 AND work_state=2)",
       &[&demand,&consumer,&query,&policy])?.get(0);

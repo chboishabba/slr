@@ -882,13 +882,14 @@ BEGIN
 END;
 $slr_h6$;
 
-CREATE OR REPLACE FUNCTION execution.refresh_numeric_pnf_consumer_horizon_outcome(
+CREATE OR REPLACE FUNCTION execution.slr_refresh_numeric_pnf_selected_horizon_outcome(
     selected_run_id BIGINT,
     selected_document_id BIGINT,
     selected_horizon SMALLINT,
     selected_consumer_ref TEXT,
     selected_query_ref TEXT,
-    selected_policy_ref TEXT DEFAULT ''
+    selected_policy_ref TEXT,
+    selected_demand_id BIGINT
 ) RETURNS BIGINT LANGUAGE plpgsql AS $$
 DECLARE affected BIGINT := 0;
 BEGIN
@@ -909,6 +910,7 @@ BEGIN
            AND work.horizon=selected_horizon
          WHERE region.run_id=selected_run_id
            AND region.document_id=selected_document_id
+           AND (selected_demand_id IS NULL OR demand.demand_id=selected_demand_id)
            AND (work.work_state=2 OR (
              NOT execution.slr_native_current_authority_usable(demand.demand_id)
              AND EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_outcome old
@@ -1007,6 +1009,60 @@ BEGIN
 END;
 $$;
 
+-- Original public m110 ABI delegates to exactly the same outcome kernel.
+CREATE OR REPLACE FUNCTION execution.refresh_numeric_pnf_consumer_horizon_outcome(
+    selected_run_id bigint,selected_document_id bigint,selected_horizon smallint,
+    selected_consumer_ref text,selected_query_ref text,selected_policy_ref text DEFAULT ''
+) RETURNS bigint LANGUAGE sql AS $$
+ SELECT execution.slr_refresh_numeric_pnf_selected_horizon_outcome(
+   selected_run_id,selected_document_id,selected_horizon,selected_consumer_ref,
+   selected_query_ref,selected_policy_ref,NULL::bigint)
+$$;
+
+-- Exact fibre version of m110 advancement. Original queue and outcome
+-- owners; do not requeue completed siblings merely because another fibre
+-- was evaluated. Work_state is scheduling, never proof or sufficiency.
+CREATE OR REPLACE FUNCTION execution.slr_advance_numeric_pnf_selected_horizon(
+    selected_run_id bigint,selected_document_id bigint,completed_horizon smallint,
+    selected_consumer_ref text,selected_query_ref text,selected_policy_ref text,
+    selected_demand_id bigint
+) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE next_horizon smallint; changed bigint;
+BEGIN
+    IF completed_horizon NOT IN (3,6) OR selected_demand_id IS NULL THEN
+        RAISE EXCEPTION 'invalid selected local horizon';
+    END IF;
+    next_horizon:=completed_horizon+3;
+    UPDATE execution.semantic_pnf_consumer_horizon_work_queue w
+      SET work_state=2,completed_at=CURRENT_TIMESTAMP
+      FROM execution.semantic_pnf_demand d JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+      WHERE w.demand_id=d.demand_id AND d.demand_id=selected_demand_id
+        AND r.run_id=selected_run_id AND r.document_id=selected_document_id
+        AND w.consumer_ref=selected_consumer_ref AND w.query_ref=selected_query_ref AND w.policy_ref=selected_policy_ref
+        AND w.horizon=completed_horizon AND w.work_state=1;
+    GET DIAGNOSTICS changed=ROW_COUNT;
+    IF changed<>1 THEN RETURN 0; END IF;
+    PERFORM execution.slr_refresh_numeric_pnf_selected_horizon_outcome(selected_run_id,selected_document_id,
+       completed_horizon,selected_consumer_ref,selected_query_ref,selected_policy_ref,selected_demand_id);
+    DELETE FROM execution.semantic_pnf_consumer_horizon_work_queue w USING execution.semantic_pnf_consumer_horizon_outcome o
+      WHERE w.demand_id=selected_demand_id AND o.demand_id=w.demand_id
+        AND w.consumer_ref=selected_consumer_ref AND o.consumer_ref=w.consumer_ref
+        AND w.query_ref=selected_query_ref AND o.query_ref=w.query_ref
+        AND w.policy_ref=selected_policy_ref AND o.policy_ref=w.policy_ref
+        AND w.horizon=next_horizon AND o.horizon=completed_horizon AND NOT o.residual_required;
+    INSERT INTO execution.semantic_pnf_consumer_horizon_work_queue AS w
+      (demand_id,consumer_ref,query_ref,policy_ref,horizon,work_state,completed_at)
+      SELECT o.demand_id,o.consumer_ref,o.query_ref,o.policy_ref,next_horizon,1,NULL
+      FROM execution.semantic_pnf_consumer_horizon_outcome o
+      WHERE o.demand_id=selected_demand_id AND o.consumer_ref=selected_consumer_ref
+        AND o.query_ref=selected_query_ref AND o.policy_ref=selected_policy_ref
+        AND o.horizon=completed_horizon AND o.residual_required
+      ON CONFLICT(demand_id,consumer_ref,query_ref,policy_ref,horizon)
+      DO UPDATE SET work_state=1,completed_at=NULL WHERE w.work_state<>1 OR w.completed_at IS NOT NULL;
+    RETURN 1;
+END;
+$$;
+
 -- Original m088 strict-winner relation owns ranking. Revision both gains
 -- AND losses, without revising a stable current preference or touching proof.
 CREATE OR REPLACE FUNCTION execution.slr_refresh_native_preference(
@@ -1094,3 +1150,5 @@ SELECT execution.slr_suspend_native_identity_derivations(
 WHERE NOT EXISTS(SELECT 1 FROM execution.slr_native_current_authority_contract
     WHERE contract_ref='slr-native-current-authority:v12');
 INSERT INTO execution.slr_native_current_authority_contract VALUES('slr-native-current-authority:v12') ON CONFLICT DO NOTHING;
+
+INSERT INTO execution.slr_native_current_authority_contract VALUES('slr-native-current-authority:v13') ON CONFLICT DO NOTHING;
