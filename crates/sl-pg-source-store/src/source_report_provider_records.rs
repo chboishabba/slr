@@ -178,8 +178,8 @@ CREATE OR REPLACE VIEW ingest.source_report_discovery_scope AS
    AND s.delta_ref=r.delta_ref AND d.sealed AND r.coverage->'binding'=w.binding
    AND r.coverage->>'seed_sha256'=w.seed_sha256
    AND d.source_revision_ref=w.binding->>'source_revision_ref' AND d.parser_run_ref=w.binding->>'parser_run_ref';
--- One exact discovery contribution per terminal search. Payloads and
--- graph rows already exist in their original owners; retain incidence only.
+-- Immutable incremental observations of a terminal search and the
+-- currently completed part of its entity image. Original graph/bytes reused.
 CREATE TABLE IF NOT EXISTS ingest.source_report_discovery_enrichment(
  consumer_ref text NOT NULL,campaign_ref text NOT NULL,operation_ref text NOT NULL,
  search_key text NOT NULL,search_payload_sha256 text NOT NULL,entity_readset jsonb NOT NULL,
@@ -190,6 +190,17 @@ CREATE TABLE IF NOT EXISTS ingest.source_report_discovery_enrichment(
  FOREIGN KEY(consumer_ref,search_payload_sha256)
  REFERENCES ingest.source_report_campaign_import_bytes(consumer_ref,payload_sha256),
  FOREIGN KEY(consumer_ref,delta_ref) REFERENCES ingest.source_report_candidate_delta(consumer_ref,delta_ref));
+-- Existing one-row-per-search receipts were terminal and remain immutable.
+ALTER TABLE ingest.source_report_discovery_enrichment ADD COLUMN IF NOT EXISTS contribution_ref text NOT NULL DEFAULT '';
+ALTER TABLE ingest.source_report_discovery_enrichment ADD COLUMN IF NOT EXISTS terminal_complete boolean NOT NULL DEFAULT true;
+ALTER TABLE ingest.source_report_discovery_enrichment ADD COLUMN IF NOT EXISTS missing_entity_keys jsonb NOT NULL DEFAULT '[]'::jsonb;
+DO $$ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='ingest.source_report_discovery_enrichment'::regclass
+    AND contype='p' AND cardinality(conkey)=4) THEN
+ ALTER TABLE ingest.source_report_discovery_enrichment DROP CONSTRAINT source_report_discovery_enrichment_pkey;
+ ALTER TABLE ingest.source_report_discovery_enrichment ADD PRIMARY KEY(consumer_ref,campaign_ref,operation_ref,search_key,contribution_ref);
+ END IF;
+END; $$;
 CREATE INDEX IF NOT EXISTS source_report_discovery_enrichment_delta_idx
  ON ingest.source_report_discovery_enrichment(consumer_ref,delta_ref,campaign_ref,operation_ref);
 DO $$ BEGIN
@@ -832,8 +843,10 @@ impl<'a> NativeProviderWorksetSession<'a>{
         }
         tx.rollback().map_err(pg)?;Ok(out)
     }
-    /// Completed, not yet published terminal searches in this exact focus.
-    /// This is scheduling only; original typed validation precedes sealing.
+    /// Terminal search records with no observation yet or an incomplete
+    /// observation whose previously missing entity image has progressed.
+    /// Original typed validation precedes sealing; unchanged partials do not
+    /// occupy the next selection window.
     pub fn unpublished_focused_searches(&mut self,keys:&[String],limit:i64)->Result<Vec<String>,String>{
         if keys.len()>10000||!(1..=32).contains(&limit){return Err("invalid enrichment bound".into());}
         let mut tx=self.db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
@@ -845,7 +858,19 @@ impl<'a> NativeProviderWorksetSession<'a>{
           AND s.source_published AND k.kind='search' AND k.payload_sha256 IS NOT NULL AND k.record_key=ANY($5)
           AND NOT EXISTS(SELECT 1 FROM ingest.source_report_discovery_enrichment e
              WHERE e.consumer_ref=k.consumer_ref AND e.campaign_ref=k.campaign_ref AND e.operation_ref=k.operation_ref
+               AND e.search_key=k.record_key AND e.terminal_complete)
+          AND (NOT EXISTS(SELECT 1 FROM ingest.source_report_discovery_enrichment e
+             WHERE e.consumer_ref=k.consumer_ref AND e.campaign_ref=k.campaign_ref AND e.operation_ref=k.operation_ref
                AND e.search_key=k.record_key)
+           OR EXISTS(SELECT 1 FROM LATERAL (
+             SELECT e.missing_entity_keys FROM ingest.source_report_discovery_enrichment e
+              WHERE e.consumer_ref=k.consumer_ref AND e.campaign_ref=k.campaign_ref AND e.operation_ref=k.operation_ref
+                AND e.search_key=k.record_key
+              ORDER BY jsonb_array_length(e.entity_readset) DESC,e.contribution_ref LIMIT 1
+             ) last_seen CROSS JOIN LATERAL jsonb_array_elements_text(last_seen.missing_entity_keys) m(record_key)
+             JOIN ingest.source_report_provider_workset_key ek
+               ON ek.consumer_ref=k.consumer_ref AND ek.campaign_ref=k.campaign_ref AND ek.operation_ref=k.operation_ref
+                AND ek.kind='entity' AND ek.record_key=m.record_key AND ek.payload_sha256 IS NOT NULL))
           ORDER BY k.record_key COLLATE \"C\" LIMIT $6",
           &[&self.consumer,&self.campaign,&self.operation,self.binding,&keys,&limit]).map_err(pg)?;
         let out=rows.into_iter().map(|r|r.get::<_,String>(0)).collect();
@@ -1128,6 +1153,7 @@ pub(crate) fn bind_source_enrichment_on_tx(tx:&mut Transaction<'_>,c:&str,revisi
     if reads.is_empty()||reads.len()>32{return Err("enrichment batch bound".into());}
     let mut seen=std::collections::BTreeSet::new();
     let mut expected=std::collections::BTreeMap::<(String,String),String>::new();
+    let mut missing_all=std::collections::BTreeSet::new();
     for r in reads{
         let key=r["search_key"].as_str().ok_or("missing enrichment search key")?;
         let sha=r["search_payload_sha256"].as_str().ok_or("missing enrichment search digest")?;
@@ -1136,12 +1162,24 @@ pub(crate) fn bind_source_enrichment_on_tx(tx:&mut Transaction<'_>,c:&str,revisi
         expected.insert(("search".into(),key.into()),sha.into());
         let entities=r["entities"].as_array().ok_or("missing enrichment entity readset")?;
         if entities.len()>10000{return Err("entity readset bound".into());}
+        let missing=r["missing_entity_keys"].as_array().ok_or("missing explicit entity debt")?;
+        if missing.len()+entities.len()>10000||r["terminal_complete"].as_bool()!=Some(missing.is_empty()){
+            return Err("invalid enrichment completion boundary".into());}
+        let mut debt=std::collections::BTreeSet::new();let mut prev_missing=None;
+        for m in missing{
+            let key=m.as_str().ok_or("invalid missing entity key")?;
+            scope(c,g,"entity",key)?;
+            if entity_key(key)?.1.is_some()||prev_missing.is_some_and(|p|p>=key)||!debt.insert(key){
+                return Err("noncanonical missing entity debt".into());}
+            prev_missing=Some(key);missing_all.insert(key.to_owned());
+        }
         let mut prev=None;
         for e in entities{
             let key=e["record_key"].as_str().ok_or("missing enrichment entity key")?;
             let sha=e["payload_sha256"].as_str().ok_or("missing enrichment entity digest")?;
             scope(c,g,"entity",key)?;
-            if prev.is_some_and(|p|p>=key){return Err("noncanonical enrichment entity readset".into());}
+            if prev.is_some_and(|p|p>=key)||debt.contains(key)||entity_key(key)?.1.is_some(){
+                return Err("noncanonical enrichment entity readset".into());}
             prev=Some(key);
             if expected.insert(("entity".into(),key.into()),sha.into()).is_some_and(|old|old!=sha){
                 return Err("conflicting enrichment entity digests".into());}
@@ -1153,19 +1191,55 @@ pub(crate) fn bind_source_enrichment_on_tx(tx:&mut Transaction<'_>,c:&str,revisi
       JOIN ingest.source_report_provider_workset_key k ON k.consumer_ref=$1 AND k.campaign_ref=$2 AND k.operation_ref=$3
        AND k.kind=x.kind AND k.record_key=x.record_key AND k.payload_sha256=x.payload_sha256",&[&c,&g,&op,&json!(refs)]).map_err(pg)?.get(0);
     if matched!=expected.len() as i64{return Err("enrichment references incomplete or changed key".into());}
-    let mut inserted=0u64;
+    if !missing_all.is_empty(){
+        let keys=missing_all.into_iter().collect::<Vec<_>>();
+        let count:i64=tx.query_one("SELECT count(*) FROM ingest.source_report_provider_workset_key
+          WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND kind='entity' AND record_key=ANY($4)",
+          &[&c,&g,&op,&keys]).map_err(pg)?.get(0);
+        if count!=keys.len() as i64{return Err("foreign enrichment debt membership".into());}
+    }
+    let mut inserted=0u64;let mut complete=0usize;
     for r in reads{
         let key=r["search_key"].as_str().ok_or("missing search key")?;
         let sha=r["search_payload_sha256"].as_str().ok_or("missing search sha")?;
-        let entities=&r["entities"];
-        if let Some(old)=tx.query_opt("SELECT search_payload_sha256,entity_readset,delta_ref FROM ingest.source_report_discovery_enrichment
-          WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND search_key=$4",&[&c,&g,&op,&key]).map_err(pg)?{
-            if old.get::<_,String>(0)!=sha||old.get::<_,Value>(1)!=*entities||old.get::<_,String>(2)!=delta_ref{
+        let entities=&r["entities"];let missing=&r["missing_entity_keys"];
+        let terminal=r["terminal_complete"].as_bool().ok_or("missing terminal flag")?;
+        if terminal{complete+=1;}
+        let contribution=hash(&serde_json::to_vec(r).map_err(|e|e.to_string())?);
+        // Existing complete legacy receipts retain their original identity.
+        // The same readset must not be sealed again in a different batch.
+        let old=tx.query_opt("SELECT search_payload_sha256,entity_readset,delta_ref,terminal_complete,missing_entity_keys
+          FROM ingest.source_report_discovery_enrichment
+          WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND search_key=$4
+            AND (contribution_ref=$5 OR (contribution_ref='' AND terminal_complete))",
+          &[&c,&g,&op,&key,&contribution]).map_err(pg)?;
+        if let Some(old)=old{
+            if old.get::<_,String>(0)!=sha||old.get::<_,Value>(1)!=*entities||old.get::<_,String>(2)!=delta_ref
+                ||old.get::<_,bool>(3)!=terminal||old.get::<_,Value>(4)!=*missing{
                 return Err("changed discovery contribution replay".into());}
         }else{
+            // A selected snapshot may be stale after a concurrent publisher;
+            // refuse regression rather than duplicate or weaken an observation.
+            if let Some(prior)=tx.query_opt("SELECT search_payload_sha256,entity_readset,missing_entity_keys,terminal_complete
+              FROM ingest.source_report_discovery_enrichment WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3 AND search_key=$4
+              ORDER BY jsonb_array_length(entity_readset) DESC,contribution_ref LIMIT 1",&[&c,&g,&op,&key]).map_err(pg)?{
+                let prev:Value=prior.get(1);let prev_missing:Value=prior.get(2);
+                let current=entities.as_array().ok_or("invalid entity image")?;
+                let debt=missing.as_array().ok_or("invalid entity debt")?;
+                if prior.get::<_,String>(0)!=sha||prior.get::<_,bool>(3)
+                    ||!prev.as_array().ok_or("invalid prior image")?.iter().all(|e|current.contains(e))
+                    ||!debt.iter().all(|e|prev_missing.as_array().is_some_and(|m|m.contains(e)))
+                    ||current.len()<=prev.as_array().ok_or("invalid prior image")?.len(){
+                    return Err("nonmonotone discovery contribution".into());}
+                // Preserve the exact original total candidate-key image.
+                if current.len()+debt.len()!=prev.as_array().ok_or("invalid prior image")?.len()
+                    +prev_missing.as_array().ok_or("invalid prior debt")?.len(){
+                    return Err("changed discovery image cardinality".into());}
+            }
             inserted+=tx.execute("INSERT INTO ingest.source_report_discovery_enrichment
-              (consumer_ref,campaign_ref,operation_ref,search_key,search_payload_sha256,entity_readset,delta_ref)
-              VALUES($1,$2,$3,$4,$5,$6,$7)",&[&c,&g,&op,&key,&sha,entities,&delta_ref]).map_err(pg)?;
+              (consumer_ref,campaign_ref,operation_ref,search_key,search_payload_sha256,entity_readset,delta_ref,
+               contribution_ref,terminal_complete,missing_entity_keys)
+              VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",&[&c,&g,&op,&key,&sha,entities,&delta_ref,&contribution,&terminal,missing]).map_err(pg)?;
         }
     }
     let mut formal_arrivals=Vec::new();
@@ -1181,7 +1255,8 @@ pub(crate) fn bind_source_enrichment_on_tx(tx:&mut Transaction<'_>,c:&str,revisi
         }
     }
     Ok(json!({"operation_ref":op,"delta_ref":delta_ref,"new_search_contributions":inserted,
-      "registered_exact_entity_arrivals":formal_arrivals,
+      "registered_exact_entity_arrivals":formal_arrivals,"terminal_complete_searches_in_batch":complete,
+      "partial_search_contributions_in_batch":reads.len()-complete,
       "exact_readset":true,"source_head_advanced":false,"exhaustive_discovery_paid":false,"candidate_only":true,
       "proof_payment_created":false,"changed_output_dispatch_paid":false}))
 }

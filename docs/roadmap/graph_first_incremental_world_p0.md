@@ -824,3 +824,20 @@ no rows/work. Missing both numeric owners holds dispatch (no synthetic work);
 partial schema refuses. This is one actual negative application event, not
 all changed-output propagation. Source fixture for inverse/refusal; live
 rollback, actual queue parity and selection successor acceptance remain open.
+
+## Pre-run A/B: publish available terminal-search information without waiting for all alternatives
+
+Reuse the original typed mention fold, which already distinguishes pending,
+failed and retrieved entity alternatives. A terminal search can now publish
+its candidate search edges and any completed entity members; explicit missing
+entity keys remain debt. Extend the existing immutable enrichment incidence
+PK with a contribution digest (old rows are terminal, retained unchanged).
+A later observation must preserve the original search digest, old completed
+members and original total image while strictly adding completed members.
+The existing scheduler excludes unchanged partials, selects when a missing
+member becomes completed, and excludes terminal-complete contributions.
+Existing graph owner deduplicates exact associations; no new table or graph.
+Source-only implementation; no partial search-page publication yet, still
+full source report reopening per bounded contribution, and full signed
+consumer convergence remains unpaid. Explicit migration/fixture acceptance
+required; no Rust/PG/CI execution.

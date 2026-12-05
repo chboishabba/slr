@@ -279,9 +279,9 @@ fn checked_enrichment_inputs(searches:&BTreeMap<String,&[u8]>,entities:&BTreeMap
                 }
             }
         }
-        let mut entity_refs=Vec::new();
+        let mut entity_refs=Vec::new();let mut missing=Vec::new();
         for q in image{
-            let bytes=entities.get(&q).ok_or("missing completed entity image")?;
+            let Some(bytes)=entities.get(&q) else{missing.push(q);continue;};
             if used_entities.insert(q.clone()){
                 let (qid,result):(String,Result<EntityCheckpoint,String>)=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
                 if serde_json::to_string(&qid).map_err(|e|e.to_string())?!=q{return Err("foreign entity enrichment key".into());}
@@ -290,14 +290,16 @@ fn checked_enrichment_inputs(searches:&BTreeMap<String,&[u8]>,entities:&BTreeMap
             entity_refs.push(json!({"record_key":q,"payload_sha256":digest(bytes)}));
         }
         ledger.searches.insert(actual,result);
-        readsets.push(json!({"search_key":key,"search_payload_sha256":digest(raw),"entities":entity_refs}));
+        readsets.push(json!({"search_key":key,"search_payload_sha256":digest(raw),"entities":entity_refs,
+            "terminal_complete":missing.is_empty(),"missing_entity_keys":missing}));
     }
     if used_entities!=entities.keys().cloned().collect::<BTreeSet<_>>(){return Err("foreign enrichment entity member".into());}
     Ok((ledger,readsets,keys))
 }
 
-/// Publish only the selected terminal search contributions and their
-/// completed entity image, using the original mention/RDF inverse. The
+/// Publish selected terminal search observations and currently completed
+/// members of their entity image. Missing alternatives remain pending;
+/// a later immutable contribution may extend that image. The
 /// full original source inventory is checked once per bounded batch.
 pub fn publish_indexed_source_enrichment(db:&DatabaseConfig,packet:&ArticlePacket,html:&[u8],
     consumer:&str,campaign:&str,operation:&str,binding:&Value,

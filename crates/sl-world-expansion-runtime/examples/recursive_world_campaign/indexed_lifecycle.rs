@@ -616,10 +616,10 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let mut ready_entities=BTreeMap::<String,&[u8]>::new();let mut held=0usize;
             for (key,bytes) in &searches{
                 let image=images.get(key).ok_or("missing terminal search image")?;
-                if image.iter().any(|q|!entities.contains_key(q)){held+=1;continue;}
+                if image.iter().any(|q|!entities.contains_key(q)){held+=1;}
                 ready_searches.insert(key.clone(),bytes.as_slice());
                 for q in image{
-                    ready_entities.insert(q.clone(),entities.get(q).ok_or("missing terminal entity")?.as_slice());
+                    if let Some(raw)=entities.get(q){ready_entities.insert(q.clone(),raw.as_slice());}
                 }
             }
             if ready_searches.is_empty(){
