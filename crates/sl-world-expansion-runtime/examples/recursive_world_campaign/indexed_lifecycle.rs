@@ -615,6 +615,12 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let db=load_database_config(None)?;
             emit(publish_deferred_enrichment(&db,&a[2],&a[3],&a[4],a[5].parse()?)?)
         }
+        "dispatch-registered-source-recurrent"=>{
+            if !matches!(a.len(),7|8)||a[6]!="--commit"||(a.len()==8&&a[7]!="--acquire"){
+                return Err("dispatch-registered-source-recurrent CONSUMER SOURCE_REVISION PARSER CURSOR_JSON --commit [--acquire]".into());}
+            let db=load_database_config(None)?;
+            emit(dispatch_source_recurrent(root,&db,&a[2],&a[3],&a[4],&a[5],a.len()==8)?)
+        }
         "dispatch-indexed-recurrent"=>{
             if !matches!(a.len(),8|9)||a[7]!="--commit"||(a.len()==9&&a[8]!="--acquire"){
                 return Err("dispatch-indexed-recurrent CONSUMER CAMPAIGN GOLDEN_HEAD GOLDEN_ROOT CURSOR_JSON --commit [--acquire]".into());}
@@ -1013,4 +1019,32 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
         "phase":PHASES[phase],"result":result,"next_cursor":cursor,"elapsed_ms":started.elapsed().as_millis(),
         "sweep_exhausted":cursor.is_none(),"global_frontier_complete":false,
         "independent_issuance_performed":false,"full_workload_acceptance_paid":false}))
+}
+
+// Generic retained source receiver: books and other non-article sources
+// use the same numeric and H9 owners, without inventing an acquisition
+// operation or duplicating a campaign workset.
+fn dispatch_source_recurrent(root:&Path,db:&DatabaseConfig,c:&str,revision:&str,parser:&str,cursor:&str,acquire:bool)->Res<Value>{
+    if cursor.len()>4096{return Err("source recurrent cursor bound".into());}
+    let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
+    let (phase,after)=if raw.is_null(){(0u64,"")}else{
+        if raw["consumer_ref"]!=c||raw["source_revision_ref"]!=revision||raw["parser_run_ref"]!=parser||raw["acquire"]!=acquire{
+            return Err("foreign source recurrent cursor".into());}
+        (raw["phase"].as_u64().ok_or("missing source phase")?,raw["after"].as_str().ok_or("missing source cursor")?)
+    };
+    let result=match phase{
+        0=>sensiblaw_pg_source_store::dispatch_registered_numeric_source_checked_after(db,c,revision,parser,after,
+            Some(&sensiblaw_proof_search_loop::incremental_envelope::recompose_native_identity_projection))?,
+        1 if acquire=>super::indexed_h9::dispatch_source(root,db,c,revision,parser,if after.is_empty(){0}else{after.parse()?})?,
+        1=>json!({"status":"held_explicit_acquisition_authorization_required","provider_called":false}),
+        _=>return Err("invalid source recurrent phase".into())
+    };
+    let next=if let Some(after)=result["next_after"].as_str(){Some((phase,after))}
+        else if phase==0{Some((1,""))}else{None};
+    let next=next.map(|(phase,after)|json!({"consumer_ref":c,"source_revision_ref":revision,"parser_run_ref":parser,
+        "acquire":acquire,"phase":phase,"after":after}));
+    Ok(json!({"schema":"slr.registered-source-recurrent-step.v1","consumer_ref":c,"source_revision_ref":revision,
+        "parser_run_ref":parser,"phase":if phase==0{"numeric"}else{"h9-provider"},
+        "result":result,"next_cursor":next,"sweep_exhausted":next.is_none(),
+        "global_frontier_complete":false,"full_workload_acceptance_paid":false}))
 }

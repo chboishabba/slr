@@ -38,16 +38,13 @@ fn current_scope(tx:&mut Transaction<'_>,c:&str,revision:&str,scopes:&Value)->Re
 // Shared physical requests may serve many consumers. Only nominate a request
 // through an actual current registered interval in the selected operation.
 // A discovery may serve the first phase of an explicit property need.
-fn scoped_rows(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,after:i64,exact:Option<i64>)
+fn scoped_rows(tx:&mut Transaction<'_>,c:&str,revision:&str,parser:&str,after:i64,exact:Option<i64>)
     ->Result<Vec<postgres::Row>,String>{
     tx.query("SELECT req.request_id,req.request_kind,label.symbol_text,subject.provider_numeric_id,
         req.provider_property_numeric_id,req.axis_kind,req.request_revision,req.minimum_source_epoch,
-        w.binding->>'source_revision_ref',jsonb_agg(DISTINCT jsonb_build_array(i.query_ref,i.policy_ref)),
+        i.source_revision_ref,jsonb_agg(DISTINCT jsonb_build_array(i.query_ref,i.policy_ref)),
         req.request_state
-      FROM ingest.source_report_provider_workset w
-      JOIN ingest.source_report_discovery_scope ds USING(consumer_ref,campaign_ref,operation_ref)
-      JOIN execution.slr_native_consumer_source_interval i ON i.consumer_ref=w.consumer_ref
-        AND i.source_revision_ref=w.binding->>'source_revision_ref' AND i.parser_run_ref=w.binding->>'parser_run_ref'
+      FROM execution.slr_native_consumer_source_interval i
       JOIN ingest.generic_source_revision gs ON gs.source_revision_ref=i.source_revision_ref
       JOIN execution.semantic_parser_source ps ON ps.run_ref=i.run_ref AND ps.document_ref=i.document_ref
       JOIN execution.semantic_pnf_demand d ON d.demand_id=i.demand_id
@@ -59,7 +56,7 @@ fn scoped_rows(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,after:i64,exact:Opt
       LEFT JOIN execution.semantic_pnf_world_entity_numeric subject ON subject.world_entity_id=req.world_entity_id AND subject.provider_id=req.provider_id
       JOIN execution.semantic_pnf_consumer_horizon_work_queue h9 ON h9.demand_id=i.demand_id AND h9.consumer_ref=i.consumer_ref
         AND h9.query_ref=i.query_ref AND h9.policy_ref=i.policy_ref AND h9.horizon=9 AND h9.work_state=1
-      WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3 AND ds.source_published
+      WHERE i.consumer_ref=$1 AND i.source_revision_ref=$2 AND i.parser_run_ref=$3
         AND gs.document_ref=i.document_ref AND gs.content_digest_ref='sha256:'||i.source_sha256
         AND encode(ps.content_sha256,'hex')=i.source_sha256
         AND req.provider_id=1 AND req.request_kind IN(1,2)
@@ -73,8 +70,8 @@ fn scoped_rows(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,after:i64,exact:Opt
           AND n.consumer_ref=m.consumer_ref AND n.query_ref=m.query_ref AND n.policy_ref=m.policy_ref AND n.need_kind=m.need_kind
           AND n.provider_id=req.provider_id AND n.need_revision=req.request_revision AND n.active
           AND n.label_symbol_id=req.label_symbol_id)
-      GROUP BY req.request_id,label.symbol_text,subject.provider_numeric_id,w.binding
-      ORDER BY req.request_id LIMIT 33",&[&c,&g,&op,&after,&exact]).map_err(pg)
+      GROUP BY req.request_id,label.symbol_text,subject.provider_numeric_id,i.source_revision_ref
+      ORDER BY req.request_id LIMIT 33",&[&c,&revision,&parser,&after,&exact]).map_err(pg)
 }
 fn request(r:&postgres::Row)->NativeH9Request{NativeH9Request{
     request_id:r.get(0),kind:r.get(1),label:r.get(2),subject:r.get(3),
@@ -110,13 +107,24 @@ fn fact_digest(q:i64,p:i64,v:&NativeH9Value,rev:Option<i64>,source:&str,epoch:Op
 pub fn execute_scoped_native_h9<F>(db:&DatabaseConfig,c:&str,g:&str,op:&str,after:i64,
     worker:&str,fetch:F)->Result<Value,String>
 where F:FnOnce(&NativeH9Request)->Result<NativeH9Product,String>{
+    execute_native_h9_bound(db,c,g,op,None,after,worker,fetch)
+}
+pub fn execute_native_h9_source<F>(db:&DatabaseConfig,c:&str,revision:&str,parser:&str,after:i64,
+    worker:&str,fetch:F)->Result<Value,String>
+where F:FnOnce(&NativeH9Request)->Result<NativeH9Product,String>{
+    execute_native_h9_bound(db,c,"","",Some((revision,parser)),after,worker,fetch)
+}
+fn execute_native_h9_bound<F>(db:&DatabaseConfig,c:&str,g:&str,op:&str,direct:Option<(&str,&str)>,after:i64,
+    worker:&str,fetch:F)->Result<Value,String>
+where F:FnOnce(&NativeH9Request)->Result<NativeH9Product,String>{
     if after<0||worker.is_empty()||worker.len()>200{return Err("invalid H9 work unit".into());}
     let mut client=Client::connect(db.database_url(),NoTls).map_err(pg)?;
     let mut tx=client.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;bound(&mut tx)?;
     let installed:bool=tx.query_one("SELECT to_regclass('execution.slr_native_consumer_source_interval') IS NOT NULL
       AND to_regclass('execution.semantic_pnf_external_request_active_member_v1') IS NOT NULL",&[]).map_err(pg)?.get(0);
     if !installed{return Ok(json!({"status":"held_missing_original_h9_owner","next_after":null}));}
-    let rows=scoped_rows(&mut tx,c,g,op,after,None)?;let count=rows.len();
+    let (revision,parser)=crate::numeric_pnf_identity_audit::registered_source_scope_tx(&mut tx,c,g,op,direct)?;
+    let rows=scoped_rows(&mut tx,c,&revision,&parser,after,None)?;let count=rows.len();
     let mut chosen=None;let mut last=after;
     for (index,row) in rows.into_iter().take(32).enumerate(){
         let q=request(&row);last=q.request_id;
@@ -162,7 +170,9 @@ where F:FnOnce(&NativeH9Request)->Result<NativeH9Product,String>{
       FOR UPDATE",&[&q.request_id,&worker]).map_err(pg)?;
     let Some(lock)=lock else{tx.rollback().map_err(pg)?;return Ok(json!({"status":"held_stale_h9_lease",
       "request":q,"next_after":next,"h9_processed":false}));};
-    let rows=scoped_rows(&mut tx,c,g,op,0,Some(q.request_id))?;
+    let scope=crate::numeric_pnf_identity_audit::registered_source_scope_tx(&mut tx,c,g,op,direct)?;
+    if scope!=(revision.clone(),parser.clone()){return Err("changed H9 source scope".into());}
+    let rows=scoped_rows(&mut tx,c,&revision,&parser,0,Some(q.request_id))?;
     let still_current=if let Some(row)=rows.first(){
         request(row)==q&&current_scope(&mut tx,c,&row.get::<_,String>(8),&row.get::<_,Value>(9))?
     }else{false};

@@ -2261,7 +2261,38 @@ pub fn dispatch_indexed_registered_numeric_after(config:&crate::DatabaseConfig,c
 /// The selected local horizon and its actual signed identity output are
 /// published in one transaction. Reuse the existing envelope owner, then
 /// nominate consumers of the changed object coordinates, not every fibre.
+/// Resolve either the original published article operation or an exact
+/// retained generic source/parser pair (e.g. a book). Both use the same
+/// registered numeric interval and original durable horizon queue.
+pub(crate) fn registered_source_scope_tx(tx:&mut postgres::Transaction<'_>,
+    c:&str,g:&str,op:&str,direct:Option<(&str,&str)>)->Result<(String,String),String>{
+    let pg=|e:postgres::Error|e.to_string();
+    let (revision,parser)=if let Some((r,p))=direct{(r.to_owned(),p.to_owned())}else{
+        let row=tx.query_opt("SELECT w.binding->>'source_revision_ref',w.binding->>'parser_run_ref'
+          FROM ingest.source_report_provider_workset w JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
+          WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3 AND s.source_published",
+          &[&c,&g,&op]).map_err(pg)?.ok_or("missing sealed indexed source operation")?;
+        (row.get::<_,String>(0),row.get::<_,String>(1))
+    };
+    let valid:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM ingest.generic_source_revision s
+       JOIN ingest.parser_run p USING(source_revision_ref)
+       WHERE s.source_revision_ref=$1 AND p.parser_run_ref=$2 AND p.status='complete'
+         AND s.candidate_only AND NOT s.creates_semantic_authority AND NOT s.applicability_promoted AND NOT s.claim_truth_promoted
+         AND p.candidate_only AND NOT p.creates_semantic_authority AND NOT p.applicability_promoted AND NOT p.claim_truth_promoted)",
+       &[&revision,&parser]).map_err(pg)?.get(0);
+    if !valid{return Err("foreign or incomplete registered source/parser scope".into());}
+    Ok((revision,parser))
+}
+
 pub fn dispatch_indexed_registered_numeric_checked_after(config:&crate::DatabaseConfig,c:&str,g:&str,op:&str,after:&str,
+    checker:Option<&dyn Fn(&serde_json::Value)->Result<serde_json::Value,String>>)->Result<serde_json::Value,String>{
+    dispatch_registered_numeric_bound_after(config,c,g,op,None,after,checker)
+}
+pub fn dispatch_registered_numeric_source_checked_after(config:&crate::DatabaseConfig,c:&str,revision:&str,parser:&str,after:&str,
+    checker:Option<&dyn Fn(&serde_json::Value)->Result<serde_json::Value,String>>)->Result<serde_json::Value,String>{
+    dispatch_registered_numeric_bound_after(config,c,"","",Some((revision,parser)),after,checker)
+}
+fn dispatch_registered_numeric_bound_after(config:&crate::DatabaseConfig,c:&str,g:&str,op:&str,direct:Option<(&str,&str)>,after:&str,
     checker:Option<&dyn Fn(&serde_json::Value)->Result<serde_json::Value,String>>)->Result<serde_json::Value,String>{
     use serde_json::json;
     if after.len()>4096{return Err("numeric cursor bound".into());}
@@ -2271,11 +2302,7 @@ pub fn dispatch_indexed_registered_numeric_checked_after(config:&crate::Database
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(|e|e.to_string())?;
     let pg=|e:postgres::Error|e.to_string();
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
-    let scope=tx.query_opt("SELECT w.binding->>'source_revision_ref',w.binding->>'parser_run_ref'
-        FROM ingest.source_report_provider_workset w JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
-        WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3 AND s.source_published",
-        &[&c,&g,&op]).map_err(pg)?.ok_or("missing sealed indexed source operation")?;
-    let revision:String=scope.get(0);let parser:String=scope.get(1);
+    let (revision,parser)=registered_source_scope_tx(&mut tx,c,g,op,direct)?;
     let installed=tx.query_one("SELECT to_regclass('execution.slr_native_consumer_source_interval') IS NOT NULL,
       to_regclass('execution.semantic_pnf_consumer_horizon_work_queue') IS NOT NULL",&[]).map_err(pg)?;
     if !installed.get::<_,bool>(0){
@@ -2330,7 +2357,8 @@ pub fn dispatch_indexed_registered_numeric_checked_after(config:&crate::Database
         crate::generic_source_content_store::check_scoped_source_selection_tx(&mut tx,c,&query,&policy,&revision)?;
         tx.commit().map_err(pg)?;
         return Ok(json!({"status":"registered_h9_request_frontier_observed","operation_ref":op,"horizon":9,
-          "planning":planning,"step":observed,"held_before_step":held,"pending_horizons_before":counts,
+          "planning":planning,"step":observed,"source_revision_ref":revision,"parser_run_ref":parser,
+          "held_before_step":held,"pending_horizons_before":counts,
           "next_after":if position+1<count{last_cursor}else{None},"numeric_closure_paid":false,"candidate_only":true}));
     }
     let result=if horizon==3{advance_registered_planner_h3_tx(&mut tx,demand,&run,&doc,c,&query,&policy)}

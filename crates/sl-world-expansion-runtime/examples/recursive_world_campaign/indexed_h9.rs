@@ -127,6 +127,12 @@ fn live(db:&DatabaseConfig,q:&NativeH9Request,prior_calls:u32)->Res<NativeH9Prod
         provider_revision:Some(i64::try_from(revision)?),raw,provider_calls:prior_calls+calls})
 }
 pub(super) fn dispatch(root:&Path,db:&DatabaseConfig,c:&str,g:&str,op:&str,after:i64)->Res<Value>{
+    dispatch_bound(root,db,c,g,op,None,after)
+}
+pub(super) fn dispatch_source(root:&Path,db:&DatabaseConfig,c:&str,revision:&str,parser:&str,after:i64)->Res<Value>{
+    dispatch_bound(root,db,c,"","",Some((revision,parser)),after)
+}
+fn dispatch_bound(root:&Path,db:&DatabaseConfig,c:&str,g:&str,op:&str,direct:Option<(&str,&str)>,after:i64)->Res<Value>{
     // Explicit trusted snapshot configuration, not a guessed date or
     // mutable branch. Only manifest/partial loads permitted on this path.
     let config=(std::env::var("SLR_H9_ZELPH_EXECUTABLE"),std::env::var("SLR_H9_SNAPSHOT_MANIFEST"),
@@ -139,14 +145,17 @@ pub(super) fn dispatch(root:&Path,db:&DatabaseConfig,c:&str,g:&str,op:&str,after
         return Err("invalid H9 snapshot configuration".into());
     }
     let worker=format!("slr-h9:{}:{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos());
-    Ok(sensiblaw_pg_source_store::execute_scoped_native_h9(db,c,g,op,after,&worker,|q|{
+    let fetch=|q:&NativeH9Request|{
         let result=(||->Res<NativeH9Product>{
             let attempted=q.floor.map_or(true,|floor|floor<=age);
             if let Some(p)=snapshot(root,q,&exe,&source,&reference,age)?{return Ok(p);}
             live(db,q,u32::from(attempted))
         })();
         result.map_err(|e|e.to_string())
-    })?)
+    };
+    Ok(if let Some((revision,parser))=direct{
+        sensiblaw_pg_source_store::execute_native_h9_source(db,c,revision,parser,after,&worker,fetch)?
+    }else{sensiblaw_pg_source_store::execute_scoped_native_h9(db,c,g,op,after,&worker,fetch)?})
 }
 #[cfg(test)]
 #[test]

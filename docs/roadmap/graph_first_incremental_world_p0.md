@@ -1115,3 +1115,19 @@ This is an actual propagation edge, not global producer/cycle closure.
 Remaining H9 property-to-context projection, non-planner H3, generic book
 registration, MP/ITIR integration and live nonvacuous convergence require
 further implementation/acceptance. No local DB or Rust execution.
+
+
+## Retained generic source recurrence (book continuity)
+
+Extract source/parser binding from the article receiver and share the exact
+registered numerical and provider request owners with a generic retained
+source entrypoint. dispatch-registered-source-recurrent C REV PARSER CURSOR
+--commit [--acquire] traverses actual registered H3/H6/H9 and provider work
+for a completed pinned generic parser run. No invented article operation,
+source alias, demand or queue; the book and article sources keep their
+existing consumer/query/policy coordinates. No source-specific semantics.
+The receiver verifies original candidate-only parser/source binding and
+numerical interval hashes. This continues already registered book work;
+missing original registration or incomplete parser scope still needs its
+original producer, not an automatic invented demand. No live GWB inventory
+or local DB/compile execution performed.
