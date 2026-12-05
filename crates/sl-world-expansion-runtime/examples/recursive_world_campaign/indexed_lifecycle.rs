@@ -964,17 +964,48 @@ fn retained_h9_search_inverse_holds_empty_and_partial_without_erasing_candidates
 // One bounded unit of the existing recurrent native lifecycle. All
 // authority stays in the original owners; a traversal cursor can be lost
 // and rebuilt by starting a fresh sweep of the live PG registry.
+// Progress is an actual receipt, not a processed-key count, provider call,
+// elapsed time, or cursor movement. Unchanged and held fibres do not
+// keep an affected sweep alive. The durable queue remains authoritative.
+fn recurrent_numeric_progress(phase:&str,result:&Value)->bool{
+    let positive=|v:&Value|v.as_u64().unwrap_or(0)>0;
+    match phase{
+        "numeric"=>{
+            let projection=&result["signed_projection"];
+            let delta=if projection["delta"].is_object(){&projection["delta"]}else{projection};
+            let step=&result["step"];
+            positive(&delta["changed_numeric_output_rows"])
+                ||delta["numeric_authority_gate_changed"]==true
+                ||positive(&result["legacy_authority_debt_added"])
+                ||step["native_input_changes"]==true||step["h3_processed"]==true||step["h6_processed"]==true
+                ||positive(&step["h6_evidence_inserted"])
+                ||positive(&step["current_validity"]["native_h3_state_rows_changed"])
+                ||positive(&step["current_validity"]["state_rows_changed"])
+                ||positive(&step["native_h3_revalidation"]["current_validity"]["native_h3_state_rows_changed"])
+                ||positive(&step["native_h3_revalidation"]["current_validity"]["state_rows_changed"])
+        },
+        "registered-catchup"=>positive(&result["new_nominations"]),
+        "formal-admission"=>positive(&result["authenticated_wake_receipts"]),
+        "h9-retained-discovery"=>result["status"]=="retained_h9_discovery_completed",
+        "h9-provider"=>result["status"]=="native_h9_provider_completed"
+            ||(result["status"]=="h9_cache_reopened"&&result["request_completed"]==true),
+        _=>false,
+    }
+}
+
 fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,golden_root:&str,
     cursor:&str,acquire:bool,affected_only:bool)->Res<Value>{
     use sensiblaw_pg_source_store::{next_deferred_provider_operation,next_indexed_affected_numeric_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric_checked_after};
-    let next_operation=|after:&str|if affected_only{
-        next_indexed_affected_numeric_operation(db,c,g,after)
-    }else{next_deferred_provider_operation(db,c,g,after)};
     const PHASES:[&str;9]=["registered-catchup","enrichment","numeric","formal-admission","formal-source","focused-acquisition","h9-retained-discovery","h9-provider","mp-source-panel"];
     if cursor.len()>4096{return Err("recurrent cursor bound".into());}
     let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
+    let mut affected_pass=affected_only||raw["affected_pass"]==true;
+    let mut sweep_changed=raw["numeric_sweep_changed"]==true;
+    let next_operation=|after:&str,affected:bool|if affected{
+        next_indexed_affected_numeric_operation(db,c,g,after)
+    }else{next_deferred_provider_operation(db,c,g,after)};
     let (op,phase,after)=if raw.is_null(){
-        let Some(op)=next_operation("")? else{
+        let Some(op)=next_operation("",affected_pass)? else{
             return Ok(json!({"status":"retained_sweep_exhausted","next_cursor":null,
                 "affected_numeric_only":affected_only,"global_frontier_complete":false}));};
         (op,0usize,String::new())
@@ -1019,15 +1050,28 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
         4|5|7=>json!({"status":"held_explicit_acquisition_authorization_required","provider_called":false}),
         _=>return Err("invalid recurrent phase".into()),
     };
+    let progress=recurrent_numeric_progress(PHASES[phase],&result);
+    sweep_changed|=progress;
     let page=if matches!(phase,0|2|3|6|7){result["next_after"].as_str()}else{None};
-    let next=if let Some(page)=page{
+    let mut next=if let Some(page)=page{
         Some((op.clone(),phase,page.to_owned()))
     }else if phase+1<PHASES.len(){Some((op.clone(),phase+1,String::new()))}
-    else{next_operation(&op)?.map(|op|(op,0,String::new()))};
+    else{next_operation(&op,affected_pass)?.map(|op|(op,0,String::new()))};
+    let mut repeated=false;
+    // A later operation may have reopened an earlier one. Re-enter the
+    // original affected PG queue at the beginning, but only after genuine
+    // progress in the completed sweep. Keep held work explicit.
+    if next.is_none()&&sweep_changed{
+        next=next_operation("",true)?.map(|op|(op,0,String::new()));
+        if next.is_some(){affected_pass=true;sweep_changed=false;repeated=true;}
+    }
     let cursor=next.map(|(op,phase,after)|json!({"consumer_ref":c,"campaign_ref":g,"golden_head":head,
-        "acquire":acquire,"affected_numeric_only":affected_only,"operation_ref":op,"phase":phase,"after":after}));
+        "acquire":acquire,"affected_numeric_only":affected_only,"affected_pass":affected_pass,
+        "numeric_sweep_changed":sweep_changed,"operation_ref":op,"phase":phase,"after":after}));
     Ok(json!({"schema":"slr.indexed-recurrent-step.v1","consumer_ref":c,"campaign_ref":g,"operation_ref":op,
-        "phase":PHASES[phase],"result":result,"next_cursor":cursor,"affected_numeric_only":affected_only,"elapsed_ms":started.elapsed().as_millis(),
+        "phase":PHASES[phase],"result":result,"next_cursor":cursor,"affected_numeric_only":affected_only,
+        "affected_pass":affected_pass,"numeric_progress":progress,"automatic_affected_resweep":repeated,
+        "elapsed_ms":started.elapsed().as_millis(),
         "sweep_exhausted":cursor.is_none(),"global_frontier_complete":false,
         "independent_issuance_performed":false,"full_workload_acceptance_paid":false}))
 }
@@ -1052,12 +1096,28 @@ fn dispatch_source_recurrent(root:&Path,db:&DatabaseConfig,c:&str,revision:&str,
             &sensiblaw_proof_search_loop::world_observation::source_report_batch_feature_row)?,
         _=>return Err("invalid source recurrent phase".into())
     };
+    let progress=recurrent_numeric_progress(match phase{0=>"numeric",1=>"h9-provider",_=>"mp-source-panel"},&result);
+    let mut sweep_changed=raw["numeric_sweep_changed"]==true||progress;
+    let mut repeated=false;
     let next=if let Some(after)=result["next_after"].as_str(){Some((phase,after))}
-        else if phase<2{Some((phase+1,""))}else{None};
+        else if phase<2{Some((phase+1,""))}
+        else if sweep_changed{sweep_changed=false;repeated=true;Some((0,""))}else{None};
     let next=next.map(|(phase,after)|json!({"consumer_ref":c,"source_revision_ref":revision,"parser_run_ref":parser,
-        "acquire":acquire,"phase":phase,"after":after}));
+        "acquire":acquire,"phase":phase,"after":after,"numeric_sweep_changed":sweep_changed}));
     Ok(json!({"schema":"slr.registered-source-recurrent-step.v1","consumer_ref":c,"source_revision_ref":revision,
         "parser_run_ref":parser,"phase":match phase{0=>"numeric",1=>"h9-provider",_=>"mp-source-panel"},
         "result":result,"next_cursor":next,"sweep_exhausted":next.is_none(),
+        "numeric_progress":progress,"automatic_affected_resweep":repeated,
         "global_frontier_complete":false,"full_workload_acceptance_paid":false}))
+}
+#[cfg(test)]
+#[test]
+fn affected_recurrence_requires_actual_progress_not_traversal(){
+    assert!(!recurrent_numeric_progress("numeric",&json!({"next_after":"later","step":{"h3_processed":false}})));
+    assert!(!recurrent_numeric_progress("numeric",&json!({"signed_projection":{"delta":{"changed_numeric_output_rows":0,"numeric_authority_gate_changed":false,"context_changed":true}}})));
+    assert!(recurrent_numeric_progress("numeric",&json!({"signed_projection":{"delta":{"changed_numeric_output_rows":1}}})));
+    assert!(recurrent_numeric_progress("numeric",&json!({"step":{"native_input_changes":true}})));
+    assert!(recurrent_numeric_progress("h9-provider",&json!({"status":"native_h9_provider_completed"})));
+    assert!(!recurrent_numeric_progress("h9-provider",&json!({"status":"held_h9_provider_result","provider_calls":1})));
+    assert!(!recurrent_numeric_progress("formal-admission",&json!({"authenticated_wake_receipts":0,"attempted":1})));
 }

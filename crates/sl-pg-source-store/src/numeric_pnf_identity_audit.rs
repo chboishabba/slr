@@ -987,6 +987,16 @@ fn identity_projection_rows(
     Ok(rows)
 }
 
+fn identity_numeric_gate_changed(before:&serde_json::Value,after:&serde_json::Value)->bool{
+    before.is_null()!=after.is_null()
+        ||before["authority_usable"]!=after["authority_usable"]
+        ||before["outside_model_state"]!=after["outside_model_state"]
+}
+fn identity_numeric_row_changed(before:&serde_json::Value,after:&serde_json::Value)->bool{
+    before.is_null()!=after.is_null()
+        ||["target_kind","target_id","horizons","original_class","outcome"].iter()
+            .any(|key|before[*key]!=after[*key])
+}
 fn signed_identity_projection_delta(old:&IdentityProjectionRows,new:&IdentityProjectionRows,
     context_changed:bool)->Vec<serde_json::Value>{
     use serde_json::json;
@@ -1150,9 +1160,18 @@ pub(crate) fn record_native_identity_projection_checked_tx(tx:&mut postgres::Tra
     let mut delta=persist_identity_projection_delta_tx(tx,&scope,&context,&rows,checker)?;
     let mut objects=BTreeSet::new();
     let mut factors=BTreeSet::new();
+    // Input/preimage changes still advance the exact journal and withdraw
+    // stale licences. Numeric consumers only need another production pass
+    // when a numeric output or its authority/outside-model gate changes.
+    // Otherwise A/B provenance churn can create a self-waking cycle.
+    let gate_changed=identity_numeric_gate_changed(&delta["before_context"],&delta["after_context"]);
+    let mut changed_outputs=0usize;
     if delta["before_revision"]!=delta["after_revision"]{
-        if let Some(id)=source_id{objects.insert(id);}
+        if gate_changed{if let Some(id)=source_id{objects.insert(id);}}
         for change in delta["changes"].as_array().ok_or(NativeNumericAuditError::ForeignSource)?{
+            if !gate_changed&&!identity_numeric_row_changed(&change["before"],&change["after"]){continue;}
+            changed_outputs+=1;
+            if let Some(id)=source_id{objects.insert(id);}
             let id=change["target_id"].as_i64().filter(|x|*x>0).ok_or(NativeNumericAuditError::ForeignSource)?;
             match change["target_kind"].as_i64(){
                 Some(1)=>{objects.insert(id);},
@@ -1178,6 +1197,8 @@ pub(crate) fn record_native_identity_projection_checked_tx(tx:&mut postgres::Tra
     delta["changed_object_ids"]=json!(objects);
     delta["changed_factor_ids"]=json!(factors);
     delta["affected_queue_rows"]=json!(affected);
+    delta["changed_numeric_output_rows"]=json!(changed_outputs);
+    delta["numeric_authority_gate_changed"]=json!(gate_changed);
     delta["global_transitive_closure_paid"]=json!(false);
     Ok(delta)
 }
@@ -2634,7 +2655,8 @@ fn dispatch_registered_numeric_bound_after(config:&crate::DatabaseConfig,c:&str,
     // output does not nominate more work.
     let changed_validity=result["current_validity"]["state_rows_changed"].as_u64().unwrap_or(0)>0
         ||result["current_validity"]["native_h3_state_rows_changed"].as_u64().unwrap_or(0)>0
-        ||result["native_h3_revalidation"]["current_validity"]["state_rows_changed"].as_u64().unwrap_or(0)>0;
+        ||result["native_h3_revalidation"]["current_validity"]["state_rows_changed"].as_u64().unwrap_or(0)>0
+        ||result["native_h3_revalidation"]["current_validity"]["native_h3_state_rows_changed"].as_u64().unwrap_or(0)>0;
     let paid=result["native_input_changes"]==true||result["h3_processed"]==true||result["h6_processed"]==true
         ||result["h6_evidence_inserted"].as_i64().unwrap_or(0)>0||changed_validity||legacy_debt_added>0;
     let projection=if paid{
@@ -11750,4 +11772,21 @@ fn binding_context_fold_retains_exact_unicode_prefix_coordinates(){
     }
     assert!(source_binding_contexts(s,[-1]).is_err());
     assert!(source_binding_contexts(s,[n+1]).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn numeric_wake_distinguishes_exact_input_changes_from_produced_output(){
+    let before=serde_json::json!({"target_kind":1,"target_id":12,"horizons":[{"signed_residual":0}],
+        "outcome":{"kind":"unresolved"},"original_class":null,"original_input_sha256":"a"});
+    let mut after=before.clone();after["original_input_sha256"]=serde_json::json!("b");
+    assert!(!identity_numeric_row_changed(&before,&after));
+    after["horizons"][0]["signed_residual"]=serde_json::json!(-1);
+    assert!(identity_numeric_row_changed(&before,&after));
+    assert!(identity_numeric_row_changed(&before,&serde_json::Value::Null));
+    let a=serde_json::json!({"authority_usable":true,"outside_model_state":{"possible":true},"common_input_sha256":"a"});
+    let mut b=a.clone();b["common_input_sha256"]=serde_json::json!("b");
+    assert!(!identity_numeric_gate_changed(&a,&b));
+    b["authority_usable"]=serde_json::json!(false);
+    assert!(identity_numeric_gate_changed(&a,&b));
 }
