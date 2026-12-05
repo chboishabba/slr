@@ -873,3 +873,8 @@ Native jmd-admit-indexed-available MANIFEST WORK_REF --commit derives the compat
 ## Pre-run native registered numerical dispatch
 
 `dispatch-indexed-numeric C G OP --commit` selects an actual pending H6 work item with completed H3 against the exact source-only published operation, original registered source interval, source bytes/hash and numeric parser source/demand coordinates. Reuses original guarded H6 producer and advisory lock; checks current reviewed source selection before and after. Unsupported H3/H9, multi-demand scopes, missing registrations and stale source selection remain held. Report pending horizon counts; no false numeric closure. One source-scoped bounded unit, no new queue or authority. General changed-output transitive dispatch and all H3/H9 producers remain outstanding. Source-written only.
+
+
+## Public physical product byte quotient (pre-run migration)
+
+Use existing corpus.canonical_content as the physical byte owner for explicitly published exact public Wikidata products; the existing campaign byte relation retains consumer-scoped digest/FK incidence, with an additive optional canonical reference. A common scoped payload view reopens either original raw bytes or the exact shared canonical payload. Old imported rows are not rewritten; private rows are not scanned or exposed. Catalog contains only representation/QID/revision/digest/canonical coordinate, no consumer metadata. No new physical byte store. Explicit install migration, native producer/coalescing wiring follows; legacy raw copies and physical measured acceptance remain outstanding. No local DB/compile/CI execution.

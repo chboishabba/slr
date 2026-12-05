@@ -56,7 +56,7 @@ pub(crate) fn read_indexed_jmd_entity_tx(tx:&mut Transaction<'_>,c:&str,g:&str,o
  let key=serde_json::to_string(qid).map_err(|e|e.to_string())?;
  let exact=rev.map(|r|serde_json::to_string(&(qid,r))).transpose().map_err(|e|e.to_string())?;
  let rows=tx.query("SELECT DISTINCT p.payload_sha256,b.byte_count FROM ingest.source_report_sealed_entity_provider p
- JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+ JOIN ingest.source_report_campaign_import_payload b USING(consumer_ref,payload_sha256)
  WHERE p.consumer_ref=$1 AND p.campaign_ref=$2 AND p.operation_ref=$3 AND (p.record_key=$4 OR p.record_key=$5) LIMIT 5",
  &[&c,&g,&op,&key,&exact]).map_err(pg)?;
  if rows.len()>4{return Err("ambiguous sealed entity history".into());}

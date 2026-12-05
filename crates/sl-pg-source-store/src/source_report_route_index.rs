@@ -181,7 +181,7 @@ pub fn adopt_native_candidate_campaign(config:&DatabaseConfig,c:&str,g:&str,mani
         // publication. Never require or restore the old live route head.
         let active_key=json!(["active",null]).to_string();
         let active:Value=tx.query_one("SELECT convert_from(b.bytes,'UTF8')::jsonb
-          FROM ingest.source_report_campaign_import_record r JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+          FROM ingest.source_report_campaign_import_record r JOIN ingest.source_report_campaign_import_payload b USING(consumer_ref,payload_sha256)
           WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.manifest_ref=$3 AND r.kind='state' AND r.record_key=$4",
           &[&c,&g,&manifest,&active_key]).map_err(pg)?.get(0);
         let continuation=if let Some(route)=active.as_str(){
@@ -201,7 +201,7 @@ pub fn adopt_native_candidate_campaign(config:&DatabaseConfig,c:&str,g:&str,mani
     // Only their keys enter the depth universe; no giant packet reopen here.
     let rows=tx.query("SELECT r.record_key,CASE WHEN (r.record_key::jsonb->>0)='packets' THEN NULL
         ELSE convert_from(b.bytes,'UTF8')::jsonb END
-      FROM ingest.source_report_campaign_import_record r JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+      FROM ingest.source_report_campaign_import_record r JOIN ingest.source_report_campaign_import_payload b USING(consumer_ref,payload_sha256)
       WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.manifest_ref=$3 AND r.kind='state'
         AND (r.record_key::jsonb->>0) IN ('bounds','active','origins','outcomes','packets','completed','discovery_v2_completed','associations')
       LIMIT 200001",&[&c,&g,&manifest]).map_err(pg)?;
@@ -350,12 +350,12 @@ fn verify_retained_packet_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,article:&V
     let archived=tx.query_opt("SELECT b.bytes,b.payload_sha256
       FROM ingest.source_report_campaign_adoption a
       JOIN ingest.source_report_campaign_import_record r USING(consumer_ref,campaign_ref,manifest_ref)
-      JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+      JOIN ingest.source_report_campaign_import_payload b USING(consumer_ref,payload_sha256)
       WHERE a.consumer_ref=$1 AND a.campaign_ref=$2 AND r.kind='state' AND r.record_key=$3",
       &[&c,&g,&manifest_key]).map_err(pg)?;
     let old=if let Some(row)=archived{
         use sha2::{Digest,Sha256};
-        let bytes:Vec<u8>=row.get(0);
+        let bytes:Vec<u8>=row.try_get(0).map_err(pg)?;
         if format!("{:x}",Sha256::digest(&bytes))!=row.get::<_,String>(1){return Err("archived packet digest mismatch".into());}
         Some(serde_json::from_slice::<Value>(&bytes).map_err(|e|e.to_string())?)
     }else{
@@ -385,11 +385,11 @@ pub fn read_native_candidate_adopted_record(config:&DatabaseConfig,c:&str,g:&str
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
     let row=tx.query_opt("SELECT b.bytes,b.payload_sha256 FROM ingest.source_report_campaign_adoption a
       JOIN ingest.source_report_campaign_import_record r USING(consumer_ref,campaign_ref,manifest_ref)
-      JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+      JOIN ingest.source_report_campaign_import_payload b USING(consumer_ref,payload_sha256)
       WHERE a.consumer_ref=$1 AND a.campaign_ref=$2 AND r.kind=$3 AND r.record_key=$4",&[&c,&g,&kind,&key]).map_err(pg)?;
     let result=if let Some(row)=row{
         use sha2::{Digest,Sha256};
-        let bytes:Vec<u8>=row.get(0);
+        let bytes:Vec<u8>=row.try_get(0).map_err(pg)?;
         if format!("{:x}",Sha256::digest(&bytes))!=row.get::<_,String>(1){return Err("adopted record digest mismatch".into());}
         Some(bytes)
     }else{None};
@@ -497,7 +497,7 @@ pub fn read_native_candidate_adopted_residuals(config:&DatabaseConfig,c:&str,g:&
     let manifest:String=scope.get(0);
     let prefix="[\"residuals\",%";
     let rows=tx.query("SELECT r.record_key,b.bytes,b.payload_sha256 FROM ingest.source_report_campaign_import_record r
-        JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+        JOIN ingest.source_report_campaign_import_payload b USING(consumer_ref,payload_sha256)
         WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.manifest_ref=$3 AND r.kind='state'
         AND r.record_key LIKE $4 ORDER BY r.record_key COLLATE \"C\" LIMIT 10001",
         &[&c,&g,&manifest,&prefix]).map_err(pg)?;
@@ -506,7 +506,7 @@ pub fn read_native_candidate_adopted_residuals(config:&DatabaseConfig,c:&str,g:&
     for row in rows{
         use sha2::{Digest,Sha256};
         let key:Value=serde_json::from_str(&row.get::<_,String>(0)).map_err(|e|e.to_string())?;
-        let bytes:Vec<u8>=row.get(1);
+        let bytes:Vec<u8>=row.try_get(1).map_err(pg)?;
         if format!("{:x}",Sha256::digest(&bytes))!=row.get::<_,String>(2){return Err("archived residual digest mismatch".into());}
         let residual:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
         if key[1]!=residual["residual_ref"]{return Err("foreign archived residual key".into());}

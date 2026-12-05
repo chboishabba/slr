@@ -242,7 +242,7 @@ pub(crate) fn load_formal_proposition_preimages_tx(tx:&mut Transaction<'_>,consu
     let keys=keys.into_iter().collect::<Vec<_>>();
     // Distinguish oversize from missing; do not read oversized payloads.
     let rows=tx.query("SELECT payload_sha256, byte_count, CASE WHEN byte_count<=$3 THEN bytes ELSE NULL END
-        FROM ingest.source_report_campaign_import_bytes WHERE consumer_ref=$1 AND payload_sha256=ANY($2::text[])",
+        FROM ingest.source_report_campaign_import_payload WHERE consumer_ref=$1 AND payload_sha256=ANY($2::text[])",
         &[&consumer,&keys,&(MAX_FORMAL_PREIMAGE.min(IMPORT_MAX_BYTES) as i64)]).map_err(|e|e.to_string())?;
     let mut found=BTreeMap::new();
     for row in rows{

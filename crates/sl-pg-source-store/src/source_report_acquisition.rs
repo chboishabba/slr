@@ -109,7 +109,7 @@ pub(crate) fn inspect_adopted_acquisition_on_tx(tx:&mut Transaction<'_>,c:&str,g
         WHERE consumer_ref=$1 AND campaign_ref=$2 AND expected_sequence=0 AND route=$3",
         &[&c,&g,&route]).map_err(pg)?;
     let op:String=row.get(0);let seq:i64=row.get(1);let head:String=row.get(2);let sel:String=row.get(3);
-    let bytes:Vec<u8>=row.get(4);
+    let bytes:Vec<u8>=row.try_get(4).map_err(pg)?;
     let v:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
     let outcome:Value=row.get::<_,Option<Value>>(5).ok_or("missing historical outcome")?;
     let sha:String=row.get::<_,Option<String>>(6).ok_or("missing historical outcome digest")?;
@@ -277,7 +277,7 @@ pub fn reopen_native_candidate_acquisition_operation(config:&DatabaseConfig,c:&s
     let row=tx.query_opt("SELECT expected_sequence,expected_head_ref,selection_bytes
        FROM ingest.source_report_acquisition WHERE consumer_ref=$1 AND campaign_ref=$2 AND operation_ref=$3",
        &[&c,&g,&op]).map_err(pg)?.ok_or("unknown original acquisition operation")?;
-    let sequence:i64=row.get(0);let head:String=row.get(1);let bytes:Vec<u8>=row.get(2);
+    let sequence:i64=row.get(0);let head:String=row.get(1);let bytes:Vec<u8>=row.try_get(2).map_err(pg)?;
     tx.rollback().map_err(pg)?;
     let result=reopen_native_candidate_acquisition(config,c,g,sequence,&head,&bytes)?;
     if result["operation_ref"]!=op{return Err("foreign operation inverse".into());}
@@ -412,7 +412,7 @@ pub fn inspect_unfinished_native_candidate_acquisition(config:&DatabaseConfig,c:
       &[&c,&g]).map_err(pg)?;
     let result=if let Some(r)=row{
         let op:String=r.get(0);let seq:i64=r.get(1);let head:String=r.get(2);
-        let route:String=r.get(3);let selection:String=r.get(4);let bytes:Vec<u8>=r.get(5);
+        let route:String=r.get(3);let selection:String=r.get(4);let bytes:Vec<u8>=r.try_get(5).map_err(pg)?;
         if seq!=r.get::<_,i64>(6)||head!=r.get::<_,String>(7)
           ||check_selection(c,&bytes)?!=(route,selection.clone())
           ||digest(&json!(["slr.candidate-acquisition.v1",c,g,seq,head,selection]))?!=op{
@@ -465,12 +465,12 @@ fn read_render_tx(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str)->Result<Option<
     if !installed{return Ok(None);}
     let row=tx.query_opt("SELECT r.receipt,r.payload_sha256,b.bytes,a.outcome->'result'->'Ok'->'receipt'
       FROM ingest.source_report_acquisition_render r
-      JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+      JOIN ingest.source_report_campaign_import_payload b USING(consumer_ref,payload_sha256)
       JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
       WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.operation_ref=$3",
       &[&c,&g,&op]).map_err(pg)?;
     if let Some(r)=row{
-        let receipt:Value=r.get(0);let sha:String=r.get(1);let bytes:Vec<u8>=r.get(2);
+        let receipt:Value=r.get(0);let sha:String=r.get(1);let bytes:Vec<u8>=r.try_get(2).map_err(pg)?;
         let original:Value=r.get(3);
         if bytes.len()>crate::source_report_campaign_import::IMPORT_MAX_BYTES||hash(&bytes)!=sha{return Err("render byte digest or bound mismatch".into());}
         check_render_binding(&receipt,&original,&sha)?;
@@ -514,8 +514,8 @@ pub fn record_native_acquisition_render(config:&DatabaseConfig,c:&str,g:&str,op:
     }
     tx.execute("INSERT INTO ingest.source_report_campaign_import_bytes(consumer_ref,payload_sha256,bytes,byte_count)
       VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",&[&c,&sha,&bytes,&size]).map_err(pg)?;
-    let raw:Vec<u8>=tx.query_one("SELECT bytes FROM ingest.source_report_campaign_import_bytes
-        WHERE consumer_ref=$1 AND payload_sha256=$2",&[&c,&sha]).map_err(pg)?.get(0);
+    let raw:Vec<u8>=tx.query_one("SELECT bytes FROM ingest.source_report_campaign_import_payload
+        WHERE consumer_ref=$1 AND payload_sha256=$2",&[&c,&sha]).map_err(pg)?.try_get(0).map_err(pg)?;
     if raw!=bytes{return Err("render content collision".into());}
     tx.execute("INSERT INTO ingest.source_report_acquisition_render
       (consumer_ref,campaign_ref,operation_ref,payload_sha256,receipt) VALUES($1,$2,$3,$4,$5)",

@@ -265,19 +265,19 @@ fn scope(c:&str,g:&str,kind:&str,key:&str)->Result<(),String>{
 }
 fn read_on_tx(tx:&mut Transaction<'_>,c:&str,g:&str,kind:&str,key:&str)->Result<Option<(i64,String,Vec<u8>)>,String>{
     if let Some(r)=tx.query_opt("SELECT r.revision,b.payload_sha256,b.bytes FROM ingest.source_report_provider_record r
-      JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+      JOIN ingest.source_report_campaign_import_payload b USING(consumer_ref,payload_sha256)
       WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.kind=$3 AND r.record_key=$4",
       &[&c,&g,&kind,&key]).map_err(pg)?{
-        let bytes:Vec<u8>=r.get(2);let sha:String=r.get(1);
+        let bytes:Vec<u8>=r.try_get(2).map_err(pg)?;let sha:String=r.get(1);
         if hash(&bytes)!=sha{return Err("live provider payload digest mismatch".into());}
         return Ok(Some((r.get(0),sha,bytes)));
     }
     let r=tx.query_opt("SELECT b.payload_sha256,b.bytes FROM ingest.source_report_campaign_adoption a
       JOIN ingest.source_report_campaign_import_record r USING(consumer_ref,campaign_ref,manifest_ref)
-      JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+      JOIN ingest.source_report_campaign_import_payload b USING(consumer_ref,payload_sha256)
       WHERE a.consumer_ref=$1 AND a.campaign_ref=$2 AND r.kind=$3 AND r.record_key=$4",&[&c,&g,&kind,&key]).map_err(pg)?;
     if let Some(r)=r{
-        let bytes:Vec<u8>=r.get(1);let sha:String=r.get(0);
+        let bytes:Vec<u8>=r.try_get(1).map_err(pg)?;let sha:String=r.get(0);
         if hash(&bytes)!=sha{return Err("adopted provider payload digest mismatch".into());}
         Ok(Some((0,sha,bytes)))
     }else{Ok(None)}
@@ -314,7 +314,7 @@ pub fn read_native_candidate_provider_records(config:&DatabaseConfig,c:&str,g:&s
          AND r.kind=$3 AND r.record_key=k.record_key
        LEFT JOIN ingest.source_report_campaign_import_record i ON i.consumer_ref=$1 AND i.campaign_ref=$2
          AND i.manifest_ref=a.manifest_ref AND i.kind=$3 AND i.record_key=k.record_key
-       JOIN ingest.source_report_campaign_import_bytes b ON b.consumer_ref=$1
+       JOIN ingest.source_report_campaign_import_payload b ON b.consumer_ref=$1
          AND b.payload_sha256=COALESCE(r.payload_sha256,i.payload_sha256)",
       &[&c,&g,&kind,&keys]).map_err(pg)?;
     let mut total=0usize;let mut pointers=BTreeMap::new();let mut hashes=BTreeSet::new();
@@ -328,9 +328,9 @@ pub fn read_native_candidate_provider_records(config:&DatabaseConfig,c:&str,g:&s
     }
     let hashes=hashes.into_iter().collect::<Vec<_>>();
     let mut payloads=BTreeMap::new();
-    for r in tx.query("SELECT payload_sha256,bytes FROM ingest.source_report_campaign_import_bytes
+    for r in tx.query("SELECT payload_sha256,bytes FROM ingest.source_report_campaign_import_payload
        WHERE consumer_ref=$1 AND payload_sha256=ANY($2::text[])",&[&c,&hashes]).map_err(pg)?{
-        let h:String=r.get(0);let b:Vec<u8>=r.get(1);
+        let h:String=r.get(0);let b:Vec<u8>=r.try_get(1).map_err(pg)?;
         if hash(&b)!=h{return Err("provider payload digest mismatch".into());}
         payloads.insert(h,b);
     }
@@ -358,7 +358,7 @@ fn record_provider_on_client(db:&mut Client,c:&str,g:&str,operation:&str,
     let result=pair[1].as_object().filter(|m|m.len()==1).ok_or("invalid provider outcome")?;
     if !(result.get("Ok").is_some_and(Value::is_object)||result.get("Err").and_then(Value::as_str).is_some_and(|s|!s.is_empty())){
         return Err("invalid provider result".into());}
-    let sha=hash(bytes);let size=i64::try_from(bytes.len()).map_err(|_|"provider byte count overflow")?;
+    let sha=hash(bytes);
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::Serializable).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
     lock_workset_source(&mut tx,c,g,operation)?;
@@ -398,11 +398,7 @@ fn record_provider_on_client(db:&mut Client,c:&str,g:&str,operation:&str,
             return Err("search continuation must extend exact original prefix once".into());}
     }
     let rev=old.as_ref().map_or(0,|(n,_,_)|*n).checked_add(1).ok_or("provider revision overflow")?;
-    tx.execute("INSERT INTO ingest.source_report_campaign_import_bytes(consumer_ref,payload_sha256,bytes,byte_count)
-      VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",&[&c,&sha,&bytes,&size]).map_err(pg)?;
-    let raw:Vec<u8>=tx.query_one("SELECT bytes FROM ingest.source_report_campaign_import_bytes WHERE consumer_ref=$1 AND payload_sha256=$2",
-      &[&c,&sha]).map_err(pg)?.get(0);
-    if raw!=bytes{return Err("provider payload collision".into());}
+    if crate::source_report_campaign_import::put_bytes(&mut tx,c,bytes)?!=sha{return Err("provider payload collision".into());}
     tx.execute("INSERT INTO ingest.source_report_provider_record_history
       (consumer_ref,campaign_ref,kind,record_key,revision,prior_sha256,payload_sha256,operation_ref)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8)",&[&c,&g,&kind,&key,&rev,&prior_sha,&sha,&operation]).map_err(pg)?;
@@ -685,7 +681,7 @@ pub fn audit_native_provider_workset(config:&DatabaseConfig,c:&str,g:&str,op:&st
         for row in rows{
             if typed.len()==limit{more=true;break;}
             let kind:String=row.get(0);let key:String=row.get(1);let completed:bool=row.get(2);let sha:String=row.get(3);
-            let size:i64=tx.query_one("SELECT byte_count FROM ingest.source_report_campaign_import_bytes
+            let size:i64=tx.query_one("SELECT byte_count FROM ingest.source_report_campaign_import_payload
                 WHERE consumer_ref=$1 AND payload_sha256=$2",&[&c,&sha]).map_err(pg)?.get(0);
             let size=usize::try_from(size).map_err(|_|"invalid payload size")?;
             if size>crate::source_report_campaign_import::IMPORT_MAX_BYTES{return Err("oversized audit payload".into());}
@@ -824,7 +820,7 @@ impl<'a> NativeProviderWorksetSession<'a>{
           JOIN ingest.source_report_provider_workset w USING(consumer_ref,campaign_ref,operation_ref)
           JOIN ingest.source_report_acquisition a USING(consumer_ref,campaign_ref,operation_ref)
           JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
-          LEFT JOIN ingest.source_report_campaign_import_bytes b ON b.consumer_ref=k.consumer_ref AND b.payload_sha256=k.payload_sha256
+          LEFT JOIN ingest.source_report_campaign_import_payload b ON b.consumer_ref=k.consumer_ref AND b.payload_sha256=k.payload_sha256
           WHERE k.consumer_ref=$1 AND k.campaign_ref=$2 AND k.operation_ref=$3 AND w.binding=$4
             AND k.kind=$6 AND k.record_key=ANY($5) AND EXISTS(SELECT 1 FROM ingest.source_report_discovery_scope ds
               WHERE ds.consumer_ref=a.consumer_ref AND ds.campaign_ref=a.campaign_ref AND ds.operation_ref=a.operation_ref)",
@@ -943,15 +939,15 @@ impl<'a> NativeProviderWorksetSession<'a>{
             SELECT i.payload_sha256 FROM ingest.source_report_campaign_import_record i
               JOIN ingest.source_report_campaign_adoption a USING(consumer_ref,campaign_ref,manifest_ref)
               WHERE i.consumer_ref=$1 AND (i.campaign_ref<>$2 OR $5) AND i.kind='entity' AND i.record_key IN ($3,$4)
-          ) x JOIN ingest.source_report_campaign_import_bytes b ON b.consumer_ref=$1 AND b.payload_sha256=x.payload_sha256
+          ) x JOIN ingest.source_report_campaign_import_payload b ON b.consumer_ref=$1 AND b.payload_sha256=x.payload_sha256
           ORDER BY x.payload_sha256 LIMIT 16",&[&self.consumer,&self.campaign,&key,&plain,&exact]).map_err(pg)?;
         let mut total=0usize;let mut out=Vec::new();
         for row in rows{
             let sha:String=row.get(0);let size=usize::try_from(row.get::<_,i64>(1)).map_err(|_|"invalid retained provider size")?;
             let Some(next)=total.checked_add(size) else{break;};
             if next>64*1024*1024{continue;}
-            let bytes:Vec<u8>=tx.query_one("SELECT bytes FROM ingest.source_report_campaign_import_bytes
-              WHERE consumer_ref=$1 AND payload_sha256=$2",&[&self.consumer,&sha]).map_err(pg)?.get(0);
+            let bytes:Vec<u8>=tx.query_one("SELECT bytes FROM ingest.source_report_campaign_import_payload
+              WHERE consumer_ref=$1 AND payload_sha256=$2",&[&self.consumer,&sha]).map_err(pg)?.try_get(0).map_err(pg)?;
             if bytes.len()!=size||hash(&bytes)!=sha{return Err("retained compatible provider digest mismatch".into());}
             total=next;out.push(bytes);
         }

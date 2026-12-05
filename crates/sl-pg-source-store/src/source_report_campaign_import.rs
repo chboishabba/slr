@@ -21,6 +21,12 @@ CREATE TABLE IF NOT EXISTS ingest.source_report_campaign_import_bytes(
  consumer_ref text NOT NULL,payload_sha256 text NOT NULL,bytes bytea NOT NULL,
  byte_count bigint NOT NULL CHECK(byte_count=octet_length(bytes)),
  PRIMARY KEY(consumer_ref,payload_sha256));
+DO $$ BEGIN
+ IF to_regclass('ingest.source_report_campaign_import_payload') IS NULL THEN
+ CREATE VIEW ingest.source_report_campaign_import_payload AS
+ SELECT consumer_ref,payload_sha256,bytes,byte_count FROM ingest.source_report_campaign_import_bytes;
+ END IF;
+END; $$;
 CREATE TABLE IF NOT EXISTS ingest.source_report_campaign_import_record(
  consumer_ref text NOT NULL,campaign_ref text NOT NULL,manifest_ref text NOT NULL,
  kind text NOT NULL,record_key text NOT NULL,payload_sha256 text NOT NULL,
@@ -163,8 +169,8 @@ pub fn put_native_candidate_import_records(config:&DatabaseConfig,m:&CandidateIm
                 (consumer_ref,campaign_ref,manifest_ref,kind,record_key,payload_sha256) VALUES($1,$2,$3,$4,$5,$6)",
                 &[&c,&g,&manifest,&r.kind,&r.key,&e.sha256]).map_err(pg)?;
         }
-        let actual:Vec<u8>=tx.query_one("SELECT bytes FROM ingest.source_report_campaign_import_bytes
-            WHERE consumer_ref=$1 AND payload_sha256=$2",&[&c,&e.sha256]).map_err(pg)?.get(0);
+        let actual:Vec<u8>=tx.query_one("SELECT bytes FROM ingest.source_report_campaign_import_payload
+            WHERE consumer_ref=$1 AND payload_sha256=$2",&[&c,&e.sha256]).map_err(pg)?.try_get(0).map_err(pg)?;
         if actual!=r.bytes{return Err("import exact byte readback mismatch".into());}
     }
     tx.commit().map_err(pg)?;
@@ -185,7 +191,7 @@ pub fn seal_native_candidate_import(config:&DatabaseConfig,m:&CandidateImportMan
         .ok_or("unknown import manifest")?;
     if root.get::<_,Value>(0)!=*h||root.get::<_,i64>(1)!=m.entries.len() as i64{return Err("foreign import manifest".into());}
     let rows=tx.query("SELECT r.kind,r.record_key,r.payload_sha256,b.byte_count FROM ingest.source_report_campaign_import_record r
-        JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+        JOIN ingest.source_report_campaign_import_payload b USING(consumer_ref,payload_sha256)
         WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.manifest_ref=$3
         ORDER BY r.kind COLLATE \"C\",r.record_key COLLATE \"C\"",&[&c,&g,&manifest]).map_err(pg)?;
     let actual=rows.iter().map(|r|CandidateImportEntry{kind:r.get(0),key:r.get(1),sha256:r.get(2),
@@ -207,12 +213,12 @@ pub fn read_native_candidate_import_record(config:&DatabaseConfig,c:&str,g:&str,
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
     let row=tx.query_opt("SELECT b.bytes,b.payload_sha256 FROM ingest.source_report_campaign_import_record r
-       JOIN ingest.source_report_campaign_import_bytes b USING(consumer_ref,payload_sha256)
+       JOIN ingest.source_report_campaign_import_payload b USING(consumer_ref,payload_sha256)
        JOIN ingest.source_report_campaign_import h USING(consumer_ref,campaign_ref,manifest_ref)
        WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.manifest_ref=$3 AND r.kind=$4 AND r.record_key=$5 AND h.sealed",
        &[&c,&g,&manifest,&kind,&key]).map_err(pg)?;
     let result=if let Some(row)=row{
-        let bytes:Vec<u8>=row.get(0);
+        let bytes:Vec<u8>=row.try_get(0).map_err(pg)?;
         if hash(&bytes)!=row.get::<_,String>(1){return Err("import payload digest changed".into());}Some(bytes)
     }else{None};
     tx.rollback().map_err(pg)?;Ok(result)
@@ -237,11 +243,71 @@ mod tests{
 // registration. Scope remains consumer-relative until access-aware reuse is paid.
 pub(crate) fn read_bytes(tx:&mut Transaction<'_>,c:&str,h:&str)->Result<Vec<u8>,String>{
  if !hex(h){return Err("invalid checkpoint digest".into());}
- let b:Vec<u8>=tx.query_one("SELECT bytes FROM ingest.source_report_campaign_import_bytes WHERE consumer_ref=$1 AND payload_sha256=$2 AND byte_count<=$3",&[&c,&h,&(IMPORT_MAX_BYTES as i64)]).map_err(pg)?.get(0);
+ let b:Vec<u8>=tx.query_one("SELECT bytes FROM ingest.source_report_campaign_import_payload WHERE consumer_ref=$1 AND payload_sha256=$2 AND byte_count<=$3",&[&c,&h,&(IMPORT_MAX_BYTES as i64)]).map_err(pg)?.try_get(0).map_err(pg)?;
  if hash(&b)!=h{return Err("checkpoint digest mismatch".into());}Ok(b)
 }
 pub(crate) fn put_bytes(tx:&mut Transaction<'_>,c:&str,b:&[u8])->Result<String,String>{
  if b.len()>IMPORT_MAX_BYTES{return Err("JMD byte cap exceeded".into());}
- let h=hash(b);tx.execute("INSERT INTO ingest.source_report_campaign_import_bytes(consumer_ref,payload_sha256,bytes,byte_count) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",&[&c,&h,&b,&(b.len() as i64)]).map_err(pg)?;
+ let h=hash(b);let size=b.len() as i64;
+ let installed:bool=tx.query_one("SELECT to_regclass('ingest.source_report_public_wikidata_product') IS NOT NULL",&[]).map_err(pg)?.get(0);
+ let shared=if installed{
+     tx.query_opt("SELECT canonical_ref FROM ingest.source_report_public_wikidata_product
+       WHERE payload_sha256=$1 AND byte_count=$2 ORDER BY canonical_ref LIMIT 1",&[&h,&size]).map_err(pg)?
+       .map(|r|r.get::<_,String>(0))
+ }else{None};
+ if let Some(canonical)=shared{
+     tx.execute("INSERT INTO ingest.source_report_campaign_import_bytes
+       (consumer_ref,payload_sha256,bytes,byte_count,shared_canonical_ref)
+       VALUES($1,$2,NULL,$3,$4) ON CONFLICT DO NOTHING",&[&c,&h,&size,&canonical]).map_err(pg)?;
+ }else{
+     tx.execute("INSERT INTO ingest.source_report_campaign_import_bytes(consumer_ref,payload_sha256,bytes,byte_count)
+       VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",&[&c,&h,&b,&size]).map_err(pg)?;
+ }
  if read_bytes(tx,c,&h)?!=b{return Err("checkpoint byte collision".into());}Ok(h)
+}
+
+
+/// Reuse the established corpus canonical byte owner for public provider
+/// products only. Old raw rows are never rewritten by this installation.
+pub(crate) fn install_public_wikidata_products_on_tx(tx:&mut Transaction<'_>)->Result<(),String>{
+ let installed:bool=tx.query_one("SELECT to_regclass('corpus.canonical_content') IS NOT NULL",&[]).map_err(pg)?.get(0);
+ if !installed{return Ok(());}
+ tx.batch_execute(r#"
+ ALTER TABLE ingest.source_report_campaign_import_bytes
+   ADD COLUMN IF NOT EXISTS shared_canonical_ref text REFERENCES corpus.canonical_content(canonical_ref);
+ ALTER TABLE ingest.source_report_campaign_import_bytes ALTER COLUMN bytes DROP NOT NULL;
+ DO $$ BEGIN
+  IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='ingest.source_report_campaign_import_bytes'::regclass
+       AND conname='source_report_scoped_payload_one_owner') THEN
+   ALTER TABLE ingest.source_report_campaign_import_bytes ADD CONSTRAINT source_report_scoped_payload_one_owner
+    CHECK(num_nonnulls(bytes,shared_canonical_ref)=1 AND byte_count>=0) NOT VALID;
+  END IF;
+ END; $$;
+ CREATE TABLE IF NOT EXISTS ingest.source_report_public_wikidata_product(
+   representation text NOT NULL CHECK(representation IN ('rdf-wire-v1','entity-data-json-v1')),
+   qid text NOT NULL CHECK(qid ~ '^Q[1-9][0-9]*$'),
+   revision text NOT NULL CHECK(revision ~ '^[1-9][0-9]*$'),
+   payload_sha256 text NOT NULL CHECK(payload_sha256 ~ '^[0-9a-f]{64}$'),
+   canonical_ref text NOT NULL REFERENCES corpus.canonical_content(canonical_ref),
+   byte_count bigint NOT NULL CHECK(byte_count>0 AND byte_count<=67108864),
+   PRIMARY KEY(representation,qid,revision));
+ CREATE INDEX IF NOT EXISTS source_report_public_wikidata_digest_idx
+   ON ingest.source_report_public_wikidata_product(payload_sha256);
+ DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.source_report_public_wikidata_product'::regclass
+   AND tgname='guard_public_wikidata_product') THEN
+ CREATE TRIGGER guard_public_wikidata_product BEFORE UPDATE OR DELETE
+   ON ingest.source_report_public_wikidata_product FOR EACH ROW
+   EXECUTE FUNCTION ingest.guard_source_report_campaign_import();
+ END IF;
+ END; $$;
+ CREATE OR REPLACE VIEW ingest.source_report_campaign_import_payload AS
+ SELECT b.consumer_ref,b.payload_sha256,COALESCE(b.bytes,c.payload) AS bytes,b.byte_count
+ FROM ingest.source_report_campaign_import_bytes b
+ LEFT JOIN corpus.canonical_content c ON c.canonical_ref=b.shared_canonical_ref
+  AND encode(c.content_sha256,'hex')=b.payload_sha256
+  AND c.encoding_ref='utf-8' AND c.normalization_ref='identity'
+  AND c.compression_ref IS NULL AND c.uncompressed_byte_length=b.byte_count;
+ "#).map_err(pg)?;
+ Ok(())
 }

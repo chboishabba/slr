@@ -187,8 +187,9 @@ pub fn install_native_source_candidate_delta(config:&DatabaseConfig)->Result<(),
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
     tx.batch_execute(DDL).map_err(pg)?;
     tx.batch_execute(crate::source_report_acquisition::DDL).map_err(pg)?;
-    tx.batch_execute(crate::source_report_acquisition::RENDER_DDL).map_err(pg)?;
     tx.batch_execute(crate::source_report_campaign_import::DDL).map_err(pg)?;
+    crate::source_report_campaign_import::install_public_wikidata_products_on_tx(&mut tx)?;
+    tx.batch_execute(crate::source_report_acquisition::RENDER_DDL).map_err(pg)?;
     tx.batch_execute(crate::source_report_route_index::DDL).map_err(pg)?;
     tx.batch_execute(crate::source_report_provider_records::DDL).map_err(pg)?;
     tx.batch_execute(crate::source_report_registered_work::DDL).map_err(pg)?;
