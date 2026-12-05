@@ -964,3 +964,15 @@ its original address, and compare every generated module before reuse.
 No new byte table. Old products without complete inventory remain held.
 Separate trusted issuer SELECT/INSERT on canonical content required; binary
 encoding schema and Nix restoration require local acceptance. No run/CI.
+
+## Partial-page candidate publication
+
+Existing scoped enrichment now selects a retained live search prefix as well
+as a completed workset digest, reopens original checked pages, publishes
+candidate observations and explicitly retains continuation/entity debt.
+The original terminal workset completion is unchanged. A successor must
+extend the checked prior page prefix and preserve the earlier candidate
+image and completed entity members; a pending prefix is never terminal.
+Existing enrichment incidence gains two additive fields, no new table.
+Terminal acquisition, identity and proof authority remain separate. Local
+migration, exact replay, partial-prefix and concurrency acceptance pending.

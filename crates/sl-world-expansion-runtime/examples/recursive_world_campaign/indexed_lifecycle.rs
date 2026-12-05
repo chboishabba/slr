@@ -196,12 +196,15 @@ fn focused_search_plan(db:&DatabaseConfig,c:&str,g:&str,active:&Value)->Res<Valu
 }
 
 fn focused_terminal_entities(key:&str,bytes:&[u8])->Res<BTreeSet<String>>{
+    focused_search_entities(key,bytes,true)
+}
+fn focused_search_entities(key:&str,bytes:&[u8],require_terminal:bool)->Res<BTreeSet<String>>{
     let expected:SearchKey=serde_json::from_str(key)?;
     let (actual,result):(SearchKey,Result<MentionSearch,String>)=serde_json::from_slice(bytes)?;
     if actual!=expected{return Err("foreign focused search record".into());}
     let mut entities=BTreeSet::new();
     if let Ok(search)=result{
-        if search.needs_page(){return Err("completed focused search still has pending page".into());}
+        if require_terminal&&search.needs_page(){return Err("completed focused search still has pending page".into());}
         for (page,_) in search.checked_pages(&expected)?{
             for hit in page["candidates"].as_array().ok_or("missing focused hits")?{
                 entities.insert(serde_json::to_string(required(hit,"qid_candidate")?)?);
@@ -616,15 +619,15 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let binding=&active["binding"];
             let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(&db,c,g,op,binding)?;
             let selected=pg.unpublished_focused_searches(&focus,limit)?;
-            let searches=pg.completed_focused_searches(&selected)?.into_iter().collect::<BTreeMap<_,_>>();
+            let searches=pg.observed_focused_searches(&selected)?.into_iter().collect::<BTreeMap<_,_>>();
             if searches.len()!=selected.len(){return Err("changed completed enrichment search".into());}
             let mut all_entities=BTreeSet::new();let mut images=BTreeMap::new();
             for (key,bytes) in &searches{
-                let entities=focused_terminal_entities(key,bytes)?;
+                let entities=focused_search_entities(key,bytes,false)?;
                 all_entities.extend(entities.iter().cloned());images.insert(key.clone(),entities);
             }
             let all_entities=all_entities.into_iter().collect::<Vec<_>>();
-            let entities=pg.completed_focused_records("entity",&all_entities)?.into_iter().collect::<BTreeMap<_,_>>();
+            let entities=pg.observed_focused_entities(&all_entities)?.into_iter().collect::<BTreeMap<_,_>>();
             let mut ready_searches=BTreeMap::<String,&[u8]>::new();
             let mut ready_entities=BTreeMap::<String,&[u8]>::new();let mut held=0usize;
             for (key,bytes) in &searches{

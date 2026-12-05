@@ -270,10 +270,11 @@ fn checked_enrichment_inputs(searches:&BTreeMap<String,&[u8]>,entities:&BTreeMap
         let (actual,result):(SearchKey,Result<MentionSearch,String>)=serde_json::from_slice(raw).map_err(|e|e.to_string())?;
         if serde_json::to_string(&actual).map_err(|e|e.to_string())?!=*key||actual.language!=language||!keys.insert(actual.clone()){
             return Err("foreign enrichment search key".into());}
-        let mut image=BTreeSet::new();
+        let mut image=BTreeSet::new();let mut pending=false;let mut pages=0usize;
         if let Ok(search)=&result{
-            if search.needs_page(){return Err("enrichment search still pending".into());}
-            for (page,_) in search.checked_pages(&actual)?{
+            pending=search.needs_page();
+            let checked=search.checked_pages(&actual)?;pages=checked.len();
+            for (page,_) in checked{
                 for h in page["candidates"].as_array().ok_or("missing original candidates")?{
                     image.insert(serde_json::to_string(string(h,"qid_candidate")?).map_err(|e|e.to_string())?);
                 }
@@ -291,7 +292,8 @@ fn checked_enrichment_inputs(searches:&BTreeMap<String,&[u8]>,entities:&BTreeMap
         }
         ledger.searches.insert(actual,result);
         readsets.push(json!({"search_key":key,"search_payload_sha256":digest(raw),"entities":entity_refs,
-            "terminal_complete":missing.is_empty(),"missing_entity_keys":missing}));
+            "terminal_complete":!pending&&missing.is_empty(),"missing_entity_keys":missing,
+            "search_pending":pending,"search_page_count":pages}));
     }
     if used_entities!=entities.keys().cloned().collect::<BTreeSet<_>>(){return Err("foreign enrichment entity member".into());}
     Ok((ledger,readsets,keys))
