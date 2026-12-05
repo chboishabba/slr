@@ -40,7 +40,7 @@ printf '[gwb] observations: %s\n' "$RUN" >&2
 call(){ timeout --kill-after=5s "${LIMIT}s" "$@"; }
 stage(){ local name="$1";shift;printf '[gwb] %s\n' "$name" >&2
  call "$@" >"$RUN/$name.json.tmp" 2>"$RUN/$name.stderr" || return $?
- jq -e 'type=="object"' "$RUN/$name.json.tmp" >/dev/null
+ jq -e 'type=="object"' "$RUN/$name.json.tmp" >/dev/null || return $?
  mv "$RUN/$name.json.tmp" "$RUN/$name.json"; }
 book=artifacts/gwb/v8-receipt-inspection.json
 rev="$(jq -er .source_revision_ref "$book")";parser="$(jq -er .parser_run_ref "$book")";source_sha="$(jq -er .source_sha256 "$book")"
@@ -110,9 +110,15 @@ for ((i=1;i<=STEPS;i++));do
 done
 stage scope-after "$DRIVER" "$RUN/scratch" inspect-indexed "$C" "$G"
 jq -e --slurpfile b "$RUN/scope-before.json" '.attempted==$b[0].attempted' "$RUN/scope-after.json" >/dev/null
-stage article-mp "$DRIVER" "$RUN/scratch" mp-audit-indexed "$C"
-stage book-mp "$DRIVER" "$RUN/scratch" mp-audit-indexed "$SLR_GWB_BOOK_CONSUMER"
 holds=()
+# Full reference and MP inverse scans are acceptance observations, not
+# prerequisites for each bounded mutation step. Do not repeatedly traverse
+# the whole book while the original recurrent cursors are still advancing.
+if [[ "$article_done" == true && "$book_done" == true ]];then
+for lane in article book;do
+ consumer="$C";if [[ "$lane" == book ]];then consumer="$SLR_GWB_BOOK_CONSUMER";fi
+ if ! stage "$lane-mp" "$DRIVER" "$RUN/scratch" mp-audit-indexed "$consumer";then holds+=("$lane-mp-execution");fi
+done
 for audit in article-mp book-mp;do
  if ! jq -e '.schema=="slr.native-indexed-mp-explicit-audit.v2" and .full_rebuild_reference_checked==true
    and .transpose_support_frequency_scope_hashes_checked==true and (.owner_order|type=="array" and length>0)
@@ -167,6 +173,9 @@ else holds+=(missing-original-reference-publication);fi
 if [[ -n "${GWB_FAMILY_REF:-}" ]];then
  if ! SLR_NATIVE_EXECUTABLE="$BIN" GWB_QUERY_OUT="$RUN/typed-queries" GWB_TIMEOUT_SECONDS="$LIMIT" bash scripts/run_gwb_query_consumers.sh >"$RUN/typed-queries.log" 2>&1;then holds+=(typed-query-authentication);fi
 else holds+=(missing-original-positive-family);fi
+else
+ holds+=(reference-checks-deferred-until-traversal-exhausted)
+fi
 verify_bins
 if [[ "$article_done" != true ]];then holds+=(article-sweep-incomplete);fi
 if [[ "$book_done" != true ]];then holds+=(book-sweep-incomplete);fi
