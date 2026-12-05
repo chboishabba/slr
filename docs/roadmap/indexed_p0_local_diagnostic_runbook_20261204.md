@@ -219,3 +219,18 @@ bash scripts/run_recursive_p0_acceptance.sh --diagnostic --indexed-cycle "$op" -
 ```
 
 `op` is the original operation from the recovered pin or exact deferred workset, never a new adoption. Set `SLR_GOLDEN_LEAN_ROOT` and `SLR_GOLDEN_LEAN_HEAD` to the original pinned checkout. Each stage has an external timeout, native persistent checkpoints, private observation receipts; `cycle.json` marks only a scoped cycle observation, never completion of proof or discovery. Repeat against PG state; retain candidate exports for independent referee. Do not mistake an empty focus, held numerical producer, or absent independent receipt for success. Existing full integrated hold remains binding. Source-written, no local execution.
+
+### Independent JMD issuer deployment (not yet executed)
+
+Separate trusted Unix account, private 0700 root, independently pinned
+SLR_TRUSTED_JMD_NIX_ENVIRONMENT_SHA256 and SLR_JMD_NIX_IMPORT_PATH, exact
+golden checkout and referee-only PostgreSQL login (SELECT on original inputs,
+INSERT/SELECT on formal.referee_receipt; no runtime write privileges). Invoke
+native jmd-issue-indexed-independent CONSUMER CAMPAIGN OPERATION QID REV
+GOLDEN_HEAD GOLDEN_ROOT WORK_REF --commit under that account, never by passing
+issuer credentials to the ordinary runner. It regenerates source, independently
+checks or reopens a compatible immutable checked product, and writes the
+protected application. Ordinary runtime uses jmd-admit-indexed-available.
+Preserve immutable Nix artifacts against GC; this is an execution cache, not
+an alternate semantic ledger. Exact-head build and role provisioning tests
+are required before use. No independent issuance claimed by source alone.

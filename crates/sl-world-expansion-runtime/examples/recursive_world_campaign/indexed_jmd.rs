@@ -214,6 +214,10 @@ fn checked(raw:&Value,b:&[u8],q:&str,rev:u64,digest:&str,status:i32)->Res<Value>
 }
 pub(super) fn run(root:&Path,a:&[String])->Res<()>{
  let db=load_database_config(None)?;
+ if a[1]=="jmd-issue-indexed-independent"{
+   if a.len()!=11||a[10]!="--commit"{return Err("jmd-issue-indexed-independent CONSUMER CAMPAIGN OPERATION QID REV GOLDEN_HEAD GOLDEN_ROOT WORK_REF --commit".into());}
+   return independent_issue(root,&db,&a[2],&a[3],&a[4],&a[5],a[6].parse()?,&a[7],&a[8],&a[9]);
+ }
  if a[1]=="jmd-install-indexed"{
    if a.len()!=3||a[2]!="--commit"{return Err("jmd-install-indexed --commit".into());}
    install_indexed_jmd_checkpoint(&db)?;return emit(json!({"installed":true,"proof_payment_created":false}));
@@ -264,7 +268,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    }
    verify(&dir)?;
    if execute{
-       let mut receipt=execute_factored_candidate(root,&dir,&a[8],&a[7],&sources,&manifest)?;
+       let mut receipt=execute_factored_candidate(root,&dir,&a[8],&a[7],&sources,&manifest,None)?;
        if receipt["status"]=="candidate_attempt_retained"{
            let observed=sensiblaw_world_expansion_runtime::jmd_demand_source::reopen_factored_preparation(&db,&manifest)
                .unwrap_or_else(|_|json!({"schema":"slr.jmd-post-execution-currentness.v1",
@@ -505,7 +509,7 @@ fn replay(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str
 /// Independent semantic/type/axiom validation and environment identity remain
 /// separate. Keep every unit's status, even when an unrelated branch fails.
 fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
-    sources:&std::collections::BTreeMap<String,String>,manifest:&Value)->Res<Value>{
+    sources:&std::collections::BTreeMap<String,String>,manifest:&Value,trusted_environment:Option<&str>)->Res<Value>{
  use std::collections::{BTreeMap,BTreeSet};
  use std::time::{Duration,Instant};
  const BYTE_CAP:u64=64*1024*1024;
@@ -558,6 +562,7 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
  // No Lake update, mutable .lake fallback, or system Lean invocation.
  let environment=NixLeanEnvironment::resolve(&golden,head)?;
  let environment_sha256=sha(&serde_json::to_vec(&environment.identity)?);
+ if trusted_environment.is_some_and(|e|e!=environment_sha256){return Err("held_trusted_nix_environment_mismatch".into());}
  write_atomic(&dir.join("nix-environment.json"),&serde_json::to_vec_pretty(&environment.identity)?)?;
  fs::create_dir(dir.join("home"))?;
  fs::create_dir(dir.join("tmp"))?;
@@ -668,4 +673,101 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
  write_atomic(&dir.join("attempt.json"),&serde_json::to_vec_pretty(&receipt)?)?;
  fs::File::open(&dir)?.sync_all()?;
  Ok(receipt)
+}
+
+/// Independent process must be deployed under an OS account that owns its
+/// private root and protected referee INSERT login, never the runtime user.
+/// No candidate-supplied manifest, source, compiled artifact or log is read.
+#[cfg(unix)]
+fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,
+    q:&str,rev:u64,head:&str,golden_root:&str,work:&str)->Res<()>{
+    use std::os::unix::fs::{PermissionsExt,MetadataExt};
+    use sensiblaw_pg_source_store::{check_native_jmd_issuer,read_issuer_compatible_jmd_product,issue_native_jmd_application};
+    use sensiblaw_world_expansion_runtime::jmd_demand_source::{prepare_indexed_entity_batch_factored,reopen_factored_preparation,observe_resolved_import_bytes};
+    check_native_jmd_issuer(db)?;
+    let root=fs::canonicalize(root)?;
+    let meta=fs::metadata(&root)?;
+    if !meta.is_dir()||meta.permissions().mode()&0o077!=0{return Err("independent issuer requires a private 0700 root".into());}
+    // The separately administered service pins the complete immutable
+    // environment digest, not merely the Lean version or user PATH.
+    let trusted=std::env::var("SLR_TRUSTED_JMD_NIX_ENVIRONMENT_SHA256")?;
+    if trusted.len()!=64||!trusted.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+        return Err("invalid trusted Nix environment digest".into());}
+    let golden=fs::canonicalize(golden_root)?;
+    check_head(&golden,head)?;
+    let env=NixLeanEnvironment::resolve(&golden,head)?;
+    if sha(&serde_json::to_vec(&env.identity)?)!=trusted{return Err("held_trusted_nix_environment_mismatch".into());}
+    let (sources,manifest)=prepare_indexed_entity_batch_factored(db,c,g,op,q,rev,head,&[work.to_owned()])?;
+    let r=&manifest["work_receipts"][work];
+    if r["status"]!="candidate_source_prepared"{return emit(json!({"status":"held_independent_preparation","proof_payment_created":false}));}
+    let candidate=&r["receipt"]["mathematical_candidate_product_preimage"];
+    let expected=required(&manifest["preparation_dependency_readset"]["work_snapshot_sha256"],work)?;
+    let leaf=required(&candidate["coordinates"],"lean_source_sha256")?;
+    let reused=read_issuer_compatible_jmd_product(db,candidate,&trusted)?;
+    let (product,kernel_invocations)=if let Some(product)=reused{
+        reopen_nix_checked_artifact(&product,&trusted,Path::new(required(&product,"artifact_root")?))?;
+        (product,0)
+    }else{
+        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let batch=root.join(format!("independent-source-{}-{nonce}",std::process::id()));
+        fs::create_dir(&batch)?;fs::set_permissions(&batch,fs::Permissions::from_mode(0o700))?;
+        if fs::metadata(&batch)?.uid()!=meta.uid(){return Err("foreign independent root owner".into());}
+        for (h,source) in &sources{write_atomic(&batch.join(format!("Jmd_{h}.lean")),source.as_bytes())?;}
+        let attempt=execute_factored_candidate(&root,&batch,golden_root,head,&sources,&manifest,Some(&trusted))?;
+        let dir=Path::new(required(&attempt,"directory")?);
+        if attempt["source_units"]!=attempt["completed_candidate_units"]{
+            return emit(json!({"status":"held_independent_kernel_execution","attempt":attempt,"proof_payment_created":false}));}
+        let observed=&attempt["declaration_observations"][leaf];
+        if observed["status"]!="elaborated_theorem_observed_candidate"{return Err("independent theorem observation incomplete".into());}
+        let theorem=&observed["elaborated_observation"];
+        if theorem["declaration"]!=candidate["coordinates"]["theorem"]||
+            !theorem["axioms"].as_array().is_some_and(|a|a.iter().all(|v|matches!(v.as_str(),Some("Classical.choice"|"Quot.sound"|"propext")))){
+            return Err("independent axiom/type policy rejected theorem".into());}
+        let mut roots=env.search_roots.clone();roots.push(nix_store_root(&env.executable)?);roots.push(dir.to_path_buf());
+        let imports=observe_resolved_import_bytes(theorem,&roots,512*1024*1024)?;
+        let mut artifacts=BTreeMap::<String,String>::new();
+        let bundle=batch.join("checked-artifacts");fs::create_dir(&bundle)?;
+        let mut all_compiled=BTreeMap::<String,Value>::new();
+        for h in sources.keys(){
+            let mut parts=BTreeMap::<String,String>::new();
+            for kind in ["olean","olean.private","olean.server"]{
+                let name=format!("Jmd_{h}.{kind}");let file=dir.join(&name);
+                if !file.try_exists()?{if kind=="olean"{return Err("missing independently compiled module".into());}continue;}
+                if fs::metadata(&file)?.len()>64*1024*1024{return Err("independent compiled byte bound".into());}
+                let bytes=fs::read(&file)?;let digest=sha(&bytes);
+                if kind=="olean"&&attempt["outcomes"][h]["olean_sha256"]!=digest{return Err("independent artifact changed".into());}
+                write_atomic(&bundle.join(&name),&bytes)?;
+                parts.insert(kind.into(),digest.clone());
+                if h==leaf{artifacts.insert(kind.into(),digest);}
+            }
+            all_compiled.insert(h.clone(),json!(parts));
+        }
+        let artifact=artifacts.get("olean").ok_or("missing independent leaf artifact")?;
+        let dependency=sha(&serde_json::to_vec(&json!({"schema":"slr.independent-jmd-dependencies.v1",
+            "environment_sha256":trusted,"source_dag":manifest["factored_source_dag"],
+            "compiled_modules":all_compiled,"resolved_import_inventory":imports["inventory"]}))?);
+        // Immutable Nix execution cache, not another mutable runtime store.
+        let path=bundle.to_str().ok_or("invalid artifact bundle path")?;
+        let retained=nix_observe(&["store","add-path","--offline",path])?;
+        let artifact_root=std::str::from_utf8(&retained)?.trim();
+        let product=json!({"schema":"slr.checked-lean-product.v1","candidate_product_sha256":sha(&serde_json::to_vec(candidate)?),
+            "statement_digest":candidate["coordinates"]["statement_digest"],"theorem":candidate["coordinates"]["theorem"],
+            "leaf_source_sha256":leaf,"artifact_digest":artifact,"checker_digest":trusted,
+            "dependency_digest":dependency,"toolchain_sha256":env.identity["lean_toolchain_sha256"],
+            "elaborated_type_sha256":theorem["elaborated_type_sha256"],"proof_witness_sha256":theorem["proof_witness_sha256"],
+            "axiom_policy":"slr.lean-standard-axioms.v1","axioms":theorem["axioms"],
+            "nix_environment_sha256":trusted,"compiled_artifacts":artifacts,"artifact_root":artifact_root});
+        reopen_nix_checked_artifact(&product,&trusted,Path::new(artifact_root))?;
+        (product,sources.len()+1)
+    };
+    check_head(&golden,head)?;
+    if reopen_factored_preparation(db,&manifest)?["status"]!="preparation_current_at_reopen"{return Err("held_changed_independent_preparation".into());}
+    let mut issued=issue_native_jmd_application(db,c,g,op,q,rev,head,work,expected,candidate,&product)?;
+    issued["kernel_invocations"]=json!(kernel_invocations);
+    issued["compatible_checked_product_reused"]=json!(kernel_invocations==0);
+    emit(issued)
+}
+#[cfg(not(unix))]
+fn independent_issue(_: &Path,_:&sensiblaw_pg_source_store::DatabaseConfig,_:&str,_:&str,_:&str,_:&str,_:u64,_:&str,_:&str,_:&str)->Res<()>{
+    Err("independent issuer requires the trusted Unix deployment".into())
 }

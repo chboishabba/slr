@@ -886,3 +886,23 @@ Native ordinary and exact-registered RDF and JMD EntityData fetch paths now use 
 The existing indexed diagnostic runner now accepts `--indexed-cycle OP --commit [--acquire]`. It verifies exact local build bytes, reopens retained operation in fresh directories, advances only the explicitly selected active source if needed, checks retained discovery debt, dispatches bounded registered catch-up, focused enrichment, one eligible H6, and one available JMD preparation/admission. Explicit acquire enables bounded provider work/JMD replay. Native authority remains in original receivers. Observation files are not resume state. Empty work and held obligations are not payment; no global closure, independent issuance or workload acceptance asserted. No local execution. Full production gate remains held.
 
 Scoped fixture receipt correction: require actual numeric `attempted` field (not a nullable alias) before/after the cycle; remove stale prior cycle receipts before read-only preflight. Source inspection only.
+
+## Independent JMD issuance and exact checked-product reuse (source written)
+
+Use a distinct trusted Unix service account/private root and dedicated PG
+referee INSERT/SELECT role (no consumer demand/evidence/nomination write,
+no referee UPDATE/DELETE/schema CREATE). The existing runtime reader cannot
+issue. jmd-issue-indexed-independent regenerates the exact singleton factored
+source from the current PG preparation, pins the trusted immutable Nix
+environment digest, executes fresh isolated private units and original theorem
+observer, refuses nonstandard axioms, binds resolved imports and compiled
+artifacts, and retains immutable Nix artifact bytes. The existing protected
+referee table stores a versioned generated-artifact locator (not a Git blob),
+checked product and exact application. On a compatible protected product,
+reopen immutable artifact bytes and issue a new application without kernel
+execution; original serializable preparation guard rechecks currentness.
+No runtime admission from issuer. Deployment of trusted role/OS isolation,
+pinned import closure and immutable artifact retention/GC are explicit
+prerequisites; generated locator is SLR-specific, not legacy ITIR Git fetch.
+No Rust/PG/Nix execution yet. General independent Agda/Lean routing outside
+JMD and complete recurrent numerical closure remain outstanding.
