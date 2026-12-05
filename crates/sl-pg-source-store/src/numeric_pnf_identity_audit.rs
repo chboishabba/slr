@@ -1792,6 +1792,62 @@ fn ensure_native_h6_current_authority(tx:&mut postgres::Transaction<'_>,demand:i
 // Scope is deliberately restricted to the three native producers above.
 // The exact desired ID relation is independently reconstructed from their
 // current carrier; no deletion, scoring compensation, or semantic event.
+// Old v2 document-wide retirement may have left binding evidence marked
+// supported even though its original candidate build can no longer reopen.
+// This is a structural authority hold, NOT semantic negative evidence.
+// Reconciliation of an authority-free fibre remains the original producer's
+// job; independently admitted authority must be revalidated by its owner.
+fn suspend_stale_legacy_binding_authority(tx:&mut postgres::Transaction<'_>,demand:i64,run:&str,doc:&str)
+    ->Result<(usize,u64),NativeNumericAuditError>{
+    if !tx.query_one("SELECT to_regclass('execution.slr_native_binding_anchor_projection') IS NOT NULL
+        AND to_regclass('execution.binding_candidate_set_build') IS NOT NULL
+        AND to_regclass('resolution.binding_candidate_set') IS NOT NULL",&[])?.get::<_,bool>(0){
+        return Ok((0,0));
+    }
+    let has_legacy:bool=tx.query_one("SELECT EXISTS(
+        SELECT 1 FROM execution.semantic_pnf_candidate_evidence e
+        LEFT JOIN execution.binding_candidate_set_build b ON b.candidate_set_ref=e.provenance_ref
+        WHERE e.demand_id=$1 AND e.horizon=3 AND e.evidence_family=1
+          AND e.evidence_ref LIKE 'native-binding-index-member:v2:%'
+          AND e.evidence_kind LIKE 'original_binding_index_member:%'
+          AND (b.document_pnf_index_ref IS NULL OR b.document_pnf_index_ref LIKE 'slr-native-binding-index:v2:%'))",
+        &[&demand])?.get(0);
+    if !has_legacy{return Ok((0,0));}
+    ensure_native_h6_current_authority(tx,demand)?;
+    let stale=tx.query("SELECT e.evidence_id FROM execution.semantic_pnf_candidate_evidence e
+        LEFT JOIN execution.slr_native_h3_validity_current v ON v.evidence_id=e.evidence_id AND v.demand_id=e.demand_id
+        LEFT JOIN execution.binding_candidate_set_build b ON b.candidate_set_ref=e.provenance_ref
+        LEFT JOIN resolution.binding_candidate_set s ON s.candidate_set_ref=b.candidate_set_ref
+          AND s.reference_factor_revision_ref=b.reference_factor_revision_ref
+          AND s.generator_build_ref=b.generator_build_ref
+        LEFT JOIN execution.slr_native_binding_anchor_projection p ON p.factor_revision_ref=b.reference_factor_revision_ref
+          AND p.snapshot_ref=b.document_pnf_index_ref AND p.run_ref=$2 AND p.document_ref=$3
+        WHERE e.demand_id=$1 AND e.horizon=3 AND e.evidence_family=1 AND COALESCE(v.supported,true)
+          AND e.evidence_ref LIKE 'native-binding-index-member:v2:%'
+          AND e.evidence_kind LIKE 'original_binding_index_member:%'
+          AND (b.document_pnf_index_ref IS NULL OR b.document_pnf_index_ref LIKE 'slr-native-binding-index:v2:%')
+          AND (s.candidate_set_ref IS NULL OR b.build_state_ref IS DISTINCT FROM 'completed'
+               OR p.factor_revision_ref IS NULL OR p.active IS NOT TRUE
+               OR NOT EXISTS(SELECT 1 FROM pnf.factor_anchor a
+                     WHERE a.factor_revision_ref=p.factor_revision_ref AND a.document_ref=$3))
+        ORDER BY e.evidence_id",&[&demand,&run,&doc])?;
+    if stale.is_empty(){return Ok((0,0));}
+    let ids=stale.iter().map(|r|r.get::<_,i64>(0)).collect::<Vec<_>>();
+    let added=tx.execute("INSERT INTO execution.slr_native_h3_authority_debt(demand_id)
+        VALUES($1) ON CONFLICT DO NOTHING",&[&demand])?;
+    if added>0{
+        // The existing debt trigger suspends actual authority-bearing
+        // projections. Also reopen exact registered siblings once, not on
+        // every held visit, and wake registered dependents of stale atoms.
+        tx.execute("UPDATE execution.semantic_pnf_consumer_horizon_work_queue
+            SET work_state=1,completed_at=NULL WHERE demand_id=$1 AND horizon IN(3,6,9)
+              AND (work_state<>1 OR completed_at IS NOT NULL)",&[&demand])?;
+        tx.query_one("SELECT execution.slr_nominate_native_changed_atoms(
+            array_fill(6::smallint,ARRAY[cardinality($1::bigint[])]),$1::bigint[])",&[&ids])?;
+    }
+    Ok((ids.len(),added))
+}
+
 fn reconcile_native_h3_validity(tx:&mut postgres::Transaction<'_>,demand:i64)
     ->Result<u64,NativeNumericAuditError>{
     let n:i64=tx.query_one("WITH observed AS MATERIALIZED(
@@ -2535,6 +2591,23 @@ fn dispatch_registered_numeric_bound_after(config:&crate::DatabaseConfig,c:&str,
         continue;
     }
     tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))",&[&run,&doc]).map_err(pg)?;
+    let (stale_legacy_binding,legacy_debt_added)=suspend_stale_legacy_binding_authority(&mut tx,demand,&run,&doc)
+        .map_err(|e|e.to_string())?;
+    // H6/H9 cannot advance across a stale structural predecessor. The
+    // original H3 lane is responsible for exact candidate-only repair.
+    if horizon!=3&&stale_legacy_binding>0{
+        let projection=if legacy_debt_added>0{
+            Some(record_native_identity_projection_checked_tx(&mut tx,&run,&doc,&source_sha,demand,c,&query,&policy,checker)
+                .map_err(|e|e.to_string())?)
+        }else{None};
+        crate::generic_source_content_store::check_scoped_source_selection_tx(&mut tx,c,&query,&policy,&revision)?;
+        tx.commit().map_err(pg)?;
+        return Ok(json!({"status":"held_stale_legacy_binding_predecessor","operation_ref":op,
+            "demand_id":demand,"horizon":horizon,"stale_legacy_binding_atoms":stale_legacy_binding,
+            "legacy_authority_debt_added":legacy_debt_added,"signed_projection":projection,
+            "next_after":if position+1<count{last_cursor}else{None},
+            "numeric_closure_paid":false,"candidate_only":true}));
+    }
     if horizon==9{
         let planning=plan_registered_native_h9_tx(&mut tx,&run,&doc,c,&query,&policy,&revision,&parser).map_err(|e|e.to_string())?;
         let observed=inspect_registered_native_h9_tx(&mut tx,demand,&run,&doc,c,&query,&policy).map_err(|e|e.to_string())?;
@@ -2563,7 +2636,7 @@ fn dispatch_registered_numeric_bound_after(config:&crate::DatabaseConfig,c:&str,
         ||result["current_validity"]["native_h3_state_rows_changed"].as_u64().unwrap_or(0)>0
         ||result["native_h3_revalidation"]["current_validity"]["state_rows_changed"].as_u64().unwrap_or(0)>0;
     let paid=result["native_input_changes"]==true||result["h3_processed"]==true||result["h6_processed"]==true
-        ||result["h6_evidence_inserted"].as_i64().unwrap_or(0)>0||changed_validity;
+        ||result["h6_evidence_inserted"].as_i64().unwrap_or(0)>0||changed_validity||legacy_debt_added>0;
     let projection=if paid{
         let delta=record_native_identity_projection_checked_tx(&mut tx,&run,&doc,&source_sha,demand,c,&query,&policy,checker)
             .map_err(|e|e.to_string())?;
@@ -2576,6 +2649,7 @@ fn dispatch_registered_numeric_bound_after(config:&crate::DatabaseConfig,c:&str,
     tx.commit().map_err(pg)?;
     return Ok(json!({"status":"registered_numeric_step_observed","operation_ref":op,"source_revision_ref":revision,
         "query_ref":query,"policy_ref":policy,"horizon":horizon,"pending_horizons_before":counts,"step":result,
+        "stale_legacy_binding_atoms":stale_legacy_binding,"legacy_authority_debt_added":legacy_debt_added,
         "signed_projection":projection,
         "held_before_step":held,"next_after":if position+1<count{last_cursor}else{None},"numeric_closure_paid":false,"candidate_only":true}));
     }
@@ -11108,11 +11182,32 @@ fn exact_binding_scope_size(tx:&mut postgres::Transaction<'_>,snapshot:&str,doc:
     Ok(binding_projection_query_one(tx,"SELECT count(*)::bigint FROM execution.slr_native_binding_anchor_projection
         WHERE document_ref=$1 AND snapshot_ref=$2 AND active",&[&doc,&snapshot])?.get(0))
 }
-fn current_legacy_binding_scope(tx:&mut postgres::Transaction<'_>,run:&str,doc:&str)
+// A historical document chart is not automatically the current binding
+// of every demand in that document. Recover the original reference build
+// from the exact focus token and, for a demand, its actual object support.
+fn current_legacy_binding_scope(tx:&mut postgres::Transaction<'_>,run:&str,doc:&str,
+    demand:Option<i64>,focus:Option<(i64,i64)>)
     ->Result<Option<String>,NativeNumericAuditError>{
-    let rows=tx.query("SELECT DISTINCT snapshot_ref FROM execution.slr_native_binding_anchor_projection
-        WHERE run_ref=$1 AND document_ref=$2 AND active AND snapshot_ref<>'slr-native-binding-shared:v3'
-        ORDER BY snapshot_ref",&[&run,&doc])?;
+    let (start,end)=focus.map(|(a,b)|(Some(a),Some(b))).unwrap_or((None,None));
+    let rows=tx.query("SELECT DISTINCT p.snapshot_ref
+        FROM execution.slr_native_binding_anchor_projection p
+        JOIN execution.binding_candidate_set_build b ON b.reference_factor_revision_ref=p.factor_revision_ref
+          AND b.document_pnf_index_ref=p.snapshot_ref AND b.build_state_ref='completed'
+        JOIN resolution.binding_candidate_set s ON s.candidate_set_ref=b.candidate_set_ref
+          AND s.reference_factor_revision_ref=p.factor_revision_ref AND s.document_ref=p.document_ref
+        JOIN pnf.factor_anchor a ON a.factor_revision_ref=p.factor_revision_ref AND a.document_ref=p.document_ref
+        JOIN execution.semantic_parser_token t ON t.token_id=p.token_ids[1] AND t.run_ref=p.run_ref AND t.document_ref=p.document_ref
+        WHERE p.run_ref=$1 AND p.document_ref=$2 AND p.active AND p.snapshot_ref LIKE 'slr-native-binding-index:v2:%'
+          AND cardinality(p.token_ids)=1 AND t.representation_version=2 AND a.parser_pos_ref='PRON'
+          AND a.pnf_kind_ref LIKE 'semantic.argument.%'
+          AND ($3::bigint IS NULL OR EXISTS(
+            SELECT 1 FROM execution.semantic_pnf_demand d
+            JOIN execution.semantic_pnf_object o ON o.object_id=d.source_object_id AND o.active
+            JOIN execution.semantic_pnf_region r ON r.region_id=o.region_id AND r.run_ref=p.run_ref AND r.document_ref=p.document_ref
+            WHERE d.demand_id=$3 AND ARRAY(SELECT DISTINCT os.token_id
+              FROM execution.semantic_pnf_object_token_support os WHERE os.object_id=o.object_id ORDER BY os.token_id)=p.token_ids))
+          AND ($4::bigint IS NULL OR (t.start_char=$4 AND t.end_char=$5))
+        ORDER BY p.snapshot_ref",&[&run,&doc,&demand,&start,&end])?;
     Ok(if rows.len()==1{Some(rows[0].get(0))}else{None})
 }
 fn current_demand_binding_scope(tx:&mut postgres::Transaction<'_>,run:&str,doc:&str,demand:i64)
@@ -11121,7 +11216,7 @@ fn current_demand_binding_scope(tx:&mut postgres::Transaction<'_>,run:&str,doc:&
         if let Some(r)=tx.query_opt("SELECT snapshot_ref FROM execution.slr_native_binding_scope_head
             WHERE demand_id=$1 AND run_ref=$2 AND document_ref=$3",&[&demand,&run,&doc])?{return Ok(Some(r.get(0)));}
     }
-    current_legacy_binding_scope(tx,run,doc)
+    current_legacy_binding_scope(tx,run,doc,Some(demand),None)
 }
 fn current_focus_binding_scope(tx:&mut postgres::Transaction<'_>,run:&str,doc:&str,start:i64,end:i64)
     ->Result<Option<String>,NativeNumericAuditError>{
@@ -11132,7 +11227,7 @@ fn current_focus_binding_scope(tx:&mut postgres::Transaction<'_>,run:&str,doc:&s
             &[&run,&doc,&start,&end])?;
         if !rows.is_empty(){return Ok(if rows.len()==1{Some(rows[0].get(0))}else{None});}
     }
-    current_legacy_binding_scope(tx,run,doc)
+    current_legacy_binding_scope(tx,run,doc,None,Some((start,end)))
 }
 
 fn exact_scoped_binding_members(
