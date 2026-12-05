@@ -621,11 +621,11 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             let db=load_database_config(None)?;
             emit(dispatch_source_recurrent(root,&db,&a[2],&a[3],&a[4],&a[5],a.len()==8)?)
         }
-        "dispatch-indexed-recurrent"=>{
+        "dispatch-indexed-recurrent"|"dispatch-indexed-affected-recurrent"=>{
             if !matches!(a.len(),8|9)||a[7]!="--commit"||(a.len()==9&&a[8]!="--acquire"){
                 return Err("dispatch-indexed-recurrent CONSUMER CAMPAIGN GOLDEN_HEAD GOLDEN_ROOT CURSOR_JSON --commit [--acquire]".into());}
             let db=load_database_config(None)?;
-            emit(dispatch_recurrent(root,&db,&a[2],&a[3],&a[4],&a[5],&a[6],a.len()==9)?)
+            emit(dispatch_recurrent(root,&db,&a[2],&a[3],&a[4],&a[5],&a[6],a.len()==9,a[1]=="dispatch-indexed-affected-recurrent")?)
         }
         "dispatch-indexed-numeric"=>{
             if a.len()!=6||a[5]!="--commit"{return Err("dispatch-indexed-numeric CONSUMER CAMPAIGN OPERATION --commit".into());}
@@ -965,17 +965,22 @@ fn retained_h9_search_inverse_holds_empty_and_partial_without_erasing_candidates
 // authority stays in the original owners; a traversal cursor can be lost
 // and rebuilt by starting a fresh sweep of the live PG registry.
 fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,golden_root:&str,
-    cursor:&str,acquire:bool)->Res<Value>{
-    use sensiblaw_pg_source_store::{next_deferred_provider_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric_checked_after};
+    cursor:&str,acquire:bool,affected_only:bool)->Res<Value>{
+    use sensiblaw_pg_source_store::{next_deferred_provider_operation,next_indexed_affected_numeric_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric_checked_after};
+    let next_operation=|after:&str|if affected_only{
+        next_indexed_affected_numeric_operation(db,c,g,after)
+    }else{next_deferred_provider_operation(db,c,g,after)};
     const PHASES:[&str;9]=["registered-catchup","enrichment","numeric","formal-admission","formal-source","focused-acquisition","h9-retained-discovery","h9-provider","mp-source-panel"];
     if cursor.len()>4096{return Err("recurrent cursor bound".into());}
     let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
     let (op,phase,after)=if raw.is_null(){
-        let Some(op)=next_deferred_provider_operation(db,c,g,"")? else{
-            return Ok(json!({"status":"retained_sweep_exhausted","next_cursor":null,"global_frontier_complete":false}));};
+        let Some(op)=next_operation("")? else{
+            return Ok(json!({"status":"retained_sweep_exhausted","next_cursor":null,
+                "affected_numeric_only":affected_only,"global_frontier_complete":false}));};
         (op,0usize,String::new())
     }else{
-        if raw["consumer_ref"]!=c||raw["campaign_ref"]!=g||raw["golden_head"]!=head||raw["acquire"]!=acquire{
+        if raw["consumer_ref"]!=c||raw["campaign_ref"]!=g||raw["golden_head"]!=head||raw["acquire"]!=acquire
+            ||raw.get("affected_numeric_only").map_or(affected_only,|v|v!=&json!(affected_only)){
             return Err("foreign recurrent cursor".into());}
         let phase=usize::try_from(raw["phase"].as_u64().ok_or("missing recurrent phase")?)?;
         if phase>=PHASES.len(){return Err("invalid recurrent phase".into());}
@@ -1018,11 +1023,11 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
     let next=if let Some(page)=page{
         Some((op.clone(),phase,page.to_owned()))
     }else if phase+1<PHASES.len(){Some((op.clone(),phase+1,String::new()))}
-    else{next_deferred_provider_operation(db,c,g,&op)?.map(|op|(op,0,String::new()))};
+    else{next_operation(&op)?.map(|op|(op,0,String::new()))};
     let cursor=next.map(|(op,phase,after)|json!({"consumer_ref":c,"campaign_ref":g,"golden_head":head,
-        "acquire":acquire,"operation_ref":op,"phase":phase,"after":after}));
+        "acquire":acquire,"affected_numeric_only":affected_only,"operation_ref":op,"phase":phase,"after":after}));
     Ok(json!({"schema":"slr.indexed-recurrent-step.v1","consumer_ref":c,"campaign_ref":g,"operation_ref":op,
-        "phase":PHASES[phase],"result":result,"next_cursor":cursor,"elapsed_ms":started.elapsed().as_millis(),
+        "phase":PHASES[phase],"result":result,"next_cursor":cursor,"affected_numeric_only":affected_only,"elapsed_ms":started.elapsed().as_millis(),
         "sweep_exhausted":cursor.is_none(),"global_frontier_complete":false,
         "independent_issuance_performed":false,"full_workload_acceptance_paid":false}))
 }

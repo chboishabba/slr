@@ -1334,6 +1334,34 @@ pub fn next_deferred_provider_operation(config:&DatabaseConfig,c:&str,g:&str,aft
       ORDER BY w.operation_ref COLLATE \"C\" LIMIT 1",&[&c,&g,&after]).map_err(pg)?;
     tx.rollback().map_err(pg)?;Ok(row.map(|r|r.get(0)))
 }
+/// Select only published operations with an actual pending registered numeric
+/// consumer fibre. This is a traversal coordinate over the original queue,
+/// not a second durable queue or a completion claim. The selected executor
+/// independently rechecks its source selection and parser digest.
+pub fn next_indexed_affected_numeric_operation(config:&DatabaseConfig,c:&str,g:&str,after:&str)->Result<Option<String>,String>{
+    if after.len()>1024{return Err("affected operation cursor bound".into());}
+    let mut db=workset_tx(config)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let row=tx.query_opt("SELECT w.operation_ref FROM ingest.source_report_provider_workset w
+      JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
+      WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND s.source_published AND w.operation_ref COLLATE \"C\">$3
+      AND EXISTS(
+        SELECT 1 FROM execution.slr_native_consumer_source_interval i
+        JOIN execution.semantic_pnf_consumer_horizon_work_queue q USING(demand_id,consumer_ref,query_ref,policy_ref)
+        JOIN ingest.generic_source_revision gs ON gs.source_revision_ref=i.source_revision_ref
+        JOIN execution.semantic_parser_source p ON p.run_ref=i.run_ref AND p.document_ref=i.document_ref
+        JOIN execution.semantic_pnf_demand d USING(demand_id)
+        JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+        WHERE i.consumer_ref=w.consumer_ref AND i.source_revision_ref=w.binding->>'source_revision_ref'
+          AND i.parser_run_ref=w.binding->>'parser_run_ref' AND q.work_state=1 AND q.horizon IN(3,6,9)
+          AND gs.document_ref=i.document_ref AND gs.content_digest_ref='sha256:'||i.source_sha256
+          AND encode(p.content_sha256,'hex')=i.source_sha256 AND r.run_ref=i.run_ref AND r.document_ref=i.document_ref
+      )
+      ORDER BY w.operation_ref COLLATE \"C\" LIMIT 1",&[&c,&g,&after]).map_err(pg)?;
+    tx.rollback().map_err(pg)?;Ok(row.map(|r|r.get(0)))
+}
+
 pub fn inspect_deferred_provider_worksets(config:&DatabaseConfig,c:&str,g:&str)->Result<Value,String>{
     let mut db=workset_tx(config)?;
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;

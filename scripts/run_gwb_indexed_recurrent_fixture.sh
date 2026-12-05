@@ -57,7 +57,7 @@ binding="$(jq -nc --arg h "$SLR_EXPECTED_HEAD" --arg gh "$SLR_GOLDEN_LEAN_HEAD" 
  --arg driver "$(jq -er .driver_sha256 "$SLR_P0_BUILD_RECEIPT")" --arg cli "$(jq -er .cli_sha256 "$SLR_P0_BUILD_RECEIPT")" \
  --argjson n "$attempted" --argjson acquire "$([[ ${#acq[@]} == 1 ]] && echo true || echo false)" \
  '{head:$h,golden_head:$gh,consumer:$c,campaign:$g,book_consumer:$bc,book_revision:$r,book_parser:$p,book_sha:$sha,driver_sha:$driver,cli_sha:$cli,attempted:$n,acquire:$acquire}')"
-article="";book_cursor="";article_done=false;book_done=false
+article="";book_cursor="";article_done=false;book_done=false;article_mode=full
 if [[ -f "$state" ]];then
  jq -e --argjson binding "$binding" '
    .schema=="slr.gwb-recurrent-cursor.v1" and .binding==$binding and
@@ -66,30 +66,34 @@ if [[ -f "$state" ]];then
  article="$(jq -c '.article.cursor' "$state")";[[ "$article" != '""' ]] || article=""
  book_cursor="$(jq -c '.book.cursor' "$state")";[[ "$book_cursor" != '""' ]] || book_cursor=""
  article_done="$(jq -r '.article.done' "$state")";book_done="$(jq -r '.book.done' "$state")"
+ article_mode="$(jq -er '(.article_mode//"full")|select(.=="full" or .=="affected")' "$state")"
 fi
 checkpoint(){
  local a="$article" b="$book_cursor"
  [[ -n "$a" ]] || a='""'; [[ -n "$b" ]] || b='""'
  jq -n --argjson binding "$binding" --argjson a "$a" --argjson b "$b" \
-    --argjson ad "$article_done" --argjson bd "$book_done" \
-    '{schema:"slr.gwb-recurrent-cursor.v1",binding:$binding,article:{cursor:$a,done:$ad},book:{cursor:$b,done:$bd}}' >"$RUN/cursor.tmp"
+    --argjson ad "$article_done" --argjson bd "$book_done" --arg mode "$article_mode" \
+    '{schema:"slr.gwb-recurrent-cursor.v1",binding:$binding,article_mode:$mode,article:{cursor:$a,done:$ad},book:{cursor:$b,done:$bd}}' >"$RUN/cursor.tmp"
  mv -f -- "$RUN/cursor.tmp" "$state"
 }
 # A completed traversal is not a fixed point. An explicitly requested
 # new sweep reopens the original PG frontier without resetting the campaign.
 case "${SLR_GWB_NEXT_SWEEP:-0}" in
   0) ;;
-  1)
+  1|affected)
     [[ -f "$state" && "$article_done" == true && "$book_done" == true ]] || {
       echo "next sweep requires both prior traversal cursors exhausted" >&2;exit 2;
     }
-    article="";book_cursor="";article_done=false;book_done=false;;
+    article="";book_cursor="";article_done=false;book_done=false
+    if [[ "$SLR_GWB_NEXT_SWEEP" == affected ]];then article_mode=affected;else article_mode=full;fi;;
   *) echo "invalid next-sweep authorization" >&2;exit 2;;
 esac
 checkpoint
 for ((i=1;i<=STEPS;i++));do
  if [[ "$article_done" == false ]];then
-   stage "article-$i" "$DRIVER" "$RUN/scratch" dispatch-indexed-recurrent "$C" "$G" "$SLR_GOLDEN_LEAN_HEAD" "$SLR_GOLDEN_LEAN_ROOT" "$article" --commit "${acq[@]}"
+   article_dispatch=dispatch-indexed-recurrent
+   if [[ "$article_mode" == affected ]];then article_dispatch=dispatch-indexed-affected-recurrent;fi
+   stage "article-$i" "$DRIVER" "$RUN/scratch" "$article_dispatch" "$C" "$G" "$SLR_GOLDEN_LEAN_HEAD" "$SLR_GOLDEN_LEAN_ROOT" "$article" --commit "${acq[@]}"
    jq -e 'has("next_cursor") and (.next_cursor==null or (.next_cursor|type=="object")) and .global_frontier_complete==false' "$RUN/article-$i.json" >/dev/null
    article="$(jq -c '.next_cursor' "$RUN/article-$i.json")"
    [[ "$article" != null ]] || article_done=true
@@ -173,8 +177,8 @@ reference_observed=false
 if [[ ${#holds[@]} == 0 ]];then reference_observed=true;fi
 holds_json="$(jq -n --args '$ARGS.positional' "${holds[@]}")"
 jq -n --arg head "$SLR_EXPECTED_HEAD" --argjson a "${article:-null}" --argjson b "${book_cursor:-null}" \
- --argjson ad "$article_done" --argjson bd "$book_done" --argjson observed "$reference_observed" --argjson holds "$holds_json" \
- '{schema:"slr.gwb-indexed-recurrent-fixture.v1",runtime_head:$head,article_next_cursor:$a,book_next_cursor:$b,
+ --argjson ad "$article_done" --argjson bd "$book_done" --arg mode "$article_mode" --argjson observed "$reference_observed" --argjson holds "$holds_json" \
+ '{schema:"slr.gwb-indexed-recurrent-fixture.v1",runtime_head:$head,article_mode:$mode,article_next_cursor:$a,book_next_cursor:$b,
  article_sweep_exhausted:$ad,book_sweep_exhausted:$bd,adopted_attempt_count_unchanged:true,
  recorded_reference_checks_and_sweeps_observed:$observed,holds:$holds,
  global_frontier_complete:false,full_workload_acceptance_paid:false}' >"$RUN/fixture.json"
