@@ -249,10 +249,7 @@ pub fn nominate_native_represented_source_work(config:&DatabaseConfig,c:&str,g:&
 /// Catch up a newly registered exact demand using its actual source refs,
 /// not a scan of the operation's discovery inventory. Reuse the same
 /// immutable nomination owner. A missing exact product is not a payment.
-pub fn nominate_native_registered_demand(config:&DatabaseConfig,c:&str,g:&str,op:&str,demand:&str)->Result<Value,String>{
-    let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
-    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
-    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+fn lock_registered_representation(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str)->Result<(String,String),String>{
     let row=tx.query_opt("SELECT r.delta_ref,d.source_revision_ref
       FROM ingest.source_report_source_representation r
       JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
@@ -260,19 +257,22 @@ pub fn nominate_native_registered_demand(config:&DatabaseConfig,c:&str,g:&str,op
       JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
       WHERE r.consumer_ref=$1 AND r.campaign_ref=$2 AND r.operation_ref=$3 AND d.sealed FOR UPDATE OF h",
       &[&c,&g,&op]).map_err(pg)?.ok_or("missing sealed representation scope")?;
-    let delta:String=row.get(0);let article:String=row.get(1);
-    let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(&mut tx,&[demand.to_owned()]).map_err(|e|e.to_string())?;
+    Ok((row.get(0),row.get(1)))
+}
+fn nominate_one_live_on_anchor(tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,delta:&str,article:&str,
+    demands:Vec<sensiblaw_formal_proof_bridge::FormalProofDemand>)->Result<Value,String>{
+    let demand=demands.first().ok_or("missing live registered demand")?.demand_ref.clone();
     let d=demands.first().ok_or("missing live registered demand")?;
     if d.consumer_ref!=c{return Err("foreign registered consumer".into());}
     if d.source_revision_refs.len()>128{return Err("registered source reference bound".into());}
-    if d.source_revision_refs.iter().any(|s|s==&article){
-        let result=nominate_selected_on_anchor(&mut tx,c,&article,g,op,&Value::Null,Some(&delta),None,demands)?;
-        tx.commit().map_err(pg)?;return Ok(result);
+    if d.source_revision_refs.iter().any(|s|s==article){
+        let result=nominate_selected_on_anchor(tx,c,article,g,op,&Value::Null,Some(delta),None,demands)?;
+        return Ok(result);
     }
     let mut matched=None;
     for revision in &d.source_revision_refs{
         let Some((q,rev))=crate::indexed_jmd_checkpoint::wikidata_pin(revision) else{continue;};
-        let Some(pin)=crate::indexed_jmd_checkpoint::read_indexed_jmd_entity_tx(&mut tx,c,g,op,q,Some(rev))? else{continue;};
+        let Some(pin)=crate::indexed_jmd_checkpoint::read_indexed_jmd_entity_tx(tx,c,g,op,q,Some(rev))? else{continue;};
         let sha=field(&pin,"provider_sha256")?;
         let plain=serde_json::to_string(q).map_err(|e|e.to_string())?;
         let exact=serde_json::to_string(&(q,rev)).map_err(|e|e.to_string())?;
@@ -283,11 +283,58 @@ pub fn nominate_native_registered_demand(config:&DatabaseConfig,c:&str,g:&str,op
         matched=Some((revision.clone(),key,sha.to_owned()));break;
     }
     let Some((revision,key,sha))=matched else{
-        tx.rollback().map_err(pg)?;
         return Ok(json!({"status":"held_no_compatible_sealed_registered_source","demand_ref":demand,"candidate_only":true,"proof_payment_created":false}));
     };
-    let result=nominate_selected_on_anchor(&mut tx,c,&revision,g,op,&Value::Null,Some(&delta),Some((&key,&sha)),demands)?;
+    let result=nominate_selected_on_anchor(tx,c,&revision,g,op,&Value::Null,Some(delta),Some((&key,&sha)),demands)?;
+    Ok(result)
+}
+pub fn nominate_native_registered_demand(config:&DatabaseConfig,c:&str,g:&str,op:&str,demand:&str)->Result<Value,String>{
+    let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    let (delta,article)=lock_registered_representation(&mut tx,c,g,op)?;
+    let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(&mut tx,&[demand.to_owned()]).map_err(|e|e.to_string())?;
+    let result=nominate_one_live_on_anchor(&mut tx,c,g,op,&delta,&article,demands)?;
     tx.commit().map_err(pg)?;Ok(result)
+}
+
+/// The protected live registry minus existing nominations is the durable
+/// catch-up frontier; no second queue or local cursor authority. Query only
+/// demands with an original source coordinate that could match this operation.
+/// Exact RDF revision still checked by the original selected receiver.
+pub fn catchup_native_registered_source_work(config:&DatabaseConfig,c:&str,g:&str,op:&str,after:&str,limit:i64)->Result<Value,String>{
+    if !(1..=64).contains(&limit){return Err("registered catch-up bound".into());}
+    let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    let (delta,article)=lock_registered_representation(&mut tx,c,g,op)?;
+    let rows=tx.query("SELECT d.demand_ref FROM formal_bridge.demand d
+      JOIN legal_controversy.proof_obligation o USING(obligation_ref)
+      WHERE d.consumer_ref=$1 AND o.is_open AND d.demand_ref COLLATE \"C\">$5
+        AND NOT EXISTS(SELECT 1 FROM execution.slr_source_report_registered_work w
+          WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3 AND w.demand_ref=d.demand_ref)
+        AND ($4=ANY(d.source_revision_refs) OR EXISTS(
+          SELECT 1 FROM unnest(d.source_revision_refs) v(revision)
+          JOIN ingest.source_report_sealed_entity_provider p
+            ON p.consumer_ref=$1 AND p.campaign_ref=$2 AND p.operation_ref=$3
+           AND (p.record_key=to_json(split_part(v.revision,':',2))::text
+                OR p.record_key='['||to_json(split_part(v.revision,':',2))::text||','||split_part(v.revision,':',4)||']')
+          WHERE v.revision ~ '^wikidata:Q[1-9][0-9]*:oldid:[1-9][0-9]*$'))
+      ORDER BY d.demand_ref COLLATE \"C\" LIMIT $6",&[&c,&g,&op,&article,&after,&(limit+1)]).map_err(pg)?;
+    let more=rows.len()>limit as usize;
+    let ids=rows.into_iter().take(limit as usize).map(|r|r.get::<_,String>(0)).collect::<Vec<_>>();
+    let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(&mut tx,&ids).map_err(|e|e.to_string())?;
+    let mut results=Vec::new();let mut inserted=0u64;
+    for demand in demands{
+        let id=demand.demand_ref.clone();
+        let result=nominate_one_live_on_anchor(&mut tx,c,g,op,&delta,&article,vec![demand])?;
+        inserted+=result["count"].as_u64().unwrap_or(0);
+        results.push(json!({"demand_ref":id,"result":result}));
+    }
+    tx.commit().map_err(pg)?;
+    Ok(json!({"operation_ref":op,"examined":ids.len(),"new_nominations":inserted,"more_candidates":more,
+        "next_after":if more{ids.last().cloned()}else{None},"results":results,
+        "live_registry_recheck_required":true,"global_frontier_complete":false,"candidate_only":true,"proof_payment_created":false}))
 }
 
 /// Exact historical nomination readback only. Consumers must reopen the

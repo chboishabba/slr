@@ -863,3 +863,8 @@ The exact event-coordinate matcher in gap_world_routes now serves both historica
 ## Pre-run C: automatic exact independent application discovery
 
 Native jmd-admit-indexed-available MANIFEST WORK_REF --commit derives the compatible checked-product digest from the existing protected formal.referee_receipt store, after revalidating the exact current preparation. It requires unique digest, exact work/demand/candidate/readset, original privilege fence, original full authenticated receipt/axiom/product/application checks, and original guarded wake in the same serializable transaction. Absent application remains held; ambiguous/foreign receipt refuses. Existing explicit digest path unchanged. This closes operator-supplied digest selection, not independent issuance or cross-demand application authorization. A shared checked proof still requires a distinct independently authenticated application for each demand. No new store or privilege; no execution.
+
+
+## Pre-run late-registration catch-up frontier
+
+`catchup-indexed-registered-work C G OP AFTER_DEMAND LIMIT --commit` derives bounded pending late work from the actual protected open registry minus existing nominations, matching only article revisions or retained candidate entity keys. It reuses the same selected native nomination receiver with exact revision/digest validation under one serializable campaign lock. Foreign or missing exact revisions stay held; no candidate adjacency as formal authority. Cursor is an observation for bounded paging, never a second ledger. Full operation traversal/automatic registry event fanout remains distinct, including earlier-page arrivals, which require a fresh pass. No new queue or table. Source only.

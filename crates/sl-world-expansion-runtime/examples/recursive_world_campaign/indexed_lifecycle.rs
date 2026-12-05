@@ -634,6 +634,11 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             result["provider_called"]=json!(false);
             emit(result)
         }
+        "catchup-indexed-registered-work"=>{
+            if a.len()!=8||a[7]!="--commit"{return Err("catchup-indexed-registered-work CONSUMER CAMPAIGN OPERATION AFTER_DEMAND LIMIT --commit".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::catchup_native_registered_source_work(&db,&a[2],&a[3],&a[4],&a[5],a[6].parse()?)?)
+        }
         "nominate-represented-source-work"=>{
             if !matches!(a.len(),6|7)||a.last().map(String::as_str)!=Some("--commit"){
                 return Err("nominate-represented-source-work CONSUMER CAMPAIGN OPERATION [DEMAND] --commit".into());}
