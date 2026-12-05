@@ -702,6 +702,34 @@ pub fn discover_authenticated_formal_evidence_tx(
     discover_authenticated_formal_evidence_selected_tx(tx,demand_ref,None,false)
 }
 
+/// Discover an independently issued application digest for an exact current
+/// candidate/readset. Discovery is not payment: the caller must invoke the
+/// selected authenticated receiver and verify the complete product binding
+/// in this same serializable transaction. Never use another demand's receipt.
+pub fn discover_checked_jmd_application_digest_tx(tx:&mut Transaction<'_>,demand_ref:&str,
+    candidate:&str,work:&str,preparation:&str)->Result<Option<String>,FormalProofBridgeError>{
+    let isolation:String=tx.query_one("SHOW transaction_isolation",&[])?.get(0);
+    if isolation!="serializable"{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    require_read_only_referee_store(tx)?;
+    let demand=load_open_demand_tx(tx,demand_ref)?;
+    if !requires_checked_jmd_application(&demand){return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    let rows=tx.query("SELECT DISTINCT r.receipt_json->'slr_checked_product_binding'->>'checked_product_sha256'
+       FROM formal.referee_receipt r WHERE r.receipt_json @> jsonb_build_object(
+         'status','verified','kernel_handoff_eligible',true,'authority_kind','isolated_kernel_check',
+         'candidate_only',false,'establishes_proof',true,
+         'slr_jmd_application_binding',jsonb_build_object('schema','slr.jmd-checked-application.v1',
+           'demand_ref',$1::text,'candidate_product_sha256',$2::text,'work_ref',$3::text,'preparation_readset_sha256',$4::text))
+       AND r.receipt_json->'slr_checked_product_binding'->>'checked_product_sha256'
+          =r.receipt_json->'slr_jmd_application_binding'->>'checked_product_sha256'
+       LIMIT 2",&[&demand_ref,&candidate,&work,&preparation])?;
+    if rows.is_empty(){return Ok(None);}
+    if rows.len()!=1{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    let digest:String=rows[0].get(0);
+    if digest.len()!=64||!digest.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+        return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    Ok(Some(digest))
+}
+
 /// Select one independently issued application for an exact checked product.
 /// Selection narrows discovery; the original exact receipt authentication is
 /// still mandatory. Legacy-only is explicit and cannot consume modern rows.

@@ -858,3 +858,8 @@ just preserve its cardinality. No new table/queue, no executed tests.
 ## Pre-run live formal focus (M1/M7)
 
 The exact event-coordinate matcher in gap_world_routes now serves both historical residual binding and a live formal-registry projection. Focused acquisition uses actual protected open demands and their original pinned event dependencies, no archived residual membership prerequisite. Closed obligations excluded, unbound open demands retained, no invented residual/proposition or proof payment. Historical route comparator unchanged. This removes one concrete late-registration bypass; it is not general live numerical residual maintenance or transitive signed output closure. Source-written only.
+
+
+## Pre-run C: automatic exact independent application discovery
+
+Native jmd-admit-indexed-available MANIFEST WORK_REF --commit derives the compatible checked-product digest from the existing protected formal.referee_receipt store, after revalidating the exact current preparation. It requires unique digest, exact work/demand/candidate/readset, original privilege fence, original full authenticated receipt/axiom/product/application checks, and original guarded wake in the same serializable transaction. Absent application remains held; ambiguous/foreign receipt refuses. Existing explicit digest path unchanged. This closes operator-supplied digest selection, not independent issuance or cross-demand application authorization. A shared checked proof still requires a distinct independently authenticated application for each demand. No new store or privilege; no execution.

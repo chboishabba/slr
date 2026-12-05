@@ -296,9 +296,11 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    }
    return emit(json!({"status":"demand_source_candidate","lean_path":lean,"manifest_path":manifest,"receipt":receipt}));
  }
- if matches!(a[1].as_str(),"jmd-referee-indexed-guarded"|"jmd-reopen-indexed-checked-product"){
+ if matches!(a[1].as_str(),"jmd-referee-indexed-guarded"|"jmd-reopen-indexed-checked-product"|"jmd-admit-indexed-available"){
    let reopen=a[1]=="jmd-reopen-indexed-checked-product";
-   if (reopen&&a.len()!=7)||(!reopen&&(a.len()!=6||a[5]!="--commit")){
+   let automatic=a[1]=="jmd-admit-indexed-available";
+   if (reopen&&a.len()!=7)||(automatic&&(a.len()!=5||a[4]!="--commit"))||
+      (!reopen&&!automatic&&(a.len()!=6||a[5]!="--commit")){
        return Err("jmd-referee-indexed-guarded CANDIDATE_MANIFEST WORK_REF CHECKED_PRODUCT_SHA256 --commit; jmd-reopen-indexed-checked-product CANDIDATE_MANIFEST WORK_REF CHECKED_PRODUCT_SHA256 GOLDEN_ROOT ARTIFACT_ROOT".into());
    }
    let path=Path::new(&a[2]);
@@ -327,6 +329,10 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
            &result["checked_product_binding"]["product"],&digest,Path::new(&a[6]))?;
        check_head(&golden,head)?;
        return emit(result);
+   }
+   if automatic{
+       return emit(sensiblaw_pg_source_store::record_native_registered_jmd_available_product(
+           &db,c,g,&a[3],op,q,rev,head,expected,candidate)?);
    }
    return emit(sensiblaw_pg_source_store::record_native_registered_jmd_checked_product(
        &db,c,g,&a[3],op,q,rev,head,expected,candidate,&a[4])?);

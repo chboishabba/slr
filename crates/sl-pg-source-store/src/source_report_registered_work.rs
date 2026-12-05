@@ -387,7 +387,7 @@ fn bare_sha256(s:&str)->&str{s.strip_prefix("sha256:").unwrap_or(s)}
 
 struct ProductGuard<'a>{
     op:&'a str,q:&'a str,rev:u64,head:&'a str,expected:&'a str,
-    candidate:&'a Value,checked:&'a str,
+    candidate:&'a Value,checked:Option<&'a str>,
 }
 
 /// Production receiver. A candidate cannot grant itself proof authority:
@@ -399,7 +399,18 @@ pub fn record_native_registered_jmd_checked_product(config:&DatabaseConfig,c:&st
         return Err("invalid checked application coordinate".into());
     }
     record_native_registered_jmd_referee_inner(config,c,g,work_ref,Some(ProductGuard{
-        op,q,rev,head,expected,candidate,checked}),false)
+        op,q,rev,head,expected,candidate,checked:Some(checked)}),false)
+}
+
+/// Discover and admit an already independently issued compatible application
+/// without an operator-supplied digest. No issuance privilege is granted.
+pub fn record_native_registered_jmd_available_product(config:&DatabaseConfig,c:&str,g:&str,work_ref:&str,
+    op:&str,q:&str,rev:u64,head:&str,expected:&str,candidate:&Value)->Result<Value,String>{
+    if ![expected,work_ref].iter().all(|s|s.len()==64&&sha256_coordinate(s)){
+        return Err("invalid checked application coordinate".into());
+    }
+    record_native_registered_jmd_referee_inner(config,c,g,work_ref,Some(ProductGuard{
+        op,q,rev,head,expected,candidate,checked:None}),false)
 }
 
 /// Read-only reopening of the same protected product/application for a
@@ -410,7 +421,7 @@ pub fn read_native_registered_jmd_checked_product(config:&DatabaseConfig,c:&str,
         return Err("invalid checked application coordinate".into());
     }
     record_native_registered_jmd_referee_inner(config,c,g,work_ref,Some(ProductGuard{
-        op,q,rev,head,expected,candidate,checked}),true)
+        op,q,rev,head,expected,candidate,checked:Some(checked)}),true)
 }
 
 /// Validate only data read from the independent receipt in production.
@@ -491,7 +502,20 @@ fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&s
                 "proof_payment_created":false}));
         }
     }
-    let selector=guard.as_ref().zip(candidate_sha.as_deref()).map(|(g,s)|(g.checked,s,work_ref,g.expected));
+    let discovered=if let Some(g)=guard.as_ref(){
+        if g.checked.is_none(){
+            sensiblaw_formal_proof_bridge::discover_checked_jmd_application_digest_tx(
+                &mut tx,&d.demand_ref,candidate_sha.as_deref().ok_or("missing candidate digest")?,work_ref,g.expected)
+                .map_err(|e|e.to_string())?
+        }else{None}
+    }else{None};
+    let checked=guard.as_ref().and_then(|g|g.checked).or(discovered.as_deref());
+    if guard.is_some()&&checked.is_none(){
+        tx.rollback().map_err(pg)?;
+        return Ok(json!({"status":"held_missing_independent_referee","work_ref":work_ref,"proof_payment_created":false}));
+    }
+    let selector=guard.as_ref().zip(candidate_sha.as_deref()).zip(checked)
+        .map(|((g,s),checked)|(checked,s,work_ref,g.expected));
     let Some((evidence,locator))=sensiblaw_formal_proof_bridge::discover_authenticated_formal_evidence_selected_tx(
         &mut tx,&d.demand_ref,selector,guard.is_none()).map_err(|e|e.to_string())? else{
         tx.rollback().map_err(pg)?;
@@ -501,7 +525,7 @@ fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&s
         let raw=sensiblaw_formal_proof_bridge::read_source_bound_referee_receipt(&mut tx,&locator)
             .map_err(|e|e.to_string())?;
         Some(validate_checked_product(&serde_json::from_str(&raw).map_err(|e|e.to_string())?,
-            g.candidate,g.checked,work_ref,g.expected,&d.demand_ref,&d.statement_digest,&evidence.artifact_digest)?)
+            g.candidate,checked.ok_or("missing authenticated checked digest")?,work_ref,g.expected,&d.demand_ref,&d.statement_digest,&evidence.artifact_digest)?)
     }else{None};
     if read_only{
         let binding=checked_binding.ok_or("read-only checked application requires product binding")?;
