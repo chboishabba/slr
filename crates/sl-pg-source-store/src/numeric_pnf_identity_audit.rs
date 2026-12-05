@@ -1734,15 +1734,16 @@ pub struct NativeH6ValidityReceipt {
 }
 fn ensure_native_h6_current_authority(tx:&mut postgres::Transaction<'_>,demand:i64)
     ->Result<(),NativeNumericAuditError>{
-    let installed:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='execution' AND p.proname='slr_wake_native_validity_delta' AND p.pronargs=0 AND position('slr_native_h3_authority_debt' in p.prosrc)>0) AND COALESCE(position('candidate_bins' in pg_get_viewdef(to_regclass('execution.semantic_pnf_candidate_evidence_horizon_v1'),true)),0)>0 AND to_regprocedure('execution.slr_advance_numeric_pnf_selected_horizon(bigint,bigint,smallint,text,text,text,bigint)') IS NOT NULL AND to_regprocedure('execution.slr_produce_native_h6_for_demand(bigint,text,text,text)') IS NOT NULL AND to_regprocedure('execution.slr_suspend_native_authority_on_debt()') IS NOT NULL AND COALESCE(position('semantic_pnf_factor_composition_overflow' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_suspend_native_identity_derivations(bigint[])'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.numeric_pnf_bounded_entity_composition_pairs(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.refresh_numeric_pnf_factor_composition_candidates(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_identity_fibre_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_native_candidate_only_authority_absent(bigint)'))),0)>0 AND COALESCE(position('prior.outcome_state' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_refresh_numeric_pnf_selected_horizon_outcome(bigint,bigint,smallint,text,text,text,bigint)'))),0)>0",&[])?.get(0);
+    let installed:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='execution' AND p.proname='slr_wake_native_validity_delta' AND p.pronargs=0 AND position('slr_native_h3_authority_debt' in p.prosrc)>0) AND COALESCE(position('candidate_bins' in pg_get_viewdef(to_regclass('execution.semantic_pnf_candidate_evidence_horizon_v1'),true)),0)>0 AND to_regprocedure('execution.slr_advance_numeric_pnf_selected_horizon(bigint,bigint,smallint,text,text,text,bigint)') IS NOT NULL AND to_regprocedure('execution.slr_produce_native_h6_for_demand(bigint,text,text,text)') IS NOT NULL AND to_regprocedure('execution.slr_suspend_native_authority_on_debt()') IS NOT NULL AND EXISTS(SELECT 1 FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND t.tgrelid=to_regclass('execution.semantic_pnf_candidate_evidence') AND t.tgfoid=to_regprocedure('execution.slr_wake_native_inserted_evidence()') AND t.tgname='slr_native_candidate_evidence_consumer_wakeup_batch' AND t.tgtype=4 AND t.tgnewtable='inserted_evidence') AND NOT EXISTS(SELECT 1 FROM pg_trigger t WHERE t.tgrelid=to_regclass('execution.semantic_pnf_candidate_evidence') AND t.tgname='semantic_pnf_candidate_evidence_consumer_wakeup' AND t.tgenabled IN ('O','A')) AND COALESCE(position('slr_nominate_native_changed_atoms' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_wake_native_inserted_evidence()'))),0)>0 AND COALESCE(position('semantic_pnf_factor_composition_overflow' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_suspend_native_identity_derivations(bigint[])'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.numeric_pnf_bounded_entity_composition_pairs(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.refresh_numeric_pnf_factor_composition_candidates(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_identity_fibre_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_native_candidate_only_authority_absent(bigint)'))),0)>0 AND COALESCE(position('prior.outcome_state' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_refresh_numeric_pnf_selected_horizon_outcome(bigint,bigint,smallint,text,text,text,bigint)'))),0)>0",&[])?.get(0);
     if !installed{
         tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-native-h6-current:v1'))",&[])?;
-        let ready:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='execution' AND p.proname='slr_wake_native_validity_delta' AND p.pronargs=0 AND position('slr_native_h3_authority_debt' in p.prosrc)>0) AND COALESCE(position('candidate_bins' in pg_get_viewdef(to_regclass('execution.semantic_pnf_candidate_evidence_horizon_v1'),true)),0)>0 AND to_regprocedure('execution.slr_advance_numeric_pnf_selected_horizon(bigint,bigint,smallint,text,text,text,bigint)') IS NOT NULL AND to_regprocedure('execution.slr_produce_native_h6_for_demand(bigint,text,text,text)') IS NOT NULL AND to_regprocedure('execution.slr_suspend_native_authority_on_debt()') IS NOT NULL AND COALESCE(position('semantic_pnf_factor_composition_overflow' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_suspend_native_identity_derivations(bigint[])'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.numeric_pnf_bounded_entity_composition_pairs(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.refresh_numeric_pnf_factor_composition_candidates(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_identity_fibre_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_native_candidate_only_authority_absent(bigint)'))),0)>0 AND COALESCE(position('prior.outcome_state' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_refresh_numeric_pnf_selected_horizon_outcome(bigint,bigint,smallint,text,text,text,bigint)'))),0)>0",&[])?.get(0);
+        let ready:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='execution' AND p.proname='slr_wake_native_validity_delta' AND p.pronargs=0 AND position('slr_native_h3_authority_debt' in p.prosrc)>0) AND COALESCE(position('candidate_bins' in pg_get_viewdef(to_regclass('execution.semantic_pnf_candidate_evidence_horizon_v1'),true)),0)>0 AND to_regprocedure('execution.slr_advance_numeric_pnf_selected_horizon(bigint,bigint,smallint,text,text,text,bigint)') IS NOT NULL AND to_regprocedure('execution.slr_produce_native_h6_for_demand(bigint,text,text,text)') IS NOT NULL AND to_regprocedure('execution.slr_suspend_native_authority_on_debt()') IS NOT NULL AND EXISTS(SELECT 1 FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND t.tgrelid=to_regclass('execution.semantic_pnf_candidate_evidence') AND t.tgfoid=to_regprocedure('execution.slr_wake_native_inserted_evidence()') AND t.tgname='slr_native_candidate_evidence_consumer_wakeup_batch' AND t.tgtype=4 AND t.tgnewtable='inserted_evidence') AND NOT EXISTS(SELECT 1 FROM pg_trigger t WHERE t.tgrelid=to_regclass('execution.semantic_pnf_candidate_evidence') AND t.tgname='semantic_pnf_candidate_evidence_consumer_wakeup' AND t.tgenabled IN ('O','A')) AND COALESCE(position('slr_nominate_native_changed_atoms' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_wake_native_inserted_evidence()'))),0)>0 AND COALESCE(position('semantic_pnf_factor_composition_overflow' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_suspend_native_identity_derivations(bigint[])'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.numeric_pnf_bounded_entity_composition_pairs(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_composition_group_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.refresh_numeric_pnf_factor_composition_candidates(bigint,bigint,integer)'))),0)>0 AND COALESCE(position('slr_native_blocked_identity_fibre_v1' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_native_candidate_only_authority_absent(bigint)'))),0)>0 AND COALESCE(position('prior.outcome_state' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_refresh_numeric_pnf_selected_horizon_outcome(bigint,bigint,smallint,text,text,text,bigint)'))),0)>0",&[])?.get(0);
         if !ready{tx.batch_execute(include_str!("numeric_pnf_h6_current_authority.sql"))?;}
     }
     let intact:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM execution.slr_native_h6_current_contract WHERE contract_ref='slr-native-h6-current:v1')
       AND EXISTS(SELECT 1 FROM execution.slr_native_h3_current_contract WHERE contract_ref='slr-native-h3-current:v1')
       AND EXISTS(SELECT 1 FROM execution.slr_native_current_authority_contract WHERE contract_ref='slr-native-current-authority:v13')
+      AND EXISTS(SELECT 1 FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND t.tgrelid=to_regclass('execution.semantic_pnf_candidate_evidence') AND t.tgfoid=to_regprocedure('execution.slr_wake_native_inserted_evidence()') AND t.tgname='slr_native_candidate_evidence_consumer_wakeup_batch' AND t.tgtype=4 AND t.tgnewtable='inserted_evidence') AND NOT EXISTS(SELECT 1 FROM pg_trigger t WHERE t.tgrelid=to_regclass('execution.semantic_pnf_candidate_evidence') AND t.tgname='semantic_pnf_candidate_evidence_consumer_wakeup' AND t.tgenabled IN ('O','A')) AND COALESCE(position('slr_nominate_native_changed_atoms' in (SELECT p.prosrc FROM pg_proc p WHERE p.oid=to_regprocedure('execution.slr_wake_native_inserted_evidence()'))),0)>0
       AND to_regclass('execution.slr_native_blocked_composition_group_v1') IS NOT NULL
       AND position('semantic_pnf_factor_composition_overflow' in pg_get_functiondef(
         'execution.slr_suspend_native_identity_derivations(bigint[])'::regprocedure))>0
@@ -2159,12 +2160,17 @@ fn advance_registered_planner_h3_tx(tx:&mut postgres::Transaction<'_>,demand:i64
         AND NOT EXISTS(SELECT 1 FROM execution.slr_native_current_candidate_evidence_v1 e
           WHERE e.demand_id=u.demand_id AND e.target_kind=u.target_kind AND e.target_id=u.target_id
             AND e.horizon=3 AND e.evidence_family=1 AND e.evidence_ref='planner-membership:'||u.target_kind::text||':'||u.target_id::text))
-      AND EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_outcome o
+      AND NOT EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_outcome o
         WHERE o.demand_id=$1 AND o.consumer_ref=$2 AND o.query_ref=$3 AND o.policy_ref=$4 AND o.horizon=3
-          AND NOT o.proof_unique AND NOT o.consumer_sufficient)",&[&demand,&consumer,&query,&policy])?.get(0);
-    // This is re-entry of an already represented H3 outcome, never a
-    // substitute for first materialization of a source-specific producer.
-    if !exact{return Ok(held("held_missing_exact_prior_planner_h3"));}
+          AND (o.proof_unique OR o.consumer_sufficient))
+      AND (EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_outcome o
+        WHERE o.demand_id=$1 AND o.consumer_ref=$2 AND o.query_ref=$3 AND o.policy_ref=$4 AND o.horizon=3)
+        OR EXISTS(SELECT 1 FROM execution.semantic_pnf_candidate_universe u WHERE u.demand_id=$1))",
+      &[&demand,&consumer,&query,&policy])?.get(0);
+    // The original nonempty planner image can serve a newly registered
+    // consumer without requiring a prior outcome for that same consumer.
+    // An empty first observation and unknown producer still remain held.
+    if !exact{return Ok(held("held_missing_exact_planner_h3_image"));}
     let validity=reopen_native_h6_validity(tx,demand)?;
     if !validity.current_projection_exact||!validity.original_consumer_authority_reconciled
         ||validity.durable_nonmonotone_authority_pending{return Ok(held("held_h3_current_authority"));}
@@ -2176,7 +2182,7 @@ fn advance_registered_planner_h3_tx(tx:&mut postgres::Transaction<'_>,demand:i64
       WHERE demand_id=$1 AND consumer_ref=$2 AND query_ref=$3 AND policy_ref=$4 AND horizon=3 AND work_state=2)",
       &[&demand,&consumer,&query,&policy])?.get(0);
     if !advanced{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
-    Ok(json!({"status":"registered_planner_h3_reentered","demand_id":demand,"h3_processed":true,
+    Ok(json!({"status":"registered_planner_h3_image_processed","demand_id":demand,"h3_processed":true,
         "candidate_only":true,"typed_coverage_paid":false,"formal_payment_paid":false}))
 }
 
@@ -2194,10 +2200,9 @@ fn registered_native_anaphor_focus(tx:&mut postgres::Transaction<'_>,demand:i64,
         JOIN execution.semantic_parser_token t ON t.token_id=os.token_id AND t.run_ref=r.run_ref
           AND t.document_ref=r.document_ref AND t.representation_version=2
         JOIN execution.semantic_symbol pos ON pos.symbol_id=t.pos_symbol_id
-        JOIN execution.semantic_symbol orth ON orth.symbol_id=t.orth_symbol_id
         JOIN execution.semantic_pnf_demand_open_world_state ow ON ow.demand_id=d.demand_id
         WHERE d.demand_id=$1 AND r.run_ref=$2 AND r.document_ref=$3 AND encode(src.content_sha256,'hex')=$4
-          AND pos.symbol_text='PRON' AND orth.symbol_text='he'
+          AND pos.symbol_text='PRON'
           AND d.expected_target_kind=1 AND d.recency_class=3 AND d.state IN(1,3) AND ow.outside_model_possible
           AND NOT EXISTS(SELECT 1 FROM execution.semantic_pnf_identity_witness w
             JOIN execution.semantic_pnf_identity_witness_admission a ON a.witness_id=w.witness_id AND a.admission_state=2
@@ -2211,6 +2216,16 @@ fn reenter_registered_native_anaphor_tx(tx:&mut postgres::Transaction<'_>,demand
     ensure_native_h6_current_authority(tx,demand)?;
     let free:bool=tx.query_one("SELECT execution.slr_native_candidate_only_authority_absent($1)",&[&demand])?.get(0);
     if !free{return Ok(json!({"status":"held_original_authority_revalidation_required","h3_processed":false,"native_h3_revalidated":false}));}
+    // The original structural binder accepts only a projected predicate
+    // participant. Test the existing grammar before any producer writes;
+    // a pronoun with no supported role is a held fibre, not a failed sweep.
+    let prefix=load_native_relation_prefix(tx,run,doc,sha,focus.1,false)?;
+    if !native_binding_focus_role_present(&prefix.relations,focus.1){
+        return Ok(json!({"status":"held_original_native_h3_missing_predicate_role",
+            "demand_id":demand,"h3_processed":false,"native_h3_revalidated":false,
+            "candidate_only":true,"typed_coverage_paid":false,"formal_payment_paid":false}));
+    }
+    drop(prefix);
     tx.batch_execute("CREATE TEMP TABLE slr_native_h3_desired(evidence_id bigint PRIMARY KEY) ON COMMIT DROP")?;
     let slice=prepare_native_anaphor_slice(tx,run,doc,sha,demand,focus.0,focus.1,focus.2,32)?;
     let changed=slice.inputs_changed();
@@ -4045,6 +4060,11 @@ pub fn publish_native_source_relation_prefix(
         "semantic_alignment_paid":false,"world_truth_paid":false}))
 }
 
+fn native_binding_focus_role_present(relations:&[ProjectedRelation],focus_token:i64)->bool{
+    relations.iter().any(|r|r.relation_type=="predicate"&&r.roles.iter().any(|(role,id)|
+        *id==focus_token&&matches!(*role,"subject"|"object"|"argument")))
+}
+
 fn materialize_native_binding_bridge(
     tx:&mut postgres::Transaction<'_>,run_ref:&str,doc:&str,sha:&str,
     focus_token:i64,demand:i64,campaign:&NativeMentionBindingCampaign,
@@ -4099,7 +4119,9 @@ fn materialize_native_binding_bridge(
             anchors.push(a);
         }
     }
-    if focus_keys.is_empty(){return Err(NativeNumericAuditError::SourcePolicy);}
+    if focus_keys.is_empty()||!native_binding_focus_role_present(&relations,focus_token){
+        return Err(NativeNumericAuditError::SourcePolicy);
+    }
     anchors.sort_by(|a,b|a.key.cmp(&b.key));
     // Snapshot binds all observed parser coordinates, original projected
     // anchor metadata, exact source and inverse object IDs; never a count key.
@@ -11202,4 +11224,15 @@ mod native_binding_bridge_regression {
         let c=bridge_anchor("y".into(),"semantic.embedded_proposition",&[7],vec![],&tokens,source,Some(("c","composition"))).unwrap();
         assert_eq!(c.reporting.as_deref(),Some("c"));assert_eq!(c.coordination,None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn native_binding_role_gate_does_not_invent_predicate_participants(){
+    let rel=ProjectedRelation{region:1,head_token_id:2,relation_type:"predicate",
+        roles:vec![("head",2),("subject",3),("object",4),("argument",5),("negation",6)]};
+    for id in [3,4,5]{assert!(native_binding_focus_role_present(std::slice::from_ref(&rel),id));}
+    for id in [2,6,7]{assert!(!native_binding_focus_role_present(std::slice::from_ref(&rel),id));}
+    let modifier=ProjectedRelation{region:1,head_token_id:2,relation_type:"modifier",roles:vec![("subject",3)]};
+    assert!(!native_binding_focus_role_present(&[modifier],3));
 }
