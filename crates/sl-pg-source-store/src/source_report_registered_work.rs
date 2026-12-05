@@ -435,7 +435,6 @@ fn bare_sha256(s:&str)->&str{s.strip_prefix("sha256:").unwrap_or(s)}
 /// Trusted issuer login is deliberately different from the runtime reader.
 fn require_jmd_issuer(tx:&mut Transaction<'_>)->Result<(),String>{
     let allowed:bool=tx.query_one("SELECT current_user=session_user
-      AND has_table_privilege(current_user,'formal.referee_receipt','SELECT,INSERT')
       AND has_table_privilege(current_user,'formal.referee_receipt','SELECT')
       AND has_table_privilege(current_user,'formal.referee_receipt','INSERT')
       AND NOT EXISTS(SELECT 1 FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER')
@@ -449,7 +448,20 @@ fn require_jmd_issuer(tx:&mut Transaction<'_>)->Result<(),String>{
           OR has_table_privilege(r.oid,'execution.slr_source_report_registered_work','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
           OR has_any_column_privilege(r.oid,'execution.slr_source_report_registered_work','INSERT,UPDATE')
           OR has_schema_privilege(r.oid,'formal_bridge','CREATE')
-          OR has_schema_privilege(r.oid,'execution','CREATE')))",
+          OR has_schema_privilege(r.oid,'execution','CREATE')))
+      AND has_table_privilege(current_user,'corpus.canonical_content','SELECT')
+      AND has_table_privilege(current_user,'corpus.canonical_content','INSERT')
+      AND NOT EXISTS(
+        SELECT 1 FROM pg_roles r CROSS JOIN pg_class t JOIN pg_namespace s ON s.oid=t.relnamespace
+        WHERE pg_has_role(session_user,r.oid,'MEMBER') AND s.nspname IN ('ingest','execution','formal_bridge','legal_controversy','corpus','formal')
+          AND t.relkind IN ('r','p','v','m','f') AND (
+            has_table_privilege(r.oid,t.oid,'UPDATE,DELETE,TRUNCATE,TRIGGER')
+            OR has_any_column_privilege(r.oid,t.oid,'UPDATE')
+            OR ((s.nspname,t.relname) NOT IN (('formal','referee_receipt'),('corpus','canonical_content'))
+              AND (has_table_privilege(r.oid,t.oid,'INSERT') OR has_any_column_privilege(r.oid,t.oid,'INSERT')))))
+      AND NOT EXISTS(SELECT 1 FROM pg_roles r CROSS JOIN pg_namespace s
+         WHERE pg_has_role(session_user,r.oid,'MEMBER') AND s.nspname IN ('ingest','execution','formal_bridge','legal_controversy','corpus','formal')
+           AND has_schema_privilege(r.oid,s.oid,'CREATE'))",
       &[]).map_err(pg)?.get(0);
     if !allowed{return Err("held_independent_issuer_role_required".into());}
     Ok(())
@@ -500,6 +512,35 @@ pub fn read_issuer_compatible_jmd_product(config:&DatabaseConfig,candidate:&Valu
           field(app,"work_ref")?,field(app,"preparation_readset_sha256")?,field(app,"demand_ref")?,
           field(&candidate["coordinates"],"statement_digest")?,field(product,"artifact_digest")?)?;
         Some(product.clone())
+    }else{None};
+    tx.rollback().map_err(pg)?;Ok(result)
+}
+
+/// Exact existing application replay. The trusted issuer does not reopen or
+/// recompile mathematical artifacts merely to issue an identical receipt.
+pub fn read_issuer_existing_jmd_application(config:&DatabaseConfig,candidate:&Value,work:&str,expected:&str,demand:&str,environment:&str)->Result<Option<Value>,String>{
+    let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    require_jmd_issuer(&mut tx)?;
+    let sha=hash(candidate)?;
+    let rows=tx.query("SELECT receipt_json FROM formal.referee_receipt WHERE receipt_json @> jsonb_build_object(
+      'status','verified','kernel_handoff_eligible',true,'authority_kind','isolated_kernel_check','candidate_only',false,'establishes_proof',true,
+      'reference_binding',jsonb_build_object('locator_kind','slr-generated-jmd-v1','authenticated_local_referee',true),
+      'slr_jmd_application_binding',jsonb_build_object('work_ref',$1::text,'demand_ref',$2::text,
+        'preparation_readset_sha256',$3::text,'candidate_product_sha256',$4::text),
+      'slr_checked_product_binding',jsonb_build_object('product',jsonb_build_object('nix_environment_sha256',$5::text))) LIMIT 2",
+      &[&work,&demand,&expected,&sha,&environment]).map_err(pg)?;
+    if rows.len()>1{return Err("conflicting exact independent applications".into());}
+    let result=if let Some(row)=rows.first(){
+        let raw:Value=row.get(0);let app=&raw["slr_jmd_application_binding"];
+        let product=&raw["slr_checked_product_binding"]["product"];
+        let checked=field(app,"checked_product_sha256")?;
+        validate_checked_product(&raw,candidate,checked,work,expected,demand,field(&candidate["coordinates"],"statement_digest")?,field(product,"artifact_digest")?)?;
+        compiled_inventory(product)?;
+        Some(json!({"status":"independent_application_already_issued","work_ref":work,"checked_product_sha256":checked,
+          "evidence_ref":raw["slr_premise_binding"]["evidence_ref"],"new_receipt":false,"kernel_invocations":0,
+          "consumer_admission_paid":false,"compatible_checked_product_reused":true}))
     }else{None};
     tx.rollback().map_err(pg)?;Ok(result)
 }
@@ -881,5 +922,20 @@ mod checked_product_tests{
         raw["slr_checked_product_binding"]["checked_product_sha256"]=json!(bad);
         raw["slr_jmd_application_binding"]["checked_product_sha256"]=json!(bad);
         assert!(validate_checked_product(&raw,&candidate,&bad,"w",&p,"d","s",&h).is_err());
+    }
+}
+
+#[cfg(test)]
+mod compiled_inventory_tests{
+    use super::*;
+    #[test]
+    fn protected_inventory_binds_all_generated_module_parts(){
+        let leaf="a".repeat(64);let digest="b".repeat(64);let common="c".repeat(64);
+        let mut rows=serde_json::Map::new();rows.insert(leaf.clone(),json!({"olean":digest}));
+        rows.insert(common.clone(),json!({"olean":digest,"olean.private":digest}));
+        let mut product=json!({"leaf_source_sha256":leaf,"compiled_artifacts":{"olean":digest},"compiled_module_content":rows});
+        assert_eq!(compiled_inventory(&product).unwrap().len(),3);
+        product["compiled_module_content"][&common]["unexpected"]=json!(digest);
+        assert!(compiled_inventory(&product).is_err());
     }
 }

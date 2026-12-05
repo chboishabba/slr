@@ -293,7 +293,17 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
  }
  if a[1]=="jmd-issue-indexed-independent"{
    if a.len()!=11||a[10]!="--commit"{return Err("jmd-issue-indexed-independent CONSUMER CAMPAIGN OPERATION QID REV GOLDEN_HEAD GOLDEN_ROOT WORK_REF --commit".into());}
-   return independent_issue(root,&db,&a[2],&a[3],&a[4],&a[5],a[6].parse()?,&a[7],&a[8],&a[9]);
+   return emit(independent_issue(root,&db,&a[2],&a[3],&a[4],&a[5],a[6].parse()?,&a[7],&a[8],&a[9])?);
+ }
+ if a[1]=="jmd-issue-indexed-ready"{
+   if a.len()!=9||a[8]!="--commit"{return Err("jmd-issue-indexed-ready CONSUMER CAMPAIGN OPERATION GOLDEN_HEAD GOLDEN_ROOT AFTER --commit".into());}
+   sensiblaw_pg_source_store::check_native_jmd_issuer(&db)?;
+   let plan=plan_indexed_jmd_registered_work(&db,&a[2],&a[3],&a[4],&a[5])?;
+   let (page,more)=ready_application_page(&plan,&a[7],1)?;
+   let Some((key,q,rev,work))=page.first() else{return emit(json!({"status":"independent_issuer_page_exhausted","next_after":null,"global_frontier_complete":false}));};
+   let result=independent_issue(root,&db,&a[2],&a[3],&a[4],q,*rev,&a[5],&a[6],work)?;
+   return emit(json!({"schema":"slr.independent-jmd-issuer-step.v1","operation_ref":a[4],"work_ref":work,
+      "result":result,"next_after":if more{Some(key)}else{None},"global_frontier_complete":false}));
  }
  if a[1]=="jmd-install-indexed"{
    if a.len()!=3||a[2]!="--commit"{return Err("jmd-install-indexed --commit".into());}
@@ -761,9 +771,9 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
 /// No candidate-supplied manifest, source, compiled artifact or log is read.
 #[cfg(unix)]
 fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,
-    q:&str,rev:u64,head:&str,golden_root:&str,work:&str)->Res<()>{
+    q:&str,rev:u64,head:&str,golden_root:&str,work:&str)->Res<Value>{
     use std::os::unix::fs::{PermissionsExt,MetadataExt};
-    use sensiblaw_pg_source_store::{NativeJmdIssuerFence,check_native_jmd_issuer,read_issuer_compatible_jmd_product,read_issuer_jmd_artifacts,issue_native_jmd_application};
+    use sensiblaw_pg_source_store::{NativeJmdIssuerFence,check_native_jmd_issuer,read_issuer_compatible_jmd_product,read_issuer_existing_jmd_application,read_issuer_jmd_artifacts,issue_native_jmd_application};
     use sensiblaw_world_expansion_runtime::jmd_demand_source::{prepare_indexed_entity_batch_factored,reopen_factored_preparation,observe_resolved_import_bytes};
     check_native_jmd_issuer(db)?;
     let root=fs::canonicalize(root)?;
@@ -780,13 +790,18 @@ fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:
     if sha(&serde_json::to_vec(&env.identity)?)!=trusted{return Err("held_trusted_nix_environment_mismatch".into());}
     let (sources,manifest)=prepare_indexed_entity_batch_factored(db,c,g,op,q,rev,head,&[work.to_owned()])?;
     let r=&manifest["work_receipts"][work];
-    if r["status"]!="candidate_source_prepared"{return emit(json!({"status":"held_independent_preparation","proof_payment_created":false}));}
+    if r["status"]!="candidate_source_prepared"{return Ok(json!({"status":"held_independent_preparation","proof_payment_created":false}));}
     let candidate=&r["receipt"]["mathematical_candidate_product_preimage"];
     let expected=required(&manifest["preparation_dependency_readset"]["work_snapshot_sha256"],work)?;
     let leaf=required(&candidate["coordinates"],"lean_source_sha256")?;
     let Some(_fence)=NativeJmdIssuerFence::try_open(db,candidate,&trusted)? else{
-        return emit(json!({"status":"held_compatible_independent_producer_busy","kernel_invocations":0,"proof_payment_created":false}));
+        return Ok(json!({"status":"held_compatible_independent_producer_busy","kernel_invocations":0,"proof_payment_created":false}));
     };
+    let demand=required(&r["receipt"]["registered_work"]["demand"],"demand_ref")?;
+    if let Some(existing)=read_issuer_existing_jmd_application(db,candidate,work,expected,demand,&trusted)?{
+        if reopen_factored_preparation(db,&manifest)?["status"]!="preparation_current_at_reopen"{return Err("held_changed_independent_preparation".into());}
+        return Ok(existing);
+    }
     let reused=read_issuer_compatible_jmd_product(db,candidate,&trusted)?;
     let (product,kernel_invocations,compiled)=if let Some(product)=reused{
         let bytes=read_issuer_jmd_artifacts(db,&product)?;
@@ -814,7 +829,7 @@ fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:
         let attempt=execute_factored_candidate(&root,&batch,golden_root,head,&sources,&manifest,Some(&trusted))?;
         let dir=Path::new(required(&attempt,"directory")?);
         if attempt["source_units"]!=attempt["completed_candidate_units"]{
-            return emit(json!({"status":"held_independent_kernel_execution","attempt":attempt,"proof_payment_created":false}));}
+            return Ok(json!({"status":"held_independent_kernel_execution","attempt":attempt,"proof_payment_created":false}));}
         let observed=&attempt["declaration_observations"][leaf];
         if observed["status"]!="elaborated_theorem_observed_candidate"{return Err("independent theorem observation incomplete".into());}
         let theorem=&observed["elaborated_observation"];
@@ -867,9 +882,9 @@ fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:
     let mut issued=issue_native_jmd_application(db,c,g,op,q,rev,head,work,expected,candidate,&product,compiled.as_ref())?;
     issued["kernel_invocations"]=json!(kernel_invocations);
     issued["compatible_checked_product_reused"]=json!(kernel_invocations==0);
-    emit(issued)
+    Ok(issued)
 }
 #[cfg(not(unix))]
-fn independent_issue(_: &Path,_:&sensiblaw_pg_source_store::DatabaseConfig,_:&str,_:&str,_:&str,_:&str,_:u64,_:&str,_:&str,_:&str)->Res<()>{
+fn independent_issue(_: &Path,_:&sensiblaw_pg_source_store::DatabaseConfig,_:&str,_:&str,_:&str,_:&str,_:u64,_:&str,_:&str,_:&str)->Res<Value>{
     Err("independent issuer requires the trusted Unix deployment".into())
 }

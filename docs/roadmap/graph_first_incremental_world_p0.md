@@ -1017,3 +1017,16 @@ remain to be ported/welded; not paid by planning. Add rollback-only reference
 fixture over two real same-source demands: original m110 scope-wide vs
 selected exact-fibre queue/outcome parity, sibling isolation, replay no-op.
 Rust 1.78 compatibility correction for partial prefix. No executed tests.
+
+## Independent issuer bounded ready traversal and replay
+
+The separate trusted issuer now has jmd-issue-indexed-ready, one exact live
+registered work item per unit, using the same original ready-page inverse
+as runtime admission. Exact already-issued applications are checked directly
+in the protected receipt owner and return no new receipt/kernel work; a
+new compatible application reopens canonical module bytes. Restrict issuer
+role memberships against writes on all original input schemas (except
+INSERT on protected receipt and canonical byte owner), including column
+privileges and schema CREATE. Source fixture checks compiled inventory.
+Actual deployment account, trusted Nix closure and DB privileges remain
+operator/admin prerequisites, not performed here. No tests executed.

@@ -245,3 +245,16 @@ owners are authoritative; deleting exports cannot lose completed work.
 Without explicit acquire, provider and candidate replay stages hold.
 Independent issuer remains a separate trusted account. Do not release the
 integrated workload on the basis of a completed sweep alone.
+
+### Trusted issuer ready step
+
+Under the separately administered referee login/private root, native
+jmd-issue-indexed-ready CONSUMER CAMPAIGN OPERATION GOLDEN_HEAD GOLDEN_ROOT
+AFTER --commit selects one current exact work item; use the returned
+next_after to traverse this observed page and begin a new sweep for later
+arrivals. The role requires SELECT and INSERT only on formal.referee_receipt
+and corpus.canonical_content, SELECT on original inputs, and no other write
+privilege on the protected runtime/input schemas. The ordinary runtime
+must have no direct/inherited/SET ROLE access to the issuer privileges.
+The trusted Nix import closure and executable identity are administrator
+pinned, not inferred from the candidate worker. No deployment performed.
