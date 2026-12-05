@@ -3631,6 +3631,7 @@ pub struct NativeBindingBridgeReceipt {
     pub snapshot_ref:String,pub source_parser_tokens:usize,
     pub anchors:usize,pub mention_anchors:usize,pub relation_anchors:usize,
     pub native_relation_reductions:usize,pub native_role_reductions:usize,
+    pub reused_relation_reductions:usize,
     pub native_action_metadata_reductions:usize,
     pub native_relation_algebra_rows:usize,
     pub numeric_relation_factors_inserted:usize,
@@ -3903,6 +3904,8 @@ struct NativeRelationPrefix {
     tokens:BTreeMap<i64,BridgeToken>,
     relations:Vec<ProjectedRelation>,
     relation_reductions:Vec<NativeRelationReductionRow>,
+    reduction_input_keys:Vec<String>,
+    reused_relation_reductions:usize,
     question_mode:Option<serde_json::Value>,
     missing_original_tags:usize,
     uncovered:usize,
@@ -3978,7 +3981,7 @@ fn load_native_relation_prefix(
         return Err(NativeNumericAuditError::ForeignSource);
     }
     let relations=native_relation_grammar_for_policy(&relation_tokens,extended);
-    let (relation_reductions,question_mode,missing_original_tags)=native_relation_reductions(tx,run_ref,doc,&relation_tokens,&relations)?;
+    let (relation_reductions,reduction_input_keys,reused_relation_reductions,question_mode,missing_original_tags)=native_relation_reductions(tx,run_ref,doc,&relation_tokens,&relations)?;
     // The selected region includes the full containing sentence. Bind
     // the comparison to that exact supplied parser prefix, not the whole
     // document or the shorter antecedent candidate horizon.
@@ -4023,7 +4026,7 @@ fn load_native_relation_prefix(
         original_relation_packet.independent_reference_exact=false;
         original_relation_packet.complete_supplied_prefix_relation_parity=false;
     }
-    Ok(NativeRelationPrefix{source,tokens,relations,relation_reductions,question_mode,
+    Ok(NativeRelationPrefix{source,tokens,relations,relation_reductions,reduction_input_keys,reused_relation_reductions,question_mode,
         missing_original_tags,uncovered,original_relation_packet,original_relation_payload})
 }
 
@@ -4123,7 +4126,8 @@ fn materialize_native_binding_bridge(
     tx:&mut postgres::Transaction<'_>,run_ref:&str,doc:&str,sha:&str,
     focus_token:i64,demand:i64,campaign:&NativeMentionBindingCampaign,
 )->Result<NativeBindingBridgeReceipt,NativeNumericAuditError>{
-    let NativeRelationPrefix{source,tokens,relations,relation_reductions,question_mode,
+    ensure_native_relation_reduction_reuse(tx)?;
+    let NativeRelationPrefix{source,tokens,relations,relation_reductions,reduction_input_keys,reused_relation_reductions,question_mode,
         missing_original_tags,uncovered,original_relation_packet,original_relation_payload}=
         load_native_relation_prefix(tx,run_ref,doc,sha,focus_token,false)?;
     if tokens.get(&focus_token).map(|t|t.pos.as_str())!=Some("PRON"){
@@ -4259,14 +4263,25 @@ fn materialize_native_binding_bridge(
         run_ref text NOT NULL,document_ref text NOT NULL,snapshot_ref text NOT NULL,
         relation_ref text NOT NULL,payload jsonb NOT NULL,
         PRIMARY KEY(run_ref,document_ref,snapshot_ref,relation_ref))")?;
-    for r in &relation_reductions{
+    if reduction_input_keys.len()!=relation_reductions.len(){return Err(NativeNumericAuditError::ForeignSource);}
+    for (r,input_key) in relation_reductions.iter().zip(&reduction_input_keys){
         let payload=serde_json::to_value(r).map_err(|_|NativeNumericAuditError::ForeignSource)?;
-        tx.execute("INSERT INTO execution.slr_native_relation_reduction(run_ref,document_ref,snapshot_ref,relation_ref,payload)
-            VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",&[&run_ref,&doc,&snapshot,&r.relation_ref,&payload])?;
-        let stored:serde_json::Value=tx.query_one("SELECT payload FROM execution.slr_native_relation_reduction
+        let payload_digest=original_relation_digest(&payload)?;
+        tx.execute("INSERT INTO execution.slr_native_relation_reduction AS existing
+            (run_ref,document_ref,snapshot_ref,relation_ref,payload,input_sha256,payload_sha256)
+            VALUES($1,$2,$3,$4,$5,$6,$7)
+            ON CONFLICT(run_ref,document_ref,snapshot_ref,relation_ref) DO UPDATE
+              SET input_sha256=EXCLUDED.input_sha256,payload_sha256=EXCLUDED.payload_sha256
+            WHERE existing.input_sha256 IS NULL AND existing.payload_sha256 IS NULL AND existing.payload=EXCLUDED.payload",
+            &[&run_ref,&doc,&snapshot,&r.relation_ref,&payload,input_key,&payload_digest])?;
+        let stored=tx.query_one("SELECT payload,input_sha256,payload_sha256 FROM execution.slr_native_relation_reduction
             WHERE run_ref=$1 AND document_ref=$2 AND snapshot_ref=$3 AND relation_ref=$4",
-            &[&run_ref,&doc,&snapshot,&r.relation_ref])?.get(0);
-        if stored!=payload{return Err(NativeNumericAuditError::ForeignSource);}
+            &[&run_ref,&doc,&snapshot,&r.relation_ref])?;
+        if stored.get::<_,serde_json::Value>(0)!=payload
+            ||stored.get::<_,Option<String>>(1).as_deref()!=Some(input_key.as_str())
+            ||stored.get::<_,Option<String>>(2).as_deref()!=Some(payload_digest.as_str()){
+            return Err(NativeNumericAuditError::ForeignSource);
+        }
     }
     if let Some(q)=&question_mode{
         let name=format!("native-question-mode:{}",bridge_digest(&(run_ref,doc,q))?);
@@ -4467,7 +4482,7 @@ fn materialize_native_binding_bridge(
     if uncovered>0{unresolved.push("relation_prefix_parser_coverage_incomplete");}
     Ok(NativeBindingBridgeReceipt{
         snapshot_ref:snapshot,source_parser_tokens:tokens.len(),anchors:anchors.len(),mention_anchors,
-        relation_anchors,native_relation_reductions:relation_reductions.len(),
+        relation_anchors,native_relation_reductions:relation_reductions.len(),reused_relation_reductions,
         native_role_reductions:relation_reductions.iter().map(|r|r.role_factors.len()).sum(),
         native_action_metadata_reductions:relation_reductions.iter().filter(|r|r.action_meta.is_some()).count(),native_relation_algebra_rows:relation_algebra_rows,
         original_relation_packet,numeric_relation_factors_inserted,numeric_relation_objects_inserted,
@@ -4865,7 +4880,7 @@ fn probe_parser_witness_withdrawals(
 // factor graph only in a nested rollback acceptance transaction. This is not
 // a full relational bundle (action metadata, modifiers, temporal and spatial
 // families still need original producer parity).
-#[derive(Debug,Clone)]
+#[derive(Debug,Clone,Serialize)]
 struct NativeRelationToken{
     id:i64,region:i64,lemma_id:i64,head:i64,start:i64,end:i64,
     orth:String,lemma:String,pos:String,dep:String,
@@ -5104,9 +5119,9 @@ fn original_binding_factor_ref(doc:&str,relation_id:&str,role:&str,binding:&serd
     Ok(format!("factor:{}",original_relation_digest(&key)?))
 }
 
-#[derive(Debug,Clone,Serialize)]
+#[derive(Debug,Clone,Serialize,serde::Deserialize)]
 struct NativeOriginalRelationReference {
-    scope:&'static str,
+    scope:String,
     relation_id:String,
     reconstructed_relation_ref:String,
     reconstructed_root_factor_ref:String,
@@ -5125,7 +5140,7 @@ fn original_relation_reference(doc:&str,grammar:&str,index:usize,kind:&str,
         &serde_json::json!({"document_ref":doc,"relation":relation}))?);
     let factor_ref=format!("factor:{}",original_relation_digest(
         &serde_json::json!({"document_ref":doc,"declaration_ref":grammar,"relation_id":id}))?);
-    Ok(NativeOriginalRelationReference{scope:"supplied_original_parser_prefix",relation_id:id,
+    Ok(NativeOriginalRelationReference{scope:"supplied_original_parser_prefix".into(),relation_id:id,
         reconstructed_relation_ref:relation_ref,reconstructed_root_factor_ref:factor_ref,
         original_relation_payload:relation,atom_token_inverse,atom_span_refs:BTreeMap::new(),
         atom_payloads:BTreeMap::new(),independently_compared:false})
@@ -5163,6 +5178,7 @@ struct NativeRelationReductionRow {
 }
 // Named receipt coordinates prevent the raw parser ABI (TAG, lemma, POS,
 // dependency and span) from being shifted when a field is added.
+#[derive(Serialize)]
 struct NativeRelationParserReceipt {
     morph_json: Option<String>,
     tag_origin_id: i16,
@@ -8088,10 +8104,57 @@ fn assemble_original_relation_packet(doc:&str,sha:&str,revision:&str,parser_run:
         whole_document_parity_paid:false},packet))
 }
 
+// The existing relation-reduction owner also indexes exact producer inputs.
+ // No extra copy of reduction payloads is needed for compatible reuse.
+fn native_relation_reduction_reuse_installed(tx:&mut postgres::Transaction<'_>)
+    ->Result<bool,NativeNumericAuditError>{
+    Ok(tx.query_one("SELECT to_regclass('execution.slr_native_relation_reduction_input_idx') IS NOT NULL
+      AND (SELECT count(*)=2 FROM pg_attribute
+           WHERE attrelid=to_regclass('execution.slr_native_relation_reduction')
+             AND attname IN('input_sha256','payload_sha256') AND NOT attisdropped)",&[])?.get(0))
+}
+fn ensure_native_relation_reduction_reuse(tx:&mut postgres::Transaction<'_>)
+    ->Result<(),NativeNumericAuditError>{
+    if native_relation_reduction_reuse_installed(tx)?{return Ok(());}
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext('slr-native-relation-reduction-reuse:v1'))",&[])?;
+    if !native_relation_reduction_reuse_installed(tx)?{
+        tx.batch_execute("CREATE TABLE IF NOT EXISTS execution.slr_native_relation_reduction(
+            run_ref text NOT NULL,document_ref text NOT NULL,snapshot_ref text NOT NULL,
+            relation_ref text NOT NULL,payload jsonb NOT NULL,
+            PRIMARY KEY(run_ref,document_ref,snapshot_ref,relation_ref));
+            ALTER TABLE execution.slr_native_relation_reduction ADD COLUMN IF NOT EXISTS input_sha256 text;
+            ALTER TABLE execution.slr_native_relation_reduction ADD COLUMN IF NOT EXISTS payload_sha256 text;
+            CREATE INDEX IF NOT EXISTS slr_native_relation_reduction_input_idx
+              ON execution.slr_native_relation_reduction(run_ref,document_ref,input_sha256)
+              WHERE input_sha256 IS NOT NULL")?;
+    }
+    Ok(())
+}
+fn reopen_reused_native_relation_reduction(payload:serde_json::Value,relation:&ProjectedRelation,
+    index:usize,relation_ref:&str)->Result<NativeRelationReductionRow,NativeNumericAuditError>{
+    let (grammar_ref,factor_type,candidate_type,residuals)=relation_declaration(relation.relation_type)
+        .ok_or(NativeNumericAuditError::ForeignSource)?;
+    let cross:NativeOriginalRelationReference=serde_json::from_value(payload["original_reference_crosswalk"].clone())
+        .map_err(|_|NativeNumericAuditError::ForeignSource)?;
+    if cross.scope!="supplied_original_parser_prefix"||cross.relation_id!=format!("e{}",index+1)||cross.independently_compared{
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
+    let row=NativeRelationReductionRow{relation_ref:relation_ref.to_owned(),projected_relation_ordinal:index+1,
+        original_reference_crosswalk:cross,relation:relation.clone(),grammar_ref,factor_type,candidate_type,
+        residuals:residuals.to_vec(),action_meta:serde_json::from_value(payload["action_meta"].clone())
+            .map_err(|_|NativeNumericAuditError::ForeignSource)?,
+        original_action_feature_factor_ref:serde_json::from_value(payload["original_action_feature_factor_ref"].clone())
+            .map_err(|_|NativeNumericAuditError::ForeignSource)?,
+        role_factors:serde_json::from_value(payload["role_factors"].clone()).map_err(|_|NativeNumericAuditError::ForeignSource)?};
+    if serde_json::to_value(&row).map_err(|_|NativeNumericAuditError::ForeignSource)?!=payload{
+        return Err(NativeNumericAuditError::ForeignSource);
+    }
+    Ok(row)
+}
 fn native_relation_reductions(
     tx:&mut postgres::Transaction<'_>,run:&str,doc:&str,tokens:&[NativeRelationToken],
     relations:&[ProjectedRelation],
-)->Result<(Vec<NativeRelationReductionRow>,Option<serde_json::Value>,usize),NativeNumericAuditError>{
+)->Result<(Vec<NativeRelationReductionRow>,Vec<String>,usize,Option<serde_json::Value>,usize),NativeNumericAuditError>{
     let wanted=tokens.iter().map(|t|t.id).collect::<Vec<_>>();
     let rows=tx.query("SELECT t.token_id,p.morph_json,p.tag_origin_id,p.tag,p.lemma,p.pos,p.dependency,p.orth,p.start_char,p.end_char
         FROM execution.slr_native_parser_sentence_receipt r
@@ -8112,17 +8175,51 @@ fn native_relation_reductions(
             return Err(NativeNumericAuditError::ForeignSource);
         }
     }
-    let mut out=Vec::new();
+    // The original global atom allocation is a forward fold. Bind each
+    // reusable reduction to its actual incoming allocation image and ordinal,
+    // not just the lexical relation or the containing sentence.
     let mut original_atoms=BTreeMap::new();
+    let mut work=Vec::new();
     for (index,relation) in relations.iter().enumerate(){
+        let atom_roles=original_relation_atom_ids(relation,&mut original_atoms);
+        let ids=atom_roles.iter().map(|(_,id,_)|*id).chain([relation.head_token_id]).collect::<BTreeSet<_>>();
+        let input=ids.iter().map(|id|Ok((*id,*by_id.get(id).ok_or(NativeNumericAuditError::ForeignSource)?,
+            raw.get(id).ok_or(NativeNumericAuditError::ForeignSource)?)))
+            .collect::<Result<Vec<_>,NativeNumericAuditError>>()?;
+        let key=bridge_digest(&("SensibLaw:f9c4670e:native-relation-reduction-input:v1",run,doc,index+1,relation,&atom_roles,input))?;
+        work.push((key,atom_roles));
+    }
+    let input_keys=work.iter().map(|(k,_)|k.clone()).collect::<Vec<_>>();
+    let mut cached=BTreeMap::new();
+    if !input_keys.is_empty()&&native_relation_reduction_reuse_installed(tx)?{
+        let hits=tx.query("SELECT DISTINCT ON (input_sha256) input_sha256,payload,payload_sha256,
+            min(payload_sha256) OVER(PARTITION BY input_sha256),max(payload_sha256) OVER(PARTITION BY input_sha256)
+          FROM execution.slr_native_relation_reduction
+          WHERE run_ref=$1 AND document_ref=$2 AND input_sha256=ANY($3::text[])
+          ORDER BY input_sha256,snapshot_ref",&[&run,&doc,&input_keys])?;
+        for hit in hits{
+            let key:String=hit.get(0);let payload:serde_json::Value=hit.get(1);
+            let digest:Option<String>=hit.get(2);
+            if digest.as_deref()!=Some(original_relation_digest(&payload)?.as_str())
+                ||digest!=hit.get::<_,Option<String>>(3)||digest!=hit.get::<_,Option<String>>(4){
+                return Err(NativeNumericAuditError::ForeignSource);
+            }
+            cached.insert(key,payload);
+        }
+    }
+    let mut out=Vec::new();let mut reused=0usize;
+    for (index,(relation,(input_key,atom_roles))) in relations.iter().zip(work).enumerate(){
+        let relation_ref=format!("native-projected-relation:{}",bridge_digest(&(run,doc,relation))?);
+        if let Some(payload)=cached.remove(&input_key){
+            out.push(reopen_reused_native_relation_reduction(payload,relation,index,&relation_ref)?);
+            reused+=1;continue;
+        }
         let (grammar_ref,factor_type,candidate_type,residuals)=relation_declaration(relation.relation_type)
             .ok_or(NativeNumericAuditError::ForeignSource)?;
-        let relation_ref=format!("native-projected-relation:{}",bridge_digest(&(run,doc,relation))?);
         let head=by_id.get(&relation.head_token_id).ok_or(NativeNumericAuditError::ForeignSource)?;
         let action_meta=if relation.relation_type=="predicate"{
             Some(original_relation_action_metadata(raw[&head.id].morph_json.as_deref(),&head.orth,&head.dep)?)
         }else{None};
-        let atom_roles=original_relation_atom_ids(relation,&mut original_atoms);
         let inverse=atom_roles.iter().map(|(atom,id,_)|(atom.clone(),*id)).collect::<BTreeMap<_,_>>();
         let mut original_roles=atom_roles.iter().map(|(atom,_,role)|serde_json::json!({"role":role,"atom":atom})).collect::<Vec<_>>();
         if let Some(meta)=&action_meta{original_roles.push(serde_json::json!({"role":"action_meta","value":meta}));}
@@ -8198,7 +8295,7 @@ fn native_relation_reductions(
             break;
         }
     }
-    Ok((out,question,missing_tags))
+    Ok((out,input_keys,reused,question,missing_tags))
 }
 #[derive(Debug,Clone,Serialize)]
 pub struct NativeTypedRelationProofBridge{
