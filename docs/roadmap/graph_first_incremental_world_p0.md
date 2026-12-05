@@ -868,3 +868,8 @@ Native jmd-admit-indexed-available MANIFEST WORK_REF --commit derives the compat
 ## Pre-run late-registration catch-up frontier
 
 `catchup-indexed-registered-work C G OP AFTER_DEMAND LIMIT --commit` derives bounded pending late work from the actual protected open registry minus existing nominations, matching only article revisions or retained candidate entity keys. It reuses the same selected native nomination receiver with exact revision/digest validation under one serializable campaign lock. Foreign or missing exact revisions stay held; no candidate adjacency as formal authority. Cursor is an observation for bounded paging, never a second ledger. Full operation traversal/automatic registry event fanout remains distinct, including earlier-page arrivals, which require a fresh pass. No new queue or table. Source only.
+
+
+## Pre-run native registered numerical dispatch
+
+`dispatch-indexed-numeric C G OP --commit` selects an actual pending H6 work item with completed H3 against the exact source-only published operation, original registered source interval, source bytes/hash and numeric parser source/demand coordinates. Reuses original guarded H6 producer and advisory lock; checks current reviewed source selection before and after. Unsupported H3/H9, multi-demand scopes, missing registrations and stale source selection remain held. Report pending horizon counts; no false numeric closure. One source-scoped bounded unit, no new queue or authority. General changed-output transitive dispatch and all H3/H9 producers remain outstanding. Source-written only.

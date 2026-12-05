@@ -2104,6 +2104,74 @@ pub(crate) fn advance_registered_native_h6_tx(
         "current_validity":after,"candidate_only":true,"typed_coverage_paid":false,"formal_payment_paid":false}))
 }
 
+/// One bounded dispatch from the actual registered numerical queue.
+/// The original H6 producer owns acknowledgement. No generic closure is
+/// inferred from no ready H6 row, and unsupported H3/H9 debt stays pending.
+pub fn dispatch_indexed_registered_numeric(config:&crate::DatabaseConfig,c:&str,g:&str,op:&str)->Result<serde_json::Value,String>{
+    use serde_json::json;
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(|e|e.to_string())?;
+    let pg=|e:postgres::Error|e.to_string();
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(pg)?;
+    let scope=tx.query_opt("SELECT w.binding->>'source_revision_ref',w.binding->>'parser_run_ref'
+        FROM ingest.source_report_provider_workset w JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
+        WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND w.operation_ref=$3 AND s.source_published",
+        &[&c,&g,&op]).map_err(pg)?.ok_or("missing sealed indexed source operation")?;
+    let revision:String=scope.get(0);let parser:String=scope.get(1);
+    let installed=tx.query_one("SELECT to_regclass('execution.slr_native_consumer_source_interval') IS NOT NULL,
+      to_regclass('execution.semantic_pnf_consumer_horizon_work_queue') IS NOT NULL",&[]).map_err(pg)?;
+    if !installed.get::<_,bool>(0){
+        tx.rollback().map_err(pg)?;
+        return Ok(json!({"status":"held_missing_registered_numeric_interval_owner","operation_ref":op,
+            "numeric_closure_paid":false,"candidate_only":true}));
+    }
+    if !installed.get::<_,bool>(1){return Err("partial registered numeric schema".into());}
+    let counts=tx.query("SELECT q.horizon,count(*)::bigint
+        FROM execution.semantic_pnf_consumer_horizon_work_queue q
+        WHERE q.consumer_ref=$1 AND q.work_state=1 AND EXISTS(
+          SELECT 1 FROM execution.slr_native_consumer_source_interval i
+          WHERE i.demand_id=q.demand_id AND i.consumer_ref=q.consumer_ref
+            AND i.query_ref=q.query_ref AND i.policy_ref=q.policy_ref
+            AND i.source_revision_ref=$2 AND i.parser_run_ref=$3)
+        GROUP BY q.horizon ORDER BY q.horizon",&[&c,&revision,&parser]).map_err(pg)?
+        .into_iter().map(|r|json!({"horizon":r.get::<_,i16>(0),"pending":r.get::<_,i64>(1)})).collect::<Vec<_>>();
+    let row=tx.query_opt("SELECT DISTINCT i.demand_id,i.run_ref,i.document_ref,i.query_ref,i.policy_ref
+        FROM execution.slr_native_consumer_source_interval i
+        JOIN execution.semantic_pnf_consumer_horizon_work_queue q USING(demand_id,consumer_ref,query_ref,policy_ref)
+        JOIN ingest.generic_source_revision gs ON gs.source_revision_ref=i.source_revision_ref
+        JOIN execution.semantic_parser_source p ON p.run_ref=i.run_ref AND p.document_ref=i.document_ref
+        JOIN execution.semantic_pnf_demand d USING(demand_id)
+        JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+        WHERE i.consumer_ref=$1 AND i.source_revision_ref=$2 AND i.parser_run_ref=$3
+          AND q.horizon=6 AND q.work_state=1 AND gs.document_ref=i.document_ref
+          AND gs.content_digest_ref='sha256:'||i.source_sha256 AND encode(p.content_sha256,'hex')=i.source_sha256
+          AND r.run_ref=i.run_ref AND r.document_ref=i.document_ref
+          AND EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue h3
+            WHERE h3.demand_id=q.demand_id AND h3.consumer_ref=q.consumer_ref AND h3.query_ref=q.query_ref
+              AND h3.policy_ref=q.policy_ref AND h3.horizon=3 AND h3.work_state=2)
+        ORDER BY i.demand_id,i.run_ref,i.document_ref,i.query_ref,i.policy_ref LIMIT 1",
+        &[&c,&revision,&parser]).map_err(pg)?;
+    let Some(row)=row else{
+        tx.rollback().map_err(pg)?;
+        return Ok(json!({"status":"no_eligible_registered_h6_step","operation_ref":op,"pending_horizons":counts,
+            "numeric_closure_paid":false,"candidate_only":true}));
+    };
+    let demand:i64=row.get(0);let run:String=row.get(1);let doc:String=row.get(2);
+    let query:String=row.get(3);let policy:String=row.get(4);
+    if let Err(reason)=crate::generic_source_content_store::check_scoped_source_selection_tx(&mut tx,c,&query,&policy,&revision){
+        tx.rollback().map_err(pg)?;
+        return Ok(json!({"status":"held_source_selection","reason":reason,"operation_ref":op,"demand_id":demand,
+            "pending_horizons":counts,"numeric_closure_paid":false,"candidate_only":true}));
+    }
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))",&[&run,&doc]).map_err(pg)?;
+    let result=advance_registered_native_h6_tx(&mut tx,demand,&run,&doc,c,&query,&policy).map_err(|e|e.to_string())?;
+    crate::generic_source_content_store::check_scoped_source_selection_tx(&mut tx,c,&query,&policy,&revision)?;
+    tx.commit().map_err(pg)?;
+    Ok(json!({"status":"registered_numeric_step_observed","operation_ref":op,"source_revision_ref":revision,
+        "query_ref":query,"policy_ref":policy,"pending_horizons_before":counts,"step":result,
+        "numeric_closure_paid":false,"candidate_only":true}))
+}
+
 fn process_original_native_consumer_horizons(
     tx:&mut postgres::Transaction<'_>,demand:i64,run_ref:&str,answer:&NativeSourceLocalAnswer,
     represented_slice_drained:bool,inputs_changed:bool,nonmonotone:bool,

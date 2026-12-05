@@ -634,6 +634,11 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             result["provider_called"]=json!(false);
             emit(result)
         }
+        "dispatch-indexed-numeric"=>{
+            if a.len()!=6||a[5]!="--commit"{return Err("dispatch-indexed-numeric CONSUMER CAMPAIGN OPERATION --commit".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::dispatch_indexed_registered_numeric(&db,&a[2],&a[3],&a[4])?)
+        }
         "catchup-indexed-registered-work"=>{
             if a.len()!=8||a[7]!="--commit"{return Err("catchup-indexed-registered-work CONSUMER CAMPAIGN OPERATION AFTER_DEMAND LIMIT --commit".into());}
             let db=load_database_config(None)?;
