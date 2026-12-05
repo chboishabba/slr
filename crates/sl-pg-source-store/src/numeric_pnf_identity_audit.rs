@@ -1792,7 +1792,8 @@ fn reconcile_native_h3_validity(tx:&mut postgres::Transaction<'_>,demand:i64)
 fn native_h3_owner_inventory(tx:&mut postgres::Transaction<'_>,demand:i64)
     ->Result<NativeH3OwnerInventory,NativeNumericAuditError>{
     let rows=tx.query("SELECT e.evidence_id,
-      (e.evidence_ref LIKE 'planner-membership:%' OR e.evidence_kind='candidate_generation'
+      (e.evidence_ref LIKE 'planner-membership:%'
+         OR (e.evidence_kind='candidate_generation' AND e.provenance_ref IS DISTINCT FROM 'native-occurrence-transport:v1')
          OR e.provenance_ref='semantic_pnf_demand_candidate') IS TRUE AS planner,
       (e.evidence_ref='planner-membership:'||e.target_kind::text||':'||e.target_id::text
          AND e.evidence_kind='candidate_generation'
@@ -2030,6 +2031,12 @@ pub(crate) fn advance_registered_native_h6_tx(
     tx:&mut postgres::Transaction<'_>,demand:i64,run_ref:&str,document_ref:&str,
     consumer:&str,query:&str,policy:&str,
 )->Result<serde_json::Value,NativeNumericAuditError>{
+    advance_registered_native_h6_revalidated_tx(tx,demand,run_ref,document_ref,consumer,query,policy,false)
+}
+fn advance_registered_native_h6_revalidated_tx(
+    tx:&mut postgres::Transaction<'_>,demand:i64,run_ref:&str,document_ref:&str,
+    consumer:&str,query:&str,policy:&str,native_revalidated:bool,
+)->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::json;
     let row=tx.query_one("SELECT r.run_id,r.document_id FROM execution.semantic_pnf_demand d
         JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
@@ -2054,7 +2061,7 @@ pub(crate) fn advance_registered_native_h6_tx(
     if !h3_outcome{return Ok(held("held_original_h3_residual_not_current"));}
     ensure_native_h6_current_authority(tx,demand)?;
     let h3=native_h3_owner_inventory(tx,demand)?;
-    if !h3.known_owner_inventory_exact||h3.native_owned_atom_count!=0||!h3.other_owner_evidence_ids.is_empty(){
+    if !h3.known_owner_inventory_exact||(!native_revalidated&&h3.native_owned_atom_count!=0)||!h3.other_owner_evidence_ids.is_empty(){
         return Ok(held("held_h3_requires_original_producer_revalidation"));
     }
     let authority_free:bool=tx.query_one("SELECT execution.slr_native_candidate_only_authority_absent($1)",&[&demand])?.get(0);
@@ -2139,6 +2146,90 @@ fn advance_registered_planner_h3_tx(tx:&mut postgres::Transaction<'_>,demand:i64
     if !advanced{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
     Ok(json!({"status":"registered_planner_h3_reentered","demand_id":demand,"h3_processed":true,
         "candidate_only":true,"typed_coverage_paid":false,"formal_payment_paid":false}))
+}
+
+/// Recover only the original source-specific native producer's exact focus.
+/// This is the same anaphor contract as the historical source-answer route;
+/// unsupported producer classes remain explicit residuals.
+fn registered_native_anaphor_focus(tx:&mut postgres::Transaction<'_>,demand:i64,run:&str,doc:&str,sha:&str)
+    ->Result<Option<(i64,i64,i64)>,NativeNumericAuditError>{
+    let rows=tx.query("SELECT DISTINCT d.source_object_id,t.token_id,t.start_char
+        FROM execution.semantic_pnf_demand d
+        JOIN execution.semantic_pnf_anaphor_projection_constant k ON k.singleton AND k.anaphor_residual_type_symbol_id=d.residual_type_symbol_id
+        JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+        JOIN execution.semantic_parser_source src ON src.run_ref=r.run_ref AND src.document_ref=r.document_ref
+        JOIN execution.semantic_pnf_object_token_support os ON os.object_id=d.source_object_id
+        JOIN execution.semantic_parser_token t ON t.token_id=os.token_id AND t.run_ref=r.run_ref
+          AND t.document_ref=r.document_ref AND t.representation_version=2
+        JOIN execution.semantic_symbol pos ON pos.symbol_id=t.pos_symbol_id
+        JOIN execution.semantic_symbol orth ON orth.symbol_id=t.orth_symbol_id
+        JOIN execution.semantic_pnf_demand_open_world_state ow ON ow.demand_id=d.demand_id
+        WHERE d.demand_id=$1 AND r.run_ref=$2 AND r.document_ref=$3 AND encode(src.content_sha256,'hex')=$4
+          AND pos.symbol_text='PRON' AND orth.symbol_text='he'
+          AND d.expected_target_kind=1 AND d.recency_class=3 AND d.state IN(1,3) AND ow.outside_model_possible
+          AND NOT EXISTS(SELECT 1 FROM execution.semantic_pnf_identity_witness w
+            JOIN execution.semantic_pnf_identity_witness_admission a ON a.witness_id=w.witness_id AND a.admission_state=2
+            WHERE w.demand_id=d.demand_id)",&[&demand,&run,&doc,&sha])?;
+    Ok(if rows.len()==1{Some((rows[0].get(0),rows[0].get(1),rows[0].get(2)))}else{None})
+}
+fn reenter_registered_native_anaphor_tx(tx:&mut postgres::Transaction<'_>,demand:i64,run:&str,doc:&str,sha:&str,
+    consumer:&str,query:&str,policy:&str,focus:(i64,i64,i64),complete_h3:bool)
+    ->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    ensure_native_h6_current_authority(tx,demand)?;
+    let free:bool=tx.query_one("SELECT execution.slr_native_candidate_only_authority_absent($1)",&[&demand])?.get(0);
+    if !free{return Ok(json!({"status":"held_original_authority_revalidation_required","h3_processed":false,"native_h3_revalidated":false}));}
+    tx.batch_execute("CREATE TEMP TABLE slr_native_h3_desired(evidence_id bigint PRIMARY KEY) ON COMMIT DROP")?;
+    let slice=prepare_native_anaphor_slice(tx,run,doc,sha,demand,focus.0,focus.1,focus.2,32)?;
+    let changed=slice.inputs_changed();
+    register_native_h3_dependencies(tx,demand,consumer,query,policy)?;
+    let h3_changed=reconcile_native_h3_validity(tx,demand)?;
+    let mut validity=reopen_native_h6_validity(tx,demand)?;
+    validity.native_h3_state_rows_changed=h3_changed;
+    let exact=validity.h3_owner_inventory.known_owner_inventory_exact&&validity.h3_owner_inventory.other_owner_evidence_ids.is_empty();
+    if validity.durable_nonmonotone_authority_pending&&slice.represented_slice_drained&&exact&&validity.current_projection_exact{
+        let retired:bool=tx.query_one("SELECT execution.slr_reconcile_native_candidate_only_debt($1,true,true)",&[&demand])?.get(0);
+        if retired{
+            validity.durable_nonmonotone_authority_pending=false;
+            validity.original_consumer_authority_reconciled=validity.current_stale_admissibility_event_ids.is_empty()
+                &&!validity.original_proof_or_sufficiency_revalidation_required;
+        }
+    }
+    if changed||h3_changed>0{
+        tx.execute("UPDATE execution.semantic_pnf_consumer_horizon_work_queue SET work_state=1,completed_at=NULL
+            WHERE demand_id=$1 AND consumer_ref=$2 AND query_ref=$3 AND policy_ref=$4 AND horizon IN(3,6,9) AND work_state<>1",
+            &[&demand,&consumer,&query,&policy])?;
+    }
+    if validity.state_rows_changed>0{
+        tx.execute("UPDATE execution.semantic_pnf_consumer_horizon_work_queue SET work_state=1,completed_at=NULL
+            WHERE demand_id=$1 AND consumer_ref=$2 AND query_ref=$3 AND policy_ref=$4 AND horizon IN(6,9) AND work_state<>1",
+            &[&demand,&consumer,&query,&policy])?;
+    }
+    for h in [3i16,6,9]{tx.query_one("SELECT execution.slr_refresh_native_preference($1,$2)",&[&demand,&h])?;}
+    let ready=|tx:&mut postgres::Transaction<'_>,state:i16|->Result<bool,NativeNumericAuditError>{
+        Ok(tx.query_one("SELECT EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue
+           WHERE demand_id=$1 AND consumer_ref=$2 AND query_ref=$3 AND policy_ref=$4 AND horizon=3 AND work_state=$5)",
+           &[&demand,&consumer,&query,&policy,&state])?.get(0))
+    };
+    let revalidated=slice.represented_slice_drained&&exact&&validity.current_projection_exact&&validity.original_consumer_authority_reconciled;
+    let mut processed=false;
+    if complete_h3&&revalidated&&ready(tx,1)?{
+        let row=tx.query_one("SELECT r.run_id,r.document_id FROM execution.semantic_pnf_demand d
+            JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id WHERE d.demand_id=$1 AND r.run_ref=$2 AND r.document_ref=$3",
+            &[&demand,&run,&doc])?;
+        let run_id:i64=row.get(0);let doc_id:i64=row.get(1);
+        tx.query_one("SELECT execution.slr_advance_numeric_pnf_selected_horizon($1,$2,3::smallint,$3,$4,$5,$6)",
+            &[&run_id,&doc_id,&consumer,&query,&policy,&demand])?;
+        processed=ready(tx,2)?;
+        if !processed{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
+    }
+    let stable_for_h6=revalidated&&!changed&&h3_changed==0&&ready(tx,2)?;
+    Ok(json!({"status":if processed{"registered_original_native_h3_processed"}else if stable_for_h6{"registered_original_native_h3_revalidated"}else{"held_original_native_h3_slice_or_authority"},
+        "demand_id":demand,"h3_processed":processed,"h6_processed":false,"native_h3_revalidated":stable_for_h6,
+        "native_input_changes":changed,"represented_slice_drained":slice.represented_slice_drained,
+        "remaining_untransported_count":slice.remaining,"nominal_heads_remaining":slice.nominal_heads_remaining,
+        "candidates_without_morphology_observation":slice.candidates_without_morphology_observation,
+        "current_validity":validity,"candidate_only":true,"typed_coverage_paid":false,"formal_payment_paid":false}))
 }
 
 /// H9 is an observation of the original explicit external contract and
@@ -2361,14 +2452,24 @@ fn dispatch_registered_numeric_bound_after(config:&crate::DatabaseConfig,c:&str,
           "held_before_step":held,"pending_horizons_before":counts,
           "next_after":if position+1<count{last_cursor}else{None},"numeric_closure_paid":false,"candidate_only":true}));
     }
-    let result=if horizon==3{advance_registered_planner_h3_tx(&mut tx,demand,&run,&doc,c,&query,&policy)}
-        else{advance_registered_native_h6_tx(&mut tx,demand,&run,&doc,c,&query,&policy)}.map_err(|e|e.to_string())?;
+    let focus=registered_native_anaphor_focus(&mut tx,demand,&run,&doc,&source_sha).map_err(|e|e.to_string())?;
+    let result=if let Some(focus)=focus{
+        let observed=reenter_registered_native_anaphor_tx(&mut tx,demand,&run,&doc,&source_sha,c,&query,&policy,focus,horizon==3)
+            .map_err(|e|e.to_string())?;
+        if horizon==6&&observed["native_h3_revalidated"]==true{
+            let mut h6=advance_registered_native_h6_revalidated_tx(&mut tx,demand,&run,&doc,c,&query,&policy,true).map_err(|e|e.to_string())?;
+            h6["native_h3_revalidation"]=observed;h6
+        }else{observed}
+    }else if horizon==3{advance_registered_planner_h3_tx(&mut tx,demand,&run,&doc,c,&query,&policy).map_err(|e|e.to_string())?}
+    else{advance_registered_native_h6_tx(&mut tx,demand,&run,&doc,c,&query,&policy).map_err(|e|e.to_string())?};
     crate::generic_source_content_store::check_scoped_source_selection_tx(&mut tx,c,&query,&policy,&revision)?;
     // Successful selected steps and committed validity changes publish
     // actual signed outputs through the same checked journal. Unchanged
     // output does not nominate more work.
-    let changed_validity=result["current_validity"]["state_rows_changed"].as_u64().unwrap_or(0)>0;
-    let paid=result["h3_processed"]==true||result["h6_processed"]==true
+    let changed_validity=result["current_validity"]["state_rows_changed"].as_u64().unwrap_or(0)>0
+        ||result["current_validity"]["native_h3_state_rows_changed"].as_u64().unwrap_or(0)>0
+        ||result["native_h3_revalidation"]["current_validity"]["state_rows_changed"].as_u64().unwrap_or(0)>0;
+    let paid=result["native_input_changes"]==true||result["h3_processed"]==true||result["h6_processed"]==true
         ||result["h6_evidence_inserted"].as_i64().unwrap_or(0)>0||changed_validity;
     let projection=if paid{
         let delta=record_native_identity_projection_checked_tx(&mut tx,&run,&doc,&source_sha,demand,c,&query,&policy,checker)
@@ -2414,16 +2515,7 @@ fn process_original_native_consumer_horizons(
     let consumer=answer.consumer_scope_ref;
     let query=&answer.original_review_item_ref;
     let policy=&answer.original_policy_ref;
-    // The original 110 owner accepts a consumer/query/policy scope, not
-    // a demand parameter. Reject a foreign demand registered under this key.
-    let foreign:bool=tx.query_one("SELECT EXISTS(
-        SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue w
-        JOIN execution.semantic_pnf_demand d ON d.demand_id=w.demand_id
-        JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
-        WHERE r.run_id=$1 AND r.document_id=$2 AND w.consumer_ref=$3
-          AND w.query_ref=$4 AND w.policy_ref=$5 AND w.demand_id<>$6)",
-        &[&run,&doc,&consumer,query,policy,&demand])?.get(0);
-    if foreign{return Err(NativeNumericAuditError::ForeignSource);}
+    // Existing selected m110 receiver preserves other registered fibres.
     tx.execute("INSERT INTO execution.semantic_pnf_consumer_horizon_work_queue
         (demand_id,consumer_ref,query_ref,policy_ref,horizon)
         VALUES($1,$2,$3,$4,3) ON CONFLICT DO NOTHING",
@@ -2502,8 +2594,8 @@ fn process_original_native_consumer_horizons(
     // m110's insert-only H6 cannot silently retire old positive evidence.
     if represented_slice_drained && !nonmonotone && h3_ready {
         tx.query_one("SELECT execution.slr_refresh_native_preference($1,3::smallint)",&[&demand])?;
-        tx.query_one("SELECT execution.advance_numeric_pnf_horizon_work_for_consumer($1,$2,3::smallint,$3,$4,$5)",
-            &[&run,&doc,&consumer,query,policy])?;
+        tx.query_one("SELECT execution.slr_advance_numeric_pnf_selected_horizon($1,$2,3::smallint,$3,$4,$5,$6)",
+            &[&run,&doc,&consumer,query,policy,&demand])?;
         h3_processed=!ready(tx,3)?;
         if !h3_processed{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
     }
@@ -2529,8 +2621,8 @@ fn process_original_native_consumer_horizons(
                     &[&run,&doc,&horizon,&consumer,query,policy])?;
             }
         } else {
-            tx.query_one("SELECT execution.advance_numeric_pnf_horizon_work_for_consumer($1,$2,6::smallint,$3,$4,$5)",
-                &[&run,&doc,&consumer,query,policy])?;
+            tx.query_one("SELECT execution.slr_advance_numeric_pnf_selected_horizon($1,$2,6::smallint,$3,$4,$5,$6)",
+                &[&run,&doc,&consumer,query,policy,&demand])?;
             h6_processed=!ready(tx,6)?;
             if !h6_processed{return Err(NativeNumericAuditError::AdmissionProbeInvariant);}
         }
@@ -2685,9 +2777,11 @@ fn observe_native_binding_structure(
     let focus_sentence:i64=row.get(2);
     // Locator is the original numeric parser's durable source artifact.
     // Missing/mismatched bytes leave context unknown; never use other text.
-    let text=std::fs::read(path).ok().filter(|bytes|
-        hex(&Sha256::digest(bytes))==expected_sha)
-        .and_then(|bytes|String::from_utf8(bytes).ok());
+    let text=match reopen_numeric_source_bytes(tx,document_ref,expected_sha,&path){
+        Ok(bytes)=>String::from_utf8(bytes).ok(),
+        Err(NativeNumericAuditError::ForeignSource)=>None,
+        Err(e)=>return Err(e),
+    };
     let focus=text.as_deref().and_then(|s|source_binding_context(s,focus_start));
     let rows=tx.query(
         "SELECT u.target_kind,u.target_id,min(t.start_char),
@@ -3235,6 +3329,27 @@ pub fn inspect_original_source_region_panel(config:&crate::DatabaseConfig,
         "writes_database":false}))
 }
 
+/// Reopen the original numeric source, preferring the existing canonical
+/// PG bytes. Only historical non-generic reference runs use the old locator.
+fn reopen_numeric_source_bytes(tx:&mut postgres::Transaction<'_>,doc:&str,sha:&str,locator:&str)
+    ->Result<Vec<u8>,NativeNumericAuditError>{
+    let installed:bool=tx.query_one("SELECT to_regclass('ingest.generic_source_revision') IS NOT NULL",&[])?.get(0);
+    let row=if installed{tx.query_opt("SELECT source_revision_ref FROM ingest.generic_source_revision
+        WHERE document_ref=$1 AND content_digest_ref='sha256:'||$2
+        ORDER BY source_revision_ref LIMIT 1",&[&doc,&sha])?}else{None};
+    let bytes=if let Some(row)=row{
+        let revision:String=row.get(0);
+        let (binding,text)=crate::generic_source_content_store::load_generic_text_source_on_client(tx,&revision)
+            .map_err(|e|NativeNumericAuditError::Database(e.to_string()))?;
+        if binding.document_ref!=doc||binding.content_digest_ref!=format!("sha256:{sha}"){
+            return Err(NativeNumericAuditError::ForeignSource);
+        }
+        text.into_bytes()
+    }else{std::fs::read(locator).map_err(|_|NativeNumericAuditError::ForeignSource)?};
+    if hex(&Sha256::digest(&bytes))!=sha{return Err(NativeNumericAuditError::ForeignSource);}
+    Ok(bytes)
+}
+
 fn original_mention_binding_campaign(
     tx:&mut postgres::Transaction<'_>,run_ref:&str,doc:&str,sha:&str,focus_token:i64,
     budget:usize,
@@ -3244,8 +3359,7 @@ fn original_mention_binding_campaign(
          WHERE run_ref=$1 AND document_ref=$2 AND encode(content_sha256,'hex')=$3",
          &[&run_ref,&doc,&sha])?;
     let locator:String=source.get(0);
-    let bytes=std::fs::read(locator).map_err(|_|NativeNumericAuditError::ForeignSource)?;
-    if hex(&Sha256::digest(&bytes))!=sha{return Err(NativeNumericAuditError::ForeignSource);}
+    let bytes=reopen_numeric_source_bytes(tx,doc,sha,&locator)?;
     let text=String::from_utf8(bytes).map_err(|_|NativeNumericAuditError::ForeignSource)?;
     let chars=text.chars().collect::<Vec<_>>();
     let focus=tx.query_one(
@@ -3699,8 +3813,7 @@ fn load_native_relation_prefix(
         "SELECT locator FROM execution.semantic_parser_source
          WHERE run_ref=$1 AND document_ref=$2 AND encode(content_sha256,'hex')=$3",
         &[&run_ref,&doc,&sha])?.get(0);
-    let bytes=std::fs::read(locator).map_err(|_|NativeNumericAuditError::ForeignSource)?;
-    if hex(&Sha256::digest(&bytes))!=sha{return Err(NativeNumericAuditError::ForeignSource);}
+    let bytes=reopen_numeric_source_bytes(tx,doc,sha,&locator)?;
     let source=String::from_utf8(bytes).map_err(|_|NativeNumericAuditError::ForeignSource)?;
     let chars=source.chars().collect::<Vec<_>>();
     // Global order over actual source coordinates, never sentence-local token
@@ -9918,70 +10031,40 @@ fn sync_native_partition_consumer(
         affected_queue_rows:affected,dependency_scope_start_char:0,dependency_scope_end_char:end})
 }
 
-pub fn transport_original_numeric_candidates_for_source_answer(
-    numeric_url:&str,numeric_run_ref:&str,answer:&NativeSourceLocalAnswer,
-    budget:usize,
-)->Result<NativeNumericCandidateTransportReceipt,NativeNumericAuditError>{
-    transport_original_numeric_candidates_for_source_answer_with_partition(
-        numeric_url,numeric_run_ref,answer,budget,&[])
+// Shared original occurrence/morphology/binding candidate producer. Both
+// the historical source-answer route and the registered queue call this
+// exact implementation. The caller owns the demand and desired H3 table.
+struct NativeAnaphorSlice{
+    nominal_head_objects_inserted:i64,
+    nominal_head_token_supports_inserted:i64,
+    nominal_heads_remaining:i64,
+    original_mention_binding_campaign:NativeMentionBindingCampaign,
+    ids:Vec<i64>,
+    remaining:i64,
+    count:i64,
+    open:bool,
+    morphology_observations_inserted:usize,
+    candidates_without_morphology_observation:i64,
+    native_binding_bridge:NativeBindingBridgeReceipt,
+    structural_binding:NativeBindingStructuralReceipt,
+    morphology_head_unobservable_count:usize,
+    represented_slice_drained:bool,
 }
-pub fn transport_original_numeric_candidates_for_source_answer_with_partition(
-    numeric_url:&str,numeric_run_ref:&str,answer:&NativeSourceLocalAnswer,
-    budget:usize,changes:&[crate::long_document_ingest_store::SourcePartitionChange],
-)->Result<NativeNumericCandidateTransportReceipt,NativeNumericAuditError>{
-    original_receipt_policy(answer)?;
-    if budget==0||budget>64||numeric_run_ref.trim().is_empty(){
-        return Err(NativeNumericAuditError::SourcePolicy);
+impl NativeAnaphorSlice{
+    fn inputs_changed(&self)->bool{
+        self.nominal_head_objects_inserted>0||self.nominal_head_token_supports_inserted>0||!self.ids.is_empty()
+            ||self.morphology_observations_inserted>0||self.original_mention_binding_campaign.newly_materialized_span_objects>0
+            ||self.native_binding_bridge.original_index_candidate_evidence_inserted>0
+            ||self.native_binding_bridge.numeric_relation_factors_inserted>0||self.native_binding_bridge.numeric_relation_objects_inserted>0
     }
-    let mut db=Client::connect(numeric_url,NoTls)?;
-    if std::env::var("SLR_NATIVE_BOUNDED_IDENTITY_PROBE").as_deref()==Ok("1"){
-        ensure_identity_input_capture(&mut db)?;
-    }
-    let mut tx=db.transaction()?;
-    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
-        SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='5000ms'")?;
-    tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))",
-        &[&numeric_run_ref,&answer.source_document_ref])?;
-    let rows=tx.query(
-        "SELECT DISTINCT d.demand_id,d.source_object_id,t.token_id
-         FROM execution.semantic_pnf_demand d
-         JOIN execution.semantic_pnf_anaphor_projection_constant k
-           ON k.singleton AND k.anaphor_residual_type_symbol_id=d.residual_type_symbol_id
-         JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
-         JOIN execution.semantic_parser_source src
-           ON src.run_ref=r.run_ref AND src.document_ref=r.document_ref
-         JOIN execution.semantic_pnf_object_token_support os ON os.object_id=d.source_object_id
-         JOIN execution.semantic_parser_token t ON t.token_id=os.token_id
-           AND t.run_ref=r.run_ref AND t.document_ref=r.document_ref
-           AND t.representation_version=2
-         JOIN execution.semantic_symbol pos ON pos.symbol_id=t.pos_symbol_id
-         JOIN execution.semantic_symbol orth ON orth.symbol_id=t.orth_symbol_id
-         JOIN execution.semantic_pnf_demand_open_world_state ow ON ow.demand_id=d.demand_id
-         WHERE r.run_ref=$1 AND r.document_ref=$2
-           AND encode(src.content_sha256,'hex')=$3
-           AND t.start_char=$4 AND t.end_char=$5
-           AND pos.symbol_text='PRON' AND orth.symbol_text='he'
-           AND d.expected_target_kind=1 AND d.recency_class=3
-           AND d.state IN (1,3) AND ow.outside_model_possible
-           AND NOT EXISTS (
-             SELECT 1 FROM execution.semantic_pnf_identity_witness w
-             JOIN execution.semantic_pnf_identity_witness_admission a
-               ON a.witness_id=w.witness_id AND a.admission_state=2
-             WHERE w.demand_id=d.demand_id)",
-        &[&numeric_run_ref,&answer.source_document_ref,&answer.source_content_sha256,
-          &(answer.original_focus_span[0] as i64),&(answer.original_focus_span[1] as i64)])?;
-    if rows.len()!=1{return Err(NativeNumericAuditError::SourcePolicy);}
-    let demand:i64=rows[0].get(0);
-    let source:i64=rows[0].get(1);
-    let focus_token:i64=rows[0].get(2);
-    ensure_native_h6_current_authority(&mut tx,demand)?;
-    tx.batch_execute("CREATE TEMP TABLE slr_native_h3_desired(evidence_id bigint PRIMARY KEY) ON COMMIT DROP")?;
-    let source_partition_wake=sync_native_partition_consumer(&mut tx,numeric_run_ref,answer,demand,focus_token,changes)?;
+}
+fn prepare_native_anaphor_slice(tx:&mut postgres::Transaction<'_>,numeric_run_ref:&str,doc:&str,sha:&str,
+    demand:i64,source:i64,focus_token:i64,focus_start:i64,budget:usize)->Result<NativeAnaphorSlice,NativeNumericAuditError>{
     let (nominal_head_objects_inserted,nominal_head_token_supports_inserted,nominal_heads_remaining)=
-        materialize_prior_nominal_heads(&mut tx,numeric_run_ref,&answer.source_document_ref,
-            answer.original_focus_span[0] as i64,budget)?;
+        materialize_prior_nominal_heads(tx,numeric_run_ref,doc,
+            focus_start,budget)?;
     let original_mention_binding_campaign=original_mention_binding_campaign(
-        &mut tx,numeric_run_ref,&answer.source_document_ref,&answer.source_content_sha256,focus_token,budget)?;
+        tx,numeric_run_ref,doc,sha,focus_token,budget)?;
     // Materialize the exact existing occurrence relation. Recency is the only
     // exclusion here: morphology/quotation/type refinement is not proved yet.
     // Lack of a live occurrence object is not negative evidence.
@@ -10001,8 +10084,8 @@ pub fn transport_original_numeric_candidates_for_source_answer_with_partition(
          HAVING bool_and(t.run_ref=$1 AND t.document_ref=$2
                        AND t.representation_version=2)
             AND max(t.end_char)<=$4",
-        &[&numeric_run_ref,&answer.source_document_ref,&source,
-          &(answer.original_focus_span[0] as i64)])?;
+        &[&numeric_run_ref,doc,&source,
+          &(focus_start)])?;
     tx.execute(
         "CREATE TEMP TABLE native_numeric_transport_delta ON COMMIT DROP AS
          SELECT p.* FROM native_numeric_transport_possible p
@@ -10064,11 +10147,11 @@ pub fn transport_original_numeric_candidates_for_source_answer_with_partition(
          WHERE demand_id=$1",&[&demand])?.get(0);
     if !open{return Err(NativeNumericAuditError::SourcePolicy);}
     let (morphology_observations_inserted,candidates_without_morphology_observation)=
-        refine_original_numeric_morphology(&mut tx,demand,focus_token,numeric_run_ref,&answer.source_document_ref,budget)?;
-    let native_binding_bridge=materialize_native_binding_bridge(&mut tx,numeric_run_ref,
-        &answer.source_document_ref,&answer.source_content_sha256,focus_token,demand,&original_mention_binding_campaign)?;
-    let structural_binding=observe_native_binding_structure(&mut tx,demand,focus_token,
-        numeric_run_ref,&answer.source_document_ref,&answer.source_content_sha256)?;
+        refine_original_numeric_morphology(tx,demand,focus_token,numeric_run_ref,doc,budget)?;
+    let native_binding_bridge=materialize_native_binding_bridge(tx,numeric_run_ref,
+        doc,sha,focus_token,demand,&original_mention_binding_campaign)?;
+    let structural_binding=observe_native_binding_structure(tx,demand,focus_token,
+        numeric_run_ref,doc,sha)?;
     // Only run the document-scoped original admission probe after bounded
     // occurrence/morphology work is drained. This is still not typed coverage.
     let morphology_head_unobservable_count=structural_binding.observations.iter()
@@ -10079,6 +10162,71 @@ pub fn transport_original_numeric_candidates_for_source_answer_with_partition(
         &&candidates_without_morphology_observation==0
         &&original_mention_binding_campaign.spans_without_exact_objects==0
         &&original_mention_binding_campaign.prefix_uncovered_nonwhitespace==0;
+
+    Ok(NativeAnaphorSlice{nominal_head_objects_inserted,nominal_head_token_supports_inserted,nominal_heads_remaining,original_mention_binding_campaign,ids,remaining,count,open,morphology_observations_inserted,candidates_without_morphology_observation,native_binding_bridge,structural_binding,morphology_head_unobservable_count,represented_slice_drained})
+}
+
+pub fn transport_original_numeric_candidates_for_source_answer(
+    numeric_url:&str,numeric_run_ref:&str,answer:&NativeSourceLocalAnswer,
+    budget:usize,
+)->Result<NativeNumericCandidateTransportReceipt,NativeNumericAuditError>{
+    transport_original_numeric_candidates_for_source_answer_with_partition(
+        numeric_url,numeric_run_ref,answer,budget,&[])
+}
+pub fn transport_original_numeric_candidates_for_source_answer_with_partition(
+    numeric_url:&str,numeric_run_ref:&str,answer:&NativeSourceLocalAnswer,
+    budget:usize,changes:&[crate::long_document_ingest_store::SourcePartitionChange],
+)->Result<NativeNumericCandidateTransportReceipt,NativeNumericAuditError>{
+    original_receipt_policy(answer)?;
+    if budget==0||budget>64||numeric_run_ref.trim().is_empty(){
+        return Err(NativeNumericAuditError::SourcePolicy);
+    }
+    let mut db=Client::connect(numeric_url,NoTls)?;
+    if std::env::var("SLR_NATIVE_BOUNDED_IDENTITY_PROBE").as_deref()==Ok("1"){
+        ensure_identity_input_capture(&mut db)?;
+    }
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+        SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='5000ms'")?;
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))",
+        &[&numeric_run_ref,&answer.source_document_ref])?;
+    let rows=tx.query(
+        "SELECT DISTINCT d.demand_id,d.source_object_id,t.token_id
+         FROM execution.semantic_pnf_demand d
+         JOIN execution.semantic_pnf_anaphor_projection_constant k
+           ON k.singleton AND k.anaphor_residual_type_symbol_id=d.residual_type_symbol_id
+         JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+         JOIN execution.semantic_parser_source src
+           ON src.run_ref=r.run_ref AND src.document_ref=r.document_ref
+         JOIN execution.semantic_pnf_object_token_support os ON os.object_id=d.source_object_id
+         JOIN execution.semantic_parser_token t ON t.token_id=os.token_id
+           AND t.run_ref=r.run_ref AND t.document_ref=r.document_ref
+           AND t.representation_version=2
+         JOIN execution.semantic_symbol pos ON pos.symbol_id=t.pos_symbol_id
+         JOIN execution.semantic_symbol orth ON orth.symbol_id=t.orth_symbol_id
+         JOIN execution.semantic_pnf_demand_open_world_state ow ON ow.demand_id=d.demand_id
+         WHERE r.run_ref=$1 AND r.document_ref=$2
+           AND encode(src.content_sha256,'hex')=$3
+           AND t.start_char=$4 AND t.end_char=$5
+           AND pos.symbol_text='PRON' AND orth.symbol_text='he'
+           AND d.expected_target_kind=1 AND d.recency_class=3
+           AND d.state IN (1,3) AND ow.outside_model_possible
+           AND NOT EXISTS (
+             SELECT 1 FROM execution.semantic_pnf_identity_witness w
+             JOIN execution.semantic_pnf_identity_witness_admission a
+               ON a.witness_id=w.witness_id AND a.admission_state=2
+             WHERE w.demand_id=d.demand_id)",
+        &[&numeric_run_ref,&answer.source_document_ref,&answer.source_content_sha256,
+          &(answer.original_focus_span[0] as i64),&(answer.original_focus_span[1] as i64)])?;
+    if rows.len()!=1{return Err(NativeNumericAuditError::SourcePolicy);}
+    let demand:i64=rows[0].get(0);
+    let source:i64=rows[0].get(1);
+    let focus_token:i64=rows[0].get(2);
+    ensure_native_h6_current_authority(&mut tx,demand)?;
+    tx.batch_execute("CREATE TEMP TABLE slr_native_h3_desired(evidence_id bigint PRIMARY KEY) ON COMMIT DROP")?;
+    let source_partition_wake=sync_native_partition_consumer(&mut tx,numeric_run_ref,answer,demand,focus_token,changes)?;
+    let NativeAnaphorSlice{nominal_head_objects_inserted,nominal_head_token_supports_inserted,nominal_heads_remaining,original_mention_binding_campaign,ids,remaining,count,open,morphology_observations_inserted,candidates_without_morphology_observation,native_binding_bridge,structural_binding,morphology_head_unobservable_count,represented_slice_drained}=prepare_native_anaphor_slice(&mut tx,numeric_run_ref,
+        &answer.source_document_ref,&answer.source_content_sha256,demand,source,focus_token,answer.original_focus_span[0] as i64,budget)?;
     let identity_execution_replay=if represented_slice_drained{
         try_native_identity_execution_replay(&mut tx,numeric_run_ref,answer)?
     }else{None};
