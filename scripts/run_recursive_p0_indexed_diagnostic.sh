@@ -52,6 +52,9 @@ stage(){ local label="$1";shift; printf '[slr-preflight] %s\n' "$label" >&2
   mv "$OUT/$label.json.tmp" "$OUT/$label.json"; }
 # Fresh observation files only; never consume a stale previous report.
 rm -f "$OUT/diagnostic.json"
+if [[ "$mode" == --indexed-cycle ]];then
+  rm -f "$OUT/cycle.json" "$OUT"/cycle-*.json "$OUT"/cycle-*.json.tmp "$OUT"/cycle-*.stderr.log
+fi
 stage pg-before "$DRIVER" "$scratch/a" inspect-indexed-pg
 jq -e '.required_relations_readable==true' "$OUT/pg-before.json" >/dev/null
 stage scope "$DRIVER" "$scratch/a" inspect-indexed "$SLR_CONSUMER_REF" "$SLR_CAMPAIGN_REF"
@@ -103,7 +106,6 @@ if [[ "$mode" == --indexed-cycle ]];then
   C="$SLR_CONSUMER_REF"; G="$SLR_CAMPAIGN_REF"; OP="$cycle_op"
   # Persistent output is an export only. All resume decisions reopen PG.
   export_dir="$(mktemp -d "$OUT/cycle-export.XXXXXXXX")"
-  rm -f "$OUT/cycle.json" "$OUT"/cycle-*.json "$OUT"/cycle-*.json.tmp "$OUT"/cycle-*.stderr.log
   stage cycle-debt-before "$DRIVER" "$scratch/a" inspect-deferred-discovery "$C" "$G"
   if ! jq -e --arg op "$OP" 'any(.worksets[]; .operation_ref==$op)' "$OUT/cycle-debt-before.json" >/dev/null;then
     [[ "$unfinished" == true ]] || { echo 'HOLD: requested operation not retained' >&2;exit 3; }
@@ -117,7 +119,7 @@ if [[ "$mode" == --indexed-cycle ]];then
     [.worksets[]|select(.operation_ref==$op)] as $a |
     ($a|length)==1 and $a==[$b[0].worksets[]|select(.operation_ref==$op)]' "$OUT/cycle-debt-a.json" >/dev/null
   stage cycle-scope "$DRIVER" "$scratch/b" inspect-indexed "$C" "$G"
-  jq -e --slurpfile before "$OUT/scope.json" '.attempted_routes==$before[0].attempted_routes' "$OUT/cycle-scope.json" >/dev/null
+  jq -e --slurpfile before "$OUT/scope.json" '(.attempted|type)=="number" and .attempted==$before[0].attempted' "$OUT/cycle-scope.json" >/dev/null
   stage cycle-catchup "$DRIVER" "$scratch/b" catchup-indexed-registered-work "$C" "$G" "$OP" "" 32 --commit
   stage cycle-focus "$DRIVER" "$scratch/b" plan-deferred-acquisition-focus "$C" "$G" "$OP"
   if [[ "$cycle_acquire" == true ]];then
@@ -150,6 +152,8 @@ if [[ "$mode" == --indexed-cycle ]];then
     ($a|length)==1 and ($b|length)==1 and $a[0].binding==$b[0].binding
     and $a[0].source_only_step_ref==$b[0].source_only_step_ref
     and $a[0].completed_keys >= $b[0].completed_keys and $a[0].total_keys >= $b[0].total_keys' "$OUT/cycle-debt-after.json" >/dev/null
+  stage cycle-scope-after "$DRIVER" "$scratch/b" inspect-indexed "$C" "$G"
+  jq -e --slurpfile before "$OUT/scope.json" '(.attempted|type)=="number" and .attempted==$before[0].attempted' "$OUT/cycle-scope-after.json" >/dev/null
   [[ "$driver_sha" == "$(sha256sum "$DRIVER"|cut -d' ' -f1)" ]]
   jq -n --arg head "$SLR_EXPECTED_HEAD" --arg op "$OP" --arg c "$C" --arg g "$G" --arg exports "$export_dir" --argjson acq "$cycle_acquire" \
     '{schema:"slr.indexed-p0-scoped-cycle.v1",checkout_head:$head,operation_ref:$op,consumer_ref:$c,campaign_ref:$g,

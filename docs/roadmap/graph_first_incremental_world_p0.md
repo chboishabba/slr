@@ -884,3 +884,5 @@ Native ordinary and exact-registered RDF and JMD EntityData fetch paths now use 
 ## Scoped recurrent operator fixture (not full release)
 
 The existing indexed diagnostic runner now accepts `--indexed-cycle OP --commit [--acquire]`. It verifies exact local build bytes, reopens retained operation in fresh directories, advances only the explicitly selected active source if needed, checks retained discovery debt, dispatches bounded registered catch-up, focused enrichment, one eligible H6, and one available JMD preparation/admission. Explicit acquire enables bounded provider work/JMD replay. Native authority remains in original receivers. Observation files are not resume state. Empty work and held obligations are not payment; no global closure, independent issuance or workload acceptance asserted. No local execution. Full production gate remains held.
+
+Scoped fixture receipt correction: require actual numeric `attempted` field (not a nullable alias) before/after the cycle; remove stale prior cycle receipts before read-only preflight. Source inspection only.
