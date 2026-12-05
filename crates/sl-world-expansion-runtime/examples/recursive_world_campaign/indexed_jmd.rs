@@ -294,7 +294,7 @@ fn issue_recurrent(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&s
     let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
     let (op,after)=if raw.is_null(){
         let Some(op)=next_deferred_provider_operation(db,c,g,"")? else{
-            return Ok(json!({"schema":"slr.independent-jmd-recurrent-step.v1","next_cursor":null,
+            return Ok(json!({"schema":"slr.independent-jmd-recurrent-step.v1","consumer_ref":c,"campaign_ref":g,"next_cursor":null,
                 "sweep_exhausted":true,"global_frontier_complete":false,"result":null}));};
         (op,String::new())
     }else{

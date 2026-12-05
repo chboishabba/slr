@@ -80,11 +80,19 @@ if [[ -n "${GWB_FAMILY_REF:-}" ]];then
  if ! SLR_NATIVE_EXECUTABLE="$BIN" GWB_QUERY_OUT="$RUN/typed-queries" GWB_TIMEOUT_SECONDS="$LIMIT" bash scripts/run_gwb_query_consumers.sh >"$RUN/typed-queries.log" 2>&1;then holds+=(typed-query-authentication);fi
 else holds+=(missing-original-positive-family);fi
 verify_bins
+if [[ "$article_done" != true ]];then holds+=(article-sweep-incomplete);fi
+if [[ "$book_done" != true ]];then holds+=(book-sweep-incomplete);fi
 printf '%s\n' "${holds[@]}" >"$RUN/holds.txt"
+# Nonvacuous recorded source/reference parity and authenticated query checks
+# are distinct from semantic closure and from the original Vesper leg.
+reference_observed=false
+if [[ ${#holds[@]} == 0 ]];then reference_observed=true;fi
+holds_json="$(jq -n --args '$ARGS.positional' "${holds[@]}")"
 jq -n --arg head "$SLR_EXPECTED_HEAD" --argjson a "$article" --argjson b "$book_cursor" \
- --argjson ad "$article_done" --argjson bd "$book_done" \
+ --argjson ad "$article_done" --argjson bd "$book_done" --argjson observed "$reference_observed" --argjson holds "$holds_json" \
  '{schema:"slr.gwb-indexed-recurrent-fixture.v1",runtime_head:$head,article_next_cursor:$a,book_next_cursor:$b,
  article_sweep_exhausted:$ad,book_sweep_exhausted:$bd,adopted_attempt_count_unchanged:true,
+ recorded_reference_checks_and_sweeps_observed:$observed,holds:$holds,
  global_frontier_complete:false,full_workload_acceptance_paid:false}' >"$RUN/fixture.json"
 cat "$RUN/fixture.json"
 printf 'HOLD: bounded GWB fixture only; independent issuance, live convergence and reference acceptance must be established.\n' >&2
