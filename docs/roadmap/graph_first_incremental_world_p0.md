@@ -1003,3 +1003,17 @@ end, and provider/candidate replay requires explicit acquire permission.
 Independent issuance remains the separately privileged worker. H9 original
 provider execution, native numeric paging past held fibres, general signed
 output propagation and nonvacuous reference fixtures remain open. No run/CI.
+
+## Recurrent numeric keyset and original H9 request planning
+
+The numeric receiver now exposes its exact horizon/demand/run/document/query/
+policy keyset, so a held earlier fibre cannot block later pages in a native
+retained sweep. H9 checks original source scope, compares actual active
+contract-origin coordinates against the original m119/m120 admission image,
+then invokes original compile/plan/cache-hit owners only when origins or
+physical membership differ. No provider completion inferred. The original
+snapshot-first leased provider adapter and full external evidence projection
+remain to be ported/welded; not paid by planning. Add rollback-only reference
+fixture over two real same-source demands: original m110 scope-wide vs
+selected exact-fibre queue/outcome parity, sibling isolation, replay no-op.
+Rust 1.78 compatibility correction for partial prefix. No executed tests.

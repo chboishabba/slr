@@ -913,7 +913,7 @@ fn publish_deferred_enrichment(db:&DatabaseConfig,c:&str,g:&str,op:&str,limit:i6
 // and rebuilt by starting a fresh sweep of the live PG registry.
 fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,golden_root:&str,
     cursor:&str,acquire:bool)->Res<Value>{
-    use sensiblaw_pg_source_store::{next_deferred_provider_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric};
+    use sensiblaw_pg_source_store::{next_deferred_provider_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric_after};
     const PHASES:[&str;6]=["registered-catchup","enrichment","numeric","formal-admission","formal-source","focused-acquisition"];
     if cursor.len()>4096{return Err("recurrent cursor bound".into());}
     let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
@@ -933,7 +933,7 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
     let result=match phase{
         0=>catchup_native_registered_source_work(db,c,g,&op,&after,32)?,
         1=>publish_deferred_enrichment(db,c,g,&op,4)?,
-        2=>dispatch_indexed_registered_numeric(db,c,g,&op)?,
+        2=>dispatch_indexed_registered_numeric_after(db,c,g,&op,&after)?,
         3=>super::indexed_jmd::admit_ready_applications(db,c,g,&op,head,&after,1)?,
         4 if acquire=>super::indexed_jmd::dispatch_jmd_value(root,db,c,g,&op,golden_root,head)?,
         5 if acquire=>{
@@ -946,7 +946,7 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
         4|5=>json!({"status":"held_explicit_acquisition_authorization_required","provider_called":false}),
         _=>return Err("invalid recurrent phase".into()),
     };
-    let page=if matches!(phase,0|3){result["next_after"].as_str()}else{None};
+    let page=if matches!(phase,0|2|3){result["next_after"].as_str()}else{None};
     let next=if let Some(page)=page{
         Some((op.clone(),phase,page.to_owned()))
     }else if phase+1<PHASES.len(){Some((op.clone(),phase+1,String::new()))}

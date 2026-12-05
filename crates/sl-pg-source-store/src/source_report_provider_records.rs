@@ -1202,7 +1202,7 @@ fn search_prefix_image(wire:&Value)->Result<(bool,i32,std::collections::BTreeSet
         }
     }
     let last=rest.last().map(|p|&p["receipt"]).unwrap_or(first);
-    let pending=ok.get("continuation_error").is_none_or(Value::is_null)&&last["provider_continuation"].as_u64().is_some();
+    let pending=ok.get("continuation_error").map_or(true,Value::is_null)&&last["provider_continuation"].as_u64().is_some();
     Ok((pending,i32::try_from(rest.len()+1).map_err(|_|"search pages overflow")?,image))
 }
 pub(crate) fn bind_source_enrichment_on_tx(tx:&mut Transaction<'_>,c:&str,revision:&str,parser:&str,

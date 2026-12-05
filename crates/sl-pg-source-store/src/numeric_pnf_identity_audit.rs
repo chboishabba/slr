@@ -2161,11 +2161,91 @@ fn inspect_registered_native_h9_tx(tx:&mut postgres::Transaction<'_>,demand:i64,
         "h9_processed":false,"provider_execution_performed":false,"formal_payment_paid":false,"candidate_only":true}))
 }
 
+/// Compile the actual admitted H9 contract into the original external
+/// request owner. Only a changed origin or absent physical membership
+/// can invoke the historical planner (which otherwise rewrites timestamps).
+fn plan_registered_native_h9_tx(tx:&mut postgres::Transaction<'_>,run:&str,doc:&str,
+    consumer:&str,query:&str,policy:&str,revision:&str,parser:&str)->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let row=tx.query_one("SELECT DISTINCT run_id,document_id FROM execution.semantic_pnf_region
+      WHERE run_ref=$1 AND document_ref=$2 LIMIT 2",&[&run,&doc])?;
+    let run_id:i64=row.get(0);let doc_id:i64=row.get(1);
+    let foreign:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue w
+      JOIN execution.semantic_pnf_demand d USING(demand_id) JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+      WHERE r.run_id=$1 AND r.document_id=$2 AND w.consumer_ref=$3 AND w.query_ref=$4 AND w.policy_ref=$5
+        AND w.horizon=9 AND w.work_state=1 AND NOT EXISTS(
+          SELECT 1 FROM execution.slr_native_consumer_source_interval i WHERE i.demand_id=w.demand_id
+            AND i.consumer_ref=w.consumer_ref AND i.query_ref=w.query_ref AND i.policy_ref=w.policy_ref
+            AND i.run_ref=r.run_ref AND i.document_ref=r.document_ref AND i.source_revision_ref=$6 AND i.parser_run_ref=$7))",
+      &[&run_id,&doc_id,&consumer,&query,&policy,&revision,&parser])?.get(0);
+    if foreign{return Ok(json!({"status":"held_foreign_h9_scope","provider_execution_performed":false}));}
+    let dirty:bool=tx.query_one("WITH wanted AS (
+        SELECT DISTINCT a.demand_id,a.contract_id,a.need_kind,a.provider_id,a.axis_kind,
+          a.provider_property_numeric_id,a.need_revision,a.priority,a.minimum_source_epoch,a.anchor_object_id,a.label_symbol_id
+        FROM execution.semantic_pnf_h9_external_admission_v1 a
+        JOIN execution.semantic_pnf_demand d USING(demand_id) JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+        WHERE a.admitted AND a.consumer_ref=$3 AND a.query_ref=$4 AND a.policy_ref=$5 AND r.run_id=$1 AND r.document_id=$2
+      ), actual AS (
+        SELECT DISTINCT n.demand_id,o.contract_id,n.need_kind,n.provider_id,n.axis_kind,
+          n.provider_property_numeric_id,n.need_revision,o.priority,o.minimum_source_epoch,n.anchor_object_id,n.label_symbol_id
+        FROM execution.semantic_pnf_consumer_external_need n
+        JOIN execution.semantic_pnf_consumer_external_need_origin o USING(need_id)
+        JOIN execution.semantic_pnf_demand d USING(demand_id) JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+        WHERE o.origin_kind=2 AND o.active AND n.consumer_ref=$3 AND n.query_ref=$4 AND n.policy_ref=$5
+          AND r.run_id=$1 AND r.document_id=$2
+      ) SELECT EXISTS((SELECT * FROM wanted EXCEPT SELECT * FROM actual)
+        UNION ALL (SELECT * FROM actual EXCEPT SELECT * FROM wanted))",&[&run_id,&doc_id,&consumer,&query,&policy])?.get(0);
+    let compiled:i64=if dirty{tx.query_one("SELECT execution.compile_numeric_pnf_h9_external_needs_for_consumer($1,$2,$3,$4,$5)",
+        &[&run_id,&doc_id,&consumer,&query,&policy])?.get(0)}else{0};
+    // Original m119 physical request image: compare actual membership, not
+    // merely whether any request exists for this semantic need.
+    let missing:bool=tx.query_one("WITH needs AS MATERIALIZED (
+        SELECT n.* FROM execution.semantic_pnf_consumer_external_need n
+        JOIN execution.semantic_pnf_consumer_horizon_work_queue w USING(demand_id,consumer_ref,query_ref,policy_ref)
+        JOIN execution.semantic_pnf_demand d USING(demand_id) JOIN execution.semantic_pnf_region r ON r.region_id=d.source_region_id
+        WHERE n.active AND n.anchor_object_id IS NOT NULL AND n.label_symbol_id IS NOT NULL
+          AND n.consumer_ref=$3 AND n.query_ref=$4 AND n.policy_ref=$5 AND w.horizon=9 AND w.work_state=1
+          AND r.run_id=$1 AND r.document_id=$2 AND NOT execution.numeric_pnf_consumer_stop_at_horizon(n.demand_id,$3,$4,$5,6::smallint)
+      ), wanted AS (
+        SELECT n.demand_id,n.need_kind,n.provider_id,n.label_symbol_id,NULL::bigint world_entity_id,
+          n.provider_property_numeric_id,n.axis_kind,n.need_revision
+        FROM needs n WHERE n.need_kind=1 AND NOT EXISTS(SELECT 1 FROM execution.semantic_pnf_label_world_candidate c WHERE c.label_symbol_id=n.label_symbol_id)
+        UNION
+        SELECT n.demand_id,n.need_kind,n.provider_id,n.label_symbol_id,c.world_entity_id,
+          n.provider_property_numeric_id,n.axis_kind,n.need_revision FROM needs n
+          JOIN execution.semantic_pnf_label_world_candidate c USING(label_symbol_id) WHERE n.need_kind=2
+        UNION
+        SELECT n.demand_id,n.need_kind,n.provider_id,n.label_symbol_id,a.world_entity_id,
+          n.provider_property_numeric_id,n.axis_kind,n.need_revision FROM needs n
+          JOIN execution.semantic_pnf_object_token_support s ON s.object_id=n.anchor_object_id
+          JOIN execution.semantic_pnf_mention_world_attachment a ON a.token_id=s.token_id AND a.attachment_state=1 AND a.label_symbol_id=n.label_symbol_id
+          WHERE n.need_kind=3
+      ) SELECT EXISTS(SELECT 1 FROM wanted x WHERE NOT EXISTS(
+        SELECT 1 FROM execution.semantic_pnf_external_request_member m JOIN execution.semantic_pnf_external_request r USING(request_id)
+        WHERE m.demand_id=x.demand_id AND m.consumer_ref=$3 AND m.query_ref=$4 AND m.policy_ref=$5
+          AND m.need_kind=x.need_kind AND r.provider_id=x.provider_id AND r.request_kind=x.need_kind
+          AND r.label_symbol_id IS NOT DISTINCT FROM x.label_symbol_id AND r.world_entity_id IS NOT DISTINCT FROM x.world_entity_id
+          AND r.provider_property_numeric_id IS NOT DISTINCT FROM x.provider_property_numeric_id AND r.axis_kind IS NOT DISTINCT FROM x.axis_kind
+          AND r.request_revision=x.need_revision))",&[&run_id,&doc_id,&consumer,&query,&policy])?.get(0);
+    let planned:i64=if dirty||missing{tx.query_one("SELECT execution.plan_numeric_pnf_external_demands_for_consumer($1,$2,$3,$4,$5)",
+        &[&run_id,&doc_id,&consumer,&query,&policy])?.get(0)}else{0};
+    let wakes:i64=if dirty||missing{tx.query_one("SELECT execution.wake_numeric_pnf_external_cache_hits()",&[])?.get(0)}else{0};
+    Ok(json!({"status":"original_h9_request_frontier_observed","contract_origins_changed":dirty,
+      "missing_physical_membership":missing,"compiled_need_count":compiled,"planner_work_units":planned,"cache_hit_wakes":wakes,
+      "provider_execution_performed":false,"h9_processed":false}))
+}
+
 /// One bounded dispatch from actual registered numerical work. Re-enter
 /// original planner H3 where its exact prior represented fibre is available;
 /// H6 invokes the original producer; H9 retains explicit admission debt.
 pub fn dispatch_indexed_registered_numeric(config:&crate::DatabaseConfig,c:&str,g:&str,op:&str)->Result<serde_json::Value,String>{
+    dispatch_indexed_registered_numeric_after(config,c,g,op,"")
+}
+pub fn dispatch_indexed_registered_numeric_after(config:&crate::DatabaseConfig,c:&str,g:&str,op:&str,after:&str)->Result<serde_json::Value,String>{
     use serde_json::json;
+    if after.len()>4096{return Err("numeric cursor bound".into());}
+    let cursor:(i16,i64,String,String,String,String)=if after.is_empty(){(0,0,String::new(),String::new(),String::new(),String::new())}
+      else{serde_json::from_str(after).map_err(|e|e.to_string())?};
     let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(|e|e.to_string())?;
     let pg=|e:postgres::Error|e.to_string();
@@ -2206,23 +2286,31 @@ pub fn dispatch_indexed_registered_numeric(config:&crate::DatabaseConfig,c:&str,
           AND (q.horizon=3 OR EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue prior
             WHERE prior.demand_id=q.demand_id AND prior.consumer_ref=q.consumer_ref AND prior.query_ref=q.query_ref
               AND prior.policy_ref=q.policy_ref AND prior.horizon=q.horizon-3 AND prior.work_state=2))
+          AND (q.horizon,i.demand_id,i.run_ref,i.document_ref,i.query_ref,i.policy_ref)
+              >($4,$5,$6,$7,$8,$9)
         ORDER BY q.horizon,i.demand_id,i.run_ref,i.document_ref,i.query_ref,i.policy_ref LIMIT 33",
-        &[&c,&revision,&parser]).map_err(pg)?;
-    let more=rows.len()>32;
-    let mut held=Vec::new();
+        &[&c,&revision,&parser,&cursor.0,&cursor.1,&cursor.2,&cursor.3,&cursor.4,&cursor.5]).map_err(pg)?;
+    let count=rows.len();let more=count>32;
+    let mut held=Vec::new();let mut last_cursor=None;
     // Bound one mutating producer per work unit. Do not let unsupported
     // earlier H3 work permanently prevent a later eligible H6 fibre.
-    for row in rows.into_iter().take(32){
+    for (position,row) in rows.into_iter().take(32).enumerate(){
     let demand:i64=row.get(0);let run:String=row.get(1);let doc:String=row.get(2);
     let query:String=row.get(3);let policy:String=row.get(4);let horizon:i16=row.get(5);
+    last_cursor=Some(serde_json::to_string(&(horizon,demand,&run,&doc,&query,&policy)).map_err(|e|e.to_string())?);
     if let Err(reason)=crate::generic_source_content_store::check_scoped_source_selection_tx(&mut tx,c,&query,&policy,&revision){
         held.push(json!({"status":"held_source_selection","reason":reason,"demand_id":demand,"horizon":horizon}));
         continue;
     }
     tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))",&[&run,&doc]).map_err(pg)?;
     if horizon==9{
+        let planning=plan_registered_native_h9_tx(&mut tx,&run,&doc,c,&query,&policy,&revision,&parser).map_err(|e|e.to_string())?;
         let observed=inspect_registered_native_h9_tx(&mut tx,demand,&run,&doc,c,&query,&policy).map_err(|e|e.to_string())?;
-        held.push(observed);continue;
+        crate::generic_source_content_store::check_scoped_source_selection_tx(&mut tx,c,&query,&policy,&revision)?;
+        tx.commit().map_err(pg)?;
+        return Ok(json!({"status":"registered_h9_request_frontier_observed","operation_ref":op,"horizon":9,
+          "planning":planning,"step":observed,"held_before_step":held,"pending_horizons_before":counts,
+          "next_after":if position+1<count{last_cursor}else{None},"numeric_closure_paid":false,"candidate_only":true}));
     }
     let result=if horizon==3{advance_registered_planner_h3_tx(&mut tx,demand,&run,&doc,c,&query,&policy)}
         else{advance_registered_native_h6_tx(&mut tx,demand,&run,&doc,c,&query,&policy)}.map_err(|e|e.to_string())?;
@@ -2232,11 +2320,11 @@ pub fn dispatch_indexed_registered_numeric(config:&crate::DatabaseConfig,c:&str,
     tx.commit().map_err(pg)?;
     return Ok(json!({"status":"registered_numeric_step_observed","operation_ref":op,"source_revision_ref":revision,
         "query_ref":query,"policy_ref":policy,"horizon":horizon,"pending_horizons_before":counts,"step":result,
-        "held_before_step":held,"numeric_closure_paid":false,"candidate_only":true}));
+        "held_before_step":held,"next_after":if position+1<count{last_cursor}else{None},"numeric_closure_paid":false,"candidate_only":true}));
     }
     tx.rollback().map_err(pg)?;
     Ok(json!({"status":"held_or_no_eligible_registered_numeric_step","operation_ref":op,"pending_horizons":counts,
-        "held":held,"more_candidates":more,"numeric_closure_paid":false,"candidate_only":true}))
+        "held":held,"more_candidates":more,"next_after":if more{last_cursor}else{None},"numeric_closure_paid":false,"candidate_only":true}))
 }
 
 fn process_original_native_consumer_horizons(
