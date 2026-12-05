@@ -26,7 +26,11 @@ case "$1" in
    if [[ "${MOCK_FAIL_BOOK:-0}" == 1 && "$kind" == dispatch-registered-source-recurrent ]];then exit 5;fi
    case "$cursor" in
      '') echo '{"next_cursor":{"n":1},"global_frontier_complete":false}' ;;
-     '{"n":1}') echo '{"next_cursor":null,"global_frontier_complete":false}' ;;
+     '{"n":1}')
+       if [[ "${MOCK_BOOK_LATE_WAKE:-0}" == 1 && "$kind" == dispatch-registered-source-recurrent && ! -e "$MOCK_LOG.late" ]];then
+         touch "$MOCK_LOG.late"
+         echo '{"next_cursor":null,"numeric_progress":true,"global_frontier_complete":false}'
+       else echo '{"next_cursor":null,"numeric_progress":false,"global_frontier_complete":false}';fi ;;
      *) exit 43;; esac ;;
  mp-audit-indexed)
    printf '%s\n' "$2" >> "$MOCK_AUDIT_LOG"
@@ -73,10 +77,24 @@ jq -e '.article_mode=="affected" and .article.done and .book.done' "$state" >/de
 export SLR_P0_OUT="$tmp/interrupted" MOCK_FAIL_BOOK=1
 state="$SLR_P0_OUT/gwb-recurrent-cursor.json"
 if run --commit;then exit 1;fi
-jq -e '.article.cursor.n==1 and .book.cursor==""' "$state" >/dev/null
+jq -e '.article.cursor.n==1 and .book.cursor=="" and .inflight==true' "$state" >/dev/null
 export MOCK_FAIL_BOOK=0
 expect_hold --commit
 jq -e '.article.done==true and .book.cursor.n==1' "$state" >/dev/null
 expect_hold --commit
-jq -e '.article.done==true and .book.done==true' "$state" >/dev/null
-printf 'PASS: bounded restart, terminal replay, mode refusal, sparse restart, deferred full audits, interrupted lane recovery, nonvacuous MP hold\n'
+jq -e '.article.done==false and .book.done==false and .joint_round==1 and .joint_round_changed==false' "$state" >/dev/null
+expect_hold --commit
+expect_hold --commit
+jq -e '.article.done==true and .book.done==true and .joint_round==1' "$state" >/dev/null
+# A book result that lands after article exhaustion must reopen both lanes.
+export SLR_P0_OUT="$tmp/late-wake" MOCK_BOOK_LATE_WAKE=1
+state="$SLR_P0_OUT/gwb-recurrent-cursor.json"
+expect_hold --commit
+expect_hold --commit
+jq -e '.article.done==false and .book.done==false and .article_mode=="full" and .joint_round==1' "$state" >/dev/null
+[[ ! -e "$state.tmp" ]]
+expect_hold --commit
+expect_hold --commit
+jq -e '.article.done and .book.done and .joint_round==1 and (.joint_round_changed|not)' "$state" >/dev/null
+jq -e '.joint_no_observed_progress_round and (.consistent_pg_frontier_observed|not) and (.global_frontier_complete|not)' "$tmp/receipt" >/dev/null
+printf 'PASS: bounded restart, terminal replay, mode refusal, sparse restart, deferred full audits, interrupted lane recovery, late cross-lane wake, nonvacuous MP hold\n'

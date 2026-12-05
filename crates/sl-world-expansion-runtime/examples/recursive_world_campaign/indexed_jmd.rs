@@ -257,7 +257,8 @@ pub(super) fn admit_ready_applications(db:&sensiblaw_pg_source_store::DatabaseCo
             let candidate=&r["receipt"]["mathematical_candidate_product_preimage"];
             let result=sensiblaw_pg_source_store::record_native_registered_jmd_available_product(
                 db,c,g,work,op,q,*rev,head,expected,candidate)?;
-            if result["status"]=="authenticated_formal_wake_recorded"{admitted+=1;}
+            if result["status"]=="authenticated_formal_wake_recorded"
+                &&result["wake"]["historical_notification_replay"]!=true{admitted+=1;}
             result
         }else{json!({"status":status,"proof_payment_created":false})};
         outcomes.push(json!({"cursor":key,"qid":q,"revision":rev,"work_ref":work,"outcome":outcome}));

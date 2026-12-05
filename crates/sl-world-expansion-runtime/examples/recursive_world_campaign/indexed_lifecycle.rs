@@ -986,6 +986,9 @@ fn recurrent_numeric_progress(phase:&str,result:&Value)->bool{
         },
         "registered-catchup"=>positive(&result["new_nominations"]),
         "formal-admission"=>positive(&result["authenticated_wake_receipts"]),
+        "formal-source"=>matches!(result["status"].as_str(),Some("exact_entity_checkpointed"|"input_checkpointed"))
+            ||(result["artifact_sha256"].as_str().is_some()&&result["exact_replay"]==false),
+        "focused-acquisition"=>positive(&result["stream"]["completed_delta"]),
         "h9-retained-discovery"=>result["status"]=="retained_h9_discovery_completed",
         "h9-provider"=>result["status"]=="native_h9_provider_completed"
             ||(result["status"]=="h9_cache_reopened"&&result["request_completed"]==true),
@@ -1001,6 +1004,7 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
     let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
     let mut affected_pass=affected_only||raw["affected_pass"]==true;
     let mut sweep_changed=raw["numeric_sweep_changed"]==true;
+    let mut producer_changed=raw["producer_sweep_changed"]==true;
     let next_operation=|after:&str,affected:bool|if affected{
         next_indexed_affected_numeric_operation(db,c,g,after)
     }else{next_deferred_provider_operation(db,c,g,after)};
@@ -1052,6 +1056,9 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
     };
     let progress=recurrent_numeric_progress(PHASES[phase],&result);
     sweep_changed|=progress;
+    // A formal/source product may make a different operation executable even
+    // when it has no pending numeric row. The sparse selector cannot see that.
+    producer_changed|=progress&&matches!(PHASES[phase],"formal-admission"|"formal-source"|"focused-acquisition"|"registered-catchup"|"h9-retained-discovery"|"h9-provider");
     let page=if matches!(phase,0|2|3|6|7){result["next_after"].as_str()}else{None};
     let mut next=if let Some(page)=page{
         Some((op.clone(),phase,page.to_owned()))
@@ -1062,12 +1069,14 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
     // original affected PG queue at the beginning, but only after genuine
     // progress in the completed sweep. Keep held work explicit.
     if next.is_none()&&sweep_changed{
-        next=next_operation("",true)?.map(|op|(op,0,String::new()));
-        if next.is_some(){affected_pass=true;sweep_changed=false;repeated=true;}
+        let sparse=!producer_changed;
+        next=next_operation("",sparse)?.map(|op|(op,0,String::new()));
+        if next.is_some(){affected_pass=sparse;sweep_changed=false;producer_changed=false;repeated=true;}
     }
     let cursor=next.map(|(op,phase,after)|json!({"consumer_ref":c,"campaign_ref":g,"golden_head":head,
         "acquire":acquire,"affected_numeric_only":affected_only,"affected_pass":affected_pass,
-        "numeric_sweep_changed":sweep_changed,"operation_ref":op,"phase":phase,"after":after}));
+        "numeric_sweep_changed":sweep_changed,"producer_sweep_changed":producer_changed,
+        "operation_ref":op,"phase":phase,"after":after}));
     Ok(json!({"schema":"slr.indexed-recurrent-step.v1","consumer_ref":c,"campaign_ref":g,"operation_ref":op,
         "phase":PHASES[phase],"result":result,"next_cursor":cursor,"affected_numeric_only":affected_only,
         "affected_pass":affected_pass,"numeric_progress":progress,"automatic_affected_resweep":repeated,
@@ -1120,4 +1129,10 @@ fn affected_recurrence_requires_actual_progress_not_traversal(){
     assert!(recurrent_numeric_progress("h9-provider",&json!({"status":"native_h9_provider_completed"})));
     assert!(!recurrent_numeric_progress("h9-provider",&json!({"status":"held_h9_provider_result","provider_calls":1})));
     assert!(!recurrent_numeric_progress("formal-admission",&json!({"authenticated_wake_receipts":0,"attempted":1})));
+    assert!(recurrent_numeric_progress("formal-source",&json!({"status":"input_checkpointed"})));
+    assert!(recurrent_numeric_progress("formal-source",&json!({"artifact_sha256":"a","exact_replay":false})));
+    assert!(!recurrent_numeric_progress("formal-source",&json!({"artifact_sha256":"a","exact_replay":true})));
+    assert!(!recurrent_numeric_progress("formal-source",&json!({"status":"execution_failed","provider_called":true})));
+    assert!(recurrent_numeric_progress("focused-acquisition",&json!({"stream":{"completed_delta":1}})));
+    assert!(!recurrent_numeric_progress("focused-acquisition",&json!({"stream":{"completed_delta":0,"provider_operations":1}})));
 }

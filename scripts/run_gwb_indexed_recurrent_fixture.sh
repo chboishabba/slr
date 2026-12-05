@@ -58,22 +58,30 @@ binding="$(jq -nc --arg h "$SLR_EXPECTED_HEAD" --arg gh "$SLR_GOLDEN_LEAN_HEAD" 
  --argjson n "$attempted" --argjson acquire "$([[ ${#acq[@]} == 1 ]] && echo true || echo false)" \
  '{head:$h,golden_head:$gh,consumer:$c,campaign:$g,book_consumer:$bc,book_revision:$r,book_parser:$p,book_sha:$sha,driver_sha:$driver,cli_sha:$cli,attempted:$n,acquire:$acquire}')"
 article="";book_cursor="";article_done=false;book_done=false;article_mode=full
+joint_round_changed=false;joint_round=0;inflight=false
 if [[ -f "$state" ]];then
  jq -e --argjson binding "$binding" '
    .schema=="slr.gwb-recurrent-cursor.v1" and .binding==$binding and
    ([.article,.book]|all(has("cursor") and (.done|type=="boolean") and
-      (if .done then .cursor==null else (.cursor=="" or (.cursor|type=="object")) end)))' "$state" >/dev/null
+      (if .done then .cursor==null else (.cursor=="" or (.cursor|type=="object")) end))) and
+   ((.joint_round_changed//false)|type=="boolean") and ((.inflight//false)|type=="boolean") and
+   ((.joint_round//0)|type=="number" and floor==. and .>=0)' "$state" >/dev/null
  article="$(jq -c '.article.cursor' "$state")";[[ "$article" != '""' ]] || article=""
  book_cursor="$(jq -c '.book.cursor' "$state")";[[ "$book_cursor" != '""' ]] || book_cursor=""
  article_done="$(jq -r '.article.done' "$state")";book_done="$(jq -r '.book.done' "$state")"
  article_mode="$(jq -er '(.article_mode//"full")|select(.=="full" or .=="affected")' "$state")"
+ joint_round="$(jq -r '.joint_round//0' "$state")"
+ joint_round_changed="$(jq -r '(.joint_round_changed//false) or (.inflight//false)' "$state")"
+ # A crash after a DB commit but before receipt checkpoint can lose the
+ # observed progress bit. Conservatively require another full joint round.
 fi
 checkpoint(){
  local a="$article" b="$book_cursor"
  [[ -n "$a" ]] || a='""'; [[ -n "$b" ]] || b='""'
  jq -n --argjson binding "$binding" --argjson a "$a" --argjson b "$b" \
     --argjson ad "$article_done" --argjson bd "$book_done" --arg mode "$article_mode" \
-    '{schema:"slr.gwb-recurrent-cursor.v1",binding:$binding,article_mode:$mode,article:{cursor:$a,done:$ad},book:{cursor:$b,done:$bd}}' >"$RUN/cursor.tmp"
+    --argjson changed "$joint_round_changed" --argjson round "$joint_round" --argjson inflight "$inflight" \
+    '{schema:"slr.gwb-recurrent-cursor.v1",binding:$binding,article_mode:$mode,joint_round:$round,joint_round_changed:$changed,inflight:$inflight,article:{cursor:$a,done:$ad},book:{cursor:$b,done:$bd}}' >"$RUN/cursor.tmp"
  mv -f -- "$RUN/cursor.tmp" "$state"
 }
 # A completed traversal is not a fixed point. An explicitly requested
@@ -85,27 +93,48 @@ case "${SLR_GWB_NEXT_SWEEP:-0}" in
       echo "next sweep requires both prior traversal cursors exhausted" >&2;exit 2;
     }
     article="";book_cursor="";article_done=false;book_done=false
+    joint_round_changed=false;joint_round=$((joint_round+1))
     if [[ "$SLR_GWB_NEXT_SWEEP" == affected ]];then article_mode=affected;else article_mode=full;fi;;
   *) echo "invalid next-sweep authorization" >&2;exit 2;;
 esac
+observe_progress(){
+ # Native receipts determine progress; shell only retains traversal state.
+ if jq -e '.numeric_progress==true' "$1" >/dev/null;then joint_round_changed=true;fi
+ inflight=false
+}
+restart_joint_if_changed(){
+ if [[ "$article_done" == true && "$book_done" == true && "$joint_round_changed" == true ]];then
+   # The full original registry is required here: the numeric sparse selector
+   # cannot certify absence of formal-only or newly registered source work.
+   article="";book_cursor="";article_done=false;book_done=false;article_mode=full
+   joint_round_changed=false;joint_round=$((joint_round+1))
+ fi
+}
+restart_joint_if_changed
 checkpoint
 for ((i=1;i<=STEPS;i++));do
  if [[ "$article_done" == false ]];then
    article_dispatch=dispatch-indexed-recurrent
    if [[ "$article_mode" == affected ]];then article_dispatch=dispatch-indexed-affected-recurrent;fi
+   inflight=true;checkpoint
    stage "article-$i" "$DRIVER" "$RUN/scratch" "$article_dispatch" "$C" "$G" "$SLR_GOLDEN_LEAN_HEAD" "$SLR_GOLDEN_LEAN_ROOT" "$article" --commit "${acq[@]}"
    jq -e 'has("next_cursor") and (.next_cursor==null or (.next_cursor|type=="object")) and .global_frontier_complete==false' "$RUN/article-$i.json" >/dev/null
    article="$(jq -c '.next_cursor' "$RUN/article-$i.json")"
    [[ "$article" != null ]] || article_done=true
+   observe_progress "$RUN/article-$i.json"
    checkpoint
  fi
  if [[ "$book_done" == false ]];then
+   inflight=true;checkpoint
    stage "book-$i" "$DRIVER" "$RUN/scratch" dispatch-registered-source-recurrent "$SLR_GWB_BOOK_CONSUMER" "$rev" "$parser" "$book_cursor" --commit "${acq[@]}"
    jq -e 'has("next_cursor") and (.next_cursor==null or (.next_cursor|type=="object")) and .global_frontier_complete==false' "$RUN/book-$i.json" >/dev/null
    book_cursor="$(jq -c '.next_cursor' "$RUN/book-$i.json")"
    [[ "$book_cursor" != null ]] || book_done=true
+   observe_progress "$RUN/book-$i.json"
    checkpoint
  fi
+ restart_joint_if_changed
+ checkpoint
  [[ "$article_done" != true || "$book_done" != true ]] || break
 done
 stage scope-after "$DRIVER" "$RUN/scratch" inspect-indexed "$C" "$G"
@@ -187,8 +216,10 @@ if [[ ${#holds[@]} == 0 ]];then reference_observed=true;fi
 holds_json="$(jq -n --args '$ARGS.positional' "${holds[@]}")"
 jq -n --arg head "$SLR_EXPECTED_HEAD" --argjson a "${article:-null}" --argjson b "${book_cursor:-null}" \
  --argjson ad "$article_done" --argjson bd "$book_done" --arg mode "$article_mode" --argjson observed "$reference_observed" --argjson holds "$holds_json" \
+ --argjson round "$joint_round" --argjson changed "$joint_round_changed" \
  '{schema:"slr.gwb-indexed-recurrent-fixture.v1",runtime_head:$head,article_mode:$mode,article_next_cursor:$a,book_next_cursor:$b,
- article_sweep_exhausted:$ad,book_sweep_exhausted:$bd,adopted_attempt_count_unchanged:true,
+ article_sweep_exhausted:$ad,book_sweep_exhausted:$bd,joint_round:$round,joint_round_changed:$changed,
+ joint_no_observed_progress_round:($ad and $bd and ($changed|not)),consistent_pg_frontier_observed:false,adopted_attempt_count_unchanged:true,
  recorded_reference_checks_and_sweeps_observed:$observed,holds:$holds,
  global_frontier_complete:false,full_workload_acceptance_paid:false}' >"$RUN/fixture.json"
 cat "$RUN/fixture.json"
