@@ -103,6 +103,18 @@ fn snapshot_values(q:&NativeH9Request,output:&str)->Res<Vec<NativeH9Value>>{
     if !in_results{return Err("missing snapshot query result header".into());}
     Ok(out.into_iter().collect())
 }
+// A successful snapshot query can be unable to encode the complete typed
+// property image. This is a compatible transport miss, not evidence of
+// absence. Fall through to exact EntityData; never publish the partial image.
+// Malformed query framing and execution failures still refuse.
+fn snapshot_transport_values(q:&NativeH9Request,output:&str)->Res<Option<Vec<NativeH9Value>>>{
+    match snapshot_values(q,output){
+        Ok(values) if values.is_empty()=>Ok(None),
+        Ok(values)=>Ok(Some(values)),
+        Err(e) if q.kind==2&&e.to_string()=="held_unsupported_snapshot_property_value"=>Ok(None),
+        Err(e)=>Err(e),
+    }
+}
 fn snapshot(root:&Path,q:&NativeH9Request,exe:&str,source:&str,reference:&str,source_epoch:i64)->Res<Option<NativeH9Product>>{
     if q.floor.is_some_and(|x|x>source_epoch){return Ok(None);}
     let source=quote(source)?;
@@ -139,8 +151,7 @@ fn snapshot(root:&Path,q:&NativeH9Request,exe:&str,source:&str,reference:&str,so
             ||(stdout.contains("Error in line")&&!missing){
             return Err("held_snapshot_execution_failed".into());
         }
-        let values=snapshot_values(q,stdout)?;
-        if values.is_empty(){return Ok(None);}
+        let Some(values)=snapshot_transport_values(q,stdout)? else{return Ok(None);};
         Ok(Some(NativeH9Product{values,source_ref:format!("zelph-hf:{reference}"),source_epoch:Some(source_epoch),
           provider_revision:None,raw,provider_calls:1}))
     })();
@@ -244,4 +255,16 @@ fn original_snapshot_and_exact_quantity_contract(){
     for invalid in [json!({"amount":"+42.01","unit":"1"}),json!({"amount":"+42","unit":"http://www.wikidata.org/entity/Q11573"}),json!({"amount":"+42","unit":"1","lowerBound":"+41","upperBound":"+43"})]{
         assert_eq!(exact_unitless_quantity(&invalid),None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn snapshot_transport_refuses_partial_projection_and_preserves_exact_fallback(){
+    let q=NativeH9Request{request_id:1,kind:2,label:Some("test".into()),subject:Some(1),
+        property:Some(39),axis:Some(1),revision:1,floor:None};
+    assert_eq!(snapshot_transport_values(&q,"__SL_H9_BEGIN__\n?value\nQ42\nunsupported value\n__SL_H9_END__").unwrap(),None);
+    assert_eq!(snapshot_transport_values(&q,"__SL_H9_BEGIN__\n?value\nQ42\n__SL_H9_END__").unwrap(),
+        Some(vec![NativeH9Value::Entity(42)]));
+    assert!(snapshot_transport_values(&q,"__SL_H9_BEGIN__\nQ42\n__SL_H9_END__").is_err());
+    assert!(snapshot_transport_values(&q,"?value\nQ42").is_err());
 }

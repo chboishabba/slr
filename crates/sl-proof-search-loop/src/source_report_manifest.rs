@@ -1236,6 +1236,29 @@ mod tests{
         assert_eq!(native["relations"][0]["relation"]["relation_ref"],"r-1");
         assert_eq!(native["capsule_files_required"],false);
         assert_eq!(opened,vec![(1,1)]);
+        let mut reference_reader=|first:usize,_:usize|Ok(inputs[first].clone());
+        let reference=verify_native_source_report_reference_page(&path,&md,"rev","parser","consumer",0,2,&mut reference_reader).unwrap();
+        assert_eq!(reference["same_snapshot_full_recorded_reference_equal"],true);
+        assert_eq!(reference["matched_windows"],2);
+        assert_eq!(reference["selected_regions"],2);
+        let page=verify_native_source_report_reference_page(&path,&md,"rev","parser","consumer",0,1,&mut reference_reader).unwrap();
+        assert_eq!(page["same_snapshot_full_recorded_reference_equal"],false);
+        assert_eq!(page["next_ordinal"],1);
+        assert!(verify_native_source_report_reference_page(&path,&md,"rev","parser","other",0,2,&mut reference_reader).is_err());
+        assert!(verify_native_source_report_reference_page(&path,&md,"rev","parser","consumer",2,1,&mut reference_reader).is_err());
+        // A changed input remains an explicitly different recorded product,
+        // not a database/authority error or a match of just row counts.
+        let mut changed_reference_reader=|first:usize,_:usize|{
+            let mut v=inputs[first].clone();
+            if first==1{v["source_utf8_bytes"]=json!(999);}
+            Ok(v)
+        };
+        let changed=verify_native_source_report_reference_page(&path,&md,"rev","parser","consumer",0,2,&mut changed_reference_reader).unwrap();
+        assert_eq!(changed["same_snapshot_full_recorded_reference_equal"],false);
+        assert_eq!(changed["matched_windows"],1);
+        assert_eq!(changed["observed_windows"][1]["exact_recorded_reference_equal"],false);
+        let mut failed_reader=|_:usize,_:usize|Err("database failure".to_owned());
+        assert!(verify_native_source_report_reference_page(&path,&md,"rev","parser","consumer",0,2,&mut failed_reader).is_err());
         let mut bad=|first:usize,_:usize|{
             let mut v=inputs[first].clone();v["source_utf8_bytes"]=json!(999);Ok(v)
         };
