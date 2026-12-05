@@ -234,3 +234,14 @@ protected application. Ordinary runtime uses jmd-admit-indexed-available.
 Preserve immutable Nix artifacts against GC; this is an execution cache, not
 an alternate semantic ledger. Exact-head build and role provisioning tests
 are required before use. No independent issuance claimed by source alone.
+
+### Native recurrent step (source written)
+
+Existing driver accepts dispatch-indexed-recurrent CONSUMER CAMPAIGN
+GOLDEN_HEAD GOLDEN_ROOT CURSOR_JSON --commit [--acquire]. Empty cursor starts
+an indexed retained-operation sweep. Each receipt supplies next_cursor;
+null marks the end of the traversal, not closure. The original database
+owners are authoritative; deleting exports cannot lose completed work.
+Without explicit acquire, provider and candidate replay stages hold.
+Independent issuer remains a separate trusted account. Do not release the
+integrated workload on the basis of a completed sweep alone.

@@ -1156,6 +1156,19 @@ pub fn inspect_native_source_representation(config:&DatabaseConfig,c:&str,g:&str
 
 
 /// List independently resumable discovery debt without reading source bytes.
+/// Bounded original published-operation traversal; cursor is only a
+/// traversal observation, never a durable acknowledgement.
+pub fn next_deferred_provider_operation(config:&DatabaseConfig,c:&str,g:&str,after:&str)->Result<Option<String>,String>{
+    if after.len()>1024{return Err("operation cursor bound".into());}
+    let mut db=workset_tx(config)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let row=tx.query_opt("SELECT w.operation_ref FROM ingest.source_report_provider_workset w
+      JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
+      WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND s.source_published AND w.operation_ref COLLATE \"C\">$3
+      ORDER BY w.operation_ref COLLATE \"C\" LIMIT 1",&[&c,&g,&after]).map_err(pg)?;
+    tx.rollback().map_err(pg)?;Ok(row.map(|r|r.get(0)))
+}
 pub fn inspect_deferred_provider_worksets(config:&DatabaseConfig,c:&str,g:&str)->Result<Value,String>{
     let mut db=workset_tx(config)?;
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;

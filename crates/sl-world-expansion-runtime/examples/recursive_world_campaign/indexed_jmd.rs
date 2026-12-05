@@ -241,7 +241,7 @@ fn ready_application_page(plan:&Value,after:&str,limit:usize)->Res<(Vec<(String,
 /// The runtime role can only admit an already authenticated application.
 /// Regenerate singleton preparation directly from PG, never a local
 /// candidate manifest or independent-service credential.
-fn admit_ready_applications(db:&sensiblaw_pg_source_store::DatabaseConfig,
+pub(super) fn admit_ready_applications(db:&sensiblaw_pg_source_store::DatabaseConfig,
     c:&str,g:&str,op:&str,head:&str,after:&str,limit:usize)->Res<Value>{
     use sensiblaw_world_expansion_runtime::jmd_demand_source::prepare_indexed_entity_batch_factored;
     let plan=plan_indexed_jmd_registered_work(db,c,g,op,head)?;
@@ -431,21 +431,38 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
  }
  if a[1]=="jmd-dispatch-indexed"{
    if a.len()!=8||a[7]!="--commit"{return Err("jmd-dispatch-indexed CONSUMER CAMPAIGN OPERATION GOLDEN_ROOT GOLDEN_HEAD --commit".into());}
-   let plan=plan_indexed_jmd_registered_work(&db,&a[2],&a[3],&a[4],&a[6])?;
+   return emit(dispatch_jmd_value(root,&db,&a[2],&a[3],&a[4],&a[5],&a[6])?);
+ }
+ if a.len()!=9||a[8]!="--commit"{return Err("jmd-replay-indexed CONSUMER CAMPAIGN OPERATION QID GOLDEN_ROOT GOLDEN_HEAD --commit".into());}
+ emit(replay(root,&db,&a[2],&a[3],&a[4],&a[5],&a[6],&a[7],None)?)
+}
+fn public_entity_json(db:&sensiblaw_pg_source_store::DatabaseConfig,q:&str,rev:u64)->Res<Option<(Vec<u8>,bool)>>{
+ use sensiblaw_pg_source_store::{acquire_public_wikidata_product,PublicWikidataProduct,PublicWikidataRepresentation};
+ let result=acquire_public_wikidata_product(db,PublicWikidataRepresentation::EntityDataJson,q,rev,||
+    fetch_exact_entity_json(q,rev).map(|(_,b)|b))?;
+ match result{
+    PublicWikidataProduct::Busy=>Ok(None),
+    PublicWikidataProduct::Reused(b)=>Ok(Some((b,false))),
+    PublicWikidataProduct::Acquired(b)=>Ok(Some((b,true))),
+    PublicWikidataProduct::ProviderError(e)=>Err(e.into()),
+ }
+}
+pub(super) fn dispatch_jmd_value(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,golden_root:&str,head:&str)->Res<Value>{
+   let plan=plan_indexed_jmd_registered_work(db,c,g,op,head)?;
    let jobs=plan["jobs"].as_array().ok_or("missing indexed jobs")?;
    // Prefer source acquisition, then one uncached replay. Cached artifacts
    // remain outstanding for independent admission, not endlessly re-executed.
    let next=jobs.iter().find(|j|j["phase"]=="acquire").or_else(||jobs.iter().find(|j|j["phase"]=="replay"))
        .or_else(||jobs.iter().find(|j|j["phase"]=="held_missing_sealed_entity"));
-   let Some(job)=next else{return emit(json!({"status":"no_uncached_registered_replay","plan":plan,"proof_payment_created":false,"formal_closure_paid":false}));};
+   let Some(job)=next else{return Ok(json!({"status":"no_uncached_registered_replay","plan":plan,"proof_payment_created":false,"formal_closure_paid":false}));};
    let q=required(job,"qid")?;
    let rev=job["revision"].as_u64().ok_or("missing planned revision")?;
    if job["phase"]=="held_missing_sealed_entity"{
-     let (c,g,op)=(&a[2],&a[3],&a[4]);
-     let active=sensiblaw_pg_source_store::reopen_provider_workset_binding(&db,c,g,Some(op.as_str()))?
+     let (c,g,op)=(c,g,op);
+     let active=sensiblaw_pg_source_store::reopen_provider_workset_binding(db,c,g,Some(op))?
          .ok_or("missing exact acquisition workset")?;
-     let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(&db,c,g,op,&active["binding"])?;
-     let key=pg.register_exact_jmd_entity(q,rev,&a[6])?;
+     let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(db,c,g,op,&active["binding"])?;
+     let key=pg.register_exact_jmd_entity(q,rev,head)?;
      let prior=pg.read("entity",&key)?;
      let cached=match prior{Some(b)=>Some(b),None=>super::indexed_lifecycle::exact_compatible_entity(q,rev,pg.compatible_entity_candidates(&key)?)?};
      let mut provider_called=false;let mut public_reused=false;let mut public_busy=false;let mut public_wire=None;
@@ -486,47 +503,34 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
              record.map(Into::into).map_err(Sprint1AcquisitionError::Provider)
          }
      });
-     if public_busy{return emit(json!({"status":"held_public_exact_product_in_flight","proof_payment_created":false}));}
+     if public_busy{return Ok(json!({"status":"held_public_exact_product_in_flight","proof_payment_created":false}));}
      let (acquired,evidence)=execution?;
      let bytes=if let Some(b)=cached.or(public_wire){b}else{
          let result:Result<EntityCheckpoint,String>=Ok(acquired.into());
          serde_json::to_vec(&(q,result))?
      };
-     if pg.register_exact_jmd_entity(q,rev,&a[6])?!=key{return Err("changed exact entity coordinate".into());}
+     if pg.register_exact_jmd_entity(q,rev,head)?!=key{return Err("changed exact entity coordinate".into());}
      let digest=sha(&bytes);
      pg.record("entity",&key,None,&bytes)?;
      pg.complete("entity",&key,&digest,&[])?;
-     return emit(json!({"status":"exact_entity_checkpointed","qid":q,"revision":rev,
+     return Ok(json!({"status":"exact_entity_checkpointed","qid":q,"revision":rev,
        "provider_called":provider_called,"public_product_reused":public_reused,"payload_sha256":digest,"producer_evidence_ref":evidence.evidence_ref,
        "source_revision_ref":evidence.source_revision_ref,"shared_producer_guard":true,"proof_payment_created":false}));
    }
-   let pin=read_indexed_jmd_entity_revision(&db,&a[2],&a[3],&a[4],q,rev)?;
+   let pin=read_indexed_jmd_entity_revision(db,c,g,op,q,rev)?;
    if pin["revision"].as_u64()!=Some(rev){return Err("foreign sealed revision".into());}
    if job["phase"]=="acquire"{
-     let Some((bytes,called))=public_entity_json(&db,q,rev)? else{
-         return emit(json!({"status":"held_public_exact_product_in_flight","proof_payment_created":false}));};
+     let Some((bytes,called))=public_entity_json(db,q,rev)? else{
+         return Ok(json!({"status":"held_public_exact_product_in_flight","proof_payment_created":false}));};
      let receipt=parse_exact_entity_json(q,rev,&bytes)?;
-     record_indexed_jmd_input(&db,&a[2],q,rev,&bytes)?;
-     return emit(json!({"status":"input_checkpointed","job":job,"receipt":receipt,"provider_called":called,
+     record_indexed_jmd_input(db,c,q,rev,&bytes)?;
+     return Ok(json!({"status":"input_checkpointed","job":job,"receipt":receipt,"provider_called":called,
        "independent_referee_paid":false,"proof_payment_created":false}));
    }
-   return replay(root,&db,&a[2],&a[3],&a[4],q,&a[5],&a[6],Some(job));
- }
- if a.len()!=9||a[8]!="--commit"{return Err("jmd-replay-indexed CONSUMER CAMPAIGN OPERATION QID GOLDEN_ROOT GOLDEN_HEAD --commit".into());}
- replay(root,&db,&a[2],&a[3],&a[4],&a[5],&a[6],&a[7],None)
+   return replay(root,db,c,g,op,q,golden_root,head,Some(job));
+
 }
-fn public_entity_json(db:&sensiblaw_pg_source_store::DatabaseConfig,q:&str,rev:u64)->Res<Option<(Vec<u8>,bool)>>{
- use sensiblaw_pg_source_store::{acquire_public_wikidata_product,PublicWikidataProduct,PublicWikidataRepresentation};
- let result=acquire_public_wikidata_product(db,PublicWikidataRepresentation::EntityDataJson,q,rev,||
-    fetch_exact_entity_json(q,rev).map(|(_,b)|b))?;
- match result{
-    PublicWikidataProduct::Busy=>Ok(None),
-    PublicWikidataProduct::Reused(b)=>Ok(Some((b,false))),
-    PublicWikidataProduct::Acquired(b)=>Ok(Some((b,true))),
-    PublicWikidataProduct::ProviderError(e)=>Err(e.into()),
- }
-}
-fn replay(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,q:&str,golden_root:&str,head:&str,job:Option<&Value>)->Res<()>{
+fn replay(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,q:&str,golden_root:&str,head:&str,job:Option<&Value>)->Res<Value>{
  if !head_valid(head){return Err("invalid golden head".into());}
  let pin=if let Some(j)=job{
     read_indexed_jmd_entity_revision(db,c,g,op,q,j["revision"].as_u64().ok_or("missing planned revision")?)?
@@ -537,7 +541,7 @@ fn replay(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str
    Some(b)=>(b,false,false),
    None=>{if job.is_some(){return Err("dispatch replay requires durable input".into());}
       let Some((b,called))=public_entity_json(db,q,rev)? else{
-          return emit(json!({"status":"held_public_exact_product_in_flight","proof_payment_created":false}));};
+          return Ok(json!({"status":"held_public_exact_product_in_flight","proof_payment_created":false}));};
       parse_exact_entity_json(q,rev,&b)?;
       record_indexed_jmd_input(db,c,q,rev,&b)?;(b,true,called)}
  };
@@ -562,7 +566,7 @@ fn replay(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str
        .stdin(Stdio::null()).stdout(Stdio::from(log.try_clone()?)).stderr(Stdio::from(log)).status()?.code().unwrap_or(-1);
    check_head(&golden,head)?;
    if !matches!(status,0|3){
-      return emit(json!({"status":"execution_failed","exit_code":status,"attempt_dir":dir,"pin":pin,
+      return Ok(json!({"status":"execution_failed","exit_code":status,"attempt_dir":dir,"pin":pin,
        "retryable":true,"independent_referee_paid":false,"proof_payment_created":false,"world_truth_paid":false}));
    }
    if fs::metadata(&report)?.len()>64*1024*1024{return Err("JMD artifact exceeds byte cap".into());}
@@ -576,7 +580,7 @@ fn replay(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str
  receipt["artifact_sha256"]=json!(sha(&artifact));receipt["exact_replay"]=json!(reused);
  receipt["input_acquired"]=json!(acquired);receipt["provider_called"]=json!(provider_called);receipt["proof_payment_created"]=json!(false);
  receipt["registered_job"]=json!(job);receipt["automatic_dispatch_paid"]=json!(job.is_some());receipt["candidate_only"]=json!(true);
- emit(receipt)
+ Ok(receipt)
 }
 
 

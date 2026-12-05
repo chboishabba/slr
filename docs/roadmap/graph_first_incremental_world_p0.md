@@ -989,3 +989,17 @@ its workset completion is skipped by prefix publication and rechecked at
 commit; source fixture distinguishes pending prefix from terminal image.
 No database execution, full group parity and output-dependent convergence
 still require acceptance. H9 external execution not paid.
+
+## Native retained-operation recurrence (bounded dispatch)
+
+The original native campaign driver now exposes dispatch-indexed-recurrent.
+One unit selects an existing published operation through indexed PG keyset
+traversal, then uses the original live catch-up, enrichment, numeric, formal
+admission, exact source and focused acquisition receivers. Existing single
+commands delegate to the same value-returning implementations. Page cursors
+are observation exports, not durable scheduling state; an interrupted sweep
+can restart from the live registry. No global closure is inferred at sweep
+end, and provider/candidate replay requires explicit acquire permission.
+Independent issuance remains the separately privileged worker. H9 original
+provider execution, native numeric paging past held fibres, general signed
+output propagation and nonvacuous reference fixtures remain open. No run/CI.

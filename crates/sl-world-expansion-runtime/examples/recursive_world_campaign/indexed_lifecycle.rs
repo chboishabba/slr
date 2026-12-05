@@ -609,48 +609,14 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
         }
         "publish-deferred-enrichment"=>{
             if a.len()!=7||a[6]!="--commit"{return Err("publish-deferred-enrichment CONSUMER CAMPAIGN OPERATION MAX_SEARCHES --commit".into());}
-            let db=load_database_config(None)?;let c=&a[2];let g=&a[3];let op=&a[4];
-            let limit:i64=a[5].parse()?;
-            if !(1..=32).contains(&limit){return Err("invalid enrichment batch".into());}
-            let active=sensiblaw_pg_source_store::reopen_provider_workset_binding(&db,c,g,Some(op.as_str()))?
-                .ok_or("no compatible deferred discovery")?;
-            let plan=focused_search_plan(&db,c,g,&active)?;
-            let focus:Vec<String>=serde_json::from_value(plan["focused_keys"].clone())?;
-            let binding=&active["binding"];
-            let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(&db,c,g,op,binding)?;
-            let selected=pg.unpublished_focused_searches(&focus,limit)?;
-            let searches=pg.observed_focused_searches(&selected)?.into_iter().collect::<BTreeMap<_,_>>();
-            // Terminal record without its completion checkpoint stays held.
-            if searches.len()>selected.len(){return Err("foreign enrichment search".into());}
-            let mut all_entities=BTreeSet::new();let mut images=BTreeMap::new();
-            for (key,bytes) in &searches{
-                let entities=focused_search_entities(key,bytes,false)?;
-                all_entities.extend(entities.iter().cloned());images.insert(key.clone(),entities);
-            }
-            let all_entities=all_entities.into_iter().collect::<Vec<_>>();
-            let entities=pg.observed_focused_entities(&all_entities)?.into_iter().collect::<BTreeMap<_,_>>();
-            let mut ready_searches=BTreeMap::<String,&[u8]>::new();
-            let mut ready_entities=BTreeMap::<String,&[u8]>::new();let mut held=0usize;
-            for (key,bytes) in &searches{
-                let image=images.get(key).ok_or("missing terminal search image")?;
-                if image.iter().any(|q|!entities.contains_key(q)){held+=1;}
-                ready_searches.insert(key.clone(),bytes.as_slice());
-                for q in image{
-                    if let Some(raw)=entities.get(q){ready_entities.insert(q.clone(),raw.as_slice());}
-                }
-            }
-            if ready_searches.is_empty(){
-                return emit(json!({"status":"no_ready_unpublished_focused_search_contribution","selected":selected.len(),
-                    "held_pending_entities":held,"exhaustive_discovery_paid":false,"candidate_only":true}));
-            }
-            let acquisition=sensiblaw_pg_source_store::reopen_native_candidate_acquisition_operation(&db,c,g,op)?;
-            let packet:ArticlePacket=serde_json::from_value(acquisition["committed_outcome"]["result"]["Ok"].clone())?;
-            packet.reopen(required(&packet.receipt,"candidate_route")?)?;
-            let (_,html)=sensiblaw_pg_source_store::read_native_acquisition_render(&db,c,g,op)?.ok_or("missing retained render")?;
-            let mut result=publish_indexed_source_enrichment(&db,&packet,&html,c,g,op,binding,&ready_searches,&ready_entities)?;
-            result["selected_searches"]=json!(selected.len());result["held_pending_entities"]=json!(held);
-            result["provider_called"]=json!(false);
-            emit(result)
+            let db=load_database_config(None)?;
+            emit(publish_deferred_enrichment(&db,&a[2],&a[3],&a[4],a[5].parse()?)?)
+        }
+        "dispatch-indexed-recurrent"=>{
+            if !matches!(a.len(),8|9)||a[7]!="--commit"||(a.len()==9&&a[8]!="--acquire"){
+                return Err("dispatch-indexed-recurrent CONSUMER CAMPAIGN GOLDEN_HEAD GOLDEN_ROOT CURSOR_JSON --commit [--acquire]".into());}
+            let db=load_database_config(None)?;
+            emit(dispatch_recurrent(root,&db,&a[2],&a[3],&a[4],&a[5],&a[6],a.len()==9)?)
         }
         "dispatch-indexed-numeric"=>{
             if a.len()!=6||a[5]!="--commit"{return Err("dispatch-indexed-numeric CONSUMER CAMPAIGN OPERATION --commit".into());}
@@ -896,4 +862,99 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
         }
         _=>Err("unknown native lifecycle operation".into()),
     }
+}
+
+fn publish_deferred_enrichment(db:&DatabaseConfig,c:&str,g:&str,op:&str,limit:i64)->Res<Value>{
+            if !(1..=32).contains(&limit){return Err("invalid enrichment batch".into());}
+            let active=sensiblaw_pg_source_store::reopen_provider_workset_binding(db,c,g,Some(op))?
+                .ok_or("no compatible deferred discovery")?;
+            let plan=focused_search_plan(db,c,g,&active)?;
+            let focus:Vec<String>=serde_json::from_value(plan["focused_keys"].clone())?;
+            let binding=&active["binding"];
+            let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(db,c,g,op,binding)?;
+            let selected=pg.unpublished_focused_searches(&focus,limit)?;
+            let searches=pg.observed_focused_searches(&selected)?.into_iter().collect::<BTreeMap<_,_>>();
+            // Terminal record without its completion checkpoint stays held.
+            if searches.len()>selected.len(){return Err("foreign enrichment search".into());}
+            let mut all_entities=BTreeSet::new();let mut images=BTreeMap::new();
+            for (key,bytes) in &searches{
+                let entities=focused_search_entities(key,bytes,false)?;
+                all_entities.extend(entities.iter().cloned());images.insert(key.clone(),entities);
+            }
+            let all_entities=all_entities.into_iter().collect::<Vec<_>>();
+            let entities=pg.observed_focused_entities(&all_entities)?.into_iter().collect::<BTreeMap<_,_>>();
+            let mut ready_searches=BTreeMap::<String,&[u8]>::new();
+            let mut ready_entities=BTreeMap::<String,&[u8]>::new();let mut held=0usize;
+            for (key,bytes) in &searches{
+                let image=images.get(key).ok_or("missing terminal search image")?;
+                if image.iter().any(|q|!entities.contains_key(q)){held+=1;}
+                ready_searches.insert(key.clone(),bytes.as_slice());
+                for q in image{
+                    if let Some(raw)=entities.get(q){ready_entities.insert(q.clone(),raw.as_slice());}
+                }
+            }
+            if ready_searches.is_empty(){
+                return Ok(json!({"status":"no_ready_unpublished_focused_search_contribution","selected":selected.len(),
+                    "held_pending_entities":held,"exhaustive_discovery_paid":false,"candidate_only":true}));
+            }
+            let acquisition=sensiblaw_pg_source_store::reopen_native_candidate_acquisition_operation(db,c,g,op)?;
+            let packet:ArticlePacket=serde_json::from_value(acquisition["committed_outcome"]["result"]["Ok"].clone())?;
+            packet.reopen(required(&packet.receipt,"candidate_route")?)?;
+            let (_,html)=sensiblaw_pg_source_store::read_native_acquisition_render(db,c,g,op)?.ok_or("missing retained render")?;
+            let mut result=publish_indexed_source_enrichment(db,&packet,&html,c,g,op,binding,&ready_searches,&ready_entities)?;
+            result["selected_searches"]=json!(selected.len());result["held_pending_entities"]=json!(held);
+            result["provider_called"]=json!(false);
+            Ok(result)
+
+}
+
+// One bounded unit of the existing recurrent native lifecycle. All
+// authority stays in the original owners; a traversal cursor can be lost
+// and rebuilt by starting a fresh sweep of the live PG registry.
+fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,golden_root:&str,
+    cursor:&str,acquire:bool)->Res<Value>{
+    use sensiblaw_pg_source_store::{next_deferred_provider_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric};
+    const PHASES:[&str;6]=["registered-catchup","enrichment","numeric","formal-admission","formal-source","focused-acquisition"];
+    if cursor.len()>4096{return Err("recurrent cursor bound".into());}
+    let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
+    let (op,phase,after)=if raw.is_null(){
+        let Some(op)=next_deferred_provider_operation(db,c,g,"")? else{
+            return Ok(json!({"status":"retained_sweep_exhausted","next_cursor":null,"global_frontier_complete":false}));};
+        (op,0usize,String::new())
+    }else{
+        if raw["consumer_ref"]!=c||raw["campaign_ref"]!=g||raw["golden_head"]!=head||raw["acquire"]!=acquire{
+            return Err("foreign recurrent cursor".into());}
+        let phase=usize::try_from(raw["phase"].as_u64().ok_or("missing recurrent phase")?)?;
+        if phase>=PHASES.len(){return Err("invalid recurrent phase".into());}
+        (required(&raw,"operation_ref")?.to_owned(),phase,raw["after"].as_str().ok_or("missing recurrent page")?.to_owned())
+    };
+    let active=sensiblaw_pg_source_store::reopen_provider_workset_binding(db,c,g,Some(&op))?.ok_or("lost retained operation")?;
+    let started=std::time::Instant::now();
+    let result=match phase{
+        0=>catchup_native_registered_source_work(db,c,g,&op,&after,32)?,
+        1=>publish_deferred_enrichment(db,c,g,&op,4)?,
+        2=>dispatch_indexed_registered_numeric(db,c,g,&op)?,
+        3=>super::indexed_jmd::admit_ready_applications(db,c,g,&op,head,&after,1)?,
+        4 if acquire=>super::indexed_jmd::dispatch_jmd_value(root,db,c,g,&op,golden_root,head)?,
+        5 if acquire=>{
+            let plan=focused_search_plan(db,c,g,&active)?;
+            let keys:Vec<String>=serde_json::from_value(plan["focused_keys"].clone())?;
+            let mut pg=sensiblaw_pg_source_store::NativeProviderWorksetSession::open(db,c,g,&op,&active["binding"])?;
+            let progress=pg.inspect()?.ok_or("lost recurrent retrieval workset")?;
+            stream_retrieval(&mut pg,progress,16,60,started,Some(&keys))?
+        }
+        4|5=>json!({"status":"held_explicit_acquisition_authorization_required","provider_called":false}),
+        _=>return Err("invalid recurrent phase".into()),
+    };
+    let page=if matches!(phase,0|3){result["next_after"].as_str()}else{None};
+    let next=if let Some(page)=page{
+        Some((op.clone(),phase,page.to_owned()))
+    }else if phase+1<PHASES.len(){Some((op.clone(),phase+1,String::new()))}
+    else{next_deferred_provider_operation(db,c,g,&op)?.map(|op|(op,0,String::new()))};
+    let cursor=next.map(|(op,phase,after)|json!({"consumer_ref":c,"campaign_ref":g,"golden_head":head,
+        "acquire":acquire,"operation_ref":op,"phase":phase,"after":after}));
+    Ok(json!({"schema":"slr.indexed-recurrent-step.v1","consumer_ref":c,"campaign_ref":g,"operation_ref":op,
+        "phase":PHASES[phase],"result":result,"next_cursor":cursor,"elapsed_ms":started.elapsed().as_millis(),
+        "sweep_exhausted":cursor.is_none(),"global_frontier_complete":false,
+        "independent_issuance_performed":false,"full_workload_acceptance_paid":false}))
 }
