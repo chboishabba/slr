@@ -1274,3 +1274,5 @@ inverse parity, no duplicated compatible anchor payload, and zero unnecessary
 replay mutations. Existing legacy history and original binder must remain
 reopenable. This tranche does not yet enable simultaneous active snapshots
 or establish transitive convergence. Vesper external dependency unchanged.
+
+Source-written regression checks closed-region focus eligibility against the original full grammar for distinct regions, auxiliary subjects, objects and unsupported pronoun roles. Not executed.

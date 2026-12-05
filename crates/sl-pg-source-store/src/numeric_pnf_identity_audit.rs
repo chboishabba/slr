@@ -11264,3 +11264,25 @@ fn native_binding_role_gate_does_not_invent_predicate_participants(){
     let modifier=ProjectedRelation{region:1,head_token_id:2,relation_type:"modifier",roles:vec![("subject",3)]};
     assert!(!native_binding_focus_role_present(&[modifier],3));
 }
+
+#[cfg(test)]
+#[test]
+fn native_binding_focus_eligibility_is_local_to_closed_region(){
+    fn tok(id:i64,region:i64,head:i64,pos:&str,dep:&str,orth:&str)->NativeRelationToken{
+        NativeRelationToken{id,region,lemma_id:id,head,start:id*10,end:id*10+orth.len() as i64,
+            orth:orth.into(),lemma:orth.into(),pos:pos.into(),dep:dep.into()}
+    }
+    let earlier=vec![tok(1,10,2,"PRON","nsubj","she"),tok(2,10,2,"VERB","root","left")];
+    let later=vec![tok(3,20,4,"PRON","nsubj","they"),tok(4,20,5,"AUX","aux","have"),
+        tok(5,20,5,"VERB","root","seen"),tok(6,20,5,"PRON","obj","him"),
+        tok(7,20,5,"PRON","dep","it")];
+    let full=earlier.iter().chain(later.iter()).cloned().collect::<Vec<_>>();
+    let all=native_relation_grammar(&full);
+    let a=native_relation_grammar(&earlier);
+    let b=native_relation_grammar(&later);
+    for (id,local,want) in [(1,&a,true),(3,&b,true),(6,&b,true),(7,&b,false)]{
+        assert_eq!(native_binding_focus_role_present(local,id),want);
+        assert_eq!(native_binding_focus_role_present(&all,id),want);
+    }
+    assert!(!native_binding_focus_role_present(&b,1));
+}
