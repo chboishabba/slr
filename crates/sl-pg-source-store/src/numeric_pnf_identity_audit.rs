@@ -11437,3 +11437,89 @@ fn native_binding_focus_eligibility_is_local_to_closed_region(){
     }
     assert!(!native_binding_focus_role_present(&b,1));
 }
+
+#[cfg(test)]
+#[test]
+fn shared_binding_anchor_identity_binds_payload_not_focus_scope(){
+    let token=BridgeToken{id:7,sentence_id:1,sentence:0,ordinal:0,start:0,end:4,
+        region:1,head:7,lemma_id:1,orth:"Bush".into(),lemma:"Bush".into(),pos:"PROPN".into(),
+        dep:"root".into(),morphology:vec![]};
+    let a=bridge_anchor("mention:0:4".into(),"semantic.mention_identity",&[7],vec![12],
+        &BTreeMap::from([(7,token)]),"Bush",None).unwrap();
+    let first=shared_native_binding_anchor_suffix("chart",&a,"requires_external_resolution",None).unwrap();
+    assert_ne!(bridge_digest(&("prefix:A",&a)).unwrap(),bridge_digest(&("prefix:B",&a)).unwrap());
+    assert_eq!(first,shared_native_binding_anchor_suffix("chart",&a,"requires_external_resolution",None).unwrap());
+    assert_ne!(first,shared_native_binding_anchor_suffix("other-chart",&a,"requires_external_resolution",None).unwrap());
+    assert_ne!(first,shared_native_binding_anchor_suffix("chart",&a,"locally_closed",None).unwrap());
+    assert_ne!(first,shared_native_binding_anchor_suffix("chart",&a,"requires_external_resolution",Some("relation")).unwrap());
+    let mut changed=a.clone();changed.object_ids.push(13);
+    assert_ne!(first,shared_native_binding_anchor_suffix("chart",&changed,"requires_external_resolution",None).unwrap());
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires two actual retained GWB native binding scopes and isolated local PostgreSQL"]
+fn native_binding_retained_focus_a_b_a_replay(){
+    let url=std::env::var("SLR_TEST_DATABASE_URL").expect("isolated retained database URL");
+    let a:i64=std::env::var("SLR_TEST_BINDING_DEMAND_A").expect("actual retained A").parse().unwrap();
+    let b:i64=std::env::var("SLR_TEST_BINDING_DEMAND_B").expect("actual retained B").parse().unwrap();
+    assert_ne!(a,b);
+    let mut db=Client::connect(&url,NoTls).unwrap();
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().unwrap();
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms';
+        CREATE TEMP TABLE slr_native_h3_desired(evidence_id bigint PRIMARY KEY) ON COMMIT DROP").unwrap();
+    let ids=vec![a,b];
+    let heads=tx.query("SELECT h.demand_id,h.run_ref,h.document_ref,h.focus_token_id,h.snapshot_ref,
+        encode(p.content_sha256,'hex') FROM execution.slr_native_binding_scope_head h
+        JOIN execution.semantic_parser_source p ON p.run_ref=h.run_ref AND p.document_ref=h.document_ref
+        WHERE h.demand_id=ANY($1::bigint[]) ORDER BY h.demand_id",&[&ids]).unwrap();
+    assert_eq!(heads.len(),2);
+    let scopes=heads.iter().map(|r|(r.get::<_,i64>(0),r.get::<_,String>(1),r.get::<_,String>(2),
+        r.get::<_,i64>(3),r.get::<_,String>(4),r.get::<_,String>(5))).collect::<Vec<_>>();
+    assert_eq!((&scopes[0].1,&scopes[0].2,&scopes[0].5),(&scopes[1].1,&scopes[1].2,&scopes[1].5));
+    assert_ne!(scopes[0].3,scopes[1].3);
+    assert_ne!(scopes[0].4,scopes[1].4);
+    tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))",&[&scopes[0].1,&scopes[0].2]).unwrap();
+    let overlap:i64=tx.query_one("SELECT count(*)::bigint FROM execution.slr_native_binding_scope_member a
+       JOIN execution.slr_native_binding_scope_member b USING(factor_revision_ref)
+       WHERE a.snapshot_ref=$1 AND b.snapshot_ref=$2",&[&scopes[0].4,&scopes[1].4]).unwrap().get(0);
+    assert!(overlap>0,"nonvacuous shared physical anchor population required");
+    let snapshot_refs=vec![scopes[0].4.clone(),scopes[1].4.clone()];
+    let observe=|tx:&mut postgres::Transaction<'_>|->serde_json::Value{
+        tx.query_one("SELECT jsonb_build_object(
+          'heads',(SELECT jsonb_agg(to_jsonb(h) ORDER BY demand_id) FROM execution.slr_native_binding_scope_head h WHERE demand_id=ANY($1::bigint[])),
+          'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY snapshot_ref,factor_revision_ref) FROM execution.slr_native_binding_scope_member m WHERE snapshot_ref=ANY($2::text[])),
+          'builds',(SELECT jsonb_agg(to_jsonb(b) ORDER BY generator_build_ref) FROM execution.binding_candidate_set_build b WHERE document_pnf_index_ref=ANY($2::text[])),
+          'physical',(SELECT jsonb_agg(to_jsonb(p) ORDER BY factor_revision_ref) FROM execution.slr_native_binding_anchor_projection p
+             WHERE EXISTS(SELECT 1 FROM execution.slr_native_binding_scope_member m WHERE m.snapshot_ref=ANY($2::text[]) AND m.factor_revision_ref=p.factor_revision_ref)))",
+          &[&ids,&snapshot_refs]).unwrap().get(0)
+    };
+    let writes=|tx:&mut postgres::Transaction<'_>|->i64{
+        tx.query_one("SELECT COALESCE(sum(n_tup_ins+n_tup_upd+n_tup_del),0)::bigint
+            FROM pg_stat_xact_user_tables WHERE (schemaname,relname) IN(
+            ('execution','slr_native_binding_scope_head'),('execution','slr_native_binding_scope_member'),
+            ('execution','slr_native_binding_anchor_projection'),('execution','binding_candidate_set_build'),
+            ('pnf','factor_anchor'),('algebra','factor'),('algebra','factor_revision'),
+            ('corpus','span'),('resolution','binding_candidate_set'),('resolution','binding_candidate_member'))",&[]).unwrap().get(0)
+    };
+    let before=observe(&mut tx);let before_writes=writes(&mut tx);
+    for demand in [a,b,a]{
+        let (_,run,doc,focus,scope,sha)=scopes.iter().find(|s|s.0==demand).unwrap();
+        ensure_native_h6_current_authority(&mut tx,demand).unwrap();
+        assert!(tx.query_one("SELECT execution.slr_native_candidate_only_authority_absent($1)",&[&demand]).unwrap().get::<_,bool>(0));
+        assert!(registered_native_anaphor_focus(&mut tx,demand,run,doc,sha).unwrap().is_some());
+        let campaign=original_mention_binding_campaign(&mut tx,run,doc,sha,*focus,0).unwrap();
+        assert_eq!(campaign.spans_without_exact_objects,0);
+        let receipt=materialize_native_binding_bridge(&mut tx,run,doc,sha,*focus,demand,&campaign).unwrap();
+        assert_eq!(&receipt.snapshot_ref,scope);
+        assert_eq!(receipt.retired_index_anchors,0);
+        assert_eq!(receipt.numeric_relation_factors_inserted,0);
+        assert_eq!(receipt.numeric_relation_objects_inserted,0);
+        assert_eq!(receipt.original_index_candidate_evidence_inserted,0);
+        assert!(receipt.candidate_sets.iter().any(|s|s.full_index_member_count>0));
+        assert_eq!(observe(&mut tx),before);
+        assert_eq!(writes(&mut tx),before_writes);
+        tx.execute("DELETE FROM slr_native_h3_desired",&[]).unwrap();
+    }
+    tx.rollback().unwrap();
+}
