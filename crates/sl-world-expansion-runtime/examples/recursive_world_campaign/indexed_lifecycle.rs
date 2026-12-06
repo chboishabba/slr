@@ -1031,6 +1031,7 @@ fn recurrent_numeric_progress(phase:&str,result:&Value)->bool{
                 ||positive(&step["native_h3_revalidation"]["current_validity"]["state_rows_changed"])
         },
         "registered-catchup"=>positive(&result["new_nominations"]),
+        "enrichment"=>positive(&result["new_search_contributions"]),
         "formal-admission"=>positive(&result["authenticated_wake_receipts"]),
         "formal-source"=>matches!(result["status"].as_str(),Some("exact_entity_checkpointed"|"input_checkpointed"))
             ||(result["artifact_sha256"].as_str().is_some()&&result["exact_replay"]==false),
@@ -1042,6 +1043,25 @@ fn recurrent_numeric_progress(phase:&str,result:&Value)->bool{
             ||(result["status"]=="h9_cache_reopened"&&result["request_completed"]==true),
         _=>false,
     }
+}
+
+// Only a pure numeric output delta is eligible for the sparse queue as an
+// intermediate resweep. Other progress can reopen a nonnumeric owner.
+fn recurrent_requires_full_resweep(phase:&str,result:&Value)->bool{
+    if !recurrent_numeric_progress(phase,result){return false;}
+    if phase!="numeric"{return true;}
+    let projection=&result["signed_projection"];
+    let delta=if projection["delta"].is_object(){&projection["delta"]}else{projection};
+    let step=&result["step"];
+    let positive=|v:&Value|v.as_u64().unwrap_or(0)>0;
+    delta["numeric_authority_gate_changed"]==true
+        ||positive(&result["legacy_authority_debt_added"])
+        ||step["native_input_changes"]==true||step["h3_processed"]==true||step["h6_processed"]==true
+        ||positive(&step["h6_evidence_inserted"])
+        ||positive(&step["current_validity"]["native_h3_state_rows_changed"])
+        ||positive(&step["current_validity"]["state_rows_changed"])
+        ||positive(&step["native_h3_revalidation"]["current_validity"]["native_h3_state_rows_changed"])
+        ||positive(&step["native_h3_revalidation"]["current_validity"]["state_rows_changed"])
 }
 
 // The command binds the initial traversal mode, not every later sweep.
@@ -1066,9 +1086,11 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
         next_indexed_affected_numeric_operation(db,c,g,after)
     }else{next_deferred_provider_operation(db,c,g,after)};
     let (op,phase,after)=if raw.is_null(){
-        let Some(op)=next_operation("",affected_pass)? else{
+        let mut first=next_operation("",affected_pass)?;
+        if first.is_none()&&affected_pass{affected_pass=false;first=next_operation("",false)?;}
+        let Some(op)=first else{
             return Ok(json!({"status":"retained_sweep_exhausted","next_cursor":null,
-                "affected_numeric_only":affected_only,"global_frontier_complete":false}));};
+                "affected_numeric_only":affected_only,"affected_pass":affected_pass,"global_frontier_complete":false}));};
         (op,0usize,String::new())
     }else{
         if raw["consumer_ref"]!=c||raw["campaign_ref"]!=g||raw["golden_head"]!=head||raw["acquire"]!=acquire
@@ -1115,7 +1137,7 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
     sweep_changed|=progress;
     // A formal/source product may make a different operation executable even
     // when it has no pending numeric row. The sparse selector cannot see that.
-    producer_changed|=progress&&matches!(PHASES[phase],"formal-admission"|"formal-source"|"focused-acquisition"|"registered-catchup"|"h9-retained-discovery"|"h9-provider");
+    producer_changed|=recurrent_requires_full_resweep(PHASES[phase],&result);
     let page=if matches!(phase,0|2|3|6|7){result["next_after"].as_str()}else{None};
     let mut next=if let Some(page)=page{
         Some((op.clone(),phase,page.to_owned()))
@@ -1126,9 +1148,20 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
     // original affected PG queue at the beginning, but only after genuine
     // progress in the completed sweep. Keep held work explicit.
     if next.is_none()&&sweep_changed{
-        let sparse=!producer_changed;
+        let mut sparse=!producer_changed;
         next=next_operation("",sparse)?.map(|op|(op,0,String::new()));
+        // A changed numeric output can wake a nonnumeric consumer. If no
+        // numeric incidence remains, close the sweep over the full registry.
+        if next.is_none()&&sparse{
+            sparse=false;
+            next=next_operation("",false)?.map(|op|(op,0,String::new()));
+        }
         if next.is_some(){affected_pass=sparse;sweep_changed=false;producer_changed=false;repeated=true;}
+    }else if next.is_none()&&affected_pass{
+        // Sparse exhaustion alone cannot certify the nonnumeric frontier.
+        // The next full no-progress pass terminates without cycling.
+        next=next_operation("",false)?.map(|op|(op,0,String::new()));
+        if next.is_some(){affected_pass=false;repeated=true;}
     }
     let cursor=next.map(|(op,phase,after)|json!({"consumer_ref":c,"campaign_ref":g,"golden_head":head,
         "acquire":acquire,"affected_numeric_only":affected_only,"affected_pass":affected_pass,
@@ -1200,6 +1233,13 @@ fn affected_recurrence_requires_actual_progress_not_traversal(){
 #[cfg(test)]
 #[test]
 fn producer_full_fallback_survives_sparse_command_resume(){
+    assert!(recurrent_numeric_progress("enrichment",&json!({"new_search_contributions":1})));
+    assert!(!recurrent_numeric_progress("enrichment",&json!({"new_search_contributions":0,"selected_searches":4})));
+    assert!(recurrent_requires_full_resweep("enrichment",&json!({"new_search_contributions":1})));
+    assert!(recurrent_requires_full_resweep("numeric",&json!({"step":{"native_input_changes":true}})));
+    assert!(recurrent_requires_full_resweep("numeric",&json!({"signed_projection":{"delta":{"numeric_authority_gate_changed":true}}})));
+    assert!(!recurrent_requires_full_resweep("numeric",&json!({"signed_projection":{"delta":{"changed_numeric_output_rows":1}}})));
+    assert!(recurrent_requires_full_resweep("mp-source-panel",&json!({"moments":{"schema":"slr.native-indexed-batch-panel.v2","exact_replay":false}})));
     assert!(recurrent_affected_pass(&Value::Null,true).unwrap());
     assert!(!recurrent_affected_pass(&json!({"affected_pass":false}),true).unwrap());
     assert!(recurrent_affected_pass(&json!({"affected_pass":true}),false).unwrap());
