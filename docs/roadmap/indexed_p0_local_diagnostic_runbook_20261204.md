@@ -301,7 +301,7 @@ The original book comparison passed and positive three-view candidate family was
 
 ### Original GWB direct declaration diagnostic (source-written)
 
-The existing native driver has `jmd-check-gwb-office-pairs FAMILY GOLDEN_HEAD GOLDEN_ROOT` for the actual retained positive family, under the dedicated issuer account/private root/pinned driver and trusted golden Nix environment. This regenerates current sources from PG and reuses the existing bounded factored executor and declaration observer; it is NOT an issuer, does not register demands or write PG receipts. A timeout, incomplete declaration observation, changed source preparation or disallowed axiom is a hold. The issuer role's existing grants must be audited for original family and canonical text read dependencies before deployment; never grant runtime writes to the issuer or issuer writes to runtime. Do not treat the diagnostic as payment or run a partial tranche as integrated acceptance. Original MP source feature parity remains `mp-audit-source-features-indexed CONSUMER SOURCE_REVISION PARSER` after native checked-source population, then full `mp-audit-indexed`; preserve the nondegenerate panel requirement. Original Vesper evaluator acquisition remains external.
+The existing native driver has `jmd-check-gwb-office-pairs FAMILY GOLDEN_HEAD GOLDEN_ROOT` for the actual retained positive family under the ordinary runtime account and its writable observation root. No separate issuer login, protected issuer root or SLR_TRUSTED_JMD_NIX_ENVIRONMENT_SHA256 is required. The exact clean golden checkout, locked Nix Lean and SLR_JMD_NIX_IMPORT_PATH immutable original import closure remain mandatory. This regenerates the current sources from PG, compiles all nine source nodes, validates exactly six original declaration/type observations and the standard axiom policy, then regenerates the source snapshot and retains local-check.json. A timeout, missing or foreign declaration, changed source preparation or disallowed axiom is a hold. This is local mathematical evidence, NOT a registered formal demand, independently authenticated receipt or payment. Keep the issuer role fence exclusively for issuance and payment. Original MP source feature parity remains `mp-audit-source-features-indexed CONSUMER SOURCE_REVISION PARSER` after native checked-source population, then full `mp-audit-indexed`; preserve the nondegenerate panel requirement. Original Vesper evaluator acquisition remains external.
 
 
 ### Original GWB pair cohort production source path (unexecuted)
@@ -313,3 +313,19 @@ Exact retained positive family is `relational-family:sha256:78ec2939b1c61fbacde6
 - Runtime consumer: `relational-family inspect-gwb-office-pair-payment-plan FAMILY GOLDEN_HEAD`, then guarded `relational-family pay-gwb-office-pair-cohort FAMILY GOLDEN_HEAD EXPECTED_PLAN_SHA --commit` only after all six receipts present. Replay with newly observed current plan must produce zero new payments; independently issued unchanged products must avoid new kernel work. Check both query frontiers and all six current bindings. No legacy single-pair admission for typed demands.
 - Reconcile exact original three-view and book MP scope using `mp-source-panel-indexed` and `mp-audit-source-features-indexed`, then `mp-audit-indexed`; do not substitute an empty or universal panel. Runtime must have correct explicit original consumer/source registration. Retain prior 6730-region/106-window reference result at its actual run head; not a result for this head.
 - Source-pair migration, scoped ACLs, product reuse, issuer/consumer separation, authenticated payment, recurrence, MP and original Vesper integrated acceptance all still require actual local execution. The original Vesper evaluator/export bytes remain unacquired. No GitHub CI.
+
+
+### Corrected P0 acceptance boundary (2026-12-06)
+
+G0–G5 remain binding. Computational acceptance and authenticated authority are separate axes. Ordinary kernel checking and original native computation do not require independent referee deployment; no issuer credentials or role changes for those tasks. Preserve the independent issuer role, pinned environment, immutable checked-product fence and guarded payment transaction for governed admission only.
+
+| Phase | Required acceptance | Current evidence |
+| --- | --- | --- |
+| P0.1 | Latest-head Rust/PG regression; nine-node/six-declaration exact local check with no authority writes | Source change and negative regression written; unexecuted |
+| P0.2 | Cold/warm computational product reuse with exact source, declaration, imports and environment identity; no authority promotion | Shared witness DAG exists; cross-invocation ordinary cache not yet implemented; independent cache remains separate |
+| P0.3 | Original three-view and book MP row and feature inverse equality, nondegenerate panel | Native source producer and audit exist; execute on retained original coordinates, not synthetic rows |
+| P0.4 | General successor recurrence: reopen precisely changed dependency closure, retain unaffected products and original campaign | Affected numeric recurrence exists; generalized nonnumeric recurrence and mutation controls outstanding |
+| P0.5 | Original Vesper runtime/evaluator acquisition and native JMD integration | External evaluator/export unacquired |
+| P0.6 | Full original GWB + Vesper computational acceptance at pinned current HEAD | Unexecuted; authenticated authority separately held |
+
+Earlier 33 Rust / 67 PG tests and proof-only report at 5277be8d are historical, not current-head acceptance. Do not rerun an incomplete integrated tranche or trigger GitHub CI. Report local mathematical verification, native computational integration and independent authority independently.

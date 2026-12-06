@@ -351,6 +351,62 @@ fn issuer_environment(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,h
     if sha(&serde_json::to_vec(&env.identity)?)!=trusted{return Err("held_trusted_nix_environment_mismatch".into());}
     Ok((root,golden,env,trusted))
 }
+/// Ordinary computational acceptance: exact source and declaration coverage,
+/// not an authenticated application or a governed payment.
+fn gwb_local_check_complete(manifest:&Value,attempt:&Value)->bool{
+    let Some(leaves)=manifest["pair_leaves"].as_object() else{return false;};
+    let Some(nodes)=manifest["factored_source_dag"]["nodes"].as_object() else{return false;};
+    let Some(observed)=attempt["declaration_observations"].as_object() else{return false;};
+    let Some(outcomes)=attempt["outcomes"].as_object() else{return false;};
+    leaves.len()==6 && nodes.len()==9 && observed.len()==leaves.len() &&
+        outcomes.len()==nodes.len() && attempt["golden_head"]==manifest["golden_head"] &&
+        attempt["nix_environment_observed"]==true &&
+        nodes.iter().all(|(h,_)|outcomes.get(h).is_some_and(|v|
+            v["source_sha256"]==h.as_str() && v["exit_code"]==0 &&
+            v["status"]=="lean_process_completed_candidate" &&
+            v["olean_sha256"].as_str().is_some_and(|s|s.len()==64))) &&
+        leaves.iter().all(|(h,leaf)|observed.get(h).is_some_and(|v|
+            v["source_sha256"]==h.as_str() && v["exit_code"]==0 &&
+            v["status"]=="elaborated_theorem_observed_candidate" &&
+            v["theorem"]==leaf["theorem"] &&
+            v["elaborated_observation"]["declaration"]==leaf["theorem"] &&
+            v["elaborated_observation"]["axioms"].as_array().is_some_and(|a|
+                a.iter().all(|v|matches!(v.as_str(),Some("Classical.choice"|"Quot.sound"|"propext"))))))
+}
+
+#[cfg(test)]
+#[test]
+fn gwb_local_check_requires_exact_complete_declarations_and_standard_axioms(){
+    let mut leaves=serde_json::Map::new();let mut nodes=serde_json::Map::new();
+    let mut observed=serde_json::Map::new();let mut outcomes=serde_json::Map::new();
+    for i in 0..9{
+        let h=format!("{i:064x}");let name=format!("theorem_{i}");
+        nodes.insert(h.clone(),json!({}));
+        outcomes.insert(h.clone(),json!({"source_sha256":h,"exit_code":0,
+            "status":"lean_process_completed_candidate","olean_sha256":"a".repeat(64)}));
+        if i>=3{
+            leaves.insert(h.clone(),json!({"theorem":name}));
+            observed.insert(h.clone(),json!({"source_sha256":h,"exit_code":0,"theorem":name,
+                "status":"elaborated_theorem_observed_candidate",
+                "elaborated_observation":{"declaration":name,"axioms":["propext"]}}));
+        }
+    }
+    let manifest=json!({"golden_head":"head","pair_leaves":leaves,"factored_source_dag":{"nodes":nodes}});
+    let attempt=json!({"golden_head":"head","nix_environment_observed":true,
+        "declaration_observations":observed,"outcomes":outcomes});
+    assert!(gwb_local_check_complete(&manifest,&attempt));
+    let h=format!("{:064x}",3);
+    let mut bad=attempt.clone();bad["declaration_observations"][&h]["elaborated_observation"]["axioms"]=json!(["sorryAx"]);
+    assert!(!gwb_local_check_complete(&manifest,&bad));
+    let mut bad=attempt.clone();bad["declaration_observations"][&h]["elaborated_observation"]["declaration"]=json!("foreign");
+    assert!(!gwb_local_check_complete(&manifest,&bad));
+    let mut bad=attempt.clone();let o=bad["declaration_observations"].as_object_mut().unwrap();
+    let v=o.remove(&h).unwrap();o.insert("foreign".into(),v);
+    assert!(!gwb_local_check_complete(&manifest,&bad));
+    let mut bad=attempt.clone();bad["outcomes"][format!("{:064x}",0)]["exit_code"]=json!(1);
+    assert!(!gwb_local_check_complete(&manifest,&bad));
+}
+
 pub(super) fn run(root:&Path,a:&[String])->Res<()>{
  let db=load_database_config(None)?;
  if a[1]=="jmd-issue-gwb-office-pairs"{
@@ -359,25 +415,33 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
  }
  if a[1]=="jmd-check-gwb-office-pairs"{
    if a.len()!=5{return Err("jmd-check-gwb-office-pairs FAMILY GOLDEN_HEAD GOLDEN_ROOT".into());}
-   let (private,golden,_,trusted)=issuer_environment(root,&db,&a[3],&a[4])?;
+   // No issuer role, issuer private root, or administrative environment pin.
+   // The same executor still requires exact golden source and immutable Nix imports.
+   let local=fs::canonicalize(root)?;
+   let golden=fs::canonicalize(&a[4])?;
+   check_head(&golden,&a[3])?;
    use sensiblaw_pg_source_store::prepare_gwb_office_factored_candidate;
    let (sources,manifest)=prepare_gwb_office_factored_candidate(&db,&a[2],&a[3])?;
    let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
-   let batch=private.join(format!("gwb-office-source-{}-{nonce}",std::process::id()));
+   let batch=local.join(format!("gwb-office-source-{}-{nonce}",std::process::id()));
    fs::create_dir(&batch)?;
    for (h,source) in &sources{write_atomic(&batch.join(format!("Jmd_{h}.lean")),source.as_bytes())?;}
    let golden_path=golden.to_str().ok_or("invalid golden path")?;
-   let attempt=execute_factored_candidate(&private,&batch,golden_path,&a[3],&sources,&manifest,Some(&trusted))?;
-   let (_,latest)=prepare_gwb_office_factored_candidate(&db,&a[2],&a[3])?;
-   let current=latest==manifest;
-   let all_observed=attempt["declaration_observations"].as_object().is_some_and(|o|o.len()==6&&o.values().all(|v|
-       v["status"]=="elaborated_theorem_observed_candidate"&&v["elaborated_observation"]["axioms"].as_array()
-           .is_some_and(|a|a.iter().all(|v|matches!(v.as_str(),Some("Classical.choice"|"Quot.sound"|"propext"))))));
-   return emit(json!({"schema":"slr.gwb-office-independent-check-observation.v1","family_ref":a[2],
+   let attempt=execute_factored_candidate(&local,&batch,golden_path,&a[3],&sources,&manifest,None)?;
+   let (latest_sources,latest)=prepare_gwb_office_factored_candidate(&db,&a[2],&a[3])?;
+   check_head(&golden,&a[3])?;
+   let current=latest==manifest&&latest_sources==sources;
+   let all_observed=gwb_local_check_complete(&manifest,&attempt);
+   let result=json!({"schema":"slr.gwb-office-local-check-observation.v1","family_ref":a[2],
        "status":if current&&all_observed{"current_declarations_observed_no_issuance"}else{"held_incomplete_or_changed_declarations"},
        "source_current_after_check":current,"all_six_declarations_observed":all_observed,
+       "local_mathematical_check_passed":current&&all_observed,
+       "authority_authenticated":false,"issuer_role_required":false,
        "attempt":attempt,"formal_demand_registered":false,"independent_referee_paid":false,
-       "proof_payment_created":false,"writes_database":false}));
+       "proof_payment_created":false,"writes_database":false});
+   write_atomic(&batch.join("local-check.json"),&serde_json::to_vec_pretty(&result)?)?;
+   fs::File::open(&batch)?.sync_all()?;
+   return emit(result);
  }
  if a[1]=="jmd-inspect-issuer-environment"{
    if a.len()!=4{return Err("jmd-inspect-issuer-environment GOLDEN_HEAD GOLDEN_ROOT".into());}
