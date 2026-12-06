@@ -448,6 +448,17 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             emit(sensiblaw_pg_source_store::materialize_native_registered_source_panel(&db,&a[2],&a[3],&a[4],
                 &sensiblaw_proof_search_loop::world_observation::source_report_batch_feature_row)?)
         }
+        "inspect-native-authority-debt"=>{
+            if a.len()!=4{return Err("inspect-native-authority-debt CONSUMER DEMAND_ID".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::inspect_native_authority_debt(&db,&a[2],a[3].parse()?)?)
+        }
+        "revalidate-registered-query-licence"=>{
+            if a.len()!=5||a[4]!="--commit"{return Err("revalidate-registered-query-licence CONSUMER LICENCE_REF --commit".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::revalidate_recursive_query_licence(&db,&a[2],&a[3],
+                &sensiblaw_proof_search_loop::incremental_envelope::recompose_native_identity_projection)?)
+        }
         "inspect-joint-registered-frontier"=>{
             if a.len()!=5{return Err("inspect-joint-registered-frontier ARTICLE_CONSUMER CAMPAIGN BOOK_CONSUMER".into());}
             let db=load_database_config(None)?;

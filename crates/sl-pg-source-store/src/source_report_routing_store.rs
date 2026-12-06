@@ -459,6 +459,60 @@ pub fn inspect_joint_registered_frontier(config:&DatabaseConfig,article:&str,cam
         "independent_revalidation_paid":false,"writes_database":false}))
 }
 
+/// Reopen the actual historical authority rows of a suspended demand.
+ /// A caller cannot choose an unregistered demand or infer new authority
+ /// from an unchanged signed projection. This is an independent-owner
+ /// handoff, not an authorization to clear debt.
+pub fn inspect_native_authority_debt(config:&DatabaseConfig,consumer:&str,demand:i64)->Result<Value,String>{
+    if consumer.trim().is_empty()||demand<=0{return Err("invalid authority debt scope".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let debt=tx.query_opt("SELECT to_jsonb(d) FROM execution.slr_native_h3_authority_debt d
+        WHERE d.demand_id=$1 AND EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue q
+            WHERE q.demand_id=d.demand_id AND q.consumer_ref=$2
+            UNION ALL SELECT 1 FROM execution.slr_native_consumer_source_interval i
+            WHERE i.demand_id=d.demand_id AND i.consumer_ref=$2)",&[&demand,&consumer]).map_err(pg)?
+        .ok_or("no registered authority debt for this demand")?.get::<_,Value>(0);
+    let read=|tx:&mut Transaction<'_>,sql:&str|capsule_rows(tx,sql,&[&demand]);
+    let registered=read(&mut tx,"SELECT to_jsonb(i) FROM execution.slr_native_consumer_source_interval i
+        WHERE demand_id=$1 ORDER BY consumer_ref,query_ref,policy_ref,source_revision_ref,parser_run_ref LIMIT 4097")?;
+    let events=read(&mut tx,"SELECT to_jsonb(a) FROM execution.semantic_pnf_candidate_admissibility_event a
+        WHERE demand_id=$1 ORDER BY event_id LIMIT 4097")?;
+    let current_admissibility=read(&mut tx,"SELECT to_jsonb(a) FROM execution.semantic_pnf_candidate_latest_admissibility a
+        WHERE demand_id=$1 ORDER BY target_kind,target_id LIMIT 4097")?;
+    let proofs=read(&mut tx,"SELECT to_jsonb(r) FROM execution.semantic_pnf_frontier_resolution r
+        WHERE demand_id=$1 ORDER BY interface_id LIMIT 4097")?;
+    let certificates=read(&mut tx,"SELECT to_jsonb(s) FROM execution.semantic_pnf_consumer_sufficiency_certificate s
+        WHERE demand_id=$1 ORDER BY consumer_ref,query_ref,policy_ref,certificate_kind,revision LIMIT 4097")?;
+    let open=read(&mut tx,"SELECT to_jsonb(o) FROM execution.semantic_pnf_demand_open_world_state o
+        WHERE demand_id=$1 LIMIT 4097")?;
+    let blocked_identity=read(&mut tx,"SELECT to_jsonb(b) FROM execution.slr_native_blocked_identity_fibre_v1 b
+        WHERE demand_id=$1 ORDER BY source_object_id,authority_class LIMIT 4097")?;
+    let invalid_h3=read(&mut tx,"SELECT to_jsonb(v) FROM execution.slr_native_h3_validity_current v
+        WHERE demand_id=$1 AND NOT supported ORDER BY evidence_id LIMIT 4097")?;
+    let invalid_h6=read(&mut tx,"SELECT to_jsonb(v) FROM execution.slr_native_h6_validity_current v
+        WHERE demand_id=$1 AND NOT supported ORDER BY evidence_id LIMIT 4097")?;
+    let candidate_absent:bool=tx.query_one("SELECT execution.slr_native_candidate_only_authority_absent($1)",&[&demand]).map_err(pg)?.get(0);
+    let licence_installed:bool=tx.query_one("SELECT to_regclass('execution.slr_recursive_query_licence') IS NOT NULL",&[]).map_err(pg)?.get(0);
+    let licences=if licence_installed{capsule_rows(&mut tx,"SELECT to_jsonb(l) FROM execution.slr_recursive_query_licence l
+        WHERE consumer_ref=$1 AND binding->'numeric_binding'->'demand_id'=to_jsonb($2::bigint)
+        ORDER BY licence_ref LIMIT 4097",&[&consumer,&demand])?}else{Vec::new()};
+    let payload=json!({"consumer_ref":consumer,"demand_id":demand,"debt":debt,"registered_source_intervals":registered,
+        "original_admissibility_history":events,"current_admissibility":current_admissibility,
+        "original_frontier_resolutions":proofs,"original_sufficiency_history":certificates,
+        "original_open_world_state":open,"blocked_identity_fibres":blocked_identity,
+        "unsupported_h3_atoms":invalid_h3,"unsupported_h6_atoms":invalid_h6,
+        "guarded_query_licences":licences,"candidate_only_authority_absent":candidate_absent});
+    let binding=digest(&payload)?;
+    tx.commit().map_err(pg)?;
+    Ok(json!({"schema":"slr.native-authority-debt-handoff.v1","owner_readset_digest":binding,
+        "owner_readset":payload,"status":if candidate_absent{"requires_original_candidate_reconciliation"}else{"held_original_authority_owner_revalidation_required"},
+        "shared_read_only_transaction":true,"independent_revalidation_paid":false,
+        "debt_retired":false,"writes_database":false,"world_truth_paid":false}))
+}
+
 /// Routing-only receiver for exact supplied live residual/proposition pairs.
 /// This is NOT the consumer-wide protection inventory used by publication,
 /// and does not authenticate or read route/evidence/payment pointers.
