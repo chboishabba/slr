@@ -19,7 +19,7 @@ cat > "$tmp/bin/driver" <<'MOCK'
 set -eu
 shift
 case "$1" in
- inspect-indexed) jq -nc --arg c "$2" --arg g "$3" '{consumer_ref:$c,campaign_ref:$g,attempted:2221,candidate_only:true}' ;;
+ inspect-indexed) jq -nc --arg c "$2" --arg g "$3" '{consumer_ref:$c,campaign_ref:$g,attempted:2221,candidate_only:true,unfinished_acquisition:true}' ;;
  dispatch-indexed-recurrent|dispatch-indexed-affected-recurrent|dispatch-registered-source-recurrent)
    kind="$1"; if [[ "$kind" != dispatch-registered-source-recurrent ]];then cursor="$6";else cursor="$5";fi
    printf '%s:%s\n' "$kind" "$cursor" >> "$MOCK_LOG"
