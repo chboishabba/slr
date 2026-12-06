@@ -448,6 +448,11 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             emit(sensiblaw_pg_source_store::materialize_native_registered_source_panel(&db,&a[2],&a[3],&a[4],
                 &sensiblaw_proof_search_loop::world_observation::source_report_batch_feature_row)?)
         }
+        "inspect-joint-registered-frontier"=>{
+            if a.len()!=5{return Err("inspect-joint-registered-frontier ARTICLE_CONSUMER CAMPAIGN BOOK_CONSUMER".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::inspect_joint_registered_frontier(&db,&a[2],&a[3],&a[4])?)
+        }
         "mp-audit-indexed"=>{
             if a.len()!=3{return Err("mp-audit-indexed CONSUMER".into());}
             let db=load_database_config(None)?;

@@ -399,6 +399,66 @@ pub fn inspect_consumer_formal_frontier(config:&DatabaseConfig,consumer:&str)->R
     Ok(result)
 }
 
+/// One repeatable-read cut of the original registered numeric, authority,
+/// formal and article acquisition owners. No lease, admission, or queue
+/// acknowledgement is inferred from this observation.
+pub fn inspect_joint_registered_frontier(config:&DatabaseConfig,article:&str,campaign:&str,book:&str)
+    ->Result<Value,String>{
+    if [article,campaign,book].iter().any(|s|s.trim().is_empty())||article==book{
+        return Err("invalid distinct joint frontier scope".into());}
+    let mut db=Client::connect(config.database_url(),NoTls).map_err(pg)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let snapshot:String=tx.query_one("SELECT pg_current_snapshot()::text",&[]).map_err(pg)?.get(0);
+    let mut lanes=Vec::new();
+    for c in [article,book]{
+        let numeric=tx.query("SELECT horizon,work_state,count(*)::bigint
+          FROM execution.semantic_pnf_consumer_horizon_work_queue WHERE consumer_ref=$1
+          GROUP BY horizon,work_state ORDER BY horizon,work_state",&[&c]).map_err(pg)?
+          .into_iter().map(|r|json!({"horizon":r.get::<_,i16>(0),"work_state":r.get::<_,i16>(1),"count":r.get::<_,i64>(2)}))
+          .collect::<Vec<_>>();
+        let debt=tx.query("SELECT d.demand_id,d.first_observed_at::text,
+          execution.slr_native_candidate_only_authority_absent(d.demand_id),
+          EXISTS(SELECT 1 FROM execution.semantic_pnf_candidate_latest_admissibility a WHERE a.demand_id=d.demand_id),
+          EXISTS(SELECT 1 FROM execution.semantic_pnf_frontier_resolution r WHERE r.demand_id=d.demand_id AND r.outcome_state=2),
+          EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_sufficiency_current_v1 s WHERE s.demand_id=d.demand_id AND s.certificate_state=1),
+          EXISTS(SELECT 1 FROM execution.slr_native_blocked_identity_fibre_v1 b WHERE b.demand_id=d.demand_id)
+          FROM execution.slr_native_h3_authority_debt d WHERE EXISTS(
+            SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue q WHERE q.consumer_ref=$1 AND q.demand_id=d.demand_id
+            UNION ALL SELECT 1 FROM execution.slr_native_consumer_source_interval i WHERE i.consumer_ref=$1 AND i.demand_id=d.demand_id)
+          ORDER BY d.demand_id LIMIT 4097",&[&c]).map_err(pg)?;
+        if debt.len()>4096{return Err("joint authority debt inventory bound".into());}
+        let authority=debt.into_iter().map(|r|json!({"demand_id":r.get::<_,i64>(0),"first_observed_at":r.get::<_,String>(1),
+            "candidate_only_authority_absent":r.get::<_,bool>(2),"original_admissibility_present":r.get::<_,bool>(3),
+            "original_frontier_proof_present":r.get::<_,bool>(4),"original_sufficiency_present":r.get::<_,bool>(5),
+            "blocked_identity_fibre_present":r.get::<_,bool>(6),
+            "original_authority_revalidation_paid":false})).collect::<Vec<_>>();
+        let formal=observed_consumer_formal_frontier(&mut tx,c)?;
+        let pending=numeric.iter().filter(|r|r["work_state"]==1).map(|r|r["count"].as_i64().unwrap_or(0)).sum::<i64>();
+        lanes.push(json!({"consumer_ref":c,"numeric_queue_counts":numeric,"pending_numeric":pending,
+            "authority_debt":authority,"formal_frontier":formal}));
+    }
+    let acquisition=tx.query_one("SELECT count(*)::bigint,
+        count(*) FILTER(WHERE s.source_published)::bigint,
+        COALESCE(sum(w.total_keys),0)::bigint,COALESCE(sum(w.completed_keys),0)::bigint
+        FROM ingest.source_report_provider_workset w
+        JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
+        WHERE w.consumer_ref=$1 AND w.campaign_ref=$2",&[&article,&campaign]).map_err(pg)?;
+    let registered:i64=tx.query_one("SELECT count(*)::bigint FROM execution.slr_source_report_registered_work
+        WHERE consumer_ref=$1 AND campaign_ref=$2",&[&article,&campaign]).map_err(pg)?.get(0);
+    let numeric_empty=lanes.iter().all(|l|l["pending_numeric"]==0);
+    tx.commit().map_err(pg)?;
+    Ok(json!({"schema":"slr.joint-registered-frontier-observation.v1","article_consumer_ref":article,
+        "book_consumer_ref":book,"campaign_ref":campaign,"postgres_snapshot":snapshot,"lanes":lanes,
+        "article_provider":{"operation_count":acquisition.get::<_,i64>(0),"published_operation_count":acquisition.get::<_,i64>(1),
+            "total_keys":acquisition.get::<_,i64>(2),"completed_keys":acquisition.get::<_,i64>(3)},
+        "registered_article_formal_work_count":registered,"numeric_queue_empty_at_cut":numeric_empty,
+        "shared_read_only_transaction":true,"observed_owner_cut_consistent":true,
+        "all_producer_frontiers_observed":false,"global_frontier_complete":false,
+        "independent_revalidation_paid":false,"writes_database":false}))
+}
+
 /// Routing-only receiver for exact supplied live residual/proposition pairs.
 /// This is NOT the consumer-wide protection inventory used by publication,
 /// and does not authenticate or read route/evidence/payment pointers.
