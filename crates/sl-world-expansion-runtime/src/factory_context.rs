@@ -144,3 +144,61 @@ impl NativeContextConfig {
             "dispatch_authorized":false,"creates_semantic_authority":false}))
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    fn cfg()->NativeContextConfig{
+        NativeContextConfig{cli:CommandPort{executable:PathBuf::from("/unused"),args:vec![],
+            cwd:PathBuf::from("/unused"),env_passthrough:vec![],timeout_seconds:1},
+            family_ref:"family".into(),query_ref:"query".into(),consumer_ref:"consumer".into(),
+            evidence_requests:vec![]}
+    }
+    fn packet()->Value{
+        let residuals=json!([{"residual_ref":"structural"}]);
+        let cap=json!({"schema":"slr.query-context-capsule.v1","family_ref":"family",
+            "query_ref":"query","consumer_ref":"consumer","shared_transaction_snapshot":true,
+            "query_scoped":true,"creates_semantic_authority":false,"writes_database":false,
+            "world_truth_paid":false,"sources":[{"selector_ref":"selector","source_revision_ref":"rev",
+                "source_span_ref":"span","observation_ref":"obs"}],"residuals":residuals,"queues":[]});
+        let cd=digest("slr.context.capsule.v1",&cap).unwrap();
+        let work=json!({"schema":"slr.operator-family-workbench.v1","family_ref":"family",
+            "query_ref":"query","consumer_ref":"consumer","selected_observation_scope_only":true,
+            "outside_cohort_unsearched":true,"world_truth_paid":false,"writes_database":false,
+            "creates_semantic_authority":false,
+            "query_context_capsule":{"schema":"slr.query-context-capsule-envelope.v1",
+                "capsule_digest":cd,"capsule":cap,"creates_semantic_authority":false,"writes_database":false},
+            "signed_query_frontier":{"schema":"slr.signed-query-frontier.v1","family_ref":"family",
+                "query_ref":"query","consumer_ref":"consumer","capsule_digest":cd,
+                "exact_current_replay":true,"candidate_only":true,"formal_consumer_equivalence_paid":false,
+                "executes_acquisition":false,"writes_database":false,"world_truth_paid":false,
+                "structural_residuals":residuals,"existing_queues":[],
+                "obligations":[{"obligation_ref":"signed","candidate_only":true,"paid":false,
+                    "existing_residual_refs":["structural"]}]}});
+        let wd=digest("slr.operator-family-workbench.v1",&work).unwrap();
+        json!({"workbench":work,"workbench_sha256":wd})
+    }
+    #[test]
+    fn context_keeps_structural_and_signed_residuals(){
+        let out=cfg().project(&packet()).unwrap();
+        assert_eq!(out["context"]["retained_residual_refs"],json!(["signed","structural"]));
+        assert_eq!(out["whole_corpus_coverage_paid"],false);
+        assert_eq!(out["dispatch_authorized"],false);
+    }
+    #[test]
+    fn stale_or_cross_scope_or_dropped_inverse_refuses(){
+        let mut bad=packet();
+        bad["workbench"]["signed_query_frontier"]["capsule_digest"]=json!("foreign");
+        assert!(cfg().project(&bad).is_err());
+        bad["workbench_sha256"]=json!(digest("slr.operator-family-workbench.v1",&bad["workbench"]).unwrap());
+        assert!(cfg().project(&bad).is_err());
+        let mut other=cfg();other.consumer_ref="foreign".into();
+        assert!(other.project(&packet()).is_err());
+        let mut bad=packet();
+        bad["workbench"]["signed_query_frontier"]["structural_residuals"]=json!([]);
+        bad["workbench_sha256"]=json!(digest("slr.operator-family-workbench.v1",&bad["workbench"]).unwrap());
+        assert!(cfg().project(&bad).is_err());
+    }
+}
