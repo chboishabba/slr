@@ -1362,6 +1362,31 @@ pub fn next_indexed_affected_numeric_operation(config:&DatabaseConfig,c:&str,g:&
     tx.rollback().map_err(pg)?;Ok(row.map(|r|r.get(0)))
 }
 
+/// Select one sealed published source missing its exact retained MP scope.
+ /// Read-only inverse over original owners; not a completeness claim.
+pub fn next_indexed_mp_catchup_operation(config:&DatabaseConfig,c:&str,g:&str)->Result<Option<String>,String>{
+    let mut db=workset_tx(config)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let head=tx.query_opt("SELECT state_format FROM ingest.slr_source_batch_mp_head WHERE consumer_ref=$1",&[&c]).map_err(pg)?;
+    if !head.is_some_and(|r|r.get::<_,String>(0)=="indexed-v2"){return Err("indexed MP consumer migration required".into());}
+    let row=tx.query_opt("SELECT w.operation_ref
+      FROM ingest.source_report_provider_workset w
+      JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
+      JOIN ingest.source_report_source_representation r USING(consumer_ref,campaign_ref,operation_ref)
+      JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+      WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND s.source_published AND d.sealed
+        AND r.coverage->'binding'=w.binding AND r.coverage->>'seed_sha256'=w.seed_sha256
+        AND d.source_revision_ref=w.binding->>'source_revision_ref' AND d.parser_run_ref=w.binding->>'parser_run_ref'
+        AND NOT EXISTS(SELECT 1 FROM ingest.slr_source_batch_mp_scope m
+          WHERE m.consumer_ref=w.consumer_ref AND m.source_revision_ref=d.source_revision_ref
+            AND m.parser_run_ref=d.parser_run_ref AND m.source_sha256=d.source_sha256
+            AND m.inventory_sha256=d.inventory_sha256 AND m.scope_rows_sha256 IS NOT NULL)
+      ORDER BY w.operation_ref COLLATE \"C\" LIMIT 1",&[&c,&g]).map_err(pg)?;
+    tx.rollback().map_err(pg)?;
+    Ok(row.map(|r|r.get(0)))
+}
+
 pub fn inspect_deferred_provider_worksets(config:&DatabaseConfig,c:&str,g:&str)->Result<Value,String>{
     let mut db=workset_tx(config)?;
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
