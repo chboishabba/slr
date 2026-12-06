@@ -186,6 +186,7 @@ impl PreparedOriginalParserSnapshot{
         self.jobs.iter().map(|job|job.get::<_,String>(1)).collect()
     }
     pub(crate) fn source_origin_ref(&self)->&str{&self.original_source_ref}
+    pub(crate) fn all_job_gaps_whitespace(&self)->bool{self.gap_coverage}
     pub(crate) fn parser_producer_matches(&self,other:&Self)->bool{
         self.parser_family==other.parser_family&&self.parser_version==other.parser_version
             &&self.model_ref==other.model_ref&&self.config_digest==other.config_digest

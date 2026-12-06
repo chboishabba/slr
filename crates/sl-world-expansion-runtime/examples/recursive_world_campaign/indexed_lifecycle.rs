@@ -442,6 +442,12 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
             emit(json!({"schema":"slr.indexed-mp-catchup-step.v1","operation_ref":op,"result":result,
                 "whole_campaign_mp_coverage_paid":false,"global_frontier_complete":false,"candidate_only":true}))
         }
+        "mp-audit-source-features-indexed"=>{
+            if a.len()!=5{return Err("mp-audit-source-features-indexed CONSUMER SOURCE_REVISION PARSER".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::audit_native_registered_source_mp_features(&db,&a[2],&a[3],&a[4],
+                &sensiblaw_proof_search_loop::world_observation::source_report_batch_feature_row)?)
+        }
         "mp-audit-source-indexed"=>{
             if a.len()!=5{return Err("mp-audit-source-indexed CONSUMER SOURCE_REVISION PARSER".into());}
             let db=load_database_config(None)?;

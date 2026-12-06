@@ -628,3 +628,44 @@ pub fn inspect_native_mp_source_coverage(config:&crate::DatabaseConfig,consumer:
         "whole_campaign_mp_coverage_paid":false,"candidate_only":true,"writes_database":false});
     tx.rollback()?;Ok(out)
 }
+
+/// Compare the original checked producer feature rows with the actual
+/// persisted MP rows, not a reconstruction from the MP owner itself.
+pub(crate) fn compare_source_features_on_tx(tx:&mut Transaction<'_>,consumer:&str,packet:&Value,
+    feature:&dyn Fn(&Value)->Option<BTreeSet<String>>)->Result<Value,Error>{
+    if consumer.trim().is_empty(){return Err(Error::ForeignSource);}
+    let revision=required(packet,"source_revision_ref")?;let parser=required(packet,"parser_run_ref")?;
+    let sha=required(packet,"source_sha256")?;let inventory=required(packet,"recorded_inventory_sha256")?;
+    let scope=digest(&(revision,parser,sha))?;
+    let mut expected=Rows::new();
+    for batch in packet["original_factor_batches"].as_array().ok_or(Error::ForeignSource)?{
+        let key=(scope.clone(),required(batch,"batch_ref")?.to_owned());
+        if expected.insert(key,feature(batch).ok_or(Error::ForeignSource)?).is_some(){return Err(invariant());}
+    }
+    if expected.is_empty()||expected.len()>1000000{return Err(invariant());}
+    let actual=read_rows(tx,consumer,Some(&scope))?;
+    let head=tx.query_opt("SELECT revision,panel_sha256,panel,state_format FROM ingest.slr_source_batch_mp_head WHERE consumer_ref=$1",&[&consumer])?.ok_or_else(invariant)?;
+    if head.get::<_,String>(3)!="indexed-v2"{return Err(invariant());}
+    let panel=read_panel(&head.get::<_,Value>(2))?;validate_panel(&panel)?;
+    if head.get::<_,String>(1)!=panel_digest(&panel)?{return Err(invariant());}
+    let retained=tx.query_opt("SELECT source_revision_ref,parser_run_ref,source_sha256,inventory_sha256,scope_rows_sha256
+        FROM ingest.slr_source_batch_mp_scope WHERE consumer_ref=$1 AND scope_ref=$2",&[&consumer,&scope])?;
+    let actual_digest=rows_digest(&actual)?;let expected_digest=rows_digest(&expected)?;
+    let inventory_matches=if let Some(row)=retained{
+        if row.get::<_,String>(0)!=revision||row.get::<_,String>(1)!=parser||row.get::<_,String>(2)!=sha
+          ||row.get::<_,Option<String>>(4).as_deref()!=Some(actual_digest.as_str()){return Err(invariant());}
+        row.get::<_,String>(3)==inventory
+    }else{if !actual.is_empty(){return Err(invariant());}false};
+    let missing=expected.keys().filter(|k|!actual.contains_key(*k)).count();
+    let extra=actual.keys().filter(|k|!expected.contains_key(*k)).count();
+    let changed=expected.iter().filter(|(k,v)|actual.get(*k).is_some_and(|a|a!=*v)).count();
+    let exact=inventory_matches&&missing==0&&extra==0&&changed==0&&expected_digest==actual_digest;
+    Ok(json!({"schema":"slr.native-mp-source-feature-audit.v1","consumer_ref":consumer,
+      "source_revision_ref":revision,"parser_run_ref":parser,"source_sha256":sha,"scope_ref":scope,
+      "original_inventory_sha256":inventory,"retained_inventory_matches":inventory_matches,
+      "expected_rows":expected.len(),"actual_rows":actual.len(),"missing_rows":missing,"extra_rows":extra,
+      "changed_feature_rows":changed,"expected_rows_sha256":expected_digest,"actual_rows_sha256":actual_digest,
+      "exact_nonempty_original_features_equal":exact,"panel_revision":head.get::<_,i64>(0),"integer_panel":panel_value(&panel),
+      "nondegenerate_consumer_panel":panel.n>=2&&!panel.columns.is_empty(),"shared_read_only_transaction":true,
+      "whole_campaign_mp_coverage_paid":false,"candidate_only":true,"writes_database":false}))
+}

@@ -7149,6 +7149,117 @@ pub fn materialize_native_candidate_delta_panel(
 }
 
 
+
+// Recompose the original whole-report inventory in its original global
+// batch-ref order. Window-local indexes are not global occurrence IDs.
+fn ordered_mp_inventory(mut batches:BTreeMap<String,(serde_json::Value,Vec<serde_json::Value>)>)
+    ->Result<(Vec<serde_json::Value>,Vec<serde_json::Value>),NativeNumericAuditError>{
+    use serde_json::json;
+    let mut out=Vec::with_capacity(batches.len());let mut answers=Vec::new();let mut seen=BTreeSet::new();
+    for (id,(batch,mut rows)) in std::mem::take(&mut batches){
+        if batch["batch_ref"]!=id{return Err(NativeNumericAuditError::ForeignSource);}
+        for row in &mut rows{
+            if row["original_factor_batch_ref"]!=id||!seen.insert(row["relation_ref"].as_str()
+                .filter(|s|!s.is_empty()).ok_or(NativeNumericAuditError::ForeignSource)?.to_owned()){
+                return Err(NativeNumericAuditError::ForeignSource);}
+            row["original_factor_batch_index"]=json!(out.len());
+        }
+        out.push(batch);answers.extend(rows);
+    }
+    Ok((out,answers))
+}
+
+// Use the same validated parser-group and checked PNF owners that paid the
+// recorded book reference. No name demands, no reparse, no new panel rows
+// until the entire original checked inventory has been verified.
+fn grouped_mp_source_packet(tx:&mut postgres::Transaction<'_>,revision:&str,parser:&str,
+    snapshot:&crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot)
+    ->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let bad=||NativeNumericAuditError::ForeignSource;
+    let total=snapshot.inventory.len();
+    if total==0||!snapshot.all_job_gaps_whitespace(){return Err(bad());}
+    let doc=&snapshot.manifest.document_ref;let sha=&snapshot.manifest.canonical_content_sha256;
+    let mut batches=BTreeMap::new();let mut observed_regions=BTreeSet::new();
+    for first in (0..total).step_by(256){
+        let evidence=snapshot.reference_group(tx,first,256).map_err(|_|bad())?;
+        if evidence.parser_regions.len()!=256.min(total-first){return Err(bad());}
+        for (offset,region) in evidence.parser_regions.iter().enumerate(){
+            let (start,end)=snapshot.inventory[first+offset];
+            if (region.start_char,region.end_char)!=(start,end)||!observed_regions.insert(region.region_ref.clone()){
+                return Err(bad());}
+            // reference_group deliberately reports window coverage, not
+            // whole-document coverage. Recheck each region's token inverse.
+            let mut covered=vec![false;(end-start) as usize];
+            for t in &region.tokens{
+                if t.start_char<start||t.end_char>end||t.start_char>=t.end_char{return Err(bad());}
+                covered[(t.start_char-start) as usize..(t.end_char-start) as usize].fill(true);
+            }
+            if snapshot.text[snapshot.bounds[start as usize]..snapshot.bounds[end as usize]]
+                .chars().zip(&covered).any(|(ch,paid)|!ch.is_whitespace()&&!*paid){return Err(bad());}
+        }
+        let group=reference_pnf_group(tx,revision,parser,&evidence)?;
+        let packet=project_recorded_source_predicates_with_group(tx,revision,parser,doc,sha,
+            &snapshot.text,&snapshot.bounds,None,&evidence,true,Some(&group))?;
+        if packet["unrepresented_region_refs"].as_array().ok_or_else(bad)?.len()!=0{return Err(bad());}
+        let mut answers=BTreeMap::<String,Vec<serde_json::Value>>::new();
+        for row in packet["answers"].as_array().ok_or_else(bad)?{
+            let key=row["original_factor_batch_ref"].as_str().ok_or_else(bad)?.to_owned();
+            answers.entry(key).or_default().push(row.clone());
+        }
+        for batch in packet["original_factor_batches"].as_array().ok_or_else(bad)?{
+            let key=batch["batch_ref"].as_str().ok_or_else(bad)?.to_owned();
+            let rows=answers.remove(&key).unwrap_or_default();
+            if batches.insert(key,(batch.clone(),rows)).is_some(){return Err(bad());}
+        }
+        if !answers.is_empty(){return Err(bad());}
+    }
+    // Catch even an extra batch outside the selected parser-job universe.
+    let all=original_reference_batch_rows(tx,revision,parser,&None)?;
+    let expected=all.iter().map(|r|r.get::<_,String>(0)).collect::<BTreeSet<_>>();
+    if all.len()!=expected.len()||observed_regions.len()!=total||batches.is_empty()
+        ||!expected.iter().eq(batches.keys()){return Err(bad());}
+    let (factor_batches,answers)=ordered_mp_inventory(batches)?;
+    let inventory=original_relation_digest(&json!({"batches":factor_batches,"answers":answers}))?;
+    Ok(json!({"schema":"slr.original-relation-query.v1","scope":"complete_recorded_checked_pnf_batches",
+        "complete_recorded_query":true,"historical_packet_anchor_reopened":false,"exact_persisted_packet_readback":false,
+        "numeric_run_ref":null,"snapshot_ref":null,"packet_sha256":null,
+        "full_document_parser_coverage":true,"complete_recorded_parser_region_batch_coverage":true,
+        "world_truth_paid":false,"governed_identity_paid":false,"source_revision_ref":revision,
+        "parser_run_ref":parser,"source_sha256":sha,"recorded_inventory_sha256":inventory,
+        "original_factor_batches":factor_batches}))
+}
+
+/// Independent original-source feature replay against the retained indexed
+/// owner in one read-only transaction. A self-consistent empty panel is not
+/// a successful feature comparison.
+pub fn audit_native_registered_source_mp_features(config:&crate::DatabaseConfig,consumer:&str,revision:&str,parser:&str,
+    feature:&dyn Fn(&serde_json::Value)->Option<BTreeSet<String>>)->Result<serde_json::Value,NativeNumericAuditError>{
+    let mut db=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='75000ms'")?;
+    let snapshot=crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot::load(
+        &mut tx,revision,parser,"slr-strict-numeric-pnf-v1").map_err(|_|NativeNumericAuditError::ForeignSource)?;
+    let packet=grouped_mp_source_packet(&mut tx,revision,parser,&snapshot)?;
+    let result=crate::native_batch_moments::compare_source_features_on_tx(&mut tx,consumer,&packet,feature)?;
+    tx.rollback()?;Ok(result)
+}
+#[cfg(test)]
+#[test]
+fn grouped_mp_inventory_preserves_global_batch_order_and_rebases_only_index(){
+    use serde_json::json;
+    let mut batches=BTreeMap::new();
+    for id in ["z","a"]{
+        batches.insert(id.to_owned(),(json!({"batch_ref":id}),vec![json!({
+            "original_factor_batch_ref":id,"relation_ref":id,"original_factor_batch_index":0})]));
+    }
+    let (rows,answers)=ordered_mp_inventory(batches.clone()).unwrap();
+    assert_eq!(rows[0]["batch_ref"],"a");assert_eq!(rows[1]["batch_ref"],"z");
+    assert_eq!(answers[0]["original_factor_batch_index"],0);assert_eq!(answers[1]["original_factor_batch_index"],1);
+    batches.get_mut("z").unwrap().1[0]["relation_ref"]=json!("a");
+    assert!(ordered_mp_inventory(batches).is_err());
+}
+
 /// Generic retained-source MP producer, sharing the original batch-panel
 /// kernel with the article route. Source-specific semantics are not added.
 pub fn materialize_native_registered_source_panel(
@@ -7172,9 +7283,7 @@ pub fn materialize_native_registered_source_panel(
     if current.source_ref!=source.source_ref||current.acquisition_receipt_ref!=source.acquisition_receipt_ref
         ||current.document_ref!=snapshot.manifest.document_ref||text!=snapshot.text
         ||snapshot.manifest.canonical_content_sha256!=sha{return Err(bad());}
-    let evidence=snapshot.restrict(&mut tx,None,None).map_err(|_|bad())?;
-    let native=project_recorded_source_predicates_indexed_on_tx(&mut tx,revision,parser,
-        &snapshot.manifest.document_ref,sha,&snapshot.text,&snapshot.bounds,None,&evidence,false)?;
+    let native=grouped_mp_source_packet(&mut tx,revision,parser,&snapshot)?;
     let count=native["original_factor_batches"].as_array().ok_or_else(bad)?.len();
     if native["full_document_parser_coverage"]!=true||native["complete_recorded_parser_region_batch_coverage"]!=true
         ||count==0{return Err(bad());}
