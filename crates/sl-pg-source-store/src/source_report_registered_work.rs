@@ -768,7 +768,7 @@ pub fn read_native_registered_jmd_checked_product(config:&DatabaseConfig,c:&str,
 /// Validate only data read from the independent receipt in production.
 /// Pure validation alone confers no authority. The policy admits the
 /// standard Lean classical axioms, never sorryAx or arbitrary axioms.
-fn validate_checked_product(raw:&Value,candidate:&Value,checked:&str,work:&str,
+pub(crate) fn validate_checked_product(raw:&Value,candidate:&Value,checked:&str,work:&str,
     expected:&str,demand:&str,statement:&str,artifact:&str)->Result<Value,String>{
     if candidate["schema"]!="slr.jmd-mathematical-candidate-product.v1"{
         return Err("foreign mathematical candidate schema".into());

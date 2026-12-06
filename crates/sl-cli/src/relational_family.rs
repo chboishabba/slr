@@ -1627,6 +1627,13 @@ pub fn run(args:&[String])->Result<(),String>{
             if flag!="--commit"{return Err("explicit --commit required".into());}
             print_json(&sensiblaw_pg_source_store::register_gwb_office_pair_demands(&config,family,head)?)
         },
+        [mode,family,head] if mode=="inspect-gwb-office-pair-payment-plan"=>{
+            print_json(&sensiblaw_pg_source_store::inspect_gwb_office_pair_payment_plan(&config,family,head)?)
+        },
+        [mode,family,head,expected,flag] if mode=="pay-gwb-office-pair-cohort"=>{
+            if flag!="--commit"{return Err("explicit --commit required".into());}
+            print_json(&sensiblaw_pg_source_store::pay_gwb_office_pair_cohort(&config,family,head,expected)?)
+        },
         [mode,family] if mode=="prepare-gwb-office-pair-proof-sources"=>{
             print_json(&sensiblaw_pg_source_store::prepare_gwb_office_pair_proof_sources(&config,family).map_err(|e|e.to_string())?)
         },

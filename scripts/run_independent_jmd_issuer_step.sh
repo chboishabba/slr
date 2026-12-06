@@ -11,8 +11,14 @@ umask 077
 : "${SLR_GOLDEN_LEAN_ROOT:?pinned golden checkout}"
 : "${SLR_TRUSTED_JMD_NIX_ENVIRONMENT_SHA256:?independent environment pin}"
 : "${SLR_JMD_NIX_IMPORT_PATH:?immutable import roots}"
-: "${SLR_ISSUER_CONSUMER:?existing consumer}"
-: "${SLR_ISSUER_CAMPAIGN:?existing campaign}"
+# Explicit administrator-pinned GWB mode; otherwise retain indexed entity sweep.
+if [[ -z "${SLR_ISSUER_GWB_FAMILY:-}" ]];then
+  : "${SLR_ISSUER_CONSUMER:?existing consumer}"
+  : "${SLR_ISSUER_CAMPAIGN:?existing campaign}"
+else
+  : "${SLR_ISSUER_GWB_LIMIT:=2}"
+  [[ "$SLR_ISSUER_GWB_LIMIT" =~ ^[1-6]$ ]]
+fi
 [[ "$#" == 1 && "$1" == --commit ]] || exit 2
 [[ "$(id -un)" == "$SLR_ISSUER_USER" && "$(id -u)" != 0 ]]
 [[ "$SLR_ISSUER_DRIVER" == /* && "$SLR_ISSUER_ROOT" == /* && "$SLR_GOLDEN_LEAN_ROOT" == /* ]]
@@ -30,6 +36,18 @@ jq -e --arg h "$SLR_GOLDEN_LEAN_HEAD" --arg p "$SLR_TRUSTED_JMD_NIX_ENVIRONMENT_
  .schema=="slr.independent-jmd-preflight.v1" and .golden_head==$h and .environment_sha256==$p
  and .issuer_role_checked and .private_root_checked and (.proof_payment_created==false)
  and (.writes_database==false)' "$tmp/preflight.json" >/dev/null
+if [[ -n "${SLR_ISSUER_GWB_FAMILY:-}" ]];then
+  # PG exact registered demand and receipt inventory is the durable checkpoint.
+  # Do not share the indexed entity cursor or accept a candidate manifest.
+  call jmd-issue-gwb-office-pairs "$SLR_ISSUER_GWB_FAMILY" "$SLR_GOLDEN_LEAN_HEAD" "$SLR_GOLDEN_LEAN_ROOT" "$SLR_ISSUER_GWB_LIMIT" --commit >"$tmp/step.json"
+  verify_driver
+  jq -e --arg f "$SLR_ISSUER_GWB_FAMILY" '
+    .schema=="slr.gwb-office-independent-issuer-step.v1" and .family_ref==$f and .registered_count==6
+    and (.observed_issued_count>=0 and .observed_issued_count<=6)
+    and (.proof_payment_created==false) and (.global_frontier_complete==false)' "$tmp/step.json" >/dev/null
+  cat "$tmp/step.json"
+  exit 0
+fi
 # The cursor is only scheduling state; current PG work is revalidated by the
 # native owner each step. A lost checkpoint can replay without new issuance.
 state="$root/issuer-cursor.json"

@@ -2225,27 +2225,26 @@ pub fn pay_guarded_operator_reciprocal_query(config:&DatabaseConfig,family_ref:&
     let m=read_manifest(&mut tx,family_ref)?;
     let family=read_family_on_client(&mut tx,&m)?;
     let archive=archive_operator_history_on_tx(&mut tx,&family,Some(&before),"guarded_reciprocal_pre_payment",evidence_ref)?;
-    let payment=pay_authenticated_reciprocal_on_tx(&mut tx,family_ref,left,right,query,evidence_ref,locator)?;
+    let payment=pay_authenticated_reciprocal_for_family_on_tx(&mut tx,&family,left,right,query,evidence_ref,locator)?;
     let result=serde_json::json!({"schema":"slr.guarded-operator-reciprocal-payment.v1","archive_sha256":archive,
         "checked_pre_payment_workbench_sha256":expected_workbench,"same_serializable_transaction":true,
         "payment":payment,"global_protection_inventory_complete":false,"creates_legal_authority":false,"world_truth_paid":false});
     tx.commit()?;Ok(result)
 }
 
-fn pay_authenticated_reciprocal_on_tx(tx:&mut postgres::Transaction<'_>,family_ref:&str,left:&str,right:&str,
+fn pay_authenticated_reciprocal_for_family_on_tx(tx:&mut postgres::Transaction<'_>,family:&PersistedRelationalFamily,left:&str,right:&str,
     query:&str,evidence_ref:&str,locator:&sensiblaw_formal_proof_bridge::RefereeReceiptLocator)
     ->Result<serde_json::Value,RelationalFamilyError>{
     use serde_json::{json,Value};
     use sensiblaw_formal_proof_bridge::{read_source_bound_referee_receipt,FormalEvidenceReceiptInput,persist_authenticated_formal_evidence_tx};
-    let manifest=read_manifest(tx,family_ref)?;
-    let family=read_family_on_client(tx,&manifest)?;
+    let family_ref=&family.family_ref;
     let referee:Value=serde_json::from_str(&read_source_bound_referee_receipt(tx,locator)?)?;
     let p=&referee["slr_premise_binding"];
     let answer=&referee["slr_reciprocal_query_answer"];
     signed_view_answer(answer,query)?;
     let field=|k:&str|p[k].as_str().filter(|v|!v.is_empty()).map(str::to_owned).ok_or(RelationalFamilyError::ReciprocalProofBinding);
     let statement=field("statement_digest")?;
-    let binding=reciprocal_proof_binding(&family,left,right,query,&statement,evidence_ref,answer)?;
+    let binding=reciprocal_proof_binding(family,left,right,query,&statement,evidence_ref,answer)?;
     if binding!=referee["slr_reciprocal_query_binding"]||field("evidence_ref")?!=evidence_ref{
         return Err(RelationalFamilyError::ReciprocalProofBinding);
     }
@@ -2261,7 +2260,7 @@ fn pay_authenticated_reciprocal_on_tx(tx:&mut postgres::Transaction<'_>,family_r
         creates_legal_authority:false,applicability_promoted:false,claim_truth_promoted:false};
     let payment=persist_authenticated_formal_evidence_tx(tx,&evidence,locator)?;
     // Reopen through the same authenticated receiver before committing.
-    let readback=authenticated_reciprocal_on_tx(tx,&family,left,right,query,evidence_ref,locator)?;
+    let readback=authenticated_reciprocal_on_tx(tx,family,left,right,query,evidence_ref,locator)?;
     let result=json!({"schema":"slr.authenticated-reciprocal-payment.v1","family_ref":family_ref,
         "query_ref":query,"evidence_ref":evidence_ref,"formal_premise_paid":payment.payment().formal_premise_paid,
         "reopen_refs":payment.payment().reopen_refs,"authenticated_pair":readback,
@@ -2804,6 +2803,145 @@ fn gwb_office_pair_source_keeps_unavailable_distinct(){
      tx.commit().map_err(|e|e.to_string())?;
      Ok(json!({"schema":"slr.gwb-office-independent-pair-issuance.v1","family_ref":family,
          "receipts":receipts,"same_serializable_transaction":true,"proof_payment_created":false}))
+ }
+
+
+ /// Exact registered cohort admission plan. Every selected receipt is
+ /// rediscovered from the protected owner and checked against its original
+ /// mathematical product, application readset and native reciprocal binding.
+ /// Missing or ambiguous receipt is a hold, never negative support.
+ fn gwb_office_pair_payment_plan_on_tx(tx:&mut postgres::Transaction<'_>,family:&str,head:&str)
+     ->Result<(PersistedRelationalFamily,serde_json::Value,BTreeMap<String,serde_json::Value>),String>{
+     use serde_json::{json,Value};
+     use sensiblaw_formal_proof_bridge::{discover_authenticated_formal_evidence_tx,read_source_bound_referee_receipt};
+     use crate::source_report_registered_work::validate_checked_product;
+     let (_,manifest)=prepare_registered_gwb_office_pairs_on_tx(tx,family,head)?;
+     let fm=read_manifest(tx,family).map_err(|e|e.to_string())?;
+     let f=read_family_on_client(tx,&fm).map_err(|e|e.to_string())?;
+     let leaves=manifest["pair_leaves"].as_object().ok_or("missing GWB original leaves")?;
+     let apps=manifest["registered_applications"].as_object().ok_or("missing registered GWB applications")?;
+     let mut pairs=Vec::new();let mut paid_by_query=BTreeMap::<String,Vec<ViewPairEvidence>>::new();
+     let mut all_by_query=BTreeMap::<String,Vec<ViewPairEvidence>>::new();let mut held=0usize;let mut paid=0usize;
+     for (h,l) in leaves{
+         let a=apps.get(h).ok_or("missing original registered GWB application")?;
+         let p=&l["pair"];let query=gwb_field(p,"query_ref")?;
+         let left=gwb_field(&p["left"],"selector_ref")?;let right=gwb_field(&p["right"],"selector_ref")?;
+         let demand=gwb_field(a,"demand_ref")?;let statement=gwb_field(a,"statement_digest")?;
+         paid_by_query.entry(query.clone()).or_default();all_by_query.entry(query.clone()).or_default();
+         let Some((e,locator))=discover_authenticated_formal_evidence_tx(tx,&demand).map_err(|e|e.to_string())? else{
+             held+=1;pairs.push(json!({"leaf_source_sha256":h,"query_ref":query,"demand_ref":demand,
+                 "status":"held_missing_independent_receipt","locator":null}));continue;
+         };
+         let raw:Value=serde_json::from_str(&read_source_bound_referee_receipt(tx,&locator).map_err(|e|e.to_string())?)
+             .map_err(|e|e.to_string())?;
+         let answer=&p["candidate_answer"];
+         let binding=reciprocal_proof_binding(&f,&left,&right,&query,&statement,&e.evidence_ref,answer).map_err(|e|e.to_string())?;
+         if raw["slr_reciprocal_query_binding"]!=binding||raw["slr_reciprocal_query_answer"]!=*answer||locator.sha!=head{
+             return Err("foreign GWB independent pair binding".into());}
+         let checked=gwb_field(&raw["slr_checked_product_binding"],"checked_product_sha256")?;
+         validate_checked_product(&raw,&a["candidate"],&checked,&gwb_field(a,"work_ref")?,
+             &gwb_field(a,"preparation_readset_sha256")?,&demand,&statement,&e.artifact_digest)?;
+         let loc=ViewPairEvidence{left_selector_ref:left.clone(),right_selector_ref:right.clone(),
+             evidence_ref:e.evidence_ref.clone(),repo:locator.repo.clone(),sha:locator.sha.clone(),path:locator.path.clone(),
+             canonical_thread_id:locator.canonical_thread_id.clone()};
+         let is_paid:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM formal_bridge.payment WHERE evidence_ref=$1)",&[&e.evidence_ref]).map_err(|e|e.to_string())?.get(0);
+         if is_paid{
+             authenticated_reciprocal_on_tx(tx,&f,&left,&right,&query,&e.evidence_ref,&locator).map_err(|e|e.to_string())?;
+             paid+=1;paid_by_query.get_mut(&query).ok_or("missing GWB query")?.push(loc.clone());
+         }
+         all_by_query.get_mut(&query).ok_or("missing GWB query")?.push(loc.clone());
+         pairs.push(json!({"leaf_source_sha256":h,"query_ref":query,"demand_ref":demand,
+             "status":if is_paid{"authenticated_current_payment"}else{"pending_guarded_payment"},
+             "locator":loc,"checked_product_sha256":checked}));
+     }
+     if pairs.len()!=6||all_by_query.len()!=2{return Err("incomplete GWB original query inventory".into());}
+     let mut workbenches=BTreeMap::<String,Value>::new();
+     let mut query_guards=BTreeMap::<String,Value>::new();
+     for (query,locators) in &paid_by_query{
+         let view=operator_family_workbench_on_tx(tx,family,query,locators).map_err(|e|e.to_string())?;
+         query_guards.insert(query.clone(),json!({"workbench_sha256":view["workbench_sha256"],
+             "paid_locators":locators,"available_locators":all_by_query[query]}));
+         workbenches.insert(query.clone(),view);
+     }
+     let plan=json!({"schema":"slr.gwb-office-pair-payment-plan.v1","family_ref":family,"golden_head":head,
+         "bundle_sha256":manifest["original_bundle_sha256"],"registered_count":6,
+         "authenticated_paid_count":paid,"held_missing_count":held,"pending_count":6-paid-held,
+         "pairs":pairs,"query_guards":query_guards,"all_six_independent_receipts_present":held==0,
+         "candidate_only":true,"world_truth_paid":false,"writes_database":false});
+     let digest=context_digest("slr.gwb-office-pair-payment-plan.v1",&plan).map_err(|e|e.to_string())?;
+     Ok((f,json!({"plan":plan,"plan_sha256":digest}),workbenches))
+ }
+ pub fn inspect_gwb_office_pair_payment_plan(config:&DatabaseConfig,family:&str,head:&str)
+     ->Result<serde_json::Value,String>{
+     let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).read_only(true).start().map_err(|e|e.to_string())?;
+     tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(|e|e.to_string())?;
+     let (_,plan,_)=gwb_office_pair_payment_plan_on_tx(&mut tx,family,head)?;
+     tx.commit().map_err(|e|e.to_string())?;Ok(plan)
+ }
+ /// Consumer-only whole original cohort payment, guarded by the current
+ /// exact plan. Archive the original query workbenches, pay through the
+ /// existing authenticated receiver and reenter both affected signed
+ /// query frontiers in ONE serializable transaction.
+ pub fn pay_gwb_office_pair_cohort(config:&DatabaseConfig,family:&str,head:&str,expected:&str)
+     ->Result<serde_json::Value,String>{
+     use serde_json::{json,Value};
+     use sensiblaw_formal_proof_bridge::RefereeReceiptLocator;
+     let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(|e|e.to_string())?;
+     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(|e|e.to_string())?;
+     tx.query_one("SELECT family_ref FROM semantic.itir_relational_family WHERE family_ref=$1 FOR UPDATE",&[&family]).map_err(|e|e.to_string())?;
+     let (f,guard,views)=gwb_office_pair_payment_plan_on_tx(&mut tx,family,head)?;
+     if guard["plan_sha256"]!=expected{return Err("held_changed_gwb_payment_plan".into());}
+     let plan=&guard["plan"];
+     if plan["all_six_independent_receipts_present"]!=true{
+         tx.rollback().map_err(|e|e.to_string())?;
+         return Ok(json!({"status":"held_incomplete_independent_pair_cohort","guard":guard,"writes_database":false}));
+     }
+     if plan["authenticated_paid_count"]==6{
+         tx.rollback().map_err(|e|e.to_string())?;
+         return Ok(json!({"schema":"slr.gwb-office-guarded-pair-cohort-payment.v1","status":"already_paid_current_cohort",
+             "family_ref":family,"guard":guard,"new_payment_count":0,"query_frontiers":views,
+             "all_six_formal_premises_paid":true,"writes_database":false,"world_truth_paid":false}));
+     }
+     let query_guards=plan["query_guards"].as_object().ok_or("missing GWB query guards")?;
+     let mut archives=BTreeMap::new();
+     for (query,view) in &views{
+         archives.insert(query.clone(),archive_operator_history_on_tx(&mut tx,&f,Some(view),
+             "guarded_gwb_pair_cohort_pre_payment",expected).map_err(|e|e.to_string())?);
+     }
+     let mut payments=Vec::new();let mut affected=BTreeSet::<String>::new();
+     for row in plan["pairs"].as_array().ok_or("missing guarded GWB pair inventory")?{
+         if row["status"]=="authenticated_current_payment"{continue;}
+         if row["status"]!="pending_guarded_payment"{return Err("foreign GWB payment disposition".into());}
+         let loc:ViewPairEvidence=serde_json::from_value(row["locator"].clone()).map_err(|e|e.to_string())?;
+         let locator=RefereeReceiptLocator{repo:loc.repo,sha:loc.sha,path:loc.path,canonical_thread_id:loc.canonical_thread_id};
+         let payment=pay_authenticated_reciprocal_for_family_on_tx(&mut tx,&f,&loc.left_selector_ref,&loc.right_selector_ref,
+             &gwb_field(row,"query_ref")?,&loc.evidence_ref,&locator).map_err(|e|e.to_string())?;
+         if payment["formal_premise_paid"]!=true{return Err("unpaid original GWB formal premise".into());}
+         for v in payment["reopen_refs"].as_array().ok_or("missing formal affected refs")?{
+             affected.insert(v.as_str().ok_or("invalid formal affected ref")?.to_owned());
+         }
+         payments.push(payment);
+     }
+     // Current query reentry is the original signed family workbench, not
+     // an invented numeric wake or transitive cross-language licence.
+     let mut after=BTreeMap::<String,Value>::new();
+     for (query,g) in query_guards{
+         let locators:Vec<ViewPairEvidence>=serde_json::from_value(g["available_locators"].clone()).map_err(|e|e.to_string())?;
+         if locators.len()!=3{return Err("incomplete direct GWB query coverage".into());}
+         let view=operator_family_workbench_on_tx(&mut tx,family,query,&locators).map_err(|e|e.to_string())?;
+         after.insert(query.clone(),view);
+     }
+     let new_count=payments.len();
+     if plan["authenticated_paid_count"].as_u64().ok_or("invalid prior paid count")?+new_count as u64!=6{
+         return Err("incomplete original GWB paid cohort".into());}
+     tx.commit().map_err(|e|e.to_string())?;
+     Ok(json!({"schema":"slr.gwb-office-guarded-pair-cohort-payment.v1","status":"current_direct_pair_cohort_paid",
+         "family_ref":family,"guard_sha256":expected,"pre_payment_archives":archives,"payments":payments,
+         "new_payment_count":new_count,"all_six_formal_premises_paid":true,"affected_refs":affected,
+         "query_frontiers":after,"both_affected_queries_reentered":true,"same_serializable_transaction":true,
+         "global_frontier_complete":false,"creates_semantic_authority":false,"world_truth_paid":false,"writes_database":true}))
  }
 
 /// Discover only exact independently issued direct pair receipts for a
