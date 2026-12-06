@@ -1618,6 +1618,9 @@ pub fn run(args:&[String])->Result<(),String>{
             print_json(&sensiblaw_pg_source_store::inspect_operator_family_workbench(
                 &config,family,query,&requests).map_err(|e|e.to_string())?)
         },
+        [mode,family] if mode=="prepare-gwb-office-pair-proof-sources"=>{
+            print_json(&sensiblaw_pg_source_store::prepare_gwb_office_pair_proof_sources(&config,family).map_err(|e|e.to_string())?)
+        },
         [mode,family,query] if mode=="discover-reciprocal-referee-pairs"=>{
             print_json(&sensiblaw_pg_source_store::discover_reciprocal_referee_pairs(&config,family,query).map_err(|e|e.to_string())?)
         },

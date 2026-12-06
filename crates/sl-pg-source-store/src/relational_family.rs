@@ -2334,6 +2334,165 @@ fn authenticated_reciprocal_on_tx(
 
 
 
+// Concrete source preparation for the original positive office specimen.
+// All proof sources are candidates until an independent issuer regenerates
+// the readset, checks the actual declarations and binds a registered demand.
+// No receipt, evidence reference or formal statement digest is fabricated.
+fn gwb_office_source_module(edition:&str,text:&str)->Result<(String,String),RelationalFamilyError>{
+    let module=match edition{"en"=>"GwbOfficePinnedEn","simple"=>"GwbOfficePinnedSimple",
+        "es"=>"GwbOfficePinnedEs",_=>return Err(RelationalFamilyError::ReciprocalProofBinding)};
+    // Lean and JSON share the escaping of these supported control characters.
+    // Refuse other control codes instead of emitting guessed Lean syntax.
+    if text.len()>2*1024*1024||text.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t')){
+        return Err(RelationalFamilyError::ReciprocalProofBinding);}
+    let literal=serde_json::to_string(text)?;
+    let source=format!(r#"import RequestProject.Slr.GwbMultilingualOffice
+namespace SlrGeneratedGwbOffice
+open Wikidata.Slr.GwbMultilingualOffice
+def {edition}Source : Source := (.{edition}, {literal})
+set_option maxRecDepth 100000 in
+theorem {edition}Lead : {edition}Source.2.startsWith (lead {edition}Source.1) = true := by decide
+set_option maxRecDepth 100000 in
+theorem {edition}Predicate : predicateMatches {edition}Source = true := by decide
+end SlrGeneratedGwbOffice
+#print axioms SlrGeneratedGwbOffice.{edition}Lead
+#print axioms SlrGeneratedGwbOffice.{edition}Predicate
+"#);
+    Ok((module.into(),source))
+}
+
+fn gwb_office_pair_source(left:&str,right:&str,lane:&str,left_module:&str,right_module:&str)
+    ->Result<(String,String,String),RelationalFamilyError>{
+    if left==right||![left,right].iter().all(|e|matches!(*e,"en"|"simple"|"es")){
+        return Err(RelationalFamilyError::ReciprocalProofBinding);}
+    let q=match lane{"year_support"=>"years","day_support"=>"days",
+        _=>return Err(RelationalFamilyError::ReciprocalProofBinding)};
+    let theorem=format!("pair_{left}_{right}_{q}");
+    let module=format!("GwbOfficePair_{left}_{right}_{q}");
+    let support=|e:&str|if q=="years"||e=="es"{"some (support .positive)"}else{"none"};
+    let l=support(left);let r=support(right);
+    let source=format!(r#"import {left_module}
+import {right_module}
+namespace SlrGeneratedGwbOffice
+open Wikidata.Slr.GwbMultilingualOffice Wikidata.Slr.WorldSemanticFibre
+theorem {theorem} :
+    (attachedAnswer {left}Source (OfficeConsumer.{q}).query,
+     attachedAnswer {right}Source (OfficeConsumer.{q}).query) = ({l}, {r}) := by
+  change _ = (expectedSupport .{left} .{q}, expectedSupport .{right} .{q})
+  exact exactPairAnswer {left}Source {right}Source .{q} {left}Lead {right}Lead {left}Predicate {right}Predicate
+end SlrGeneratedGwbOffice
+#print axioms SlrGeneratedGwbOffice.{theorem}
+"#);
+    Ok((module,format!("SlrGeneratedGwbOffice.{theorem}"),source))
+}
+
+/// Reopen the exact positive family and canonical original bytes in one
+/// serializable read-only cut. Emit three reusable source witness modules
+/// and six direct theorem modules, not a second semantic parser or issuer.
+pub fn prepare_gwb_office_pair_proof_sources(config:&DatabaseConfig,family_ref:&str)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::{json,Value};
+    let bad=||RelationalFamilyError::ReciprocalProofBinding;
+    let cohort:Value=serde_json::from_str(include_str!("../../../artifacts/gwb/multiview-native/gwb-office-query-candidate-cohort-v1.json"))?;
+    let plan:Value=serde_json::from_str(include_str!("../../../artifacts/gwb/multiview-native/gwb-product-consumer-plan-v1.json"))?;
+    let pins=cohort["views"].as_array().ok_or_else(bad)?;
+    if pins.len()!=3{return Err(bad());}
+    let mut db=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='75000ms'")?;
+    let manifest=read_manifest(&mut tx,family_ref)?;
+    require_operator_scope(&mut tx,&manifest)?;
+    let family=read_family_on_client(&mut tx,&manifest)?;
+    if family.superseded_by.is_some()||family.projection.sources.len()!=3
+        ||family.projection.directed_comparisons.len()!=6
+        ||plan["consumer_ref"]!=family.projection.consumer_ref{return Err(bad());}
+    let mut modules=Vec::new();let mut views=BTreeMap::<String,Value>::new();
+    let field=|v:&Value,k:&str|v[k].as_str().filter(|x|!x.is_empty()).map(str::to_owned)
+        .ok_or_else(bad);
+    for pin in pins{
+        let edition=field(pin,"edition")?;let revision=field(pin,"source_revision_ref")?;
+        let parser=field(pin,"parser_run_ref")?;let literal=field(pin,"predicate")?;
+        let sha=format!("sha256:{}",field(pin,"source_sha256")?);
+        let span=pin["predicate_span"].as_array().filter(|s|s.len()==2).ok_or_else(bad)?;
+        let a=span[0].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or_else(bad)?;
+        let b=span[1].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or_else(bad)?;
+        if a>=b||b>4096{return Err(bad());}
+        let selected=family.projection.sources.iter().filter(|s|s.observation.source_revision_ref==revision)
+            .collect::<Vec<_>>();
+        if selected.len()!=1{return Err(bad());}
+        let selected=selected[0];let o=&selected.observation;
+        let metadata=format!("syntax:predicate-span:{a}:{b}");
+        if o.parser_or_producer_ref!=format!("db-parser:{parser}:{}",o.source_span_ref)
+            ||!o.provenance_refs.contains(&sha)||!o.native_metadata_refs.contains(&metadata){
+            return Err(bad());}
+        let (stored,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,&revision)
+            .map_err(PersistedRelationalObservationError::from)?;
+        if stored.content_digest_ref!=sha||digest_bytes(text.as_bytes())!=sha
+            ||text.chars().skip(a).take(b-a).collect::<String>()!=literal{
+            return Err(bad());}
+        let (module,source)=gwb_office_source_module(&edition,&text)?;
+        let source_digest=digest_bytes(source.as_bytes());
+        modules.push(json!({"module":module,"source":source,"source_sha256":source_digest,
+            "dependencies":["RequestProject.Slr.GwbMultilingualOffice"],"kind":"original_source_witness"}));
+        let view=json!({"edition":edition,"selector_ref":selected.selector_ref,"source_revision_ref":revision,
+            "canonical_source_digest":sha,"parser_run_ref":parser,"predicate_span":span,
+            "predicate":literal,"observation_ref":o.observation_ref,
+            "observation_sha256":digest_bytes(&serde_json::to_vec(o)?),"module":module,
+            "source_module_sha256":source_digest});
+        if views.insert(edition,view).is_some(){return Err(bad());}
+    }
+    if views.keys().map(String::as_str).collect::<Vec<_>>()!=vec!["en","es","simple"]{return Err(bad());}
+    let mut pairs=Vec::new();
+    for lane in ["year_support","day_support"]{
+        let query=field(&plan["queries"][lane],"query_ref")?;
+        // Keep the actual selector orientation deterministic; no pair derives
+        // its answer from a previously accepted edge or transitive closure.
+        let mut selected=views.iter().collect::<Vec<_>>();
+        selected.sort_by_key(|(_,v)|v["selector_ref"].as_str().unwrap_or("").to_owned());
+        for i in 0..selected.len(){for j in i+1..selected.len(){
+            let (left,l)=selected[i];let (right,r)=selected[j];
+            let lsel=field(l,"selector_ref")?;let rsel=field(r,"selector_ref")?;
+            let lm=field(l,"module")?;let rm=field(r,"module")?;
+            let recorded=recorded_reciprocal_query(&family,&lsel,&rsel)?;
+            let (module,theorem,source)=gwb_office_pair_source(left,right,lane,&lm,&rm)?;
+            let source_digest=digest_bytes(source.as_bytes());
+            modules.push(json!({"module":module,"source":source,"source_sha256":source_digest,
+                "dependencies":[lm,rm],"kind":"direct_pair_theorem"}));
+            let support=|e:&str|if lane=="year_support"||e=="es"{json!({"positive":true,"negative":false})}else{Value::Null};
+            let answer=json!({"schema":"slr.signed-view-query-answer.v1","query_ref":query,
+                "left_support":support(left),"right_support":support(right)});
+            signed_view_answer(&answer,&query)?;
+            pairs.push(json!({"query_ref":query,"left":l,"right":r,
+                "forward_comparison_ref":recorded["forward"]["comparison"]["comparison_ref"],
+                "backward_comparison_ref":recorded["backward"]["comparison"]["comparison_ref"],
+                "candidate_answer":answer,"theorem":theorem,"module":module,
+                "lean_source_sha256":source_digest,"formal_demand_registered":false,
+                "independent_kernel_checked":false,"formal_premise_paid":false}));
+        }}
+    }
+    let bundle_digest=digest_bytes(&serde_json::to_vec(&json!({"family_ref":family_ref,
+        "consumer_ref":family.projection.consumer_ref,"views":views,"pairs":pairs,"modules":modules}))?);
+    tx.commit()?;
+    Ok(json!({"schema":"slr.gwb-office-pair-proof-source-bundle.v1","family_ref":family_ref,
+        "consumer_ref":family.projection.consumer_ref,"views":views,"pairs":pairs,"modules":modules,
+        "bundle_sha256":bundle_digest,"same_source_snapshot":true,"candidate_only":true,
+        "independent_kernel_checked":false,"formal_premise_paid":false,
+        "writes_database":false,"world_truth_paid":false}))
+}
+
+#[cfg(test)]
+#[test]
+fn gwb_office_pair_source_keeps_unavailable_distinct(){
+    let (_,_,day)=gwb_office_pair_source("en","es","day_support","GwbOfficePinnedEn","GwbOfficePinnedEs").unwrap();
+    assert!(day.contains("= (none, some (support .positive))"));
+    assert!(day.contains("exactPairAnswer enSource esSource .days"));
+    let (_,_,year)=gwb_office_pair_source("en","simple","year_support","GwbOfficePinnedEn","GwbOfficePinnedSimple").unwrap();
+    assert!(year.contains("= (some (support .positive), some (support .positive))"));
+    assert!(!year.contains("native_decide"));
+    assert!(gwb_office_source_module("en","\u{0}").is_err());
+    assert!(gwb_office_pair_source("en","en","year_support","A","A").is_err());
+}
+
 /// Discover only exact independently issued direct pair receipts for a
 /// current family. Receipt existence is not consumer payment; the original
 /// guarded receiver must still consume an independently checked open demand.
