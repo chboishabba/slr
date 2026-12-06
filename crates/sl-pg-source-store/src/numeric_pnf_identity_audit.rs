@@ -7149,14 +7149,23 @@ pub(crate) fn native_source_report_window_on_tx(tx:&mut postgres::Transaction<'_
     let bad=||NativeNumericAuditError::ForeignSource;
     if !(1..=64).contains(&count){return Err(NativeNumericAuditError::SourcePolicy);}
     let evidence=snapshot.restrict(tx,None,Some((first,count))).map_err(|_|bad())?;
+    native_source_report_window_from_evidence(tx,revision,parser_run,consumer,snapshot,first,count,&evidence)
+}
+
+fn native_source_report_window_from_evidence(tx:&mut postgres::Transaction<'_>,revision:&str,
+    parser_run:&str,consumer:&str,snapshot:&crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot,
+    first:usize,count:usize,evidence:&crate::OriginalNativeNumericEvidence)
+    ->Result<serde_json::Value,NativeNumericAuditError>{
+    use serde_json::json;
+    let bad=||NativeNumericAuditError::ForeignSource;
     let total=snapshot.inventory.len();
     let doc=&snapshot.manifest.document_ref;let sha=&snapshot.manifest.canonical_content_sha256;let text=&snapshot.text;
     if first>=total||evidence.parser_regions.len()!=count.min(total-first){return Err(bad());}
     let selected=evidence.parser_regions.iter().map(|r|json!({
         "region_ref":r.region_ref,"compilation_key":r.compilation_key,"span":[r.start_char,r.end_char]
     })).collect::<Vec<_>>();
-    let mut relations=project_recorded_source_predicates_indexed_on_tx(tx,revision,parser_run,doc,sha,text,&snapshot.bounds,None,&evidence,true)?;
-    let mut names=project_original_source_name_demands_indexed(&evidence,text,&snapshot.bounds,revision,parser_run,consumer)?;
+    let mut relations=project_recorded_source_predicates_indexed_on_tx(tx,revision,parser_run,doc,sha,text,&snapshot.bounds,None,evidence,true)?;
+    let mut names=project_original_source_name_demands_indexed(evidence,text,&snapshot.bounds,revision,parser_run,consumer)?;
     names["full_document_parser_coverage"]=json!(false);
     let window=json!({"schema":"slr.source-report-window.v1","first_region":first,
         "requested_regions":count,"selected_regions":selected.len(),"total_parser_job_regions":total,
@@ -7182,6 +7191,26 @@ pub fn inspect_native_source_report_window(config:&crate::DatabaseConfig,revisio
     Ok(result)
 }
 
+// Only proper subwindows use this projection. The original single-window
+// path handles the entire-document case including its whitespace coverage.
+fn reference_window_evidence(all:&crate::OriginalNativeNumericEvidence,start:usize,end:usize)
+    ->Result<crate::OriginalNativeNumericEvidence,String>{
+    let fibres=all.parser_regions.get(start..end).filter(|r|!r.is_empty()&&r.len()<=64)
+        .ok_or("invalid reference group window")?.to_vec();
+    let mut residuals=vec!["original_numeric_PNF_object_and_H9_typed_demand_not_paid".into()];
+    if fibres.iter().any(|f|!f.full_numeric_tag_capability_available){
+        residuals.insert(0,"original_SLR_parser_does_not_persist_numeric_TAG_symbol_capability".into());
+    }
+    residuals.push("parser_run_does_not_cover_entire_canonical_document".into());
+    Ok(crate::OriginalNativeNumericEvidence{
+        schema:all.schema,manifest:all.manifest.clone(),original_source_ref:all.original_source_ref.clone(),
+        source_parser_family:all.source_parser_family.clone(),source_parser_version:all.source_parser_version.clone(),
+        source_model_ref:all.source_model_ref.clone(),original_region_count:fibres.len(),
+        original_token_count:fibres.iter().map(|f|f.tokens.len()).sum(),parser_regions:fibres,
+        full_document_coverage_paid:false,residuals,typed_identity_paid:false,external_qid_paid:false,
+    })
+}
+
 /// Run a native consumer against one source-bound repeatable-read snapshot.
 /// The caller controls which bounded windows to reopen. The reader cannot
 /// escape the transaction; no capsule files or second semantic store needed.
@@ -7196,8 +7225,25 @@ pub fn with_native_source_report_window_reader<T>(config:&crate::DatabaseConfig,
     let snapshot=crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot::load(
         &mut tx,revision,parser_run,"slr-strict-numeric-pnf-v1").map_err(|e|e.to_string())?;
     let result={
-        let mut reader=|first,count|native_source_report_window_on_tx(&mut tx,revision,parser_run,consumer,
-            &snapshot,first,count).map_err(|e|e.to_string());
+        // Retain at most four adjacent original windows, all validated in
+        // the same transaction. Reconstruct each window's exact local
+        // residuals, not the group's aggregate coverage metadata.
+        let mut group:Option<(usize,crate::OriginalNativeNumericEvidence)>=None;
+        let mut reader=|first:usize,count:usize|->Result<serde_json::Value,String>{
+            let total=snapshot.inventory.len();
+            if count!=64||total<=64||first>=total{
+                return native_source_report_window_on_tx(&mut tx,revision,parser_run,consumer,&snapshot,first,count)
+                    .map_err(|e|e.to_string());
+            }
+            let end=first.saturating_add(count).min(total);
+            if !group.as_ref().is_some_and(|(start,e)|first>=*start&&end<=*start+e.parser_regions.len()){
+                group=Some((first,snapshot.reference_group(&mut tx,first,256).map_err(|e|e.to_string())?));
+            }
+            let (start,all)=group.as_ref().ok_or("missing checked reference group")?;
+            let evidence=reference_window_evidence(all,first-*start,end-*start)?;
+            native_source_report_window_from_evidence(&mut tx,revision,parser_run,consumer,&snapshot,first,count,&evidence)
+                .map_err(|e|e.to_string())
+        };
         consume(&mut reader)?
     };
     tx.commit().map_err(|e|e.to_string())?;

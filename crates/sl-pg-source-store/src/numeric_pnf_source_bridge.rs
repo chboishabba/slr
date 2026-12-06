@@ -278,14 +278,27 @@ pub(crate) fn load(db:&mut impl postgres::GenericClient,source_revision_ref:&str
 
 pub(crate) fn restrict(&self,db:&mut impl postgres::GenericClient,focus:Option<i64>,
     window:Option<(usize,usize)>)->Result<OriginalNativeNumericEvidence,NativeNumericSourceError>{
+    let (first,stop)=selected_job_range(self.jobs.len(),window)?;
+    self.restrict_range(db,focus,first,stop,window.is_some())
+}
+
+/// Internal bounded prefetch for sequential reference windows. Unlike full
+/// document reading this retains the exact per-job parser product check.
+pub(crate) fn reference_group(&self,db:&mut impl postgres::GenericClient,first:usize,count:usize)
+    ->Result<OriginalNativeNumericEvidence,NativeNumericSourceError>{
+    if !(1..=256).contains(&count)||first>=self.jobs.len(){return Err(NativeNumericSourceError::JobScope);}
+    self.restrict_range(db,None,first,first.saturating_add(count).min(self.jobs.len()),true)
+}
+
+fn restrict_range(&self,db:&mut impl postgres::GenericClient,focus:Option<i64>,
+    first:usize,stop:usize,windowed:bool)->Result<OriginalNativeNumericEvidence,NativeNumericSourceError>{
     let progress=sensiblaw_core::progress::Progress::new("original-parser-source-read","regions",None);
     let source_revision_ref=self.manifest.source_revision_ref.as_str();
     let parser_run_ref=self.manifest.parser_run_ref.as_str();
     let text=self.text.as_str();let bounds=&self.bounds;
     let jobs=&self.jobs;
-    let (first,stop)=selected_job_range(jobs.len(),window)?;
     let selected_jobs=&jobs[first..stop];
-    let selected_keys=window.map(|_|selected_jobs.iter().map(|row|row.get::<_,String>(0)).collect::<Vec<_>>());
+    let selected_keys=windowed.then(||selected_jobs.iter().map(|row|row.get::<_,String>(0)).collect::<Vec<_>>());
     let tag=if self.tag_column{"token.original_tag"}else{"NULL::text"};
     let token_relation=self.token_relation;let entity_relation=self.entity_relation;
     let token_sql=format!("SELECT token.token_ordinal,token.start_char,token.end_char,
@@ -328,7 +341,7 @@ pub(crate) fn restrict(&self,db:&mut impl postgres::GenericClient,focus:Option<i
         let start:i64=job.get(2);
         let end:i64=job.get(3);
         if focus.is_some_and(|f|start>f){full_document=false;continue;}
-        if window.is_some(){
+        if windowed{
             // Direct path requires the existing exact parser product
             // identity, not merely a nonempty legacy product locator.
             let literal=&text[bounds[start as usize]..bounds[end as usize]];
