@@ -9,6 +9,7 @@ pub mod factory_runtime;
 pub mod factory_ports;
 pub mod factory_lead;
 pub mod factory_context;
+pub mod factory_smii;
 pub mod gwb_ambiguity_campaign;
 pub mod gwb_review;
 pub mod gwb_supervised_type_closure;
