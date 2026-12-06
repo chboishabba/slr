@@ -54,3 +54,5 @@ pub mod world_observation_adapters;
 #[path = "legacy.rs"]
 mod legacy;
 pub use legacy::*;
+
+pub mod modal_frontier;
