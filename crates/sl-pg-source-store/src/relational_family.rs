@@ -587,7 +587,14 @@ fn global_formal_open_commitment(tx:&mut postgres::Transaction<'_>)
     if rows.len()>OPERATOR_PROTECTION_MAX_ROWS{return Err(RelationalFamilyError::ChangedReplay);}
     let values=rows.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>();
     let digest=context_digest("slr.global-formal-open-obligations.v1",&json!(values))?;
-    Ok(json!({"owner_present":true,"complete_open_owner_scan":true,"digest":digest,"count":values.len()}))
+    let formal_exists:bool=tx.query_one("SELECT to_regclass(\'formal_bridge.demand\') IS NOT NULL",&[])?.get(0);
+    let pair_values=if formal_exists {
+        let rows=tx.query("SELECT jsonb_build_object(\'obligation_ref\',d.obligation_ref,\'demand_ref\',d.demand_ref,\'family_ref\',to_jsonb(d)->>\'source_pair_family_ref\',\'query_ref\',to_jsonb(d)->>\'source_pair_query_ref\',\'is_open\',true,\'candidate_only\',true,\'creates_semantic_authority\',false,\'creates_legal_authority\',false,\'applicability_promoted\',false,\'claim_truth_promoted\',false) FROM formal_bridge.demand d WHERE to_jsonb(d)->>\'source_pair_family_ref\' IS NOT NULL AND NOT EXISTS(SELECT 1 FROM semantic.itir_relational_family_successor s WHERE s.old_family_ref=to_jsonb(d)->>\'source_pair_family_ref\') ORDER BY d.demand_ref LIMIT 4097",&[])?;
+        if rows.len()>OPERATOR_PROTECTION_MAX_ROWS{return Err(RelationalFamilyError::ChangedReplay);}
+        rows.iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>()
+    }else{Vec::new()};
+    let pair_digest=context_digest("slr.global-source-pair-open-obligations.v1",&json!(pair_values))?;
+    Ok(json!({"owner_present":true,"complete_open_owner_scan":true,"digest":digest,"count":values.len(),"source_pair_count":pair_values.len(),"source_pair_digest":pair_digest}))
 }
 
 /// Complete declared consumer inventory from original owners, not a list
@@ -647,6 +654,16 @@ fn compare_operator_formal_export(protection:&serde_json::Value,original:&serde_
         let rows=original[key].as_array().ok_or_else(bad)?;
         if rows.len()>OPERATOR_PROTECTION_MAX_ROWS||original[key]!=formal[key]{return Err(bad());}
         counts.insert(key,rows.len());
+    }
+    if let Some(expected)=formal.get("source_pair_obligations"){
+        let rows=original["source_pair_obligations"].as_array().ok_or_else(bad)?;
+        if rows.len()>OPERATOR_PROTECTION_MAX_ROWS||&original["source_pair_obligations"]!=expected{return Err(bad());}
+        counts.insert("source_pair_obligations",rows.len());
+    }
+    if global.get("source_pair_count").is_some(){
+        let rows=original["global_open_source_pair_obligations"].as_array().ok_or_else(bad)?;
+        if rows.len()>OPERATOR_PROTECTION_MAX_ROWS||global["source_pair_count"].as_u64()!=Some(rows.len() as u64)
+            ||global["source_pair_digest"]!=context_digest("slr.global-source-pair-open-obligations.v1",&original["global_open_source_pair_obligations"])?{return Err(bad());}
     }
     let open=original["global_open_obligations"].as_array().ok_or_else(bad)?;
     if open.len()>OPERATOR_PROTECTION_MAX_ROWS||global["count"].as_u64()!=Some(open.len() as u64)
@@ -2224,6 +2241,12 @@ pub fn pay_guarded_operator_reciprocal_query(config:&DatabaseConfig,family_ref:&
     if before["workbench_sha256"]!=expected_workbench{return Err(RelationalFamilyError::ChangedReplay);}
     let m=read_manifest(&mut tx,family_ref)?;
     let family=read_family_on_client(&mut tx,&m)?;
+    // Typed source-pair receipts require the whole original cohort plan and
+    // checked-product readback, not the legacy single-pair payment entrance.
+    let referee:serde_json::Value=serde_json::from_str(&sensiblaw_formal_proof_bridge::read_source_bound_referee_receipt(&mut tx,locator)?)?;
+    if referee["slr_premise_binding"]["obligation_ref"].as_str().is_some_and(|v|v.starts_with("source-pair-obligation:")){
+        return Err(RelationalFamilyError::GuardRequired);
+    }
     let archive=archive_operator_history_on_tx(&mut tx,&family,Some(&before),"guarded_reciprocal_pre_payment",evidence_ref)?;
     let payment=pay_authenticated_reciprocal_for_family_on_tx(&mut tx,&family,left,right,query,evidence_ref,locator)?;
     let result=serde_json::json!({"schema":"slr.guarded-operator-reciprocal-payment.v1","archive_sha256":archive,
