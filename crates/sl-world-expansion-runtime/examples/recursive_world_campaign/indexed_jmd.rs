@@ -436,6 +436,9 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
        "status":if current&&all_observed{"current_declarations_observed_no_issuance"}else{"held_incomplete_or_changed_declarations"},
        "source_current_after_check":current,"all_six_declarations_observed":all_observed,
        "local_mathematical_check_passed":current&&all_observed,
+       "fresh_kernel_execution":attempt["local_module_cache_hits"]==0&&attempt["local_observer_cache_hits"]==0,
+       "local_computation_replayed":attempt["local_module_cache_hits"].as_u64().unwrap_or(0)>0||
+           attempt["local_observer_cache_hits"].as_u64().unwrap_or(0)>0,
        "authority_authenticated":false,"issuer_role_required":false,
        "attempt":attempt,"formal_demand_registered":false,"independent_referee_paid":false,
        "proof_payment_created":false,"writes_database":false});
@@ -772,9 +775,127 @@ fn replay(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str
 }
 
 
+// Local runtime-owned computation cache, not an independent proof store.
+// A matching key binds the exact environment, source/observer and recursively
+// bound dependency artifact identities. The ordinary OS owner is trusted here;
+// the protected issuer path never reads or writes this cache.
+#[cfg(unix)]
+fn local_compute_cache(root:&Path)->Res<std::path::PathBuf>{
+    use std::os::unix::fs::{DirBuilderExt,MetadataExt,PermissionsExt};
+    let path=root.join("jmd-local-computation-v1");
+    match fs::DirBuilder::new().mode(0o700).create(&path){
+        Ok(())=>{fs::File::open(root)?.sync_all()?;},
+        Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},
+        Err(e)=>return Err(e.into()),
+    }
+    let meta=fs::symlink_metadata(&path)?;
+    if !meta.is_dir()||meta.permissions().mode()&0o777!=0o700
+        ||meta.uid()!=fs::metadata(root)?.uid(){
+        return Err("local computation cache must be owner-private".into());
+    }
+    Ok(path)
+}
+#[cfg(not(unix))]
+fn local_compute_cache(_:&Path)->Res<std::path::PathBuf>{Err("local cache requires Unix private root".into())}
+
+const LOCAL_MODULE_PARTS:[&str;3]=["olean","olean.private","olean.server"];
+const LOCAL_CACHE_BYTE_CAP:u64=64*1024*1024;
+type LocalPayload=std::collections::BTreeMap<String,Vec<u8>>;
+fn local_payload_identity(bytes:&LocalPayload)->Value{
+    json!(bytes.iter().map(|(k,v)|(k.clone(),sha(v))).collect::<std::collections::BTreeMap<_,_>>())
+}
+fn local_cache_key(kind:&str,environment:&str,source:&str,dependencies:&Value)->Res<String>{
+    Ok(sha(&serde_json::to_vec(&json!({"schema":"slr.local-jmd-computation-key.v1",
+        "kind":kind,"environment_sha256":environment,"source_sha256":source,
+        "dependencies":dependencies}))?))
+}
+fn local_read_bounded(path:&Path,cap:u64)->Res<Vec<u8>>{
+    let meta=fs::symlink_metadata(path)?;
+    if !meta.is_file()||meta.len()==0||meta.len()>cap{return Err("invalid local cache payload".into());}
+    // Bound the actual read too, rather than trusting metadata alone.
+    use std::io::Read;
+    let mut file=fs::File::open(path)?.take(cap+1);
+    let mut bytes=Vec::new();file.read_to_end(&mut bytes)?;
+    if bytes.is_empty()||bytes.len() as u64>cap{return Err("local cache byte bound".into());}
+    Ok(bytes)
+}
+fn local_cache_read(root:&Path,key:&str,required_part:&str,allowed:&[&str])->Res<Option<LocalPayload>>{
+    let dir=root.join(key);
+    match fs::symlink_metadata(&dir){
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(e)=>return Err(e.into()),
+        Ok(m) if !m.is_dir()=>return Err("foreign local cache entry".into()),
+        _=>{},
+    }
+    let record:Value=serde_json::from_slice(&local_read_bounded(&dir.join("record.json"),16384)?)?;
+    let parts=record["parts"].as_object().ok_or("missing local cache inventory")?;
+    if record["schema"]!="slr.local-jmd-computation.v1"||record["key"]!=key
+        ||!parts.contains_key(required_part)||parts.keys().any(|p|!allowed.contains(&p.as_str())){
+        return Err("foreign local computation identity".into());
+    }
+    let mut bytes=LocalPayload::new();
+    for (part,digest) in parts{
+        let value=local_read_bounded(&dir.join(part),LOCAL_CACHE_BYTE_CAP)?;
+        if digest.as_str()!=Some(sha(&value).as_str()){return Err("local cache content mismatch".into());}
+        bytes.insert(part.clone(),value);
+    }
+    Ok(Some(bytes))
+}
+fn local_cache_publish(root:&Path,key:&str,bytes:&LocalPayload)->Res<()>{
+    if bytes.is_empty()||bytes.values().any(|b|b.is_empty()||b.len() as u64>LOCAL_CACHE_BYTE_CAP){
+        return Err("invalid local computation publication".into());
+    }
+    let dest=root.join(key);
+    if dest.try_exists()?{return Ok(());}
+    let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let stage=root.join(format!(".stage-{}-{nonce}",std::process::id()));
+    fs::create_dir(&stage)?;
+    let result=(||->Res<()>{
+        for (part,b) in bytes{write_atomic(&stage.join(part),b)?;}
+        write_atomic(&stage.join("record.json"),&serde_json::to_vec(&json!({
+            "schema":"slr.local-jmd-computation.v1","key":key,"parts":local_payload_identity(bytes)}))?)?;
+        fs::File::open(&stage)?.sync_all()?;
+        match fs::rename(&stage,&dest){
+            Ok(())=>fs::File::open(root)?.sync_all()?,
+            Err(_) if dest.is_dir()=>{}, // another complete publication won
+            Err(e)=>return Err(e.into()),
+        }
+        Ok(())
+    })();
+    if stage.exists(){let _=fs::remove_dir_all(&stage);}
+    result
+}
+fn local_module_payload(dir:&Path,h:&str)->Res<LocalPayload>{
+    let mut bytes=LocalPayload::new();
+    for part in LOCAL_MODULE_PARTS{
+        let path=dir.join(format!("Jmd_{h}.{part}"));
+        if part=="olean"||path.try_exists()?{bytes.insert(part.to_owned(),local_read_bounded(&path,LOCAL_CACHE_BYTE_CAP)?);}
+    }
+    Ok(bytes)
+}
+fn local_cache_lookup(root:&Path,key:&str,required_part:&str,allowed:&[&str])->Option<LocalPayload>{
+    match local_cache_read(root,key,required_part,allowed){
+        Ok(v)=>v,
+        Err(e)=>{eprintln!("local computation cache rejected {key}: {e}");None}
+    }
+}
+fn local_cache_retain(root:&Path,key:&str,bytes:&LocalPayload){
+    if let Err(e)=local_cache_publish(root,key,bytes){eprintln!("local computation cache publication held {key}: {e}");}
+}
+
+#[cfg(test)]
+#[test]
+fn local_computation_key_changes_only_with_actual_dependencies(){
+    let a=local_cache_key("module","environment","source",&json!({"a":"old"})).unwrap();
+    assert_eq!(a,local_cache_key("module","environment","source",&json!({"a":"old"})).unwrap());
+    assert_ne!(a,local_cache_key("module","environment","source",&json!({"a":"new"})).unwrap());
+    assert_ne!(a,local_cache_key("module","other","source",&json!({"a":"old"})).unwrap());
+    assert_ne!(a,local_cache_key("observer","environment","source",&json!({"a":"old"})).unwrap());
+}
+
 /// A producer-side attempt only. Fresh directory and exact in-memory source
 /// DAG from the registered compiler; no arbitrary manifest/source execution,
-/// no reuse of unauthenticated .olean files from previous attempts.
+/// ordinary GWB may reopen owner-local products; the issuer never does.
 /// Independent semantic/type/axiom validation and environment identity remain
 /// separate. Keep every unit's status, even when an unrelated branch fails.
 fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
@@ -836,6 +957,11 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
  fs::create_dir(dir.join("home"))?;
  fs::create_dir(dir.join("tmp"))?;
  let deadline=Duration::from_secs(68);
+ let cache=if trusted_environment.is_none()&&manifest["schema"]=="slr.jmd-gwb-office-candidate-batch.v1"{
+    Some(local_compute_cache(root)?)
+ }else{None};
+ let mut module_products=BTreeMap::<String,Value>::new();
+ let mut module_hits=0usize;let mut observer_hits=0usize;let mut kernel_invocations=0usize;
  let mut outcomes=BTreeMap::<String,Value>::new();
  let mut successful=BTreeSet::<String>::new();
  for (i,h) in order.iter().enumerate(){
@@ -857,8 +983,25 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
         let output=dir.join(format!("{module}.olean"));
         let log=dir.join(format!("{module}.log"));
         if fs::read(&source)?!=sources[h].as_bytes(){return Err("attempt source changed".into());}
+        let dependency_products=deps.iter().map(|d|{
+            let key=d.as_str().ok_or("invalid local dependency")?;
+            Ok((key.to_owned(),module_products.get(key).ok_or("missing local dependency product")?.clone()))
+        }).collect::<Res<BTreeMap<_,_>>>();
+        let cache_key=if cache.is_some(){Some(local_cache_key("module",&environment_sha256,h,&json!(dependency_products?))?)}else{None};
+        let reused=cache.as_ref().zip(cache_key.as_ref()).and_then(|(r,k)|local_cache_lookup(r,k,"olean",&LOCAL_MODULE_PARTS));
+        if let Some(bytes)=reused{
+            for (part,b) in &bytes{write_atomic(&dir.join(format!("{module}.{part}")),b)?;}
+            receipt["status"]=json!("lean_process_completed_candidate");
+            receipt["exit_code"]=json!(0); // retained successful computation, not a new exit
+            receipt["olean_sha256"]=json!(sha(&bytes["olean"]));
+            receipt["local_computation_reused"]=json!(true);
+            receipt["local_computation_key"]=json!(cache_key);
+            module_products.insert(h.to_owned(),json!({"key":cache_key,"parts":local_payload_identity(&bytes)}));
+            successful.insert(h.to_owned());module_hits+=1;
+        }else{
         let log_file=fs::File::create(&log)?;
         let t=Instant::now();
+        kernel_invocations+=1;
         let seconds=format!("{}s",remaining.as_secs().saturating_sub(1));
         let root_arg=format!("--root={}",dir.display());
         let status=environment.command(&dir,&seconds)?
@@ -874,9 +1017,17 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
             &&receipt["log_oversized"]!=true{
             receipt["status"]=json!("lean_process_completed_candidate");
             receipt["olean_sha256"]=json!(sha(&fs::read(&output)?));
+            if let Some((r,k))=cache.as_ref().zip(cache_key.as_ref()){
+                let bytes=local_module_payload(&dir,h)?;
+                module_products.insert(h.to_owned(),json!({"key":k,"parts":local_payload_identity(&bytes)}));
+                local_cache_retain(r,k,&bytes);
+                receipt["local_computation_key"]=json!(k);
+                receipt["local_computation_reused"]=json!(false);
+            }
             successful.insert(h.to_owned());
         }else{
             receipt["status"]=json!(if matches!(status,124|137){"held_attempt_timeout"}else{"held_lean_process_failure"});
+        }
         }
         if fs::read(&source)?!=sources[h].as_bytes(){return Err("attempt source changed after execution".into());}
     }
@@ -898,13 +1049,25 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
         let path=dir.join(format!("Observe_{h}.lean"));
         let log=dir.join(format!("Observe_{h}.log"));
         write_atomic(&path,source.as_bytes())?;
-        let file=fs::File::create(&log)?;
-        let seconds=format!("{}s",remaining.as_secs().saturating_sub(1));
-        let root_arg=format!("--root={}",dir.display());
-        let code=environment.command(&dir,&seconds)?
-            .arg(root_arg).arg(&path)
-            .stdout(Stdio::from(file.try_clone()?))
-            .stderr(Stdio::from(file)).status()?.code().unwrap_or(-1);
+        let observer_sha=sha(source.as_bytes());
+        let cache_key=if cache.is_some(){Some(local_cache_key("observer",&environment_sha256,&observer_sha,
+            module_products.get(&h).ok_or("missing observed local module product")?)?)}else{None};
+        let reused=cache.as_ref().zip(cache_key.as_ref()).and_then(|(r,k)|local_cache_lookup(r,k,"log",&["log"]))
+            .filter(|b|sensiblaw_world_expansion_runtime::jmd_demand_source::decode_factored_declaration_observation(&b["log"],&name).is_ok());
+        let reused_observer=reused.is_some();
+        let code=if let Some(bytes)=reused{
+            write_atomic(&log,&bytes["log"])?;observer_hits+=1;0
+        }else{
+            let file=fs::File::create(&log)?;
+            let seconds=format!("{}s",remaining.as_secs().saturating_sub(1));
+            let root_arg=format!("--root={}",dir.display());
+            kernel_invocations+=1;
+            environment.command(&dir,&seconds)?.arg(root_arg).arg(&path)
+                .stdout(Stdio::from(file.try_clone()?))
+                .stderr(Stdio::from(file)).status()?.code().unwrap_or(-1)
+        };
+        observed["local_computation_reused"]=json!(reused_observer);
+        observed["local_computation_key"]=json!(cache_key);
         observed["observer_source_sha256"]=json!(sha(source.as_bytes()));
         observed["exit_code"]=json!(code);
         if fs::metadata(&log)?.len()<=BYTE_CAP{
@@ -914,6 +1077,12 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
             if let (0,Ok(value))=(code,parsed){
                 observed["status"]=json!("elaborated_theorem_observed_candidate");
                 observed["elaborated_observation_sha256"]=json!(sha(&serde_json::to_vec(&value)?));
+                if !reused_observer&&value["axioms"].as_array().is_some_and(|a|
+                    a.iter().all(|v|matches!(v.as_str(),Some("Classical.choice"|"Quot.sound"|"propext")))){
+                    if let Some((r,k))=cache.as_ref().zip(cache_key.as_ref()){
+                        local_cache_retain(r,k,&LocalPayload::from([("log".to_owned(),bytes)]));
+                    }
+                }
                 observed["elaborated_observation"]=value;
                 // Candidate diagnostics only: independent referee must
                 // rerun or reopen a compatible authenticated kernel product.
@@ -936,6 +1105,9 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
     "golden_head":head,"elapsed_ms":started.elapsed().as_millis(),
     "source_units":order.len(),"completed_candidate_units":successful.len(),"outcomes":outcomes,
     "nix_environment_sha256":environment_sha256,"nix_environment_observed":true,
+    "local_computation_cache_enabled":cache.is_some(),"local_module_cache_hits":module_hits,
+    "local_observer_cache_hits":observer_hits,"kernel_invocations":kernel_invocations,
+    "local_cache_is_authenticated_authority":false,
     "execution_environment_bound":false,"checked_declaration_identity_paid":false,
     "current_consumer_admission_paid":false,"independent_referee_paid":false,
     "proof_payment_created":false,"automatic_resume_paid":false});
