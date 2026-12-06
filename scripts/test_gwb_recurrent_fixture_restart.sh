@@ -32,6 +32,12 @@ case "$1" in
          echo '{"next_cursor":null,"numeric_progress":true,"global_frontier_complete":false}'
        else echo '{"next_cursor":null,"numeric_progress":false,"global_frontier_complete":false}';fi ;;
      *) exit 43;; esac ;;
+ inspect-joint-registered-frontier)
+   jq -nc --arg a "$2" --arg g "$3" --arg b "$4" --argjson pending "${MOCK_FRONTIER_PENDING:-0}" '
+    {schema:"slr.joint-registered-frontier-observation.v1",article_consumer_ref:$a,campaign_ref:$g,book_consumer_ref:$b,
+     lanes:[{consumer_ref:$a,pending_numeric:$pending,authority_debt:[]},{consumer_ref:$b,pending_numeric:0,authority_debt:[]}],
+     numeric_queue_empty_at_cut:($pending==0),postgres_snapshot:"mock-only",observed_owner_cut_consistent:true,
+     shared_read_only_transaction:true,writes_database:false,global_frontier_complete:false}' ;;
  mp-audit-indexed)
    printf '%s\n' "$2" >> "$MOCK_AUDIT_LOG"
    if [[ "$2" == book ]];then owners='[]';else owners='["a","b"]';fi
@@ -97,5 +103,9 @@ jq -e '.article.done==false and .book.done==false and .article_mode=="full" and 
 expect_hold --commit
 expect_hold --commit
 jq -e '.article.done and .book.done and .joint_round==1 and (.joint_round_changed|not)' "$state" >/dev/null
-jq -e '.joint_no_observed_progress_round and (.consistent_pg_frontier_observed|not) and (.global_frontier_complete|not)' "$tmp/receipt" >/dev/null
+jq -e '.joint_no_observed_progress_round and .registered_owner_cut_observed and .numeric_queue_empty_at_cut and (.consistent_pg_frontier_observed|not) and (.global_frontier_complete|not)' "$tmp/receipt" >/dev/null
+# Mock a late durable wake despite both persisted traversal cursors being exhausted.
+export MOCK_FRONTIER_PENDING=1
+expect_hold --commit
+jq -e '.registered_owner_cut_observed and (.numeric_queue_empty_at_cut|not) and (.holds|index("registered-numeric-work-remains-at-cut")!=null) and (.global_frontier_complete|not)' "$tmp/receipt" >/dev/null
 printf 'PASS: bounded restart, terminal replay, mode refusal, sparse restart, deferred full audits, interrupted lane recovery, late cross-lane wake, nonvacuous MP hold\n'

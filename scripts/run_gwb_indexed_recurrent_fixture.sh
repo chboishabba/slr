@@ -140,6 +140,7 @@ done
 stage scope-after "$DRIVER" "$RUN/scratch" inspect-indexed "$C" "$G"
 jq -e --slurpfile b "$RUN/scope-before.json" '.attempted==$b[0].attempted' "$RUN/scope-after.json" >/dev/null
 holds=()
+registered_cut=false;numeric_empty_at_cut=false
 # Full reference and MP inverse scans are acceptance observations, not
 # prerequisites for each bounded mutation step. Do not repeatedly traverse
 # the whole book while the original recurrent cursors are still advancing.
@@ -204,6 +205,24 @@ else holds+=(missing-original-reference-publication);fi
 if [[ -n "${GWB_FAMILY_REF:-}" ]];then
  if ! SLR_NATIVE_EXECUTABLE="$BIN" GWB_QUERY_OUT="$RUN/typed-queries" GWB_TIMEOUT_SECONDS="$LIMIT" bash scripts/run_gwb_query_consumers.sh >"$RUN/typed-queries.log" 2>&1;then holds+=(typed-query-authentication);fi
 else holds+=(missing-original-positive-family);fi
+# This cut is deliberately after reference observations. A no-progress
+# sweep is not proof that durable owners are empty at the next observation.
+if stage joint-registered-frontier "$DRIVER" "$RUN/scratch" inspect-joint-registered-frontier "$C" "$G" "$SLR_GWB_BOOK_CONSUMER" &&
+ jq -e --arg a "$C" --arg g "$G" --arg b "$SLR_GWB_BOOK_CONSUMER" '
+   .schema=="slr.joint-registered-frontier-observation.v1" and .article_consumer_ref==$a and
+   .book_consumer_ref==$b and .campaign_ref==$g and .observed_owner_cut_consistent==true and
+   .shared_read_only_transaction==true and .writes_database==false and .global_frontier_complete==false
+   and ([.lanes[].consumer_ref]==[$a,$b]) and (.numeric_queue_empty_at_cut|type=="boolean")
+   and all(.lanes[];(.authority_debt|type=="array") and (.pending_numeric|type=="number" and .>=0))
+   and (.numeric_queue_empty_at_cut==all(.lanes[];.pending_numeric==0))
+   and (.postgres_snapshot|type=="string" and length>0)' "$RUN/joint-registered-frontier.json" >/dev/null;then
+ registered_cut=true
+ numeric_empty_at_cut="$(jq -r .numeric_queue_empty_at_cut "$RUN/joint-registered-frontier.json")"
+ if [[ "$numeric_empty_at_cut" != true ]];then holds+=(registered-numeric-work-remains-at-cut);fi
+ if jq -e 'any(.lanes[];.authority_debt|length>0)' "$RUN/joint-registered-frontier.json" >/dev/null;then
+   holds+=(registered-authority-debt-remains-at-cut)
+ fi
+else holds+=(joint-registered-frontier-observation);fi
 else
  holds+=(reference-checks-deferred-until-traversal-exhausted)
 fi
@@ -219,9 +238,11 @@ holds_json="$(jq -n --args '$ARGS.positional' "${holds[@]}")"
 jq -n --arg head "$SLR_EXPECTED_HEAD" --argjson a "${article:-null}" --argjson b "${book_cursor:-null}" \
  --argjson ad "$article_done" --argjson bd "$book_done" --arg mode "$article_mode" --argjson observed "$reference_observed" --argjson holds "$holds_json" \
  --argjson round "$joint_round" --argjson changed "$joint_round_changed" \
+ --argjson cut "$registered_cut" --argjson empty "$numeric_empty_at_cut" \
  '{schema:"slr.gwb-indexed-recurrent-fixture.v1",runtime_head:$head,article_mode:$mode,article_next_cursor:$a,book_next_cursor:$b,
  article_sweep_exhausted:$ad,book_sweep_exhausted:$bd,joint_round:$round,joint_round_changed:$changed,
- joint_no_observed_progress_round:($ad and $bd and ($changed|not)),consistent_pg_frontier_observed:false,adopted_attempt_count_unchanged:true,
+ joint_no_observed_progress_round:($ad and $bd and ($changed|not)),registered_owner_cut_observed:$cut,
+ numeric_queue_empty_at_cut:(if $cut then $empty else null end),consistent_pg_frontier_observed:false,adopted_attempt_count_unchanged:true,
  recorded_reference_checks_and_sweeps_observed:$observed,holds:$holds,
  global_frontier_complete:false,full_workload_acceptance_paid:false}' >"$RUN/fixture.json"
 cat "$RUN/fixture.json"
