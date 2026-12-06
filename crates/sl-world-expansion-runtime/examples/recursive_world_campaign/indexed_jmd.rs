@@ -353,6 +353,28 @@ fn issuer_environment(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,h
 }
 pub(super) fn run(root:&Path,a:&[String])->Res<()>{
  let db=load_database_config(None)?;
+ if a[1]=="jmd-check-gwb-office-pairs"{
+   if a.len()!=5{return Err("jmd-check-gwb-office-pairs FAMILY GOLDEN_HEAD GOLDEN_ROOT".into());}
+   let (private,golden,_,trusted)=issuer_environment(root,&db,&a[3],&a[4])?;
+   use sensiblaw_pg_source_store::prepare_gwb_office_factored_candidate;
+   let (sources,manifest)=prepare_gwb_office_factored_candidate(&db,&a[2],&a[3])?;
+   let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+   let batch=private.join(format!("gwb-office-source-{}-{nonce}",std::process::id()));
+   fs::create_dir(&batch)?;
+   for (h,source) in &sources{write_atomic(&batch.join(format!("Jmd_{h}.lean")),source.as_bytes())?;}
+   let golden_path=golden.to_str().ok_or("invalid golden path")?;
+   let attempt=execute_factored_candidate(&private,&batch,golden_path,&a[3],&sources,&manifest,Some(&trusted))?;
+   let (_,latest)=prepare_gwb_office_factored_candidate(&db,&a[2],&a[3])?;
+   let current=latest==manifest;
+   let all_observed=attempt["declaration_observations"].as_object().is_some_and(|o|o.len()==6&&o.values().all(|v|
+       v["status"]=="elaborated_theorem_observed_candidate"&&v["elaborated_observation"]["axioms"].as_array()
+           .is_some_and(|a|a.iter().all(|v|matches!(v.as_str(),Some("Classical.choice"|"Quot.sound"|"propext"))))));
+   return emit(json!({"schema":"slr.gwb-office-independent-check-observation.v1","family_ref":a[2],
+       "status":if current&&all_observed{"current_declarations_observed_no_issuance"}else{"held_incomplete_or_changed_declarations"},
+       "source_current_after_check":current,"all_six_declarations_observed":all_observed,
+       "attempt":attempt,"formal_demand_registered":false,"independent_referee_paid":false,
+       "proof_payment_created":false,"writes_database":false}));
+ }
  if a[1]=="jmd-inspect-issuer-environment"{
    if a.len()!=4{return Err("jmd-inspect-issuer-environment GOLDEN_HEAD GOLDEN_ROOT".into());}
    sensiblaw_pg_source_store::check_native_jmd_issuer(&db)?;
