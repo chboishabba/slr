@@ -85,6 +85,17 @@ impl Triangle {
         checked(add(self.at(w),add(add(mul(self.e,p.local_residual[0]),mul(self.f,p.local_residual[1])),mul(self.n,p.local_residual[2]))))
     }
 }
+#[derive(Debug, Clone, Copy)]
+pub struct ShapeSummary {
+    pub area: f64,
+    pub centroid: Vec3,
+    pub covariance: [[f64;3];3],
+    pub covariance_trace: f64,
+    pub trace_ratio: f64,
+    pub signed_volume: f64,
+    pub non_two_incident_edges: usize,
+    pub span: Vec3,
+}
 pub struct Surface { faces: Vec<Face>, triangles: Vec<Triangle> }
 impl Surface {
     pub fn new(vertices: &[Vec3],faces: &[Face]) -> Result<Self,Error> {
@@ -96,6 +107,51 @@ impl Surface {
             triangles.push(Triangle::new(get(a)?,get(b)?,get(c)?)?);
         }
         Ok(Self{faces:faces.to_vec(),triangles})
+    }
+    /// Triangle-area integrated shape, independent of vertex sampling density.
+    /// Trace ratio is similarity invariant; a difference is a discriminator,
+    /// never an anatomical classifier. Signed volume is an algebraic moment.
+    pub fn shape(&self) -> Result<ShapeSummary,Error> {
+        let origin=self.triangles.first().ok_or(Error::Empty)?.a;
+        let mut area=0.0;
+        let mut volume=0.0;
+        let mut first=[0.0;3];
+        let mut second=[[0.0;3];3];
+        let mut lo=[f64::INFINITY;3];
+        let mut hi=[f64::NEG_INFINITY;3];
+        for t in &self.triangles {
+            let [a,b,c]=[sub(t.a,origin),sub(t.b,origin),sub(t.c,origin)];
+            let s=add(add(a,b),c);
+            let w=0.5*t.det.sqrt();
+            area+=w;
+            volume+=dot(a,cross(b,c))/6.0;
+            for i in 0..3 {
+                first[i]+=w*s[i]/3.0;
+                for v in [a,b,c] {
+                    lo[i]=lo[i].min(v[i]); hi[i]=hi[i].max(v[i]);
+                }
+                for j in 0..3 {
+                    second[i][j]+=w*(s[i]*s[j]+a[i]*a[j]+b[i]*b[j]+c[i]*c[j])/12.0;
+                }
+            }
+        }
+        if !area.is_finite() || area<=0.0 || !volume.is_finite() { return Err(Error::NonFinite); }
+        let centre=checked(mul(first,1.0/area))?;
+        let covariance=std::array::from_fn(|i|std::array::from_fn(|j|second[i][j]/area-centre[i]*centre[j]));
+        let trace=(0..3).map(|i|covariance[i][i]).sum::<f64>();
+        if !trace.is_finite() || trace<=0.0 { return Err(Error::NonFinite); }
+        let trace_ratio=covariance.iter().flatten().map(|x| (x/trace).powi(2)).sum::<f64>();
+        if !trace_ratio.is_finite() { return Err(Error::NonFinite); }
+        let mut incidence=std::collections::BTreeMap::new();
+        for &[a,b,c] in &self.faces {
+            for (u,v) in [(a,b),(b,c),(c,a)] {
+                *incidence.entry((u.min(v),u.max(v))).or_insert(0usize)+=1;
+            }
+        }
+        Ok(ShapeSummary{area,centroid:checked(add(origin,centre))?,covariance,
+            covariance_trace:trace,trace_ratio,signed_volume:volume,
+            non_two_incident_edges:incidence.values().filter(|n| **n!=2).count(),
+            span:checked(sub(hi,lo))?})
     }
     /// Explicit bounded exhaustive acquisition; ties retain lowest face index.
     /// No claim of anatomical or material alignment.
@@ -164,6 +220,16 @@ mod tests {
         let (p,_)=s.acquire(&[[0.2,0.3,0.4]],1).unwrap()[0];
         close(s.transport_to(&t,p).unwrap(),[2.7,3.9,4.4]);
         close(t.transport_to(&s,p).unwrap(),[0.2,0.3,0.4]);
+    }
+    #[test] fn area_moment_discriminates_shape_not_similarity() {
+        let s=mesh(&[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]]);
+        let t=mesh(&[[4.,3.,2.],[4.,6.,2.],[1.,3.,2.]]);
+        let u=mesh(&[[0.,0.,0.],[4.,0.,0.],[0.,1.,0.]]);
+        let a=s.shape().unwrap(); let b=t.shape().unwrap(); let c=u.shape().unwrap();
+        assert!((b.area/a.area-9.0).abs()<1e-12);
+        assert!((a.trace_ratio-b.trace_ratio).abs()<1e-12);
+        assert!((a.trace_ratio-c.trace_ratio).abs()>0.1);
+        assert_eq!(a.non_two_incident_edges,3);
     }
     #[test] fn reversed_chart_preserves_lifted_point() {
         let v=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]];
