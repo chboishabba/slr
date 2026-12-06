@@ -2120,7 +2120,7 @@ pub fn recorded_reciprocal_query(
 /// pair. The independently issued referee receipt, not caller JSON, supplies
 /// the answer and confirms the actual scoped theorem. This read-only weld
 /// does not create an admission path or a new proof store.
-fn reciprocal_proof_binding(
+pub(crate) fn reciprocal_proof_binding(
     family:&PersistedRelationalFamily,left:&str,right:&str,query:&str,
     statement_digest:&str,evidence_ref:&str,answer:&serde_json::Value,
 )->Result<serde_json::Value,RelationalFamilyError>{
@@ -2755,6 +2755,55 @@ fn gwb_office_pair_source_keeps_unavailable_distinct(){
      tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(|e|e.to_string())?;
      let result=prepare_registered_gwb_office_pairs_on_tx(&mut tx,family,head)?;
      tx.commit().map_err(|e|e.to_string())?;Ok(result)
+ }
+
+
+ /// Protected pair receipt issuance through the SAME checked product and
+ /// canonical compiled byte owner as indexed JMD. The runtime role cannot
+ /// reach this append boundary; no caller-provided receipt or demand accepted.
+ /// Every selected leaf is rebound to the exact current family/statement
+ /// in the same serializable write transaction. A failed member rolls back.
+ pub fn issue_native_gwb_pair_applications(config:&DatabaseConfig,family:&str,head:&str,
+     expected:&serde_json::Value,products:&BTreeMap<String,serde_json::Value>,
+     compiled:&BTreeMap<String,BTreeMap<String,Vec<u8>>>)
+     ->Result<serde_json::Value,String>{
+     use serde_json::json;
+     use crate::source_report_registered_work::{require_jmd_issuer,issue_checked_application_on_tx};
+     use sensiblaw_formal_proof_bridge::load_open_demand_tx;
+     if products.is_empty()||products.len()>6||compiled.keys().any(|h|!products.contains_key(h)){
+         return Err("invalid selected GWB checked product set".into());}
+     let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(|e|e.to_string())?;
+     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(|e|e.to_string())?;
+     require_jmd_issuer(&mut tx)?;
+     let (_,current)=prepare_registered_gwb_office_pairs_on_tx(&mut tx,family,head)?;
+     if current!=*expected{return Err("held_changed_gwb_pair_preparation".into());}
+     let original_manifest=read_manifest(&mut tx,family).map_err(|e|e.to_string())?;
+     let original_family=read_family_on_client(&mut tx,&original_manifest).map_err(|e|e.to_string())?;
+     let applications=current["registered_applications"].as_object().ok_or("missing GWB registered applications")?;
+     let leaves=current["pair_leaves"].as_object().ok_or("missing GWB original leaves")?;
+     let mut receipts=Vec::new();
+     for (h,product) in products{
+         let a=applications.get(h).ok_or("unregistered GWB checked leaf")?;
+         let l=leaves.get(h).ok_or("unregistered GWB original leaf")?;
+         let d=load_open_demand_tx(&mut tx,&gwb_field(a,"demand_ref")?).map_err(|e|e.to_string())?;
+         let work=gwb_field(a,"work_ref")?;let readset=gwb_field(a,"preparation_readset_sha256")?;
+         let candidate=&a["candidate"];
+         let required=current["factored_source_dag"]["nodes"][h]["requires"].as_array().ok_or("missing GWB source witness dependencies")?;
+         let inventory=product["compiled_module_content"].as_object().ok_or("missing checked GWB module inventory")?;
+         if product["leaf_source_sha256"]!=h.as_str()||product["checker_digest"]!=product["nix_environment_sha256"]
+             ||required.len()!=2||required.iter().any(|v|v.as_str().is_none_or(|k|!inventory.contains_key(k)))
+             ||!inventory.contains_key(h){
+             return Err("foreign GWB checked source closure".into());}
+         let result=issue_checked_application_on_tx(&mut tx,&d,head,&work,&readset,candidate,product,
+             compiled.get(h),&d.source_revision_refs[0],Some((&original_family,&l["pair"])))?;
+         receipts.push(json!({"leaf_source_sha256":h,"query_ref":l["pair"]["query_ref"],
+             "left_selector_ref":l["pair"]["left"]["selector_ref"],"right_selector_ref":l["pair"]["right"]["selector_ref"],
+             "receipt":result}));
+     }
+     tx.commit().map_err(|e|e.to_string())?;
+     Ok(json!({"schema":"slr.gwb-office-independent-pair-issuance.v1","family_ref":family,
+         "receipts":receipts,"same_serializable_transaction":true,"proof_payment_created":false}))
  }
 
 /// Discover only exact independently issued direct pair receipts for a

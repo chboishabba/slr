@@ -433,7 +433,7 @@ fn sha256_coordinate(s:&str)->bool{
 fn bare_sha256(s:&str)->&str{s.strip_prefix("sha256:").unwrap_or(s)}
 
 /// Trusted issuer login is deliberately different from the runtime reader.
-fn require_jmd_issuer(tx:&mut Transaction<'_>)->Result<(),String>{
+pub(crate) fn require_jmd_issuer(tx:&mut Transaction<'_>)->Result<(),String>{
     let allowed:bool=tx.query_one("SELECT current_user=session_user
       AND has_table_privilege(current_user,'formal.referee_receipt','SELECT')
       AND has_table_privilege(current_user,'formal.referee_receipt','INSERT')
@@ -650,6 +650,19 @@ pub fn issue_native_jmd_application(config:&DatabaseConfig,c:&str,g:&str,op:&str
         ||coords["source_revision_ref"]!=revision||coords["statement_digest"]!=d.statement_digest
         ||coords["input_sha256"]!=format!("{:x}",Sha256::digest(&snapshot.raw)){
         return Err("held_changed_independent_preparation".into());}
+    let issued=issue_checked_application_on_tx(&mut tx,&d,head,work,expected,candidate,product,compiled,&revision,None)?;
+    tx.commit().map_err(pg)?;Ok(issued)
+}
+
+/// The shared protected publication owner. Both domain routes must first
+/// independently regenerate exact registered work in the serializable tx.
+/// No runtime-callable entrypoint bypasses the issuer role gate.
+pub(crate) fn issue_checked_application_on_tx(tx:&mut Transaction<'_>,
+    d:&sensiblaw_formal_proof_bridge::FormalProofDemand,head:&str,work:&str,expected:&str,
+    candidate:&Value,product:&Value,compiled:Option<&std::collections::BTreeMap<String,Vec<u8>>>,
+    revision:&str,pair:Option<(&crate::PersistedRelationalFamily,&Value)>)->Result<Value,String>{
+    if d.obligation_ref.starts_with(sensiblaw_formal_proof_bridge::SOURCE_PAIR_OBLIGATION_PREFIX)!=pair.is_some(){
+        return Err("foreign checked product application domain".into());}
     let candidate_sha=hash(candidate)?;let checked=hash(product)?;
     let leaf=field(product,"leaf_source_sha256")?;let artifact=field(product,"artifact_digest")?;
     if ![leaf,artifact,field(product,"nix_environment_sha256")?].iter().all(|s|s.len()==64&&sha256_coordinate(s))
@@ -674,7 +687,7 @@ pub fn issue_native_jmd_application(config:&DatabaseConfig,c:&str,g:&str,op:&str
         "artifact_ref":artifact_ref,"source_revision":revision,"evidence_ref":evidence,"producer":"slr-native-jmd",
         "checker":"slr-independent-nix-lean-v1","statement_language":d.statement_language,"target_prover":d.target_prover,
         "dependent_refs":d.dependent_refs});
-    let receipt=json!({"status":"verified","kernel_handoff_eligible":true,"authority_kind":"isolated_kernel_check",
+    let mut receipt=json!({"status":"verified","kernel_handoff_eligible":true,"authority_kind":"isolated_kernel_check",
         "candidate_only":false,"establishes_proof":true,
         "handoff":{"subject_commit":head,"authority_kind":"isolated_kernel_check","candidate_only":false,"establishes_proof":true,
             "source_digest":leaf,"artifact_digest":artifact,"checker_digest":product["checker_digest"],"dependency_digest":product["dependency_digest"]},
@@ -682,16 +695,30 @@ pub fn issue_native_jmd_application(config:&DatabaseConfig,c:&str,g:&str,op:&str
             "authenticated_local_referee":true,"locator_kind":"slr-generated-jmd-v1","generated_source_sha256":leaf},
         "slr_premise_binding":premise,"slr_checked_product_binding":{"schema":"slr.checked-product-binding.v1",
             "checked_product_sha256":checked,"product":product},"slr_jmd_application_binding":app});
+    if let Some((family,p))=pair{
+        let l=field(&p["left"],"selector_ref")?;let r=field(&p["right"],"selector_ref")?;
+        let query=field(p,"query_ref")?;let answer=&p["candidate_answer"];
+        let binding=crate::relational_family::reciprocal_proof_binding(family,l,r,query,
+            &d.statement_digest,&evidence,answer).map_err(|e|e.to_string())?;
+        if d.target_prover!="lean"||d.statement_language!="lean4"||d.consumer_ref!=family.projection.consumer_ref
+            ||d.source_revision_refs!=vec![field(&binding,"left_source_revision_ref")?.to_owned(),
+                                           field(&binding,"right_source_revision_ref")?.to_owned()]
+            ||binding["forward_comparison_ref"]!=p["forward_comparison_ref"]
+            ||binding["backward_comparison_ref"]!=p["backward_comparison_ref"]{
+            return Err("foreign exact GWB pair receipt binding".into());}
+        receipt["slr_reciprocal_query_binding"]=binding;
+        receipt["slr_reciprocal_query_answer"]=answer.clone();
+    }
     validate_checked_product(&receipt,candidate,&checked,work,expected,&d.demand_ref,&d.statement_digest,artifact)?;
-    retain_compiled_bytes(&mut tx,product,compiled)?;
+    retain_compiled_bytes(tx,product,compiled)?;
     let inserted=tx.execute("INSERT INTO formal.referee_receipt(repo,sha,path,canonical_thread_id,receipt_json)
         VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",&[&repo,&head,&path,&thread,&receipt]).map_err(pg)?;
     let actual:Value=tx.query_one("SELECT receipt_json FROM formal.referee_receipt WHERE repo=$1 AND sha=$2 AND path=$3 AND canonical_thread_id=$4",
         &[&repo,&head,&path,&thread]).map_err(pg)?.get(0);
     if actual!=receipt{return Err("conflicting independent application receipt".into());}
-    tx.commit().map_err(pg)?;
     Ok(json!({"status":"independent_application_issued","work_ref":work,"checked_product_sha256":checked,
-        "new_receipt":inserted==1,"evidence_ref":evidence,"consumer_admission_paid":false}))
+        "new_receipt":inserted==1,"evidence_ref":evidence,"consumer_admission_paid":false,
+        "locator":{"repo":repo,"sha":head,"path":path,"canonical_thread_id":thread}}))
 }
 
 struct ProductGuard<'a>{
