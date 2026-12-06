@@ -362,15 +362,15 @@ pub fn step<J: FactoryJournal, P: FactoryPorts>(journal: &mut J, ports: &mut P)
             }).collect();
             let next_ref = format!("{}:factory:{}",state.objective_ref,
                 state.sequence.checked_add(1).ok_or(FactoryError::Invalid("sequence overflow"))?);
-            let (frontier,_) = apply_assessments(&state.frontier,next_ref,&assessments)
+            let (frontier,transition) = apply_assessments(&state.frontier,next_ref,&assessments)
                 .map_err(|_| FactoryError::Invalid("frontier transition"))?;
             let mut next = state.clone();
             next.frontier = frontier;
             next.phase = Phase::Ready;
-            if accepted {
+            if accepted && !transition.changed_residual_refs.is_empty() {
                 next.accepted_cycles = state.accepted_cycles.checked_add(1)
                     .ok_or(FactoryError::Invalid("accepted overflow"))?;
-            } else {
+            } else if !accepted {
                 next.rejected_cycles = state.rejected_cycles.checked_add(1)
                     .ok_or(FactoryError::Invalid("rejected overflow"))?;
             }
@@ -387,6 +387,37 @@ pub fn run<J: FactoryJournal,P: FactoryPorts>(journal:&mut J,ports:&mut P,max_st
     for _ in 0..max_steps {
         let outcome = step(journal,ports)?;
         if outcome != Stop::Progress { return Ok(outcome); }
+    }
+    Ok(Stop::Budget)
+}
+
+
+/// Same recurrence, with bounded read-only polls of an exactly known running
+/// operation. Unknown effect/identity, missing plan or verification still
+/// returns immediately. The lead must publish a fresh plan for a new frontier.
+/// Step budget includes each reconciliation; no mutation resend.
+pub fn run_poll_known<J: FactoryJournal,P: FactoryPorts>(
+    journal:&mut J,ports:&mut P,max_steps:usize,poll_delay:std::time::Duration,
+)->Result<Stop,FactoryError>{
+    let start=std::time::Instant::now();
+    for i in 0..max_steps {
+        let outcome=step(journal,ports)?;
+        let elapsed=start.elapsed().as_secs_f64();
+        eprintln!("factory step={}/{} elapsed_s={:.3} steps_per_s={:.3} disposition={:?}",
+            i+1,max_steps,elapsed,(i+1) as f64/elapsed.max(0.001),outcome);
+        match &outcome{
+            Stop::Progress=>{},
+            Stop::Held(reason) if reason=="worker launched; await exact operation observation"=>{
+                let state=journal.load().map_err(FactoryError::Journal)?;
+                if !matches!(&state.phase,Phase::Held{operation:Some(_),..}) ||
+                    i+1==max_steps || start.elapsed()>=std::time::Duration::from_secs(90){
+                    return Ok(outcome);
+                }
+                std::thread::sleep(poll_delay.min(std::time::Duration::from_secs(2)));
+            },
+            _=>return Ok(outcome),
+        }
+        if start.elapsed()>=std::time::Duration::from_secs(90){return Ok(Stop::Budget);}
     }
     Ok(Stop::Budget)
 }
