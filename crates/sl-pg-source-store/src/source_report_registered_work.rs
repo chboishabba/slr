@@ -544,9 +544,14 @@ pub fn read_issuer_existing_jmd_application(config:&DatabaseConfig,candidate:&Va
         let checked=field(app,"checked_product_sha256")?;
         validate_checked_product(&raw,candidate,checked,work,expected,demand,field(&candidate["coordinates"],"statement_digest")?,field(product,"artifact_digest")?)?;
         compiled_inventory(product)?;
-        Some(json!({"status":"independent_application_already_issued","work_ref":work,"checked_product_sha256":checked,
+        let mut result=json!({"status":"independent_application_already_issued","work_ref":work,"checked_product_sha256":checked,
           "evidence_ref":raw["slr_premise_binding"]["evidence_ref"],"new_receipt":false,"kernel_invocations":0,
-          "consumer_admission_paid":false,"compatible_checked_product_reused":true}))
+          "consumer_admission_paid":false,"compatible_checked_product_reused":true});
+        if candidate["domain"]=="gwb-original-multilingual-office-pair"{
+            result["reciprocal_binding"]=raw["slr_reciprocal_query_binding"].clone();
+            result["reciprocal_answer"]=raw["slr_reciprocal_query_answer"].clone();
+        }
+        Some(result)
     }else{None};
     tx.rollback().map_err(pg)?;Ok(result)
 }

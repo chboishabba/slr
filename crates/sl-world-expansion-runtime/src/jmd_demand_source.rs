@@ -729,7 +729,10 @@ pub fn factored_declaration_observers(manifest:&Value)
             let source=declaration_observer_source(h,name,ty,"Wikidata.Slr.GwbMultilingualOffice Wikidata.Slr.WorldSemanticFibre SlrGeneratedGwbOffice");
             result.insert(h.clone(),(source,name.to_owned()));
         }
-        if result.len()!=6{return Err("incomplete GWB declaration observers".into());}
+        let expected=if manifest["gwb_execution_cut"]==true{
+            dag["nodes"].as_object().ok_or("missing GWB source DAG")?.values().filter(|n|n["kind"]=="premise").count()
+        }else{6};
+        if expected==0||expected>6||result.len()!=expected{return Err("incomplete GWB declaration observers".into());}
         return Ok(result);
     }
     if manifest["schema"]!="slr.jmd-entity-candidate-batch.v3"{

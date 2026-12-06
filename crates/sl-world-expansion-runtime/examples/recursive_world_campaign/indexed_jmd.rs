@@ -353,6 +353,10 @@ fn issuer_environment(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,h
 }
 pub(super) fn run(root:&Path,a:&[String])->Res<()>{
  let db=load_database_config(None)?;
+ if a[1]=="jmd-issue-gwb-office-pairs"{
+   if a.len()!=7||a[6]!="--commit"{return Err("jmd-issue-gwb-office-pairs FAMILY GOLDEN_HEAD GOLDEN_ROOT LIMIT --commit".into());}
+   return emit(independent_gwb_pair_step(root,&db,&a[2],&a[3],&a[4],a[5].parse()?)?);
+ }
  if a[1]=="jmd-check-gwb-office-pairs"{
    if a.len()!=5{return Err("jmd-check-gwb-office-pairs FAMILY GOLDEN_HEAD GOLDEN_ROOT".into());}
    let (private,golden,_,trusted)=issuer_environment(root,&db,&a[3],&a[4])?;
@@ -876,35 +880,11 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
  Ok(receipt)
 }
 
-/// Independent process must be deployed under an OS account that owns its
-/// private root and protected referee INSERT login, never the runtime user.
-/// No candidate-supplied manifest, source, compiled artifact or log is read.
-#[cfg(unix)]
-fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,
-    q:&str,rev:u64,head:&str,golden_root:&str,work:&str)->Res<Value>{
-    use std::os::unix::fs::{PermissionsExt,MetadataExt};
-    use sensiblaw_pg_source_store::{NativeJmdIssuerFence,read_issuer_compatible_jmd_product,read_issuer_existing_jmd_application,read_issuer_jmd_artifacts,issue_native_jmd_application};
-    use sensiblaw_world_expansion_runtime::jmd_demand_source::{prepare_indexed_entity_batch_factored,reopen_factored_preparation,observe_resolved_import_bytes};
-    let (root,golden,env,trusted)=issuer_environment(root,db,head,golden_root)?;
-    let meta=fs::metadata(&root)?;
-    let (sources,manifest)=prepare_indexed_entity_batch_factored(db,c,g,op,q,rev,head,&[work.to_owned()])?;
-    let r=&manifest["work_receipts"][work];
-    if r["status"]!="candidate_source_prepared"{return Ok(json!({"status":"held_independent_preparation","proof_payment_created":false}));}
-    let candidate=&r["receipt"]["mathematical_candidate_product_preimage"];
-    let expected=required(&manifest["preparation_dependency_readset"]["work_snapshot_sha256"],work)?;
-    let leaf=required(&candidate["coordinates"],"lean_source_sha256")?;
-    let Some(_fence)=NativeJmdIssuerFence::try_open(db,candidate,&trusted)? else{
-        return Ok(json!({"status":"held_compatible_independent_producer_busy","kernel_invocations":0,"proof_payment_created":false}));
-    };
-    let demand=required(&r["receipt"]["registered_work"]["demand"],"demand_ref")?;
-    if let Some(existing)=read_issuer_existing_jmd_application(db,candidate,work,expected,demand,&trusted)?{
-        if reopen_factored_preparation(db,&manifest)?["status"]!="preparation_current_at_reopen"{return Err("held_changed_independent_preparation".into());}
-        return Ok(existing);
-    }
-    let reused=read_issuer_compatible_jmd_product(db,candidate,&trusted)?;
-    let (product,kernel_invocations,compiled)=if let Some(product)=reused{
-        let bytes=read_issuer_jmd_artifacts(db,&product)?;
-        let expected_root=required(&product,"artifact_root")?;
+
+fn restore_issuer_checked_product(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,
+    product:&Value,trusted:&str)->Res<()>{
+        let bytes=sensiblaw_pg_source_store::read_issuer_jmd_artifacts(db,product)?;
+        let expected_root=required(product,"artifact_root")?;
         if !Path::new(expected_root).try_exists()?{
             let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
             let stage=root.join(format!("restore-checked-{}-{nonce}",std::process::id()));
@@ -917,18 +897,17 @@ fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:
         for (name,raw) in &bytes{
             if fs::read(Path::new(expected_root).join(name))?!=*raw{return Err("foreign immutable compiled module".into());}
         }
-        reopen_nix_checked_artifact(&product,&trusted,Path::new(expected_root))?;
-        (product,0,None)
-    }else{
-        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
-        let batch=root.join(format!("independent-source-{}-{nonce}",std::process::id()));
-        fs::create_dir(&batch)?;fs::set_permissions(&batch,fs::Permissions::from_mode(0o700))?;
-        if fs::metadata(&batch)?.uid()!=meta.uid(){return Err("foreign independent root owner".into());}
-        for (h,source) in &sources{write_atomic(&batch.join(format!("Jmd_{h}.lean")),source.as_bytes())?;}
-        let attempt=execute_factored_candidate(&root,&batch,golden_root,head,&sources,&manifest,Some(&trusted))?;
-        let dir=Path::new(required(&attempt,"directory")?);
-        if attempt["source_units"]!=attempt["completed_candidate_units"]{
-            return Ok(json!({"status":"held_independent_kernel_execution","attempt":attempt,"proof_payment_created":false}));}
+        reopen_nix_checked_artifact(product,trusted,Path::new(expected_root))?;
+
+    Ok(())
+}
+fn checked_product_from_attempt(batch:&Path,dir:&Path,
+    sources:&std::collections::BTreeMap<String,String>,manifest:&Value,attempt:&Value,
+    candidate:&Value,env:&NixLeanEnvironment,trusted:&str)
+    ->Res<(Value,std::collections::BTreeMap<String,Vec<u8>>)>{
+    use std::collections::BTreeMap;
+    use sensiblaw_world_expansion_runtime::jmd_demand_source::observe_resolved_import_bytes;
+    let leaf=required(&candidate["coordinates"],"lean_source_sha256")?;
         let observed=&attempt["declaration_observations"][leaf];
         if observed["status"]!="elaborated_theorem_observed_candidate"{return Err("independent theorem observation incomplete".into());}
         let theorem=&observed["elaborated_observation"];
@@ -973,7 +952,189 @@ fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:
             "elaborated_type_sha256":theorem["elaborated_type_sha256"],"proof_witness_sha256":theorem["proof_witness_sha256"],
             "axiom_policy":"slr.lean-standard-axioms.v1","axioms":theorem["axioms"],
             "nix_environment_sha256":trusted,"compiled_artifacts":artifacts,"compiled_module_content":all_compiled,"artifact_root":artifact_root});
-        reopen_nix_checked_artifact(&product,&trusted,Path::new(artifact_root))?;
+        reopen_nix_checked_artifact(&product,trusted,Path::new(artifact_root))?;
+
+    Ok((product,compiled_bytes))
+}
+
+/// Cut the existing topological DAG to the exact ancestor closure of
+/// selected original pair declarations. Never recompile unrelated leaves.
+fn gwb_factored_cut(sources:&std::collections::BTreeMap<String,String>,manifest:&Value,
+    selected:&std::collections::BTreeSet<String>)
+    ->Res<(std::collections::BTreeMap<String,String>,Value)>{
+    use std::collections::{BTreeMap,BTreeSet};
+    if selected.is_empty()||selected.len()>6{return Err("invalid GWB declaration cut".into());}
+    let dag=&manifest["factored_source_dag"];
+    let mut closure=selected.clone();let mut stack=selected.iter().cloned().collect::<Vec<_>>();
+    let mut leaves=BTreeMap::<String,Value>::new();
+    for h in selected{
+        let l=manifest["pair_leaves"].get(h).ok_or("foreign GWB selected leaf")?;
+        leaves.insert(h.clone(),l.clone());
+    }
+    while let Some(h)=stack.pop(){
+        for dep in dag["nodes"][&h]["requires"].as_array().ok_or("missing source closure")?{
+            let dep=dep.as_str().ok_or("invalid source dependency")?.to_owned();
+            if closure.insert(dep.clone()){stack.push(dep);}
+        }
+        if closure.len()>9{return Err("foreign GWB source closure bound".into());}
+    }
+    let mut cut_sources=BTreeMap::new();let mut nodes=BTreeMap::<String,Value>::new();let mut order=Vec::new();
+    for h in dag["topological_order"].as_array().ok_or("missing GWB topological order")?{
+        let h=h.as_str().ok_or("invalid source order")?;
+        if !closure.contains(h){continue;}
+        cut_sources.insert(h.to_owned(),sources.get(h).ok_or("missing source unit")?.clone());
+        nodes.insert(h.to_owned(),dag["nodes"][h].clone());order.push(h.to_owned());
+    }
+    if cut_sources.len()!=closure.len()||order.len()!=closure.len(){return Err("incomplete GWB source closure".into());}
+    let mut cut=manifest.clone();
+    cut["gwb_execution_cut"]=json!(true);
+    cut["pair_leaves"]=json!(leaves);
+    cut["factored_source_dag"]=json!({"schema":"slr.jmd-factored-source-dag.v1","nodes":nodes,
+        "topological_order":order,"statement_leaves":{},"generated_source_bytes":cut_sources.values().map(String::len).sum::<usize>(),
+        "kernel_checked":false});
+    Ok((cut_sources,cut))
+}
+
+/// A previously issued receipt must retain the full original pair geometry
+/// as well as its checked application identity. No application-only replay.
+fn check_gwb_existing_application(manifest:&Value,h:&str,existing:&Value)->Res<()>{
+    let p=&manifest["pair_leaves"][h]["pair"];let answer=&p["candidate_answer"];
+    let evidence=required(existing,"evidence_ref")?;
+    let expected=json!({"schema":"slr-reciprocal-source-query-binding-v1","proof_scope":"bounded-source-proposition",
+        "family_ref":manifest["family_ref"],"consumer_ref":manifest["consumer_ref"],"query_ref":p["query_ref"],
+        "left_selector_ref":p["left"]["selector_ref"],"right_selector_ref":p["right"]["selector_ref"],
+        "left_source_revision_ref":p["left"]["source_revision_ref"],"right_source_revision_ref":p["right"]["source_revision_ref"],
+        "left_observation_ref":p["left"]["observation_ref"],"right_observation_ref":p["right"]["observation_ref"],
+        "left_observation_sha256":p["left"]["observation_sha256"],"right_observation_sha256":p["right"]["observation_sha256"],
+        "forward_comparison_ref":p["forward_comparison_ref"],"backward_comparison_ref":p["backward_comparison_ref"],
+        "statement_digest":manifest["pair_leaves"][h]["statement_digest"],"evidence_ref":evidence,
+        "answer_sha256":format!("sha256:{}",sha(&serde_json::to_vec(answer)?))});
+    if existing["reciprocal_binding"]!=expected||existing["reciprocal_answer"]!=*answer{
+        return Err("foreign previously issued GWB pair binding".into());}
+    Ok(())
+}
+
+/// Independent, bounded, replayable pair issuance. Uses the original
+/// private root, exact Nix checker, product fence, immutable artifact store
+/// and protected native receipt writer. The caller supplies no proof bytes.
+fn independent_gwb_pair_step(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,
+    family:&str,head:&str,golden_root:&str,limit:usize)->Res<Value>{
+    use std::collections::{BTreeMap,BTreeSet};
+    use sensiblaw_pg_source_store::{prepare_registered_gwb_office_pairs,NativeJmdIssuerFence,
+        read_issuer_existing_jmd_application,read_issuer_compatible_jmd_product,issue_native_gwb_pair_applications};
+    if !(1..=6).contains(&limit){return Err("invalid bounded GWB pair issuance limit".into());}
+    let (root,golden,env,trusted)=issuer_environment(root,db,head,golden_root)?;
+    let (sources,manifest)=prepare_registered_gwb_office_pairs(db,family,head)?;
+    let apps=manifest["registered_applications"].as_object().ok_or("missing original pair applications")?;
+    if apps.len()!=6{return Err("incomplete registered GWB pair cohort".into());}
+    let mut products=BTreeMap::<String,Value>::new();let mut missing=BTreeSet::<String>::new();
+    let mut fences=Vec::new();let mut already=Vec::new();let mut held=Vec::new();let mut reused=0usize;
+    for (h,a) in apps{
+        let candidate=&a["candidate"];let work=required(a,"work_ref")?;
+        let readset=required(a,"preparation_readset_sha256")?;let demand=required(a,"demand_ref")?;
+        if let Some(existing)=read_issuer_existing_jmd_application(db,candidate,work,readset,demand,&trusted)?{
+            check_gwb_existing_application(&manifest,h,&existing)?;
+            already.push(h.clone());continue;
+        }
+        if products.len()+missing.len()>=limit{continue;}
+        let Some(fence)=NativeJmdIssuerFence::try_open(db,candidate,&trusted)? else{
+            held.push(json!({"leaf":h,"reason":"compatible_producer_busy"}));continue;};
+        // Recheck after acquiring the shared product fence.
+        if let Some(existing)=read_issuer_existing_jmd_application(db,candidate,work,readset,demand,&trusted)?{
+            check_gwb_existing_application(&manifest,h,&existing)?;
+            already.push(h.clone());continue;
+        }
+        if let Some(product)=read_issuer_compatible_jmd_product(db,candidate,&trusted)?{
+            restore_issuer_checked_product(&root,db,&product,&trusted)?;
+            products.insert(h.clone(),product);reused+=1;
+        }else{missing.insert(h.clone());}
+        fences.push(fence);
+    }
+    let mut compiled=BTreeMap::<String,BTreeMap<String,Vec<u8>>>::new();
+    let mut attempt_receipt=Value::Null;let mut kernel_invocations=0usize;let mut bytes_total=0usize;
+    if !missing.is_empty(){
+        let (cut_sources,cut)=gwb_factored_cut(&sources,&manifest,&missing)?;
+        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let batch=root.join(format!("gwb-pair-issuer-{}-{nonce}",std::process::id()));
+        fs::create_dir(&batch)?;
+        for (h,source) in &cut_sources{write_atomic(&batch.join(format!("Jmd_{h}.lean")),source.as_bytes())?;}
+        let attempt=execute_factored_candidate(&root,&batch,golden.to_str().ok_or("invalid golden path")?,
+            head,&cut_sources,&cut,Some(&trusted))?;
+        let dir=Path::new(required(&attempt,"directory")?);
+        kernel_invocations=attempt["outcomes"].as_object().map_or(0,|m|m.values().filter(|v|v["exit_code"].is_number()).count())
+            +attempt["declaration_observations"].as_object().map_or(0,|m|m.values().filter(|v|v["exit_code"].is_number()).count());
+        for h in &missing{
+            if attempt["declaration_observations"][h]["status"]!="elaborated_theorem_observed_candidate"{
+                held.push(json!({"leaf":h,"reason":"incomplete_bounded_kernel_or_declaration_observation"}));continue;}
+            let (leaf_sources,leaf_manifest)=gwb_factored_cut(&sources,&manifest,&BTreeSet::from([h.clone()]))?;
+            if leaf_sources.keys().any(|k|attempt["outcomes"][k]["status"]!="lean_process_completed_candidate"){
+                held.push(json!({"leaf":h,"reason":"incomplete_exact_source_closure"}));continue;}
+            let stage=batch.join(format!("product-{h}"));fs::create_dir(&stage)?;
+            let (product,bytes)=checked_product_from_attempt(&stage,dir,&leaf_sources,&leaf_manifest,&attempt,
+                &apps[h]["candidate"],&env,&trusted)?;
+            let size=bytes.values().try_fold(0usize,|n,b|n.checked_add(b.len())).ok_or("GWB byte count overflow")?;
+            if bytes_total.checked_add(size).is_none_or(|n|n>256*1024*1024){
+                held.push(json!({"leaf":h,"reason":"bounded_checked_product_bundle_bytes"}));continue;}
+            bytes_total+=size;compiled.insert(h.clone(),bytes);products.insert(h.clone(),product);
+        }
+        attempt_receipt=attempt;
+    }
+    check_head(&golden,head)?;
+    let (_,latest)=prepare_registered_gwb_office_pairs(db,family,head)?;
+    if latest!=manifest{return Err("held_changed_gwb_pair_preparation".into());}
+    let issued=if products.is_empty(){Value::Null}
+        else{issue_native_gwb_pair_applications(db,family,head,&manifest,&products,&compiled)?};
+    let issued_count=issued["receipts"].as_array().map_or(0,Vec::len);
+    let total=already.len()+issued_count;
+    drop(fences);
+    Ok(json!({"schema":"slr.gwb-office-independent-issuer-step.v1","family_ref":family,
+        "status":if total==6{"all_direct_pair_applications_issued"}else{"bounded_pair_issuer_step"},
+        "already_issued_leaves":already,"new_or_rebound_application_count":issued_count,
+        "compatible_checked_products_reused":reused,"kernel_invocations":kernel_invocations,
+        "registered_count":6,"observed_issued_count":total,"held":held,"issuance":issued,"attempt":attempt_receipt,
+        "formal_premise_paid":false,"proof_payment_created":false,"global_frontier_complete":false}))
+}
+
+/// Independent process must be deployed under an OS account that owns its
+/// private root and protected referee INSERT login, never the runtime user.
+/// No candidate-supplied manifest, source, compiled artifact or log is read.
+#[cfg(unix)]
+fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:&str,g:&str,op:&str,
+    q:&str,rev:u64,head:&str,golden_root:&str,work:&str)->Res<Value>{
+    use std::os::unix::fs::{PermissionsExt,MetadataExt};
+    use sensiblaw_pg_source_store::{NativeJmdIssuerFence,read_issuer_compatible_jmd_product,read_issuer_existing_jmd_application,read_issuer_jmd_artifacts,issue_native_jmd_application};
+    use sensiblaw_world_expansion_runtime::jmd_demand_source::{prepare_indexed_entity_batch_factored,reopen_factored_preparation,observe_resolved_import_bytes};
+    let (root,golden,env,trusted)=issuer_environment(root,db,head,golden_root)?;
+    let meta=fs::metadata(&root)?;
+    let (sources,manifest)=prepare_indexed_entity_batch_factored(db,c,g,op,q,rev,head,&[work.to_owned()])?;
+    let r=&manifest["work_receipts"][work];
+    if r["status"]!="candidate_source_prepared"{return Ok(json!({"status":"held_independent_preparation","proof_payment_created":false}));}
+    let candidate=&r["receipt"]["mathematical_candidate_product_preimage"];
+    let expected=required(&manifest["preparation_dependency_readset"]["work_snapshot_sha256"],work)?;
+    let leaf=required(&candidate["coordinates"],"lean_source_sha256")?;
+    let Some(_fence)=NativeJmdIssuerFence::try_open(db,candidate,&trusted)? else{
+        return Ok(json!({"status":"held_compatible_independent_producer_busy","kernel_invocations":0,"proof_payment_created":false}));
+    };
+    let demand=required(&r["receipt"]["registered_work"]["demand"],"demand_ref")?;
+    if let Some(existing)=read_issuer_existing_jmd_application(db,candidate,work,expected,demand,&trusted)?{
+        if reopen_factored_preparation(db,&manifest)?["status"]!="preparation_current_at_reopen"{return Err("held_changed_independent_preparation".into());}
+        return Ok(existing);
+    }
+    let reused=read_issuer_compatible_jmd_product(db,candidate,&trusted)?;
+    let (product,kernel_invocations,compiled)=if let Some(product)=reused{
+        restore_issuer_checked_product(&root,db,&product,&trusted)?;
+        (product,0,None)
+    }else{
+        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let batch=root.join(format!("independent-source-{}-{nonce}",std::process::id()));
+        fs::create_dir(&batch)?;fs::set_permissions(&batch,fs::Permissions::from_mode(0o700))?;
+        if fs::metadata(&batch)?.uid()!=meta.uid(){return Err("foreign independent root owner".into());}
+        for (h,source) in &sources{write_atomic(&batch.join(format!("Jmd_{h}.lean")),source.as_bytes())?;}
+        let attempt=execute_factored_candidate(&root,&batch,golden_root,head,&sources,&manifest,Some(&trusted))?;
+        let dir=Path::new(required(&attempt,"directory")?);
+        if attempt["source_units"]!=attempt["completed_candidate_units"]{
+            return Ok(json!({"status":"held_independent_kernel_execution","attempt":attempt,"proof_payment_created":false}));}
+        let (product,compiled_bytes)=checked_product_from_attempt(&batch,dir,&sources,&manifest,&attempt,candidate,&env,&trusted)?;
         (product,sources.len()+1,Some(compiled_bytes))
     };
     check_head(&golden,head)?;
