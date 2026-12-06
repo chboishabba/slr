@@ -2391,18 +2391,23 @@ end SlrGeneratedGwbOffice
 /// and six direct theorem modules, not a second semantic parser or issuer.
 pub fn prepare_gwb_office_pair_proof_sources(config:&DatabaseConfig,family_ref:&str)
     ->Result<serde_json::Value,RelationalFamilyError>{
+    let mut db=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='75000ms'")?;
+    let result=prepare_gwb_office_pair_proof_sources_on_tx(&mut tx,family_ref)?;
+    tx.commit()?;Ok(result)
+}
+fn prepare_gwb_office_pair_proof_sources_on_tx(tx:&mut postgres::Transaction<'_>,family_ref:&str)
+    ->Result<serde_json::Value,RelationalFamilyError>{
     use serde_json::{json,Value};
     let bad=||RelationalFamilyError::ReciprocalProofBinding;
     let cohort:Value=serde_json::from_str(include_str!("../../../artifacts/gwb/multiview-native/gwb-office-query-candidate-cohort-v1.json"))?;
     let plan:Value=serde_json::from_str(include_str!("../../../artifacts/gwb/multiview-native/gwb-product-consumer-plan-v1.json"))?;
     let pins=cohort["views"].as_array().ok_or_else(bad)?;
     if pins.len()!=3{return Err(bad());}
-    let mut db=Client::connect(config.database_url(),NoTls)?;
-    let mut tx=db.transaction()?;
-    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='75000ms'")?;
-    let manifest=read_manifest(&mut tx,family_ref)?;
-    require_operator_scope(&mut tx,&manifest)?;
-    let family=read_family_on_client(&mut tx,&manifest)?;
+    let manifest=read_manifest(tx,family_ref)?;
+    require_operator_scope(tx,&manifest)?;
+    let family=read_family_on_client(tx,&manifest)?;
     if family.superseded_by.is_some()||family.projection.sources.len()!=3
         ||family.projection.directed_comparisons.len()!=6
         ||plan["consumer_ref"]!=family.projection.consumer_ref{return Err(bad());}
@@ -2425,7 +2430,10 @@ pub fn prepare_gwb_office_pair_proof_sources(config:&DatabaseConfig,family_ref:&
         if o.parser_or_producer_ref!=format!("db-parser:{parser}:{}",o.source_span_ref)
             ||!o.provenance_refs.contains(&sha)||!o.native_metadata_refs.contains(&metadata){
             return Err(bad());}
-        let (stored,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,&revision)
+        let batch_ref:String=tx.query_one("SELECT batch_ref FROM acceptance.observation_selector
+            WHERE selector_ref=$1 AND kind_ref='candidate_pnf' AND batch_ref IS NOT NULL",
+            &[&selected.selector_ref])?.get(0);
+        let (stored,text)=crate::generic_source_content_store::load_generic_text_source_on_client(tx,&revision)
             .map_err(PersistedRelationalObservationError::from)?;
         if stored.content_digest_ref!=sha||digest_bytes(text.as_bytes())!=sha
             ||text.chars().skip(a).take(b-a).collect::<String>()!=literal{
@@ -2435,7 +2443,7 @@ pub fn prepare_gwb_office_pair_proof_sources(config:&DatabaseConfig,family_ref:&
         modules.push(json!({"module":module,"source":source,"source_sha256":source_digest,
             "dependencies":["RequestProject.Slr.GwbMultilingualOffice"],"kind":"original_source_witness"}));
         let view=json!({"edition":edition,"selector_ref":selected.selector_ref,"source_revision_ref":revision,
-            "canonical_source_digest":sha,"parser_run_ref":parser,"predicate_span":span,
+            "canonical_source_digest":sha,"parser_run_ref":parser,"predicate_span":span,"batch_ref":batch_ref,
             "predicate":literal,"observation_ref":o.observation_ref,
             "observation_sha256":digest_bytes(&serde_json::to_vec(o)?),"module":module,
             "source_module_sha256":source_digest});
@@ -2472,7 +2480,6 @@ pub fn prepare_gwb_office_pair_proof_sources(config:&DatabaseConfig,family_ref:&
     }
     let bundle_digest=digest_bytes(&serde_json::to_vec(&json!({"family_ref":family_ref,
         "consumer_ref":family.projection.consumer_ref,"views":views,"pairs":pairs,"modules":modules}))?);
-    tx.commit()?;
     Ok(json!({"schema":"slr.gwb-office-pair-proof-source-bundle.v1","family_ref":family_ref,
         "consumer_ref":family.projection.consumer_ref,"views":views,"pairs":pairs,"modules":modules,
         "bundle_sha256":bundle_digest,"same_source_snapshot":true,"candidate_only":true,
@@ -2526,7 +2533,7 @@ fn gwb_office_pair_source_keeps_unavailable_distinct(){
          if digest!=digest_bytes(raw.as_bytes())||names.contains_key(&name){return Err(bad());}
          let deps=m["dependencies"].as_array().ok_or_else(bad)?;
          let mut rest=raw.as_str();let mut prefix=String::new();let mut requires=Vec::new();
-         let mut theorem=None;let mut expected_type=None;
+         let mut theorem=None;let mut expected_type=None;let mut original_pair=None;
          let kind=match m["kind"].as_str(){
              Some("original_source_witness")=>{
                  if names.len()>=3||deps.len()!=1||deps[0]!="RequestProject.Slr.GwbMultilingualOffice"
@@ -2564,7 +2571,7 @@ fn gwb_office_pair_source_keeps_unavailable_distinct(){
                  }
                  let orientation=if l<r{(l,r)}else{(r,l)};
                  if !covered.insert((lane,orientation)){return Err(bad());}
-                 theorem=Some(t);expected_type=Some(ty);
+                 theorem=Some(t);expected_type=Some(ty);original_pair=Some(p.clone());
                  "premise"
              },
              _=>return Err(bad())
@@ -2574,9 +2581,15 @@ fn gwb_office_pair_source_keeps_unavailable_distinct(){
          let h=hash.strip_prefix("sha256:").ok_or_else(bad)?.to_owned();
          total=total.checked_add(source.len()).ok_or_else(bad)?;
          if total>64*1024*1024||sources.contains_key(&h){return Err(bad());}
-         if let (Some(t),Some(ty))=(&theorem,&expected_type){
+         if let (Some(t),Some(ty),Some(pair))=(&theorem,&expected_type,&original_pair){
+             // Canonical Lean proposition bytes (not a proof log or caller
+             // JSON). Exact witness module digests and golden owner are
+             // included, so the statement cannot detach from its source.
+             let preimage=format!("{prefix}-- original golden owner {head}\nopen Wikidata.Slr.GwbMultilingualOffice Wikidata.Slr.WorldSemanticFibre SlrGeneratedGwbOffice\ndef slrPairStatement : Prop := {ty}\n");
+             let statement_digest=digest_bytes(preimage.as_bytes());
              leaves.insert(h.clone(),json!({"theorem":t,"expected_lean_type":ty,
-                 "original_source_sha256":digest}));
+                 "statement_preimage":preimage,"statement_digest":statement_digest,
+                 "original_source_sha256":digest,"pair":pair}));
          }
          nodes.insert(h.clone(),json!({"module":format!("Jmd_{h}"),"source_sha256":h,
              "kind":kind,"requires":requires,"theorem":theorem,"original_source_sha256":digest,"kernel_checked":false}));
@@ -2633,6 +2646,115 @@ fn gwb_office_pair_source_keeps_unavailable_distinct(){
      let mut changed=original;
      changed["modules"][3]["dependencies"][0]=json!("foreign");
      assert!(lower_gwb_office_factored_candidate(&changed,&head).is_err());
+ }
+
+
+ /// Explicit schema migration; run through the original database
+ /// administrator, never through the protected issuer's append role.
+ pub fn install_gwb_office_pair_anchor_schema(config:&DatabaseConfig)->Result<(),String>{
+     let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+     let mut tx=db.transaction().map_err(|e|e.to_string())?;
+     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(|e|e.to_string())?;
+     tx.batch_execute(sensiblaw_formal_proof_bridge::SOURCE_PAIR_ANCHOR_SQL).map_err(|e|e.to_string())?;
+     tx.commit().map_err(|e|e.to_string())
+ }
+ fn gwb_field(v:&serde_json::Value,k:&str)->Result<String,String>{
+     v[k].as_str().filter(|s|!s.is_empty()).map(str::to_owned).ok_or_else(||format!("missing GWB coordinate {k}"))
+ }
+ fn gwb_pair_anchor(manifest:&serde_json::Value,leaf:&serde_json::Value)
+     ->Result<sensiblaw_formal_proof_bridge::FormalSourcePairAnchor,String>{
+     use sensiblaw_formal_proof_bridge::FormalSourcePairAnchor;
+     let p=&leaf["pair"];let l=&p["left"];let r=&p["right"];
+     Ok(FormalSourcePairAnchor{family_ref:gwb_field(manifest,"family_ref")?,consumer_ref:gwb_field(manifest,"consumer_ref")?,
+         query_ref:gwb_field(p,"query_ref")?,left_selector_ref:gwb_field(l,"selector_ref")?,
+         right_selector_ref:gwb_field(r,"selector_ref")?,forward_ref:gwb_field(p,"forward_comparison_ref")?,
+         backward_ref:gwb_field(p,"backward_comparison_ref")?,left_batch_ref:gwb_field(l,"batch_ref")?,
+         right_batch_ref:gwb_field(r,"batch_ref")?,left_revision_ref:gwb_field(l,"source_revision_ref")?,
+         right_revision_ref:gwb_field(r,"source_revision_ref")?,statement_digest:gwb_field(leaf,"statement_digest")?})
+ }
+ /// Register all six exact current direct pair demands and canonical Lean
+ /// proposition preimages in a single serializable transaction. Nothing
+ /// is paid or independently issued by the runtime.
+ pub fn register_gwb_office_pair_demands(config:&DatabaseConfig,family:&str,head:&str)
+     ->Result<serde_json::Value,String>{
+     use serde_json::json;
+     use sensiblaw_formal_proof_bridge::persist_source_pair_demand_tx;
+     let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).start().map_err(|e|e.to_string())?;
+     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(|e|e.to_string())?;
+     tx.query_one("SELECT family_ref FROM semantic.itir_relational_family WHERE family_ref=$1 FOR UPDATE",&[&family]).map_err(|e|e.to_string())?;
+     let original=prepare_gwb_office_pair_proof_sources_on_tx(&mut tx,family).map_err(|e|e.to_string())?;
+     let (_,manifest)=lower_gwb_office_factored_candidate(&original,head).map_err(|e|e.to_string())?;
+     let leaves=manifest["pair_leaves"].as_object().ok_or("missing original pair leaves")?;
+     if leaves.len()!=6{return Err("incomplete original pair cohort".into());}
+     let mut registered=Vec::new();
+     for (h,leaf) in leaves{
+         let a=gwb_pair_anchor(&manifest,leaf)?;
+         let preimage=gwb_field(leaf,"statement_preimage")?;
+         let demand=persist_source_pair_demand_tx(&mut tx,&a).map_err(|e|e.to_string())?;
+         crate::proposition_rows::retain_tx(&mut tx,&demand,preimage.as_bytes())?;
+         registered.push(json!({"leaf_source_sha256":h,"query_ref":a.query_ref,
+             "left_selector_ref":a.left_selector_ref,"right_selector_ref":a.right_selector_ref,
+             "demand_ref":demand.demand_ref,"obligation_ref":demand.obligation_ref,
+             "statement_digest":demand.statement_digest,"source_revision_refs":demand.source_revision_refs,
+             "formal_premise_paid":false}));
+     }
+     tx.commit().map_err(|e|e.to_string())?;
+     Ok(json!({"schema":"slr.gwb-office-direct-pair-registration.v1","family_ref":family,
+         "golden_head":head,"registered":registered,"same_serializable_transaction":true,
+         "candidate_only":true,"independent_receipt_issued":false,"proof_payment_created":false}))
+ }
+
+ /// Independent source and registered demand regeneration in ONE snapshot.
+ /// Mathematical product keys exclude family and consumer so unchanged
+ /// source-pair theorems may be reused; the application binds exact scope.
+ pub(crate) fn prepare_registered_gwb_office_pairs_on_tx(tx:&mut postgres::Transaction<'_>,family:&str,head:&str)
+     ->Result<(BTreeMap<String,String>,serde_json::Value),String>{
+     use serde_json::{json,Value};
+     use sensiblaw_formal_proof_bridge::{load_open_demand_tx,read_source_pair_anchor_tx};
+     let original=prepare_gwb_office_pair_proof_sources_on_tx(tx,family).map_err(|e|e.to_string())?;
+     let (sources,mut manifest)=lower_gwb_office_factored_candidate(&original,head).map_err(|e|e.to_string())?;
+     let leaves=manifest["pair_leaves"].as_object().ok_or("missing pair leaves")?;
+     let mut requests=Vec::new();let mut applications=BTreeMap::<String,Value>::new();
+     for (h,leaf) in leaves{
+         let a=gwb_pair_anchor(&manifest,leaf)?;let expected=a.demand().map_err(|e|e.to_string())?;
+         let d=load_open_demand_tx(tx,&expected.demand_ref).map_err(|e|e.to_string())?;
+         if d!=expected||read_source_pair_anchor_tx(tx,&d).map_err(|e|e.to_string())?!=a{
+             return Err("foreign registered GWB direct pair demand".into());}
+         let candidate=json!({"schema":"slr.jmd-mathematical-candidate-product.v1",
+             "domain":"gwb-original-multilingual-office-pair",
+             "coordinates":{"golden_head":head,"statement_digest":d.statement_digest,
+                 "theorem":leaf["theorem"],"lean_source_sha256":h,
+                 "source_witnesses":manifest["factored_source_dag"]["nodes"][h]["requires"]}});
+         let work=d.obligation_ref.clone();
+         let preimage=serde_json::to_vec(&json!({"schema":"slr.gwb-pair-application-readset.v1",
+             "family_ref":family,"query_ref":a.query_ref,"left":leaf["pair"]["left"],"right":leaf["pair"]["right"],
+             "forward":a.forward_ref,"backward":a.backward_ref,"answer":leaf["pair"]["candidate_answer"],
+             "demand_ref":d.demand_ref,"candidate":candidate})).map_err(|e|e.to_string())?;
+         let readset=format!("{:x}",Sha256::digest(&preimage));
+         requests.push((d.demand_ref.clone(),d.statement_digest.clone()));
+         applications.insert(h.clone(),json!({"work_ref":work,"demand_ref":d.demand_ref,
+             "statement_digest":d.statement_digest,"preparation_readset_sha256":readset,"candidate":candidate}));
+     }
+     let consumer=gwb_field(&manifest,"consumer_ref")?;
+     let retained=crate::proposition_rows::load_formal_proposition_preimages_tx(tx,&consumer,"lean4",&requests)?;
+     for (h,leaf) in leaves{
+         let demand=gwb_field(&applications[h],"demand_ref")?;
+         let preimage=gwb_field(leaf,"statement_preimage")?;
+         if retained.get(&demand).and_then(|v|v.as_deref())!=Some(preimage.as_bytes()){
+             return Err("missing or changed registered GWB Lean statement bytes".into());}
+     }
+     manifest["registered_applications"]=json!(applications);
+     manifest["formal_demand_registered"]=json!(true);
+     Ok((sources,manifest))
+ }
+ pub fn prepare_registered_gwb_office_pairs(config:&DatabaseConfig,family:&str,head:&str)
+     ->Result<(BTreeMap<String,String>,serde_json::Value),String>{
+     let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
+     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::Serializable).read_only(true).start().map_err(|e|e.to_string())?;
+     tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(|e|e.to_string())?;
+     let result=prepare_registered_gwb_office_pairs_on_tx(&mut tx,family,head)?;
+     tx.commit().map_err(|e|e.to_string())?;Ok(result)
  }
 
 /// Discover only exact independently issued direct pair receipts for a

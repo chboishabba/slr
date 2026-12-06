@@ -174,7 +174,7 @@ fn check_scope(d:&FormalProofDemand,consumer:&str,language:&str,digest:&str)->Re
 fn bounded(tx:&mut Transaction<'_>)->Result<(),String>{
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'").map_err(|e|e.to_string())
 }
-fn retain_tx(tx:&mut Transaction<'_>,d:&FormalProofDemand,bytes:&[u8])->Result<(),String>{
+pub(crate) fn retain_tx(tx:&mut Transaction<'_>,d:&FormalProofDemand,bytes:&[u8])->Result<(),String>{
     check_scope(d,&d.consumer_ref,&d.statement_language,&d.statement_digest)?;
     check_preimage(&d.statement_digest,bytes)?;
     put_bytes(tx,&d.consumer_ref,bytes)?;

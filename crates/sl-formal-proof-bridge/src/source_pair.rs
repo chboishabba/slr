@@ -50,7 +50,7 @@ BEGIN
   ALTER TABLE formal_bridge.demand DROP CONSTRAINT demand_obligation_ref_fkey,
     DROP CONSTRAINT demand_pnf_revision_ref_fkey;
  END IF;
-END $pair$;
+END; $pair$;
 CREATE INDEX IF NOT EXISTS slr_formal_source_pair_family_query_idx
  ON formal_bridge.demand(source_pair_family_ref,source_pair_query_ref,demand_ref)
  WHERE source_pair_family_ref IS NOT NULL;

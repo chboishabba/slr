@@ -1219,7 +1219,20 @@ fn observed_formal_frontier_scope(tx:&mut Transaction<'_>,revision:Option<&str>,
     }
     // Reuse exact demand validation and original open-obligation/PNF
     // owner checks. Historical closed obligations are not re-admitted.
+    let mut pair_obligations=Vec::new();
     for d in &demands{
+        if !d["source_pair_family_ref"].is_null(){
+            let family=field(d,"source_pair_family_ref")?;
+            let superseded:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM semantic.itir_relational_family_successor WHERE old_family_ref=$1)",&[&family]).map_err(pg)?.get(0);
+            if !superseded{
+                sensiblaw_formal_proof_bridge::load_open_demand_tx(tx,field(d,"demand_ref")?).map_err(|e|e.to_string())?;
+            }
+            pair_obligations.push(json!({"obligation_ref":d["obligation_ref"],"demand_ref":d["demand_ref"],
+                "family_ref":family,"query_ref":d["source_pair_query_ref"],
+                "is_open":!superseded,"candidate_only":true,"creates_semantic_authority":false,
+                "creates_legal_authority":false,"applicability_promoted":false,"claim_truth_promoted":false}));
+            continue;
+        }
         let o=by_obligation.get(field(d,"obligation_ref")?).ok_or("missing original obligation")?;
         if o["is_open"]==true{
             sensiblaw_formal_proof_bridge::load_open_demand_tx(tx,field(d,"demand_ref")?).map_err(|e|e.to_string())?;
@@ -1245,11 +1258,11 @@ fn observed_formal_frontier_scope(tx:&mut Transaction<'_>,revision:Option<&str>,
     if payments.iter().any(|r|r["evidence_ref"].as_str().is_none_or(|s|!evidence_ids.contains(s))){
         return Err("formal payment missing evidence pointer".into());
     }
-    let protected=obligations.iter().filter(|o|o["is_open"]==true).map(|o|field(o,"obligation_ref")).collect::<Result<BTreeSet<_>,_>>()?;
+    let protected=obligations.iter().chain(&pair_obligations).filter(|o|o["is_open"]==true).map(|o|field(o,"obligation_ref")).collect::<Result<BTreeSet<_>,_>>()?;
     Ok(json!({"schema":"slr.source-report-observed-formal-frontier.v1","source_revision_ref":revision,
         "consumer_ref":consumer,"formal_store_present":formal_store,"obligation_store_present":obligation_store,
         "scope":if revision.is_some(){"consumer_and_explicit_source_revision_demands_plus_consumer_required_open_obligations"}else{"all_consumer_demands_plus_consumer_required_open_obligations"},
-        "demands":demands,"obligations":obligations,"route_pointers":routes,"evidence_pointers":evidence,
+        "demands":demands,"obligations":obligations,"source_pair_obligations":pair_obligations,"route_pointers":routes,"evidence_pointers":evidence,
         "payment_pointers":payments,"protected_open_obligation_refs":protected,
         "formal_pointer_authentication_paid":false,"global_protection_inventory_complete":false}))
 }

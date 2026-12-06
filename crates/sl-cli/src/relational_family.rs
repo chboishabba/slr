@@ -1618,6 +1618,15 @@ pub fn run(args:&[String])->Result<(),String>{
             print_json(&sensiblaw_pg_source_store::inspect_operator_family_workbench(
                 &config,family,query,&requests).map_err(|e|e.to_string())?)
         },
+        [mode,flag] if mode=="install-gwb-office-pair-anchors"=>{
+            if flag!="--commit"{return Err("explicit --commit required".into());}
+            sensiblaw_pg_source_store::install_gwb_office_pair_anchor_schema(&config)?;
+            print_json(&serde_json::json!({"installed":true,"proof_payment_created":false}))
+        },
+        [mode,family,head,flag] if mode=="register-gwb-office-pair-demands"=>{
+            if flag!="--commit"{return Err("explicit --commit required".into());}
+            print_json(&sensiblaw_pg_source_store::register_gwb_office_pair_demands(&config,family,head)?)
+        },
         [mode,family] if mode=="prepare-gwb-office-pair-proof-sources"=>{
             print_json(&sensiblaw_pg_source_store::prepare_gwb_office_pair_proof_sources(&config,family).map_err(|e|e.to_string())?)
         },
