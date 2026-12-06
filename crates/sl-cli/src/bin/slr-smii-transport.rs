@@ -1,6 +1,6 @@
 //! Native bidirectional SMII diagnostic. JSON ingress/egress only; all
 //! geometric calculations are owned by sensiblaw-core.
-use sensiblaw_core::smii_material_transport::{distance, Face, Side, Surface, Vec3};
+use sensiblaw_core::smii_material_transport::{distance, Face, ShapeSummary, Side, Surface, Vec3};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -17,7 +17,14 @@ struct Mesh {
     seam_report_sha256: Option<String>,
 }
 #[derive(Deserialize)]
-struct Input { a: Mesh, b: Mesh, max_pair_checks: usize }
+struct Input { a: Mesh, b: Mesh, max_pair_checks: usize, #[serde(default)] shape_only: bool }
+
+fn shape_json(s: ShapeSummary) -> Value {
+    json!({"area":s.area,"centroid":s.centroid,"covariance":s.covariance,
+        "covariance_trace":s.covariance_trace,"similarity_trace_ratio":s.trace_ratio,
+        "signed_volume_about_first_face_vertex":s.signed_volume,
+        "non_two_incident_edges":s.non_two_incident_edges,"axis_span":s.span})
+}
 
 fn direction(source: &Mesh, target: &Mesh, surface: &Surface, budget: usize) -> Result<Value,String> {
     let points=surface.acquire(&source.vertices,budget).map_err(|e|format!("{e:?}"))?;
@@ -75,7 +82,7 @@ fn direction(source: &Mesh, target: &Mesh, surface: &Surface, budget: usize) -> 
         "nearest_vertex_mean_distance":nn_mean/points.len() as f64,
         "nearest_vertex_max_distance":nn_max,"nearest_vertex_unique":unique,
         "nearest_vertex_collision_ratio":1.0-unique as f64/points.len() as f64,
-        "native_seam_edge_count":native_edges,"nn_retained_unique_mesh_edges":retained.len(),
+        "source_seam_entries":native_edges,"nn_retained_unique_mesh_edges":retained.len(),
         "same_face_anchor_segments":same_face,"unresolved_surface_paths":native_edges-same_face,
         "addresses":anchors,"seam_diagnostics":seams}))
 }
@@ -96,13 +103,21 @@ fn run() -> Result<(),String> {
     let ba=b.vertices.len().checked_mul(a.faces.len()).ok_or("pair budget overflow")?;
     let nn=a.vertices.len().checked_mul(b.vertices.len()).and_then(|x|x.checked_mul(2)).ok_or("pair budget overflow")?;
     let total=ab.checked_add(ba).and_then(|x|x.checked_add(nn)).ok_or("pair budget overflow")?;
-    if total>input.max_pair_checks.min(MAX_PAIRS) {return Err(format!("pair budget exceeded: {total}"));}
+    if !input.shape_only && total>input.max_pair_checks.min(MAX_PAIRS) {return Err(format!("pair budget exceeded: {total}"));}
     let sa=Surface::new(&a.vertices,&a.faces).map_err(|e|format!("A: {e:?}"))?;
     let sb=Surface::new(&b.vertices,&b.faces).map_err(|e|format!("B: {e:?}"))?;
-    let output=json!({"schema":"slr.smii.material_transport_diagnostic.v1",
-        "promotion":0,"claim":"same-frame address reopening; not anatomical correspondence",
+    let ashape=sa.shape().map_err(|e|format!("A shape: {e:?}"))?;
+    let bshape=sb.shape().map_err(|e|format!("B shape: {e:?}"))?;
+    let mut output=json!({"schema":"slr.smii.material_transport_diagnostic.v1",
+        "promotion":0,"claim":"stored-coordinate diagnostic only; no inferred alignment or correspondence",
         "input_sha256":format!("{:x}",Sha256::digest(&bytes)),
-        "pair_checks":total,"a_to_b":direction(a,b,&sb,ab)?,"b_to_a":direction(b,a,&sa,ba)?});
+        "a_sha256":a.artifact_sha256,"b_sha256":b.artifact_sha256,
+        "shape_only":input.shape_only,"a_shape":shape_json(ashape),"b_shape":shape_json(bshape),
+        "pair_checks":if input.shape_only {0} else {total}});
+    if !input.shape_only {
+        output["a_to_b"]=direction(a,b,&sb,ab)?;
+        output["b_to_a"]=direction(b,a,&sa,ba)?;
+    }
     serde_json::to_writer(io::stdout().lock(),&output).map_err(|e|e.to_string())
 }
 fn main() {
