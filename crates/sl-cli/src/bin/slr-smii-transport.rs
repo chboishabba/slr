@@ -1,6 +1,6 @@
 //! Native bidirectional SMII diagnostic. JSON ingress/egress only; all
 //! geometric calculations are owned by sensiblaw-core.
-use sensiblaw_core::smii_material_transport::{distance, Face, ShapeSummary, Side, Surface, Vec3};
+use sensiblaw_core::smii_material_transport::{distance, Face, ShapeSummary, Surface, Vec3};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -8,12 +8,14 @@ use std::collections::HashSet;
 use std::io::{self, Read};
 
 #[derive(Deserialize)]
+struct SeamEntry { panel: String, ordinal: usize, edge: [usize; 2] }
+#[derive(Deserialize)]
 struct Mesh {
     artifact_sha256: String,
     vertices: Vec<Vec3>,
     faces: Vec<Face>,
     #[serde(default)]
-    seam_edges: Vec<[usize; 2]>,
+    seam_entries: Vec<SeamEntry>,
     seam_report_sha256: Option<String>,
 }
 #[derive(Deserialize)]
@@ -48,7 +50,7 @@ fn direction(source: &Mesh, target: &Mesh, surface: &Surface, budget: usize) -> 
         nn_ids.push(best.0); nn_mean+=best.1; nn_max=nn_max.max(best.1);
         let anchor=surface.anchor(*p).map_err(|e|format!("{e:?}"))?;
         anchors.push(json!({"sample":p.sample,"face":p.face,"weights":p.weights,
-            "side":match p.side { Side::Direct=>"direct", Side::Reflected=>"reflected" },
+            "side_status":"unassigned_uncut_vertex",
             "local_residual":p.local_residual,"anchor":anchor,"distance":d}));
     }
     let unique=nn_ids.iter().copied().collect::<HashSet<_>>().len();
@@ -60,7 +62,8 @@ fn direction(source: &Mesh, target: &Mesh, surface: &Surface, budget: usize) -> 
     let mut retained=HashSet::new();
     let mut same_face=0;
     let mut seams=Vec::new();
-    for &[a,b] in &source.seam_edges {
+    for entry in &source.seam_entries {
+        let [a,b]=entry.edge;
         if a==b || a>=points.len() || b>=points.len() || !source_edges.contains(&(a.min(b),a.max(b))) {
             return Err("invalid source seam edge".into());
         }
@@ -69,8 +72,13 @@ fn direction(source: &Mesh, target: &Mesh, surface: &Surface, budget: usize) -> 
         if target_edges.contains(&(u.min(v),u.max(v))) { retained.insert((u.min(v),u.max(v))); }
         let contained=surface.same_face_segment(points[a].0,points[b].0).map_err(|e|format!("{e:?}"))?;
         if contained {same_face+=1;}
-        seams.push(json!({"source_edge":[a,b],"same_face_anchor_segment":contained,
-            "requires_surface_path":!contained}));
+        let anchor_a=surface.anchor(points[a].0).map_err(|e|format!("{e:?}"))?;
+        let anchor_b=surface.anchor(points[b].0).map_err(|e|format!("{e:?}"))?;
+        let chord=distance(anchor_a,anchor_b).map_err(|e|format!("{e:?}"))?;
+        seams.push(json!({"panel":entry.panel,"ordinal":entry.ordinal,"source_edge":[a,b],
+            "same_face_anchor_segment":contained,"anchor_chord_length":chord,
+            "collapsed_anchor":chord==0.0,
+            "requires_surface_path":!contained,"side_status":"not_established"}));
     }
     if ![mean,max,reopen_max,nn_mean,nn_max].iter().all(|x|x.is_finite()) {
         return Err("nonfinite aggregate".into());
