@@ -132,7 +132,8 @@ impl PanelReplayConfig {
     pub fn verify(&self,p:&Prepared,o:&Observation)->Result<ScopedCheck,String>{
         self.scope(p)?;
         if self.observe(p)?!=*o{return Err("SMII candidate changed before independent replay".into());}
-        let (candidate,_)=receipt(&self.worker_receipt)?;
+        let (candidate,candidate_hash)=receipt(&self.worker_receipt)?;
+        if candidate_hash!=o.artifact_digest{return Err("SMII candidate hash mismatch".into());}
         if !self.verifier_output_root.is_absolute() || !self.verifier_output_root.is_dir(){
             return Err("protected verifier output directory required".into());
         }
