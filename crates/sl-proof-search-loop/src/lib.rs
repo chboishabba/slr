@@ -12,6 +12,7 @@ pub mod cullen_premise_audit;
 pub mod contract_review_expansion;
 pub mod engine;
 pub mod frontier;
+pub mod factory_cycle;
 pub mod historical_legislation;
 pub mod hypothesis;
 pub mod judgment_candidates;

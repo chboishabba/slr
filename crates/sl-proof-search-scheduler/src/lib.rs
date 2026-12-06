@@ -18,7 +18,7 @@
 
 use sensiblaw_legal_follow_plan::{LegalSourcePlan, PlanState};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum ExecutionStrategy {
     LocalFixture,
     PersistedAuthorityReceipt,
@@ -61,7 +61,7 @@ pub enum ExecutionPermission {
     GovernedLiveAdapterRequired,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ExecutionCostVector {
     pub network_requests: u64,
     pub minimum_pacing_seconds: u64,
@@ -74,7 +74,7 @@ pub struct ExecutionCostVector {
     pub operator_review_cost: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ProofValueVector {
     pub expected_proof_reduction: u64,
     pub discriminative_value: u64,
@@ -92,7 +92,7 @@ pub struct ProofGap {
     pub jurisdiction_ref: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CandidateMove {
     pub move_ref: String,
     pub strategy: ExecutionStrategy,

@@ -1,0 +1,204 @@
+//! Consume the existing SLR operator-family workbench, not a new corpus or
+//! a second semantic engine. Producer: PR #80 at 5277be8d380dcf47a1ffbeee6f5fd7ea0b5e39f3,
+//! relational_family.rs / inspect-operator-family-workbench. Golden #1566.
+//! The original workbench is retained inline for the lead; only a projection
+//! of exact refs enters the factory context. No truth/payment authority.
+use crate::factory_ports::CommandPort;
+use sensiblaw_proof_search_loop::factory_cycle::ContextSlice;
+use serde::Deserialize;
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::collections::{BTreeMap,BTreeSet};
+
+#[derive(Debug,Clone,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeContextConfig {
+    pub cli:CommandPort,
+    pub family_ref:String,
+    pub query_ref:String,
+    pub consumer_ref:String,
+    pub evidence_requests:Vec<Value>,
+}
+
+fn field<'a>(v:&'a Value,k:&str)->Result<&'a str,String>{
+    v.get(k).and_then(Value::as_str).filter(|s|!s.trim().is_empty())
+        .ok_or_else(||format!("missing {k}"))
+}
+fn rows<'a>(v:&'a Value,k:&str)->Result<&'a [Value],String>{
+    v.get(k).and_then(Value::as_array).map(Vec::as_slice)
+        .ok_or_else(||format!("missing {k}"))
+}
+// Exact existing producer's domain-separated digest encoding. This checks
+// byte correspondence, not authentication of an arbitrary caller's data.
+fn canonical(v:&Value)->Value{
+    match v {
+        Value::Object(m)=>Value::Object(m.iter().map(|(k,v)|(k.clone(),canonical(v)))
+            .collect::<BTreeMap<_,_>>().into_iter().collect()),
+        Value::Array(a)=>Value::Array(a.iter().map(canonical).collect()),
+        _=>v.clone(),
+    }
+}
+fn digest(domain:&str,v:&Value)->Result<String,String>{
+    let bytes=serde_json::to_vec(&canonical(v)).map_err(|_|"canonical encoding failed")?;
+    let mut h=Sha256::new();
+    h.update((domain.len() as u64).to_be_bytes());h.update(domain.as_bytes());
+    h.update((bytes.len() as u64).to_be_bytes());h.update(bytes);
+    Ok(format!("sha256:{:x}",h.finalize()))
+}
+impl NativeContextConfig {
+    pub fn read(&self)->Result<Value,String>{
+        if [&self.family_ref,&self.query_ref,&self.consumer_ref].iter()
+            .any(|s|s.trim().is_empty()||s.starts_with('-')){
+            return Err("invalid configured native context coordinate".into());
+        }
+        let requests=serde_json::to_string(&self.evidence_requests).map_err(|_|"invalid evidence requests")?;
+        if requests.len()>65536{return Err("evidence requests too large".into());}
+        let mut cli=self.cli.clone();
+        cli.args.extend(["relational-family".into(),"inspect-operator-family-workbench".into(),
+            self.family_ref.clone(),self.query_ref.clone(),requests]);
+        let bytes=cli.call_bytes(b"")?;
+        let raw:Value=serde_json::from_slice(&bytes).map_err(|_|"malformed native workbench")?;
+        self.project(&raw)
+    }
+    pub fn project(&self,raw:&Value)->Result<Value,String>{
+        let work=raw.get("workbench").ok_or("missing native workbench")?;
+        let envelope=work.get("query_context_capsule").ok_or("missing context capsule")?;
+        let cap=envelope.get("capsule").ok_or("missing capsule body")?;
+        let frontier=work.get("signed_query_frontier").ok_or("missing native frontier")?;
+        let wd=field(raw,"workbench_sha256")?;
+        let cd=field(envelope,"capsule_digest")?;
+        if wd!=digest("slr.operator-family-workbench.v1",work)? ||
+            cd!=digest("slr.context.capsule.v1",cap)? ||
+            work["schema"]!="slr.operator-family-workbench.v1" ||
+            envelope["schema"]!="slr.query-context-capsule-envelope.v1" ||
+            cap["schema"]!="slr.query-context-capsule.v1" ||
+            frontier["schema"]!="slr.signed-query-frontier.v1" ||
+            frontier["capsule_digest"]!=cd ||
+            cap["shared_transaction_snapshot"]!=true ||
+            cap["query_scoped"]!=true ||
+            work["selected_observation_scope_only"]!=true ||
+            work["outside_cohort_unsearched"]!=true ||
+            frontier["exact_current_replay"]!=true ||
+            frontier["candidate_only"]!=true ||
+            frontier["formal_consumer_equivalence_paid"]!=false ||
+            frontier["executes_acquisition"]!=false {
+            return Err("native snapshot/schema/digest mismatch".into());
+        }
+        for v in [work,cap,frontier]{
+            if field(v,"family_ref")?!=self.family_ref ||
+                field(v,"query_ref")?!=self.query_ref ||
+                field(v,"consumer_ref")?!=self.consumer_ref ||
+                v["writes_database"]!=false || v["world_truth_paid"]!=false {
+                return Err("native scope or authority mismatch".into());
+            }
+        }
+        if work["creates_semantic_authority"]!=false ||
+            cap["creates_semantic_authority"]!=false ||
+            envelope["creates_semantic_authority"]!=false ||
+            envelope["writes_database"]!=false ||
+            frontier["structural_residuals"]!=cap["residuals"] ||
+            frontier["existing_queues"]!=cap["queues"] {
+            return Err("native residual/queue or authority mismatch".into());
+        }
+        let mut sources=BTreeSet::new();
+        let mut residuals=BTreeSet::new();
+        let mut selectors=BTreeSet::new();
+        for row in rows(cap,"sources")?{
+            if !selectors.insert(field(row,"selector_ref")?.to_owned()){
+                return Err("duplicate selector".into());
+            }
+            for k in ["source_revision_ref","source_span_ref","observation_ref"]{
+                sources.insert(field(row,k)?.to_owned());
+            }
+        }
+        if sources.is_empty(){return Err("empty selected source scope".into());}
+        for row in rows(cap,"residuals")?{
+            if !residuals.insert(field(row,"residual_ref")?.to_owned()){
+                return Err("duplicate structural residual".into());
+            }
+        }
+        for row in rows(frontier,"obligations")?{
+            if row["candidate_only"]!=true || row["paid"]!=false ||
+                !residuals.insert(field(row,"obligation_ref")?.to_owned()){
+                return Err("ambiguous or promoted native obligation".into());
+            }
+            if let Some(refs)=row.get("existing_residual_refs"){
+                for r in refs.as_array().ok_or("invalid residual inverse")?{
+                    if !rows(cap,"residuals")?.iter().any(|s|s["residual_ref"]==*r){
+                        return Err("missing structural inverse".into());
+                    }
+                }
+            }
+        }
+        let context=ContextSlice {
+            context_ref:format!("native-workbench:{wd}"),
+            source_refs:sources.into_iter().collect(),
+            // A candidate capsule is not an independently admitted proof.
+            proof_refs:vec![],
+            retained_residual_refs:residuals.into_iter().collect(),
+            reopening_refs:vec![format!("native-capsule:{cd}"),self.family_ref.clone(),self.query_ref.clone()],
+        };
+        Ok(json!({"schema":"slr.factory_native_context.v1","context":context,
+            "native_frontier":frontier,"native_workbench":raw,
+            "candidate_only":true,"whole_corpus_coverage_paid":false,
+            "dispatch_authorized":false,"creates_semantic_authority":false}))
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    fn cfg()->NativeContextConfig{
+        NativeContextConfig{cli:CommandPort{executable:PathBuf::from("/unused"),args:vec![],
+            cwd:PathBuf::from("/unused"),env_passthrough:vec![],timeout_seconds:1},
+            family_ref:"family".into(),query_ref:"query".into(),consumer_ref:"consumer".into(),
+            evidence_requests:vec![]}
+    }
+    fn packet()->Value{
+        let residuals=json!([{"residual_ref":"structural"}]);
+        let cap=json!({"schema":"slr.query-context-capsule.v1","family_ref":"family",
+            "query_ref":"query","consumer_ref":"consumer","shared_transaction_snapshot":true,
+            "query_scoped":true,"creates_semantic_authority":false,"writes_database":false,
+            "world_truth_paid":false,"sources":[{"selector_ref":"selector","source_revision_ref":"rev",
+                "source_span_ref":"span","observation_ref":"obs"}],"residuals":residuals,"queues":[]});
+        let cd=digest("slr.context.capsule.v1",&cap).unwrap();
+        let work=json!({"schema":"slr.operator-family-workbench.v1","family_ref":"family",
+            "query_ref":"query","consumer_ref":"consumer","selected_observation_scope_only":true,
+            "outside_cohort_unsearched":true,"world_truth_paid":false,"writes_database":false,
+            "creates_semantic_authority":false,
+            "query_context_capsule":{"schema":"slr.query-context-capsule-envelope.v1",
+                "capsule_digest":cd,"capsule":cap,"creates_semantic_authority":false,"writes_database":false},
+            "signed_query_frontier":{"schema":"slr.signed-query-frontier.v1","family_ref":"family",
+                "query_ref":"query","consumer_ref":"consumer","capsule_digest":cd,
+                "exact_current_replay":true,"candidate_only":true,"formal_consumer_equivalence_paid":false,
+                "executes_acquisition":false,"writes_database":false,"world_truth_paid":false,
+                "structural_residuals":residuals,"existing_queues":[],
+                "obligations":[{"obligation_ref":"signed","candidate_only":true,"paid":false,
+                    "existing_residual_refs":["structural"]}]}});
+        let wd=digest("slr.operator-family-workbench.v1",&work).unwrap();
+        json!({"workbench":work,"workbench_sha256":wd})
+    }
+    #[test]
+    fn context_keeps_structural_and_signed_residuals(){
+        let out=cfg().project(&packet()).unwrap();
+        assert_eq!(out["context"]["retained_residual_refs"],json!(["signed","structural"]));
+        assert_eq!(out["whole_corpus_coverage_paid"],false);
+        assert_eq!(out["dispatch_authorized"],false);
+    }
+    #[test]
+    fn stale_or_cross_scope_or_dropped_inverse_refuses(){
+        let mut bad=packet();
+        bad["workbench"]["signed_query_frontier"]["capsule_digest"]=json!("foreign");
+        assert!(cfg().project(&bad).is_err());
+        bad["workbench_sha256"]=json!(digest("slr.operator-family-workbench.v1",&bad["workbench"]).unwrap());
+        assert!(cfg().project(&bad).is_err());
+        let mut other=cfg();other.consumer_ref="foreign".into();
+        assert!(other.project(&packet()).is_err());
+        let mut bad=packet();
+        bad["workbench"]["signed_query_frontier"]["structural_residuals"]=json!([]);
+        bad["workbench_sha256"]=json!(digest("slr.operator-family-workbench.v1",&bad["workbench"]).unwrap());
+        assert!(cfg().project(&bad).is_err());
+    }
+}

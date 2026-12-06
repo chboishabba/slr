@@ -1290,6 +1290,7 @@ name = "sensiblaw-proof-search-scheduler"
 version = "0.1.0"
 dependencies = [
  "sensiblaw-legal-follow-plan",
+ "serde",
 ]
 
 [[package]]
