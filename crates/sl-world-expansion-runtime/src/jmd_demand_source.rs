@@ -706,6 +706,10 @@ pub fn reopen_factored_preparation(db:&sensiblaw_pg_source_store::DatabaseConfig
         "execution_dependency_completeness_paid":false,"proof_payment_created":false}))
 }
 
+fn declaration_observer_source(h:&str,name:&str,ty:&str,opens:&str)->String{
+    format!("import Jmd_{h}\nimport Lean.Util.CollectAxioms\nimport Lean.Util.Path\nopen Lean {opens}\nexample : {ty} := {name}\nrun_cmd do\n  let env ← getEnv\n  let name := `{name}\n  match env.checked.get.find? name with\n  | some (.thmInfo info) =>\n    let axioms ← Lean.collectAxioms name\n    let imported ← env.header.moduleNames.mapM fun moduleName => do\n      let path ← Lean.findOLean moduleName\n      let canonical ← IO.FS.realPath path\n      pure (Json.mkObj [(\"module\", toJson moduleName.toString), (\"path\", toJson canonical.toString)])\n    let result := Json.mkObj [\n      (\"schema\", toJson (\"slr.jmd-elaborated-theorem.v2\" : String)),\n      (\"declaration\", toJson name.toString),\n      (\"level_params\", toJson (info.levelParams.map Name.toString)),\n      (\"type_expr_repr\", toJson (reprStr info.type)),\n      (\"proof_expr_repr\", toJson (reprStr info.value)),\n      (\"axioms\", toJson (axioms.map Name.toString)),\n      (\"imported_modules\", toJson (env.header.moduleNames.map Name.toString)),\n      (\"resolved_imports\", toJson imported)]\n    logInfo m!\"SLR_JMD_ELABORATED_THEOREM {{result.compress}}\"\n  | _ => throwError \"expected theorem not found\"\n#print axioms {name}\n")
+}
+
 /// Instantiate the original GwbGoldenStatement environment-observation
 /// pattern for exact registered premise leaves. Type ascription elaborates
 /// the expected original proposition in the imported environment.
@@ -713,6 +717,21 @@ pub fn reopen_factored_preparation(db:&sensiblaw_pg_source_store::DatabaseConfig
 pub fn factored_declaration_observers(manifest:&Value)
     ->Result<std::collections::BTreeMap<String,(String,String)>,String>{
     use std::collections::BTreeMap;
+    if manifest["schema"]=="slr.jmd-gwb-office-candidate-batch.v1"{
+        let dag=&manifest["factored_source_dag"];
+        let mut result=BTreeMap::new();
+        for (h,leaf) in manifest["pair_leaves"].as_object().ok_or("missing GWB declaration leaves")?{
+            let name=leaf["theorem"].as_str().ok_or("missing GWB declaration")?;
+            let ty=leaf["expected_lean_type"].as_str().ok_or("missing GWB proposition")?;
+            if h.len()!=64||!h.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+                ||dag["nodes"][h]["kind"]!="premise"||dag["nodes"][h]["theorem"]!=name{
+                return Err("foreign GWB observer coordinate".into());}
+            let source=declaration_observer_source(h,name,ty,"Wikidata.Slr.GwbMultilingualOffice Wikidata.Slr.WorldSemanticFibre SlrGeneratedGwbOffice");
+            result.insert(h.clone(),(source,name.to_owned()));
+        }
+        if result.len()!=6{return Err("incomplete GWB declaration observers".into());}
+        return Ok(result);
+    }
     if manifest["schema"]!="slr.jmd-entity-candidate-batch.v3"{
         return Err("foreign declaration observation manifest".into());
     }
@@ -739,7 +758,7 @@ pub fn factored_declaration_observers(manifest:&Value)
         }
         let name=part.theorem_name;
         let ty=part.theorem_type;
-        let source=format!("import Jmd_{h}\nimport Lean.Util.CollectAxioms\nimport Lean.Util.Path\nopen Lean Wikidata Wikidata.Slr.GwbWorldGraph SlrGeneratedJmd\nexample : {ty} := {name}\nrun_cmd do\n  let env ← getEnv\n  let name := `{name}\n  match env.checked.get.find? name with\n  | some (.thmInfo info) =>\n    let axioms ← Lean.collectAxioms name\n    let imported ← env.header.moduleNames.mapM fun moduleName => do\n      let path ← Lean.findOLean moduleName\n      let canonical ← IO.FS.realPath path\n      pure (Json.mkObj [(\"module\", toJson moduleName.toString), (\"path\", toJson canonical.toString)])\n    let result := Json.mkObj [\n      (\"schema\", toJson (\"slr.jmd-elaborated-theorem.v2\" : String)),\n      (\"declaration\", toJson name.toString),\n      (\"level_params\", toJson (info.levelParams.map Name.toString)),\n      (\"type_expr_repr\", toJson (reprStr info.type)),\n      (\"proof_expr_repr\", toJson (reprStr info.value)),\n      (\"axioms\", toJson (axioms.map Name.toString)),\n      (\"imported_modules\", toJson (env.header.moduleNames.map Name.toString)),\n      (\"resolved_imports\", toJson imported)]\n    logInfo m!\"SLR_JMD_ELABORATED_THEOREM {{result.compress}}\"\n  | _ => throwError \"expected theorem not found\"\n#print axioms {name}\n");
+        let source=declaration_observer_source(h,&name,&ty,"Wikidata Wikidata.Slr.GwbWorldGraph SlrGeneratedJmd");
         if let Some(old)=result.insert(h.to_owned(),(source.clone(),name.clone())){
             if old!=(source,name){return Err("conflicting declaration observer".into());}
         }
