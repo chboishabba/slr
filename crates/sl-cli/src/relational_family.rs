@@ -1618,6 +1618,9 @@ pub fn run(args:&[String])->Result<(),String>{
             print_json(&sensiblaw_pg_source_store::inspect_operator_family_workbench(
                 &config,family,query,&requests).map_err(|e|e.to_string())?)
         },
+        [mode,family,query] if mode=="discover-reciprocal-referee-pairs"=>{
+            print_json(&sensiblaw_pg_source_store::discover_reciprocal_referee_pairs(&config,family,query).map_err(|e|e.to_string())?)
+        },
         [mode,family,query,requests_json] if mode=="inspect-licensed-view-cohort"=>{
             // Inline exact native selectors and existing referee locators;
             // never accept proof answers or arbitrary local input files.

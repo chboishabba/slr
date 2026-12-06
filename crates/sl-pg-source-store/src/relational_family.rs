@@ -2334,6 +2334,103 @@ fn authenticated_reciprocal_on_tx(
 
 
 
+/// Discover only exact independently issued direct pair receipts for a
+/// current family. Receipt existence is not consumer payment; the original
+/// guarded receiver must still consume an independently checked open demand.
+/// Never infer a missing pair or copy the controlled evaluation's signs.
+pub fn discover_reciprocal_referee_pairs(config:&DatabaseConfig,family_ref:&str,query:&str)
+    ->Result<serde_json::Value,RelationalFamilyError>{
+    use serde_json::{json,Value};
+    use sensiblaw_formal_proof_bridge::{RefereeReceiptLocator,read_source_bound_referee_receipt,
+        discover_authenticated_formal_evidence_tx,load_open_demand_tx};
+    if family_ref.trim().is_empty()||query.trim().is_empty()||query.len()>2048{
+        return Err(RelationalFamilyError::ReciprocalProofBinding);}
+    let mut db=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='75000ms'")?;
+    let manifest=read_manifest(&mut tx,family_ref)?;
+    let family=read_family_on_client(&mut tx,&manifest)?;
+    if family.superseded_by.is_some(){return Err(RelationalFamilyError::ChangedReplay);}
+    require_operator_scope(&mut tx,&manifest)?;
+    let selectors=family.projection.sources.iter().map(|s|s.selector_ref.as_str()).collect::<BTreeSet<_>>();
+    let rows=tx.query("SELECT r.repo,r.sha,r.path,r.canonical_thread_id
+      FROM formal.referee_receipt r
+      WHERE r.receipt_json @> jsonb_build_object('status','verified','kernel_handoff_eligible',true,
+        'authority_kind','isolated_kernel_check','candidate_only',false,'establishes_proof',true,
+        'slr_reciprocal_query_binding',jsonb_build_object('schema','slr-reciprocal-source-query-binding-v1',
+          'family_ref',$1::text,'consumer_ref',$2::text,'query_ref',$3::text))
+      ORDER BY r.repo,r.sha,r.path,r.canonical_thread_id LIMIT 91",
+      &[&family_ref,&family.projection.consumer_ref,&query])?;
+    if rows.len()>90{return Err(RelationalFamilyError::ReciprocalProofBinding);}
+    let mut candidates=BTreeMap::<(String,String),Vec<(ViewPairEvidence,Value)>>::new();
+    for row in rows{
+        let locator=RefereeReceiptLocator{repo:row.get(0),sha:row.get(1),path:row.get(2),canonical_thread_id:row.get(3)};
+        let receipt:Value=serde_json::from_str(&read_source_bound_referee_receipt(&mut tx,&locator)?)?;
+        let binding=&receipt["slr_reciprocal_query_binding"];let premise=&receipt["slr_premise_binding"];
+        let field=|v:&Value,k:&str|v[k].as_str().filter(|x|!x.is_empty()).map(str::to_owned)
+            .ok_or(RelationalFamilyError::ReciprocalProofBinding);
+        let left=field(binding,"left_selector_ref")?;let right=field(binding,"right_selector_ref")?;
+        if left==right||!selectors.contains(left.as_str())||!selectors.contains(right.as_str()){
+            return Err(RelationalFamilyError::ReciprocalProofBinding);}
+        let evidence=field(premise,"evidence_ref")?;let statement=field(premise,"statement_digest")?;
+        let answer=&receipt["slr_reciprocal_query_answer"];signed_view_answer(answer,query)?;
+        if reciprocal_proof_binding(&family,&left,&right,query,&statement,&evidence,answer)?!=*binding{
+            return Err(RelationalFamilyError::ReciprocalProofBinding);}
+        let demand=field(premise,"demand_ref")?;
+        let paid:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM formal_bridge.payment WHERE evidence_ref=$1)",&[&evidence])?.get(0);
+        let proof=if paid{
+            authenticated_reciprocal_on_tx(&mut tx,&family,&left,&right,query,&evidence,&locator)?;
+            json!({"status":"authenticated_current_payment","formal_premise_paid":true})
+        }else{
+            // The original formal owner verifies exact demand and the
+            // independent referee receipt; a generic source-only theorem
+            // or another pair's theorem cannot be consumed here.
+            let open=load_open_demand_tx(&mut tx,&demand)?;
+            if open.target_prover!="lean"||!matches!(open.statement_language.as_str(),"lean"|"lean4")
+                ||open.consumer_ref!=family.projection.consumer_ref||open.statement_digest!=statement
+                ||!["left_source_revision_ref","right_source_revision_ref"].iter().all(|k|
+                    binding[*k].as_str().is_some_and(|r|open.source_revision_refs.iter().any(|s|s==r))){
+                return Err(RelationalFamilyError::ReciprocalProofBinding);}
+            let Some((input,selected))=discover_authenticated_formal_evidence_tx(&mut tx,&demand)? else{
+                return Err(RelationalFamilyError::ReciprocalProofBinding);};
+            if input.evidence_ref!=evidence||selected!=locator{return Err(RelationalFamilyError::ReciprocalProofBinding);}
+            json!({"status":"independently_issued_pending_guarded_payment","formal_premise_paid":false,"demand_ref":demand})
+        };
+        let key=if left<right{(left.clone(),right.clone())}else{(right.clone(),left.clone())};
+        candidates.entry(key).or_default().push((ViewPairEvidence{
+            left_selector_ref:left,right_selector_ref:right,evidence_ref:evidence,
+            repo:locator.repo,sha:locator.sha,path:locator.path,canonical_thread_id:locator.canonical_thread_id},proof));
+    }
+    let mut pairs=Vec::new();let mut paid_locators=Vec::new();let mut pending_locators=Vec::new();let mut used=BTreeSet::new();
+    for &left in &selectors{for &right in &selectors{
+        if left>=right{continue;}
+        let key=(left.to_owned(),right.to_owned());
+        let mut found=candidates.remove(&key).unwrap_or_default();
+        let (status,locator)=match found.len(){
+            0=>("held_missing_independent_receipt",Value::Null),
+            1=>{
+                let (loc,proof)=found.pop().ok_or(RelationalFamilyError::ReciprocalProofBinding)?;
+                if !used.insert(loc.evidence_ref.clone()){return Err(RelationalFamilyError::ReciprocalProofBinding);}
+                let value=serde_json::to_value(loc)?;
+                if proof["formal_premise_paid"]==true{
+                    paid_locators.push(value.clone());("authenticated_current_payment",value)
+                }else{pending_locators.push(value.clone());("independently_issued_pending_guarded_payment",value)}
+            },
+            _=>("held_ambiguous_independent_receipts",Value::Null)
+        };
+        pairs.push(json!({"left_selector_ref":left,"right_selector_ref":right,"status":status,"locator":locator}));
+    }}
+    if !candidates.is_empty(){return Err(RelationalFamilyError::ReciprocalProofBinding);}
+    Ok({
+        let value=json!({"schema":"slr.reciprocal-referee-discovery.v1","family_ref":family_ref,
+            "consumer_ref":family.projection.consumer_ref,"query_ref":query,"pair_count":pairs.len(),"pairs":pairs,
+            "paid_locators":paid_locators,"pending_guarded_payment_locators":pending_locators,
+            "shared_read_only_transaction":true,"writes_database":false,"derives_transitive_licences":false,
+            "creates_semantic_authority":false,"world_truth_paid":false});
+        tx.commit()?;value
+    })
+}
+
 /// The referee owns the signed pair answer. A caller supplies coordinates
 /// only, never signs, a coverage assertion, or a theorem result.
 #[derive(Debug,Clone,Serialize,Deserialize)]

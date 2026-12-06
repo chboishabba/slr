@@ -26,7 +26,20 @@ for lane in year_support day_support;do
   q="$(jq -er --arg lane "$lane" '.queries[$lane].query_ref' "$plan")"
   evidence='[]'
   if [[ "$lane" == year_support ]];then f="${GWB_YEAR_EVIDENCE_JSON:-}";else f="${GWB_DAY_EVIDENCE_JSON:-}";fi
-  if [[ -n "$f" ]];then evidence="$(jq -ce 'if type=="array" then . else error("expected locator array") end' "$f")";fi
+  if [[ -n "$f" ]];then
+    evidence="$(jq -ce 'if type=="array" then . else error("expected locator array") end' "$f")"
+  else
+    # No manual locator list is required for already paid exact receipts.
+    # An unconsumed independent receipt is reported, not silently admitted.
+    invoke "$d/referee-discovery.json" discover-reciprocal-referee-pairs "$GWB_FAMILY_REF" "$q"
+    jq -e --arg q "$q" --arg family "$GWB_FAMILY_REF" --arg c "$consumer" '
+      .schema=="slr.reciprocal-referee-discovery.v1" and .family_ref==$family and .consumer_ref==$c
+      and .query_ref==$q and .pair_count==3 and .shared_read_only_transaction==true
+      and .writes_database==false and .world_truth_paid==false and (.paid_locators|type=="array")
+      and (.pending_guarded_payment_locators|type=="array")' "$d/referee-discovery.json" >/dev/null
+    evidence="$(jq -ce .paid_locators "$d/referee-discovery.json")"
+  fi
+  printf '%s\n' "$evidence" >"$d/evidence-locators.json"
   invoke "$d/cohort.json" inspect-licensed-view-cohort "$GWB_FAMILY_REF" "$q" "$evidence"
   jq -e --arg q "$q" '.query_ref==$q and .pair_count==3 and (.pairs|length==3)
     and (.world_truth_paid==false) and (.derives_transitive_licences==false)' "$d/cohort.json" >/dev/null

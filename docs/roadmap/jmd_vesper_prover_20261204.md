@@ -39,3 +39,8 @@ be opened with the available web access. No original evaluator or exported
 proof object acquired. No invented producer ABI or structural-as-proof
 substitution. The joint acceptance hold is a real external-source boundary,
 not a reason to expand unrelated source semantics.
+
+
+### V0 recheck (2026-12-06)
+
+Studio main now at [bae1ab3b](https://github.com/meta-introspector/vesper-studio/tree/bae1ab3b8e2319ef91b97da37903c5a199214b56). The complete recursive tree remains example JS/playbooks, supporting markdown, licence and README, including new visual proof and symmetry examples. No original interpreter/checker/export implementation in that tree. The external acquisition hold remains; examples are not independent evidence or executable V0 contract. No speculative adapter added.
