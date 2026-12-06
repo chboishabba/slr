@@ -19,7 +19,17 @@ fn main(){
 }
 fn execute()->Result<(),String>{
     let a:Vec<String>=env::args().skip(1).collect();
-    let mode=a.first().map(String::as_str).ok_or("usage: sl-factory install-schema | init OBJECTIVE | status OBJECTIVE | run OBJECTIVE STEPS")?;
+    let mode=a.first().map(String::as_str).ok_or("usage: sl-factory install-schema | init OBJECTIVE | status OBJECTIVE | inspect-native-context | run OBJECTIVE STEPS")?;
+    if mode=="inspect-native-context" {
+        if a.len()!=1{return Err("inspect-native-context takes no actor arguments".into());}
+        let path=env::var("SLR_FACTORY_CONTEXT_CONFIG").map_err(|_|"protected native context config required")?;
+        if !Path::new(&path).is_absolute(){return Err("absolute context config required".into());}
+        let cfg:sensiblaw_world_expansion_runtime::factory_context::NativeContextConfig=
+            serde_json::from_slice(&read_bounded(File::open(path).map_err(|_|"context config unavailable")?)?)
+            .map_err(|_|"invalid context config")?;
+        println!("{}",cfg.read()?);
+        return Ok(());
+    }
     if mode=="install-schema" {
         if a.len()!=1 || !allow_effects(){return Err("explicit schema install approval required".into());}
         let config=load_database_config(None).map_err(|_|"PG configuration unavailable")?;
