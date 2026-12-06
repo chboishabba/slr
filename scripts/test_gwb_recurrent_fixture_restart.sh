@@ -34,8 +34,8 @@ case "$1" in
      *) exit 43;; esac ;;
  mp-audit-indexed)
    printf '%s\n' "$2" >> "$MOCK_AUDIT_LOG"
-   if [[ "$2" == book ]];then owners='[]';else owners='["nonempty"]';fi
-   jq -nc --argjson owners "$owners" '{schema:"slr.native-indexed-mp-explicit-audit.v2",full_rebuild_reference_checked:true,transpose_support_frequency_scope_hashes_checked:true,owner_order:$owners,whole_campaign_mp_coverage_paid:false,candidate_only:true}' ;;
+   if [[ "$2" == book ]];then owners='[]';else owners='["a","b"]';fi
+   jq -nc --argjson owners "$owners" '{schema:"slr.native-indexed-mp-explicit-audit.v2",full_rebuild_reference_checked:true,transpose_support_frequency_scope_hashes_checked:true,owner_order:$owners,integer_panel:{n:($owners|length),columns:[]},whole_campaign_mp_coverage_paid:false,candidate_only:true}' ;;
  *) exit 44;;
 esac
 MOCK
@@ -58,6 +58,7 @@ jq -e '.holds|index("reference-checks-deferred-until-traversal-exhausted")!=null
 expect_hold --commit
 jq -e '.article.done==true and .book.done==true and .article.cursor==null and .book.cursor==null' "$state" >/dev/null
 jq -e '.holds|index("book-mp-nonvacuous-reference")!=null' "$tmp/receipt" >/dev/null
+jq -e '.holds|index("article-mp-nonvacuous-reference")!=null' "$tmp/receipt" >/dev/null
 [[ "$(wc -l < "$MOCK_LOG")" == 4 ]]
 expect_hold --commit
 [[ "$(wc -l < "$MOCK_LOG")" == 4 ]]

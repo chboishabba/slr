@@ -151,6 +151,8 @@ done
 for audit in article-mp book-mp;do
  if ! jq -e '.schema=="slr.native-indexed-mp-explicit-audit.v2" and .full_rebuild_reference_checked==true
    and .transpose_support_frequency_scope_hashes_checked==true and (.owner_order|type=="array" and length>0)
+   and (.integer_panel.n|type=="number" and .>=2) and (.integer_panel.columns|type=="array" and length>0)
+   and .integer_panel.n==(.owner_order|length)
    and .whole_campaign_mp_coverage_paid==false and .candidate_only==true' "$RUN/$audit.json" >/dev/null;then
     holds+=("$audit-nonvacuous-reference")
  fi
