@@ -434,6 +434,7 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
    let all_observed=gwb_local_check_complete(&manifest,&attempt);
    let result=json!({"schema":"slr.gwb-office-local-check-observation.v1","family_ref":a[2],
        "status":if current&&all_observed{"current_declarations_observed_no_issuance"}else{"held_incomplete_or_changed_declarations"},
+       "consumer_ref":manifest["consumer_ref"],
        "source_current_after_check":current,"all_six_declarations_observed":all_observed,
        "local_mathematical_check_passed":current&&all_observed,
        "fresh_kernel_execution":attempt["local_module_cache_hits"]==0&&attempt["local_observer_cache_hits"]==0,
@@ -893,6 +894,23 @@ fn local_computation_key_changes_only_with_actual_dependencies(){
     assert_ne!(a,local_cache_key("observer","environment","source",&json!({"a":"old"})).unwrap());
 }
 
+#[cfg(test)]
+#[test]
+fn local_computation_cache_reopens_exact_bytes_and_refuses_corruption(){
+    let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let scratch=std::env::temp_dir().join(format!("slr-local-computation-test-{}-{nonce}",std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let root=local_compute_cache(&scratch).unwrap();
+    let key=local_cache_key("module","environment","source",&json!({})).unwrap();
+    let bytes=LocalPayload::from([("olean".to_owned(),vec![1,2,3]),("olean.private".to_owned(),vec![4,5])]);
+    assert!(local_cache_read(&root,&key,"olean",&LOCAL_MODULE_PARTS).unwrap().is_none());
+    local_cache_publish(&root,&key,&bytes).unwrap();
+    assert_eq!(local_cache_read(&root,&key,"olean",&LOCAL_MODULE_PARTS).unwrap(),Some(bytes));
+    fs::write(root.join(&key).join("olean.private"),[9,5]).unwrap();
+    assert!(local_cache_read(&root,&key,"olean",&LOCAL_MODULE_PARTS).is_err());
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
 /// A producer-side attempt only. Fresh directory and exact in-memory source
 /// DAG from the registered compiler; no arbitrary manifest/source execution,
 /// ordinary GWB may reopen owner-local products; the issuer never does.
@@ -983,11 +1001,13 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
         let output=dir.join(format!("{module}.olean"));
         let log=dir.join(format!("{module}.log"));
         if fs::read(&source)?!=sources[h].as_bytes(){return Err("attempt source changed".into());}
-        let dependency_products=deps.iter().map(|d|{
-            let key=d.as_str().ok_or("invalid local dependency")?;
-            Ok((key.to_owned(),module_products.get(key).ok_or("missing local dependency product")?.clone()))
-        }).collect::<Res<BTreeMap<_,_>>>();
-        let cache_key=if cache.is_some(){Some(local_cache_key("module",&environment_sha256,h,&json!(dependency_products?))?)}else{None};
+        let cache_key=if cache.is_some(){
+            let dependency_products=deps.iter().map(|d|->Res<(String,Value)>{
+                let key=d.as_str().ok_or("invalid local dependency")?;
+                Ok((key.to_owned(),module_products.get(key).ok_or("missing local dependency product")?.clone()))
+            }).collect::<Res<BTreeMap<_,_>>>()?;
+            Some(local_cache_key("module",&environment_sha256,h,&json!(dependency_products))?)
+        }else{None};
         let reused=cache.as_ref().zip(cache_key.as_ref()).and_then(|(r,k)|local_cache_lookup(r,k,"olean",&LOCAL_MODULE_PARTS));
         if let Some(bytes)=reused{
             for (part,b) in &bytes{write_atomic(&dir.join(format!("{module}.{part}")),b)?;}
@@ -1010,6 +1030,7 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
             .stderr(Stdio::from(log_file)).status()?.code().unwrap_or(-1);
         receipt["elapsed_ms"]=json!(t.elapsed().as_millis());
         receipt["exit_code"]=json!(status);
+        if fs::read(&source)?!=sources[h].as_bytes(){return Err("attempt source changed after execution".into());}
         if fs::metadata(&log)?.len()<=BYTE_CAP{
             receipt["log_sha256"]=json!(sha(&fs::read(&log)?));
         }else{receipt["log_oversized"]=json!(true);}
@@ -1070,6 +1091,7 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
         observed["local_computation_key"]=json!(cache_key);
         observed["observer_source_sha256"]=json!(sha(source.as_bytes()));
         observed["exit_code"]=json!(code);
+        if fs::read(&path)?!=source.as_bytes(){return Err("declaration observer source changed".into());}
         if fs::metadata(&log)?.len()<=BYTE_CAP{
             let bytes=fs::read(&log)?;
             observed["log_sha256"]=json!(sha(&bytes));
