@@ -13,6 +13,20 @@ pub struct MaterialPoint {
     pub sample: usize,
     pub side: Side,
 }
+impl MaterialPoint {
+    /// Rechart under ordered triangle (a,b,c) -> (a,c,b).
+    /// The normal reverses; both the anchor and lifted point are unchanged
+    /// when evaluated on the reordered face. Side/sample identity survives.
+    pub fn reverse_chart(self) -> Self {
+        Self {
+            face:self.face,
+            weights:[self.weights[0],self.weights[2],self.weights[1]],
+            local_residual:[self.local_residual[1],self.local_residual[0],-self.local_residual[2]],
+            sample:self.sample,
+            side:match self.side {Side::Direct=>Side::Reflected,Side::Reflected=>Side::Direct},
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error { NonFinite, InvalidFace, DegenerateFace, InvalidWeights, Empty, Budget, TopologyMismatch }
 fn add(a: Vec3, b: Vec3) -> Vec3 { [a[0]+b[0],a[1]+b[1],a[2]+b[2]] }
@@ -87,7 +101,7 @@ impl Surface {
     /// No claim of anatomical or material alignment.
     pub fn acquire(&self, samples: &[Vec3], budget: usize) -> Result<Vec<(MaterialPoint,f64)>,Error> {
         if samples.is_empty() { return Err(Error::Empty); }
-        if samples.len().checked_mul(self.triangles.len()).ok_or(Error::Budget)?>budget { return Err(Error::Budget); }
+        if samples.len().checked_mul(self.triangles.len()).ok_or(Error::Budget)? > budget { return Err(Error::Budget); }
         let mut out=Vec::with_capacity(samples.len());
         for (id,&p) in samples.iter().enumerate() {
             checked(p)?;
@@ -150,6 +164,18 @@ mod tests {
         let (p,_)=s.acquire(&[[0.2,0.3,0.4]],1).unwrap()[0];
         close(s.transport_to(&t,p).unwrap(),[2.7,3.9,4.4]);
         close(t.transport_to(&s,p).unwrap(),[0.2,0.3,0.4]);
+    }
+    #[test] fn reversed_chart_preserves_lifted_point() {
+        let v=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]];
+        let s=mesh(&v);
+        let t=Surface::new(&v,&[[0,2,1]]).unwrap();
+        let p=s.acquire(&[[1.2,0.2,0.3]],1).unwrap()[0].0;
+        let q=p.reverse_chart();
+        close(s.anchor(p).unwrap(),t.anchor(q).unwrap());
+        close(s.reopen(p).unwrap(),t.reopen(q).unwrap());
+        assert_eq!(q.side,Side::Reflected);
+        assert_eq!(q.reverse_chart().weights,p.weights);
+        assert_eq!(q.reverse_chart().local_residual,p.local_residual);
     }
     #[test] fn malformed_and_budget_refused() {
         assert!(matches!(Surface::new(&[[0.;3];3],&[[0,1,2]]),Err(Error::DegenerateFace)));
