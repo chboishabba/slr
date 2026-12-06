@@ -8,6 +8,8 @@
 
 use postgres::{Client, NoTls, Transaction};
 use thiserror::Error;
+mod source_pair;
+pub use source_pair::{FormalSourcePairAnchor,SOURCE_PAIR_OBLIGATION_PREFIX,SOURCE_PAIR_ANCHOR_SQL,read_source_pair_anchor_tx,persist_source_pair_demand_tx};
 
 pub const FORMAL_PROOF_BRIDGE_SQL: &str = r#"
 CREATE SCHEMA IF NOT EXISTS formal_bridge;
@@ -303,6 +305,11 @@ pub fn install_schema(database_url: &str) -> Result<(), FormalProofBridgeError> 
 }
 
 fn require_existing_inputs(tx: &mut Transaction<'_>, demand: &FormalProofDemand) -> Result<(), FormalProofBridgeError> {
+    if demand.obligation_ref.starts_with(SOURCE_PAIR_OBLIGATION_PREFIX){
+        if !read_source_pair_anchor_tx(tx,demand)?.current(tx)?{
+            return Err(FormalProofBridgeError::MissingOpenObligation);}
+        return Ok(());
+    }
     let obligation_open: bool = tx.query_one(
         "SELECT EXISTS (SELECT 1 FROM legal_controversy.proof_obligation WHERE obligation_ref=$1 AND is_open)",
         &[&demand.obligation_ref],
@@ -380,8 +387,12 @@ pub fn load_open_demands_tx(tx:&mut Transaction<'_>,ids:&[String])
         if row.get::<_,String>(17)!=*id{return Err(FormalProofBridgeError::DemandMismatch);}
         let demand=decode_demand_row(id,row);
         demand.validate()?;
-        if !row.get::<_,bool>(18){return Err(FormalProofBridgeError::MissingOpenObligation);}
-        if !row.get::<_,bool>(19){return Err(FormalProofBridgeError::MissingPnfRevision);}
+        if demand.obligation_ref.starts_with(SOURCE_PAIR_OBLIGATION_PREFIX){
+            require_existing_inputs(tx,&demand)?;
+        }else{
+            if !row.get::<_,bool>(18){return Err(FormalProofBridgeError::MissingOpenObligation);}
+            if !row.get::<_,bool>(19){return Err(FormalProofBridgeError::MissingPnfRevision);}
+        }
         result.push(demand);
     }
     Ok(result)
@@ -515,6 +526,9 @@ pub fn persist_formal_demand(database_url: &str, demand: &FormalProofDemand) -> 
 /// in the existing native byte owner. Schema installation is a separate operation.
 pub fn persist_formal_demand_tx(tx: &mut Transaction<'_>, demand: &FormalProofDemand) -> Result<(), FormalProofBridgeError> {
     demand.validate()?;
+    // Pair registration is only through the explicit native pair owner.
+    if demand.obligation_ref.starts_with(SOURCE_PAIR_OBLIGATION_PREFIX){
+        return Err(FormalProofBridgeError::DemandMismatch);}
     require_existing_inputs(tx, demand)?;
     tx.execute(
         r#"INSERT INTO formal_bridge.demand
@@ -673,6 +687,23 @@ fn require_authenticated_referee_receipt(
           &evidence.source_revision,&evidence.evidence_ref,&evidence.producer,&evidence.checker,
           &demand.statement_language,&demand.target_prover,&demand.dependent_refs])?.get(0);
     if !exact { return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt); }
+    if demand.obligation_ref.starts_with(SOURCE_PAIR_OBLIGATION_PREFIX){
+        let a=read_source_pair_anchor_tx(tx,demand)?;
+        let bound:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM formal.referee_receipt r
+          WHERE r.repo=$1 AND r.sha=$2 AND r.path=$3 AND r.canonical_thread_id=$4
+          AND r.receipt_json->'slr_reciprocal_query_binding' @> jsonb_build_object(
+           'schema','slr-reciprocal-source-query-binding-v1','proof_scope','bounded-source-proposition',
+           'family_ref',$5::text,'consumer_ref',$6::text,'query_ref',$7::text,
+           'left_selector_ref',$8::text,'right_selector_ref',$9::text,
+           'forward_comparison_ref',$10::text,'backward_comparison_ref',$11::text,
+           'left_source_revision_ref',$12::text,'right_source_revision_ref',$13::text,
+           'statement_digest',$14::text,'evidence_ref',$15::text)
+          AND r.receipt_json->'slr_reciprocal_query_answer'->>'query_ref'=$7)",
+          &[&locator.repo,&locator.sha,&locator.path,&locator.canonical_thread_id,&a.family_ref,&a.consumer_ref,&a.query_ref,
+            &a.left_selector_ref,&a.right_selector_ref,&a.forward_ref,&a.backward_ref,&a.left_revision_ref,&a.right_revision_ref,
+            &a.statement_digest,&evidence.evidence_ref])?.get(0);
+        if !bound{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    }
     Ok(())
 }
 
@@ -912,6 +943,8 @@ fn persist_formal_evidence_on_tx(tx:&mut Transaction<'_>,evidence:&FormalEvidenc
     locator:Option<&RefereeReceiptLocator>,selected_jmd_application:bool)->Result<FormalEvidencePayment,FormalProofBridgeError>{
     evidence.validate()?;
     let demand = load_demand_tx(tx, &evidence.demand_ref)?;
+    if demand.obligation_ref.starts_with(SOURCE_PAIR_OBLIGATION_PREFIX)&&locator.is_none(){
+        return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
     if requires_checked_jmd_application(&demand)!=selected_jmd_application{
         return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);
     }
