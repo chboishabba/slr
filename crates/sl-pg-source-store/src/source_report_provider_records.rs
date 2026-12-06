@@ -1387,6 +1387,46 @@ pub fn next_indexed_mp_catchup_operation(config:&DatabaseConfig,c:&str,g:&str)->
     Ok(row.map(|r|r.get(0)))
 }
 
+/// Select an exact sealed source delta from either existing publication
+/// owner. Adopted archival route incidence is NOT a native source delta.
+pub fn next_indexed_mp_catchup_delta(config:&DatabaseConfig,c:&str,g:&str)->Result<Option<Value>,String>{
+    let mut db=workset_tx(config)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let head=tx.query_opt("SELECT state_format FROM ingest.slr_source_batch_mp_head WHERE consumer_ref=$1",&[&c]).map_err(pg)?;
+    if !head.is_some_and(|r|r.get::<_,String>(0)=="indexed-v2"){return Err("indexed MP consumer migration required".into());}
+    let row=tx.query_opt("WITH published AS (
+      SELECT w.operation_ref,d.delta_ref,d.source_revision_ref,d.parser_run_ref,d.source_sha256,d.inventory_sha256
+      FROM ingest.source_report_provider_workset w
+      JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
+      JOIN ingest.source_report_source_representation r USING(consumer_ref,campaign_ref,operation_ref)
+      JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+      WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND s.source_published AND d.sealed
+        AND r.coverage->'binding'=w.binding AND r.coverage->>'seed_sha256'=w.seed_sha256
+        AND d.source_revision_ref=w.binding->>'source_revision_ref' AND d.parser_run_ref=w.binding->>'parser_run_ref'
+      UNION
+      SELECT s.operation_ref,d.delta_ref,d.source_revision_ref,d.parser_run_ref,d.source_sha256,d.inventory_sha256
+      FROM ingest.source_report_campaign_step s
+      JOIN ingest.source_report_campaign_head h USING(consumer_ref,campaign_ref)
+      JOIN ingest.source_report_candidate_delta d USING(consumer_ref,delta_ref)
+      WHERE s.consumer_ref=$1 AND s.campaign_ref=$2 AND d.sealed AND s.sequence<=h.sequence
+        AND (s.sequence<h.sequence OR s.step_ref=h.head_ref)
+    ) SELECT p.operation_ref,p.delta_ref FROM published p
+      WHERE NOT EXISTS(SELECT 1 FROM ingest.slr_source_batch_mp_scope m
+        WHERE m.consumer_ref=$1 AND m.source_revision_ref=p.source_revision_ref
+          AND m.parser_run_ref=p.parser_run_ref AND m.source_sha256=p.source_sha256
+          AND m.inventory_sha256=p.inventory_sha256 AND m.scope_rows_sha256 IS NOT NULL
+          AND (EXISTS(SELECT 1 FROM ingest.slr_source_batch_mp_row r
+                 WHERE r.consumer_ref=m.consumer_ref AND r.scope_ref=m.scope_ref)
+            OR NOT EXISTS(SELECT 1 FROM pnf.statement_candidate_batch b
+               JOIN corpus.source_statement st ON st.statement_ref=b.statement_ref
+               WHERE st.source_revision_ref=p.source_revision_ref
+                 AND b.parser_receipt_ref='db-parser:'||p.parser_run_ref||':'||b.exact_span_ref)))
+      ORDER BY p.operation_ref COLLATE \"C\",p.delta_ref COLLATE \"C\" LIMIT 1",&[&c,&g]).map_err(pg)?;
+    tx.rollback().map_err(pg)?;
+    Ok(row.map(|r|json!({"operation_ref":r.get::<_,String>(0),"delta_ref":r.get::<_,String>(1)})))
+}
+
 pub fn inspect_deferred_provider_worksets(config:&DatabaseConfig,c:&str,g:&str)->Result<Value,String>{
     let mut db=workset_tx(config)?;
     let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;

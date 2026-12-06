@@ -561,10 +561,70 @@ pub(crate) fn inspect_indexed_source_panel(config:&crate::DatabaseConfig,consume
     let present=if let Some(row)=row{
         if row.get::<_,String>(0)!=revision||row.get::<_,String>(1)!=parser||row.get::<_,String>(2)!=sha
           ||row.get::<_,Option<String>>(4).is_none(){return Err(invariant());}
-        inventory.is_some_and(|i|row.get::<_,String>(3)==i)
+        let same=inventory.is_some_and(|i|row.get::<_,String>(3)==i);
+        // An empty indexed image must not suppress a nonempty original
+        // source producer. This is only a cheap inverse existence test,
+        // not the explicit full feature audit below.
+        same&&tx.query_one("SELECT EXISTS(SELECT 1 FROM ingest.slr_source_batch_mp_row
+            WHERE consumer_ref=$1 AND scope_ref=$2) OR NOT EXISTS(
+            SELECT 1 FROM pnf.statement_candidate_batch b JOIN corpus.source_statement s ON s.statement_ref=b.statement_ref
+            WHERE s.source_revision_ref=$3 AND b.parser_receipt_ref='db-parser:'||$4||':'||b.exact_span_ref)",
+            &[&consumer,&key,&revision,&parser])?.get::<_,bool>(0)
     }else{false};
     tx.rollback()?;
     Ok(json!({"status":if present{"retained_indexed_mp_scope_matches"}else{"indexed_mp_scope_requires_observation"},
        "scope_ref":key,"revision":head.get::<_,i64>(0),"integer_panel":panel_value(&panel),
        "full_reference_rebuilt":false,"writes_database":false,"candidate_only":true}))
+}
+
+/// Independent recorded batch-key coverage for one exact retained source.
+/// This is deliberately not a semantic or whole-campaign MP assertion.
+pub fn inspect_native_mp_source_coverage(config:&crate::DatabaseConfig,consumer:&str,
+    revision:&str,parser:&str)->Result<Value,Error>{
+    if [consumer,revision,parser].iter().any(|x|x.trim().is_empty()){return Err(Error::ForeignSource);}
+    let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls)?;
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start()?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'")?;
+    let source=tx.query_one("SELECT s.content_digest_ref FROM ingest.generic_source_revision s
+        JOIN ingest.parser_run p USING(source_revision_ref)
+        WHERE s.source_revision_ref=$1 AND p.parser_run_ref=$2 AND p.status='complete'
+          AND s.candidate_only AND NOT s.creates_semantic_authority AND NOT s.applicability_promoted AND NOT s.claim_truth_promoted
+          AND p.candidate_only AND NOT p.creates_semantic_authority AND NOT p.applicability_promoted AND NOT p.claim_truth_promoted",
+        &[&revision,&parser])?;
+    let digest_ref:String=source.get(0);
+    let sha=digest_ref.strip_prefix("sha256:").ok_or(Error::ForeignSource)?;
+    let scope=digest(&(revision,parser,sha))?;
+    let h=tx.query_opt("SELECT revision,panel_sha256,panel,state_format FROM ingest.slr_source_batch_mp_head WHERE consumer_ref=$1",&[&consumer])?.ok_or_else(invariant)?;
+    if h.get::<_,String>(3)!="indexed-v2"{return Err(invariant());}
+    let panel=read_panel(&h.get::<_,Value>(2))?;validate_panel(&panel)?;
+    if h.get::<_,String>(1)!=panel_digest(&panel)?{return Err(invariant());}
+    let registered=tx.query_opt("SELECT source_revision_ref,parser_run_ref,source_sha256,scope_rows_sha256
+        FROM ingest.slr_source_batch_mp_scope WHERE consumer_ref=$1 AND scope_ref=$2",&[&consumer,&scope])?;
+    if let Some(r)=&registered{
+        if r.get::<_,String>(0)!=revision||r.get::<_,String>(1)!=parser||r.get::<_,String>(2)!=sha
+          ||r.get::<_,Option<String>>(3).is_none(){return Err(invariant());}
+    }
+    let row=tx.query_one("WITH expected AS MATERIALIZED(
+        SELECT b.batch_ref FROM pnf.statement_candidate_batch b JOIN corpus.source_statement s ON s.statement_ref=b.statement_ref
+        WHERE s.source_revision_ref=$3 AND b.parser_receipt_ref='db-parser:'||$4||':'||b.exact_span_ref
+          AND s.candidate_only AND NOT s.creates_semantic_authority AND NOT s.applicability_promoted AND NOT s.claim_truth_promoted
+      ), actual AS MATERIALIZED(
+        SELECT batch_ref FROM ingest.slr_source_batch_mp_row WHERE consumer_ref=$1 AND scope_ref=$2
+      ) SELECT (SELECT count(*) FROM expected),(SELECT count(*) FROM actual),
+        (SELECT count(*) FROM (SELECT * FROM expected EXCEPT SELECT * FROM actual) missing),
+        (SELECT count(*) FROM (SELECT * FROM actual EXCEPT SELECT * FROM expected) extra)",
+        &[&consumer,&scope,&revision,&parser])?;
+    let (expected,actual,missing,extra):(i64,i64,i64,i64)=(row.get(0),row.get(1),row.get(2),row.get(3));
+    let exact=registered.is_some()&&expected>0&&missing==0&&extra==0&&expected==actual;
+    let status=if expected==0{"held_empty_original_batch_inventory"}
+        else if registered.is_none(){"held_missing_mp_source_scope"}
+        else if !exact{"held_mp_batch_key_difference"}else{"recorded_mp_batch_keys_equal"};
+    let out=json!({"schema":"slr.native-mp-source-coverage.v1","status":status,
+        "consumer_ref":consumer,"source_revision_ref":revision,"parser_run_ref":parser,
+        "source_sha256":sha,"scope_ref":scope,"panel_revision":h.get::<_,i64>(0),"panel_n":panel.n,
+        "scope_present":registered.is_some(),"expected_batch_rows":expected,"actual_batch_rows":actual,
+        "missing_batch_rows":missing,"extra_batch_rows":extra,"exact_nonempty_recorded_batch_keys":exact,
+        "shared_read_only_transaction":true,"feature_values_independently_verified":false,
+        "whole_campaign_mp_coverage_paid":false,"candidate_only":true,"writes_database":false});
+    tx.rollback()?;Ok(out)
 }

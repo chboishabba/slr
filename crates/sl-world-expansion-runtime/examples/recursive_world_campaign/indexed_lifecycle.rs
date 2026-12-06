@@ -432,15 +432,20 @@ pub(super) fn run(root:&Path,a:&[String])->Res<()>{
         "mp-catchup-indexed"=>{
             if a.len()!=5||a[4]!="--commit"{return Err("mp-catchup-indexed CONSUMER CAMPAIGN --commit".into());}
             let db=load_database_config(None)?;
-            let Some(op)=sensiblaw_pg_source_store::next_indexed_mp_catchup_operation(&db,&a[2],&a[3])? else{
-                return emit(json!({"status":"sealed_mp_catchup_exhausted","whole_campaign_mp_coverage_paid":false,
+            let Some(target)=sensiblaw_pg_source_store::next_indexed_mp_catchup_delta(&db,&a[2],&a[3])? else{
+                return emit(json!({"status":"sealed_mp_catchup_exhausted","scope":"published_sealed_native_deltas_only",
+                    "adopted_archival_source_coverage_paid":false,"whole_campaign_mp_coverage_paid":false,
                     "global_frontier_complete":false,"candidate_only":true}));};
-            let representation=sensiblaw_pg_source_store::inspect_native_source_representation(&db,&a[2],&a[3],&op)?
-                .ok_or("missing sealed source representation")?;
-            let result=sensiblaw_pg_source_store::materialize_native_candidate_delta_panel_if_needed(&db,&a[2],required(&representation,"delta_ref")?,
+            let op=required(&target,"operation_ref")?;
+            let result=sensiblaw_pg_source_store::materialize_native_candidate_delta_panel_if_needed(&db,&a[2],required(&target,"delta_ref")?,
                 &sensiblaw_proof_search_loop::world_observation::source_report_batch_feature_row)?;
             emit(json!({"schema":"slr.indexed-mp-catchup-step.v1","operation_ref":op,"result":result,
                 "whole_campaign_mp_coverage_paid":false,"global_frontier_complete":false,"candidate_only":true}))
+        }
+        "mp-audit-source-indexed"=>{
+            if a.len()!=5{return Err("mp-audit-source-indexed CONSUMER SOURCE_REVISION PARSER".into());}
+            let db=load_database_config(None)?;
+            emit(sensiblaw_pg_source_store::inspect_native_mp_source_coverage(&db,&a[2],&a[3],&a[4])?)
         }
         "mp-source-panel-indexed"=>{
             if a.len()!=6||a[5]!="--commit"{return Err("mp-source-panel-indexed CONSUMER SOURCE_REVISION PARSER --commit".into());}

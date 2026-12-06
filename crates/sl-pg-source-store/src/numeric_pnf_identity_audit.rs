@@ -7160,11 +7160,29 @@ pub fn materialize_native_registered_source_panel(
     let sha=source.content_digest_ref.strip_prefix("sha256:").ok_or_else(bad)?;
     let status=crate::native_batch_moments::inspect_indexed_source_panel(config,consumer,revision,parser,sha,None)?;
     if status["status"]=="held_missing_indexed_mp_owner"{return Ok(status);}
-    let (_,_,moments,graph)=query_native_source_report_transaction(config,revision,parser,consumer,
-        sha,&source.source_ref,&source.acquisition_receipt_ref,Some((feature,None,false)),|_,_,_|Ok(None))?;
-    if graph.is_some(){return Err(bad());}
+    // The registered MP leg needs the original checked batch image, not the
+    // unrelated whole-document name-demand projection. Keep the exact
+    // source, parser, inventory digest and indexed moment transition.
+    let mut db=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=db.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='75000ms'; SET LOCAL lock_timeout='5000ms'")?;
+    let snapshot=crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot::load(
+        &mut tx,revision,parser,"slr-strict-numeric-pnf-v1").map_err(|_|bad())?;
+    let (current,text)=crate::generic_source_content_store::load_generic_text_source_on_client(&mut tx,revision).map_err(|_|bad())?;
+    if current.source_ref!=source.source_ref||current.acquisition_receipt_ref!=source.acquisition_receipt_ref
+        ||current.document_ref!=snapshot.manifest.document_ref||text!=snapshot.text
+        ||snapshot.manifest.canonical_content_sha256!=sha{return Err(bad());}
+    let evidence=snapshot.restrict(&mut tx,None,None).map_err(|_|bad())?;
+    let native=project_recorded_source_predicates_indexed_on_tx(&mut tx,revision,parser,
+        &snapshot.manifest.document_ref,sha,&snapshot.text,&snapshot.bounds,None,&evidence,false)?;
+    let count=native["original_factor_batches"].as_array().ok_or_else(bad)?.len();
+    if native["full_document_parser_coverage"]!=true||native["complete_recorded_parser_region_batch_coverage"]!=true
+        ||count==0{return Err(bad());}
+    let moments=crate::native_batch_moments::apply_indexed_batch_moments_tx(&mut tx,consumer,&native,feature)?;
+    tx.commit()?;
     Ok(serde_json::json!({"schema":"slr.native-registered-source-panel.v1",
         "source_revision_ref":revision,"parser_run_ref":parser,"consumer_ref":consumer,
+        "source_sha256":sha,"original_batch_rows":count,"original_inventory_sha256":native["recorded_inventory_sha256"],
         "moments":moments,"candidate_only":true,"full_reference_rebuilt":false}))
 }
 
