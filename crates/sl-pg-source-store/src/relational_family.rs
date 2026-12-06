@@ -2493,6 +2493,148 @@ fn gwb_office_pair_source_keeps_unavailable_distinct(){
     assert!(gwb_office_pair_source("en","en","year_support","A","A").is_err());
 }
 
+
+ // Lower the freshly reopened native source bundle to the existing
+ // content-addressed JMD source DAG without touching source text literals.
+ // This is preparation only: no registration, receipt, or proof payment.
+ pub fn prepare_gwb_office_factored_candidate(config:&DatabaseConfig,family:&str,head:&str)
+     ->Result<(BTreeMap<String,String>,serde_json::Value),RelationalFamilyError>{
+     let original=prepare_gwb_office_pair_proof_sources(config,family)?;
+     lower_gwb_office_factored_candidate(&original,head)
+ }
+
+ fn lower_gwb_office_factored_candidate(original:&serde_json::Value,head:&str)
+     ->Result<(BTreeMap<String,String>,serde_json::Value),RelationalFamilyError>{
+     use serde_json::{json,Value};
+     let bad=||RelationalFamilyError::ReciprocalProofBinding;
+     if head.len()!=40||!head.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+         ||original["schema"]!="slr.gwb-office-pair-proof-source-bundle.v1"
+         ||original["same_source_snapshot"]!=true||original["candidate_only"]!=true
+         ||original["formal_premise_paid"]!=false{return Err(bad());}
+     let field=|v:&Value,k:&str|v[k].as_str().filter(|s|!s.is_empty()).map(str::to_owned).ok_or_else(bad);
+     let modules=original["modules"].as_array().ok_or_else(bad)?;
+     let pairs=original["pairs"].as_array().ok_or_else(bad)?;
+     if modules.len()!=9||pairs.len()!=6{return Err(bad());}
+     let mut sources=BTreeMap::<String,String>::new();
+     let mut names=BTreeMap::<String,String>::new();
+     let mut nodes=BTreeMap::<String,Value>::new();
+     let mut leaves=BTreeMap::<String,Value>::new();
+     let mut order=Vec::new();let mut covered=BTreeSet::new();let mut total=0usize;
+     for m in modules{
+         let name=field(m,"module")?;let raw=field(m,"source")?;
+         let digest=field(m,"source_sha256")?;
+         if digest!=digest_bytes(raw.as_bytes())||names.contains_key(&name){return Err(bad());}
+         let deps=m["dependencies"].as_array().ok_or_else(bad)?;
+         let mut rest=raw.as_str();let mut prefix=String::new();let mut requires=Vec::new();
+         let mut theorem=None;let mut expected_type=None;
+         let kind=match m["kind"].as_str(){
+             Some("original_source_witness")=>{
+                 if names.len()>=3||deps.len()!=1||deps[0]!="RequestProject.Slr.GwbMultilingualOffice"
+                     ||!matches!(name.as_str(),"GwbOfficePinnedEn"|"GwbOfficePinnedEs"|"GwbOfficePinnedSimple"){
+                     return Err(bad());}
+                 let import="import RequestProject.Slr.GwbMultilingualOffice\n";
+                 rest=rest.strip_prefix(import).ok_or_else(bad)?;prefix.push_str(import);
+                 "shared_import"
+             },
+             Some("direct_pair_theorem")=>{
+                 if names.len()<3||deps.len()!=2||deps[0]==deps[1]{return Err(bad());}
+                 let matching=pairs.iter().filter(|p|p["module"]==name).collect::<Vec<_>>();
+                 if matching.len()!=1{return Err(bad());}
+                 let p=matching[0];
+                 if p["lean_source_sha256"]!=digest||p["formal_demand_registered"]!=false
+                     ||p["independent_kernel_checked"]!=false||p["formal_premise_paid"]!=false{return Err(bad());}
+                 let l=field(&p["left"],"edition")?;let r=field(&p["right"],"edition")?;
+                 let lm=field(&p["left"],"module")?;let rm=field(&p["right"],"module")?;
+                 let t=field(p,"theorem")?;
+                 let (lane,q)=if t.ends_with("_years"){("year_support","years")}
+                     else if t.ends_with("_days"){("day_support","days")}else{return Err(bad());};
+                 // Reuse the original exact source constructor to verify the
+                 // entire source body and theorem identity before lowering.
+                 let (expected_module,expected_theorem,expected_source)=gwb_office_pair_source(&l,&r,lane,&lm,&rm)?;
+                 if name!=expected_module||t!=expected_theorem||raw!=expected_source{return Err(bad());}
+                 let support=|e:&str|if q=="years"||e=="es"{"some (support .positive)"}else{"none"};
+                 let ty=format!("(attachedAnswer {l}Source (OfficeConsumer.{q}).query, attachedAnswer {r}Source (OfficeConsumer.{q}).query) = ({}, {})",support(&l),support(&r));
+                 for (d,side) in deps.iter().zip([lm,rm]){
+                     let dep=d.as_str().ok_or_else(bad)?;
+                     if dep!=side{return Err(bad());}
+                     let h=names.get(dep).ok_or_else(bad)?;
+                     if nodes[h]["kind"]!="shared_import"{return Err(bad());}
+                     rest=rest.strip_prefix(format!("import {dep}\n").as_str()).ok_or_else(bad)?;
+                     prefix.push_str(&format!("import Jmd_{h}\n"));requires.push(h.clone());
+                 }
+                 let orientation=if l<r{(l,r)}else{(r,l)};
+                 if !covered.insert((lane,orientation)){return Err(bad());}
+                 theorem=Some(t);expected_type=Some(ty);
+                 "premise"
+             },
+             _=>return Err(bad())
+         };
+         let source=format!("{prefix}-- original golden owner {head}\n{rest}");
+         let hash=digest_bytes(source.as_bytes());
+         let h=hash.strip_prefix("sha256:").ok_or_else(bad)?.to_owned();
+         total=total.checked_add(source.len()).ok_or_else(bad)?;
+         if total>64*1024*1024||sources.contains_key(&h){return Err(bad());}
+         if let (Some(t),Some(ty))=(&theorem,&expected_type){
+             leaves.insert(h.clone(),json!({"theorem":t,"expected_lean_type":ty,
+                 "original_source_sha256":digest}));
+         }
+         nodes.insert(h.clone(),json!({"module":format!("Jmd_{h}"),"source_sha256":h,
+             "kind":kind,"requires":requires,"theorem":theorem,"original_source_sha256":digest,"kernel_checked":false}));
+         sources.insert(h.clone(),source);names.insert(name,h.clone());order.push(h);
+     }
+     if leaves.len()!=6||covered.len()!=6{return Err(bad());}
+     let dag=json!({"schema":"slr.jmd-factored-source-dag.v1","nodes":nodes,"topological_order":order,
+         "statement_leaves":{},"generated_source_bytes":total,"kernel_checked":false});
+     Ok((sources,json!({"schema":"slr.jmd-gwb-office-candidate-batch.v1","golden_head":head,
+         "family_ref":original["family_ref"],"consumer_ref":original["consumer_ref"],
+         "original_bundle_sha256":original["bundle_sha256"],"factored_source_dag":dag,
+         "pair_leaves":leaves,"candidate_only":true,"kernel_checked":false,
+         "formal_demand_registered":false,"proof_payment_created":false})))
+ }
+
+ #[cfg(test)]
+ #[test]
+ fn gwb_office_factored_dag_shares_three_witnesses_and_preserves_literals(){
+     use serde_json::json;
+     let mut modules=Vec::new();let mut pairs=Vec::new();let mut names=BTreeMap::new();
+     for edition in ["en","simple","es"]{
+         let (module,source)=gwb_office_source_module(edition,"import GwbOfficePinnedEn\noriginal text").unwrap();
+         let digest=digest_bytes(source.as_bytes());
+         modules.push(json!({"module":module,"source":source,"source_sha256":digest,
+             "dependencies":["RequestProject.Slr.GwbMultilingualOffice"],"kind":"original_source_witness"}));
+         names.insert(edition,module);
+     }
+     for lane in ["year_support","day_support"]{
+         for (l,r) in [("en","simple"),("en","es"),("simple","es")]{
+             let lm=&names[l];let rm=&names[r];
+             let (module,theorem,source)=gwb_office_pair_source(l,r,lane,lm,rm).unwrap();
+             let digest=digest_bytes(source.as_bytes());
+             modules.push(json!({"module":module,"source":source,"source_sha256":digest,
+                 "dependencies":[lm,rm],"kind":"direct_pair_theorem"}));
+             pairs.push(json!({"module":module,"theorem":theorem,"lean_source_sha256":digest,
+                 "left":{"edition":l,"module":lm},"right":{"edition":r,"module":rm},
+                 "formal_demand_registered":false,"independent_kernel_checked":false,"formal_premise_paid":false}));
+         }
+     }
+     let original=json!({"schema":"slr.gwb-office-pair-proof-source-bundle.v1",
+         "same_source_snapshot":true,"candidate_only":true,"formal_premise_paid":false,
+         "family_ref":"fixture","consumer_ref":"fixture","bundle_sha256":"fixture",
+         "modules":modules,"pairs":pairs});
+     let head="a".repeat(40);
+     let (sources,manifest)=lower_gwb_office_factored_candidate(&original,&head).unwrap();
+     assert_eq!(sources.len(),9);
+     assert_eq!(manifest["pair_leaves"].as_object().unwrap().len(),6);
+     assert_eq!(sources.values().filter(|s|s.contains("import GwbOfficePinnedEn\\noriginal text")).count(),3);
+     let dag=&manifest["factored_source_dag"];
+     assert_eq!(dag["nodes"].as_object().unwrap().values().filter(|n|n["kind"]=="shared_import").count(),3);
+     for (h,source) in &sources{
+         assert_eq!(digest_bytes(source.as_bytes()),format!("sha256:{h}"));
+     }
+     let mut changed=original;
+     changed["modules"][3]["dependencies"][0]=json!("foreign");
+     assert!(lower_gwb_office_factored_candidate(&changed,&head).is_err());
+ }
+
 /// Discover only exact independently issued direct pair receipts for a
 /// current family. Receipt existence is not consumer payment; the original
 /// guarded receiver must still consume an independently checked open demand.
