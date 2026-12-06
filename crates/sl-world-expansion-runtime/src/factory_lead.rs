@@ -32,6 +32,8 @@ pub struct LeadConfig {
     pub executor_ref:String,
     pub scope_ref:String,
     pub acceptance_ref:String,
+    #[serde(default)]
+    pub native_context:Option<crate::factory_context::NativeContextConfig>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,7 +79,7 @@ impl LeadConfig {
         }
         Ok(plan)
     }
-    fn materialize(&self,mut p:WorkProposal,revision:&str,base:&str)->Result<WorkProposal,String>{
+    fn materialize(&self,mut p:WorkProposal,revision:&str,base:&str,native:Option<&sensiblaw_proof_search_loop::factory_cycle::ContextSlice>)->Result<WorkProposal,String>{
         if p.actor_ref!=self.actor_ref||p.executor_ref!=self.executor_ref||
             p.scope_ref!=self.scope_ref||p.acceptance_ref!=self.acceptance_ref {
             return Err("lead task outside configured actor/executor/scope/policy".into());
@@ -91,10 +93,26 @@ impl LeadConfig {
             || c.deliverable.len()>16_384 || c.acceptance.trim().is_empty() || c.acceptance.len()>16_384 {
             return Err("invalid task contract or unauthorized base".into());
         }
+        if let Some(native)=native {
+            if p.context.context_ref!=native.context_ref {
+                return Err("lead context stale against native workbench".into());
+            }
+            for (target,required) in [(&mut p.context.source_refs,&native.source_refs),
+                (&mut p.context.retained_residual_refs,&native.retained_residual_refs),
+                (&mut p.context.reopening_refs,&native.reopening_refs)] {
+                for v in required {if !target.contains(v){target.push(v.clone());}}
+            }
+        }
         c.plan_revision=revision.into();
         let source=format!("git:{revision}:{}",self.plan_path);
         if !p.context.source_refs.contains(&source){p.context.source_refs.push(source);}
         Ok(p)
+    }
+    fn read_native_context(&self)->Result<Option<sensiblaw_proof_search_loop::factory_cycle::ContextSlice>,String>{
+        self.native_context.as_ref().map(|c| {
+            let receipt=c.read()?;
+            serde_json::from_value(receipt["context"].clone()).map_err(|_|"invalid native context slice".into())
+        }).transpose()
     }
     pub fn orient(&self,state:&Campaign)->Result<Vec<WorkProposal>,String>{
         if state.objective_ref!=self.objective_ref||state.policy_ref!=self.policy_ref {
@@ -108,7 +126,9 @@ impl LeadConfig {
             return Ok(vec![]);
         }
         let base=git_revision(&self.project_git,&self.base_ref)?;
-        plan.proposals.into_iter().map(|p|self.materialize(p,&revision,&base)).collect()
+        if self.native_context.as_ref().is_some_and(|c|c.consumer_ref!=state.frontier.consumer_ref){return Err("native context consumer mismatch".into());}
+        let native=self.read_native_context()?;
+        plan.proposals.into_iter().map(|p|self.materialize(p,&revision,&base,native.as_ref())).collect()
     }
     fn exact_contract(&self,key:&AttemptKey,p:&WorkProposal)->Result<String,String>{
         if key.objective!=self.objective_ref||key.policy!=self.policy_ref||
@@ -126,7 +146,8 @@ impl LeadConfig {
         if plan.frontier_ref!=key.frontier {return Err("stale plan frontier".into());}
         let mut matches=plan.proposals.into_iter().filter(|q|q.candidate.move_.move_ref==key.action);
         let q=matches.next().ok_or("task missing from committed plan")?;
-        if matches.next().is_some()||self.materialize(q,&c.plan_revision,&base)?!=*p {
+        let native=self.read_native_context()?;
+        if matches.next().is_some()||self.materialize(q,&c.plan_revision,&base,native.as_ref())?!=*p {
             return Err("ambiguous or altered lead contract".into());
         }
         let bytes=serde_json::to_vec(&(key,p)).map_err(|_|"contract encoding failed")?;
