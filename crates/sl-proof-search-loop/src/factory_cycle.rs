@@ -452,11 +452,11 @@ mod tests {
     }
     struct Ports { calls:usize, reconciles:usize, fail_first:bool, unknown:bool,
         wrong_artifact:bool, self_check:bool, incomplete_context:bool, feedback_seen:bool,
-        async_launch:bool, wrong_operation:bool, reconcile_unknown:bool }
+        async_launch:bool, wrong_operation:bool, reconcile_unknown:bool, no_payment:bool }
     impl Default for Ports {
         fn default()->Self{Self{calls:0,reconciles:0,fail_first:false,unknown:false,
             wrong_artifact:false,self_check:false,incomplete_context:false,feedback_seen:false,
-            async_launch:false,wrong_operation:false,reconcile_unknown:false}}
+            async_launch:false,wrong_operation:false,reconcile_unknown:false,no_payment:false}}
     }
     fn observe(p:&Prepared)->Observation {
         Observation{operation:None,key:p.key.clone(),artifact_ref:"mesh-or-code:revision".into(),
@@ -508,7 +508,7 @@ mod tests {
                 verifier_ref:if self.self_check {"actor"}else{"referee"}.into(),
                 receipt_ref:format!("check:{}",p.key.attempt),
                 status:if rejected {CheckStatus::Refuted}else{CheckStatus::Verified},
-                satisfied_targets:if rejected {vec![]}else{p.proposal.candidate.target_residual_refs.clone()}})
+                satisfied_targets:if rejected || self.no_payment {vec![]}else{p.proposal.candidate.target_residual_refs.clone()}})
         }
     }
     #[test]
@@ -586,6 +586,22 @@ mod tests {
         p.wrong_operation=false;
         assert_eq!(run(&mut j,&mut p,10),Ok(Stop::Frontier(ResearchTermination::ClosedCandidate)));
         assert_eq!((p.calls,p.reconciles,j.state.accepted_cycles),(1,3,1));
+    }
+
+
+    #[test]
+    fn known_operation_poll_continues_without_resend(){
+        let mut j=initial(1);let mut p=Ports{async_launch:true,..Ports::default()};
+        assert_eq!(run_poll_known(&mut j,&mut p,10,std::time::Duration::ZERO),
+            Ok(Stop::Frontier(ResearchTermination::ClosedCandidate)));
+        assert_eq!((p.calls,p.reconciles,j.state.accepted_cycles),(1,1,1));
+    }
+    #[test]
+    fn verified_without_residual_payment_does_not_count(){
+        let mut j=initial(1);let mut p=Ports{no_payment:true,..Ports::default()};
+        assert_eq!(run(&mut j,&mut p,3),Ok(Stop::Budget));
+        assert_eq!(j.state.accepted_cycles,0);
+        assert_eq!(j.state.frontier.residuals[0].status,ResidualStatus::Open);
     }
 
     #[test]
