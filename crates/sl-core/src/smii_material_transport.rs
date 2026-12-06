@@ -137,7 +137,7 @@ impl Surface {
         }
         if !area.is_finite() || area<=0.0 || !volume.is_finite() { return Err(Error::NonFinite); }
         let centre=checked(mul(first,1.0/area))?;
-        let covariance=std::array::from_fn(|i|std::array::from_fn(|j|second[i][j]/area-centre[i]*centre[j]));
+        let covariance: [[f64;3];3]=std::array::from_fn(|i|std::array::from_fn(|j|second[i][j]/area-centre[i]*centre[j]));
         let trace=(0..3).map(|i|covariance[i][i]).sum::<f64>();
         if !trace.is_finite() || trace<=0.0 { return Err(Error::NonFinite); }
         let trace_ratio=covariance.iter().flatten().map(|x| (x/trace).powi(2)).sum::<f64>();
