@@ -271,7 +271,7 @@ pub fn run(args:&[String])->Result<(),String>{
             let first=first.parse::<usize>().map_err(|_|"invalid first window ordinal")?;
             let limit=limit.parse::<usize>().map_err(|_|"invalid reference page limit")?;
             let config=load_database_config(None).map_err(|e|e.to_string())?;
-            let report=sensiblaw_pg_source_store::with_native_source_report_window_reader(&config,revision,parser_run,consumer,
+            let report=sensiblaw_pg_source_store::with_native_source_report_reference_reader(&config,revision,parser_run,consumer,
                 |reader|sensiblaw_proof_search_loop::source_report_manifest::verify_native_source_report_reference_page(
                     std::path::Path::new(path),expected,revision,parser_run,consumer,first,limit,reader))?;
             print_json(&report)

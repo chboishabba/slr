@@ -6637,10 +6637,52 @@ fn project_recorded_source_predicates_on_tx(tx:&mut postgres::Transaction<'_>,
     let bounds=crate::numeric_pnf_source_bridge::byte_boundaries(text);
     project_recorded_source_predicates_indexed_on_tx(tx,source_revision,parser_run,doc,source_sha,text,&bounds,historical,evidence,windowed)
 }
+// Borrowed only within the same read-only reference transaction.
+struct ReferencePnfGroup{
+    rows:Vec<postgres::Row>,
+    batches:BTreeMap<String,crate::PersistedCandidatePnfBatch>,
+}
+
+fn original_reference_batch_rows(tx:&mut postgres::Transaction<'_>,source_revision:&str,
+    parser_run:&str,selected:&Option<Vec<String>>)->Result<Vec<postgres::Row>,NativeNumericAuditError>{
+    Ok(tx.query("SELECT b.batch_ref,b.exact_span_ref,s.literal_text,s.document_ref,
+            s.exact_span_ref,s.candidate_only,s.creates_semantic_authority,
+            s.applicability_promoted,s.claim_truth_promoted
+        FROM pnf.statement_candidate_batch b JOIN corpus.source_statement s ON s.statement_ref=b.statement_ref
+        WHERE s.source_revision_ref=$1 AND b.parser_receipt_ref='db-parser:'||$2||':'||b.exact_span_ref
+          AND ($3::text[] IS NULL OR b.exact_span_ref=ANY($3::text[]))
+        ORDER BY b.batch_ref",&[&source_revision,&parser_run,selected])?)
+}
+
+fn reference_pnf_group(tx:&mut postgres::Transaction<'_>,revision:&str,parser_run:&str,
+    evidence:&crate::OriginalNativeNumericEvidence)->Result<ReferencePnfGroup,NativeNumericAuditError>{
+    let selected=Some(evidence.parser_regions.iter().map(|r|r.region_ref.clone()).collect());
+    let rows=original_reference_batch_rows(tx,revision,parser_run,&selected)?;
+    let refs=rows.iter().map(|r|r.get::<_,String>(0)).collect::<Vec<_>>();
+    if refs.iter().collect::<BTreeSet<_>>().len()!=refs.len(){return Err(NativeNumericAuditError::ForeignSource);}
+    let mut batches=BTreeMap::new();
+    for chunk in refs.chunks(128){
+        let (loaded,_)=crate::candidate_pnf_store::load_candidate_pnf_batches_with_client(&mut *tx,chunk)
+            .map_err(|_|NativeNumericAuditError::ForeignSource)?;
+        if loaded.len()!=chunk.len()||chunk.iter().any(|id|!loaded.contains_key(id)){
+            return Err(NativeNumericAuditError::ForeignSource);}
+        batches.extend(loaded);
+    }
+    Ok(ReferencePnfGroup{rows,batches})
+}
+
 fn project_recorded_source_predicates_indexed_on_tx(tx:&mut postgres::Transaction<'_>,
     source_revision:&str,parser_run:&str,doc:&str,source_sha:&str,text:&str,bounds:&[usize],
     historical:Option<(&str,&str,&str)>,evidence:&crate::OriginalNativeNumericEvidence,
     windowed:bool)->Result<serde_json::Value,NativeNumericAuditError>{
+    project_recorded_source_predicates_with_group(tx,source_revision,parser_run,doc,source_sha,text,bounds,
+        historical,evidence,windowed,None)
+}
+
+fn project_recorded_source_predicates_with_group(tx:&mut postgres::Transaction<'_>,
+    source_revision:&str,parser_run:&str,doc:&str,source_sha:&str,text:&str,bounds:&[usize],
+    historical:Option<(&str,&str,&str)>,evidence:&crate::OriginalNativeNumericEvidence,
+    windowed:bool,group:Option<&ReferencePnfGroup>)->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::json;
     let progress=sensiblaw_core::progress::Progress::new("persisted-pnf-source-read","regions",None);
     let bad=||NativeNumericAuditError::ForeignSource;
@@ -6648,13 +6690,14 @@ fn project_recorded_source_predicates_indexed_on_tx(tx:&mut postgres::Transactio
     let regions=evidence.parser_regions.iter().map(|r|(r.region_ref.as_str(),r)).collect::<BTreeMap<_,_>>();
     if regions.len()!=evidence.parser_regions.len(){return Err(bad());}
     let selected:Option<Vec<String>>=windowed.then(||regions.keys().map(|r|(*r).to_owned()).collect());
-    let rows=tx.query("SELECT b.batch_ref,b.exact_span_ref,s.literal_text,s.document_ref,
-            s.exact_span_ref,s.candidate_only,s.creates_semantic_authority,
-            s.applicability_promoted,s.claim_truth_promoted
-        FROM pnf.statement_candidate_batch b JOIN corpus.source_statement s ON s.statement_ref=b.statement_ref
-        WHERE s.source_revision_ref=$1 AND b.parser_receipt_ref='db-parser:'||$2||':'||b.exact_span_ref
-          AND ($3::text[] IS NULL OR b.exact_span_ref=ANY($3::text[]))
-        ORDER BY b.batch_ref",&[&source_revision,&parser_run,&selected])?;
+    let owned;
+    let rows:Vec<&postgres::Row>=if let Some(group)=group{
+        if !windowed{return Err(bad());}
+        group.rows.iter().filter(|r|regions.contains_key(r.get::<_,String>(1).as_str())).collect()
+    }else{
+        owned=original_reference_batch_rows(tx,source_revision,parser_run,&selected)?;
+        owned.iter().collect()
+    };
     // Empty recorded batch universe is an explicit coverage hold, not absence.
     if bounds.first()!=Some(&0)||bounds.last()!=Some(&text.len()){return Err(bad());}
     let mut refs=Vec::new();let mut region_for_batch=BTreeMap::new();let mut represented=BTreeSet::new();
@@ -6674,7 +6717,10 @@ fn project_recorded_source_predicates_indexed_on_tx(tx:&mut postgres::Transactio
     let mut factor_count=0usize;let mut old_head_count=0usize;
     progress.phase("complete-persisted-pnf-checked-incidence","batches",Some(refs.len()),0,"bulk reopen, original parser direct-child projection");
     for chunk in refs.chunks(128){
-        let (mut batches,_)=crate::candidate_pnf_store::load_candidate_pnf_batches_with_client(&mut *tx,chunk).map_err(|_|bad())?;
+        let mut batches=if let Some(group)=group{
+            chunk.iter().map(|id|Ok((id.clone(),group.batches.get(id).ok_or_else(bad)?.clone())))
+                .collect::<Result<BTreeMap<_,_>,NativeNumericAuditError>>()?
+        }else{crate::candidate_pnf_store::load_candidate_pnf_batches_with_client(&mut *tx,chunk).map_err(|_|bad())?.0};
         for id in chunk{
             let batch=batches.remove(id).ok_or_else(bad)?;
             if !batch.candidate_only||batch.semantic_admission_paid||batch.proposition_support_paid||
@@ -7149,12 +7195,12 @@ pub(crate) fn native_source_report_window_on_tx(tx:&mut postgres::Transaction<'_
     let bad=||NativeNumericAuditError::ForeignSource;
     if !(1..=64).contains(&count){return Err(NativeNumericAuditError::SourcePolicy);}
     let evidence=snapshot.restrict(tx,None,Some((first,count))).map_err(|_|bad())?;
-    native_source_report_window_from_evidence(tx,revision,parser_run,consumer,snapshot,first,count,&evidence)
+    native_source_report_window_from_evidence(tx,revision,parser_run,consumer,snapshot,first,count,&evidence,None)
 }
 
 fn native_source_report_window_from_evidence(tx:&mut postgres::Transaction<'_>,revision:&str,
     parser_run:&str,consumer:&str,snapshot:&crate::numeric_pnf_source_bridge::PreparedOriginalParserSnapshot,
-    first:usize,count:usize,evidence:&crate::OriginalNativeNumericEvidence)
+    first:usize,count:usize,evidence:&crate::OriginalNativeNumericEvidence,group:Option<&ReferencePnfGroup>)
     ->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::json;
     let bad=||NativeNumericAuditError::ForeignSource;
@@ -7164,7 +7210,7 @@ fn native_source_report_window_from_evidence(tx:&mut postgres::Transaction<'_>,r
     let selected=evidence.parser_regions.iter().map(|r|json!({
         "region_ref":r.region_ref,"compilation_key":r.compilation_key,"span":[r.start_char,r.end_char]
     })).collect::<Vec<_>>();
-    let mut relations=project_recorded_source_predicates_indexed_on_tx(tx,revision,parser_run,doc,sha,text,&snapshot.bounds,None,evidence,true)?;
+    let mut relations=project_recorded_source_predicates_with_group(tx,revision,parser_run,doc,sha,text,&snapshot.bounds,None,evidence,true,group)?;
     let mut names=project_original_source_name_demands_indexed(evidence,text,&snapshot.bounds,revision,parser_run,consumer)?;
     names["full_document_parser_coverage"]=json!(false);
     let window=json!({"schema":"slr.source-report-window.v1","first_region":first,
@@ -7218,6 +7264,22 @@ pub fn with_native_source_report_window_reader<T>(config:&crate::DatabaseConfig,
     parser_run:&str,consumer:&str,
     consume:impl FnOnce(&mut dyn FnMut(usize,usize)->Result<serde_json::Value,String>)->Result<T,String>)
     ->Result<T,String>{
+    with_native_source_report_reader_mode(config,revision,parser_run,consumer,false,consume)
+}
+
+/// Sequential reference audit only: prefetching unrelated regions must not
+/// expand the failure scope of the ordinary selective query reader.
+pub fn with_native_source_report_reference_reader<T>(config:&crate::DatabaseConfig,revision:&str,
+    parser_run:&str,consumer:&str,
+    consume:impl FnOnce(&mut dyn FnMut(usize,usize)->Result<serde_json::Value,String>)->Result<T,String>)
+    ->Result<T,String>{
+    with_native_source_report_reader_mode(config,revision,parser_run,consumer,true,consume)
+}
+
+fn with_native_source_report_reader_mode<T>(config:&crate::DatabaseConfig,revision:&str,
+    parser_run:&str,consumer:&str,reference_prefetch:bool,
+    consume:impl FnOnce(&mut dyn FnMut(usize,usize)->Result<serde_json::Value,String>)->Result<T,String>)
+    ->Result<T,String>{
     if consumer.trim().is_empty(){return Err("empty consumer".into());}
     let mut db=Client::connect(config.database_url(),NoTls).map_err(|e|e.to_string())?;
     let mut tx=db.transaction().map_err(|e|e.to_string())?;
@@ -7228,20 +7290,22 @@ pub fn with_native_source_report_window_reader<T>(config:&crate::DatabaseConfig,
         // Retain at most four adjacent original windows, all validated in
         // the same transaction. Reconstruct each window's exact local
         // residuals, not the group's aggregate coverage metadata.
-        let mut group:Option<(usize,crate::OriginalNativeNumericEvidence)>=None;
+        let mut group:Option<(usize,crate::OriginalNativeNumericEvidence,ReferencePnfGroup)>=None;
         let mut reader=|first:usize,count:usize|->Result<serde_json::Value,String>{
             let total=snapshot.inventory.len();
-            if count!=64||total<=64||first>=total{
+            if !reference_prefetch||count!=64||total<=64||first>=total{
                 return native_source_report_window_on_tx(&mut tx,revision,parser_run,consumer,&snapshot,first,count)
                     .map_err(|e|e.to_string());
             }
             let end=first.saturating_add(count).min(total);
-            if !group.as_ref().is_some_and(|(start,e)|first>=*start&&end<=*start+e.parser_regions.len()){
-                group=Some((first,snapshot.reference_group(&mut tx,first,256).map_err(|e|e.to_string())?));
+            if !group.as_ref().is_some_and(|(start,e,_)|first>=*start&&end<=*start+e.parser_regions.len()){
+                let checked=snapshot.reference_group(&mut tx,first,256).map_err(|e|e.to_string())?;
+                let batches=reference_pnf_group(&mut tx,revision,parser_run,&checked).map_err(|e|e.to_string())?;
+                group=Some((first,checked,batches));
             }
-            let (start,all)=group.as_ref().ok_or("missing checked reference group")?;
+            let (start,all,batches)=group.as_ref().ok_or("missing checked reference group")?;
             let evidence=reference_window_evidence(all,first-*start,end-*start)?;
-            native_source_report_window_from_evidence(&mut tx,revision,parser_run,consumer,&snapshot,first,count,&evidence)
+            native_source_report_window_from_evidence(&mut tx,revision,parser_run,consumer,&snapshot,first,count,&evidence,Some(batches))
                 .map_err(|e|e.to_string())
         };
         consume(&mut reader)?
