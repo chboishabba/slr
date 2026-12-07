@@ -44,11 +44,12 @@ fn main()->Result<(),String>{
             let budget:u64=args.get(4).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
             let mut s=Go::new(n,komi2).map_err(|e|format!("{e:?}"))?;
             let target=if cmd=="go-capture"{Some(args.get(5).ok_or(usage)?.parse::<usize>().map_err(|_|"invalid target")?)}else{None};
-            for token in &args[if target.is_some(){6}else{5}..]{
+            let offset=if target.is_some(){6}else{5};
+            for token in &args[offset..]{
                 let m=if token=="pass"{Move::Pass}else{Move::Place(token.parse().map_err(|_|"invalid row-major point")?)};
                 s.play(m).map_err(|e|format!("illegal move {token}: {e:?}"))?;
             }
-            println!("scope=positional superko, pass-exempt, no suicide, two-pass raw area; finite horizon; score units=half points");
+            println!("scope=positional superko, pass-exempt, no suicide, two-pass raw area; finite horizon; score units={}",if target.is_some(){"binary first-capture"}else{"half points"});
             if let Some(target)=target{
                 use sl_game_kernel::go::CaptureQuery;
                 let q=CaptureQuery::new(s,target).ok_or("capture target must be occupied")?;
