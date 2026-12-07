@@ -302,7 +302,7 @@ pub fn nominate_native_registered_demand(config:&DatabaseConfig,c:&str,g:&str,op
 // receiver use the same source incidence and immutable nomination anti-join.
 // Plain provider keys are only candidates; exact RDF revision is checked
 // by nominate_one_live_on_anchor before any nomination can be written.
-const REGISTERED_CATCHUP_CANDIDATE:&str=r#"
+pub(crate) const REGISTERED_CATCHUP_CANDIDATE:&str=r#"
     d.consumer_ref=anchor.consumer_ref AND o.is_open
     AND NOT EXISTS(SELECT 1 FROM execution.slr_source_report_registered_work w
       WHERE w.consumer_ref=anchor.consumer_ref AND w.campaign_ref=anchor.campaign_ref
