@@ -92,3 +92,6 @@ mod tests{
         assert!(c.total_error_upper>0.);
     }
 }
+
+/// Generation-bound sparse numerical consumer certificates.
+pub mod persistent;
