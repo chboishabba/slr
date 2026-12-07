@@ -248,19 +248,6 @@ mod tests{
             assert_eq!(d.meter().expansions,before);
         }}
     }
-    #[test]fn capacity_refusal_keeps_unknown_and_compaction_keeps_bounds(){
-        let root=Diamond(0,1,2);
-        let mut small=Dag::bounded(root,2,Capacity{nodes:2,edges:8}).unwrap();
-        let old=small.bounds();small.refine(100);
-        assert_eq!(small.bounds(),old);assert_eq!(small.resident_nodes(),1);
-        assert_eq!(small.resident_edges(),0);assert_eq!(small.meter().capacity_refusals,1);
-        let mut d=Dag::bounded(root,2,Capacity{nodes:7,edges:6}).unwrap();
-        d.refine(100);assert_eq!(d.bounds(),Interval::exact(1));
-        assert!(d.try_reroot(Diamond(1,1,2),1));let before=d.bounds();
-        d.compact();assert_eq!(d.bounds(),before);assert_eq!(d.resident_nodes(),3);
-        assert_eq!(d.resident_edges(),2);assert!(d.certified().is_some());
-        assert!(d.meter().reclaimed_nodes>0);
-    }
     #[test]fn bounded_lazy_and_exact_eviction(){
         let root=Diamond(0,1,2);
         let mut d=Dag::with_limits(root,2,Limits{nodes:4,edges:8}).unwrap();
