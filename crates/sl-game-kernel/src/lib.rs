@@ -9,6 +9,9 @@ pub const LIMIT: i32 = 1_000_000;
 pub struct Interval { lo: i32, hi: i32 }
 impl Interval {
     pub const UNKNOWN: Self = Self { lo: -LIMIT, hi: LIMIT };
+    pub fn unknown(limit:i32)->Self {
+        assert!((1..=LIMIT).contains(&limit)); Self{lo:-limit,hi:limit}
+    }
     pub fn exact(v: i32) -> Self {
         assert!((-LIMIT..=LIMIT).contains(&v), "score outside declared range");
         Self { lo: v, hi: v }
@@ -25,6 +28,8 @@ impl Interval {
 /// scores lie within LIMIT. Max/min are in a single fixed payoff perspective.
 pub trait Game: Sized {
     type Move: Clone;
+    // Uniform score bound over every descendant of this game instance.
+    fn score_limit(&self)->i32 { LIMIT }
     fn maximizing(&self) -> bool;
     fn terminal(&self) -> Option<i32>;
     fn evaluate(&self) -> i32;
@@ -36,17 +41,17 @@ pub struct Meter { pub visited: u64, pub generated: u64, pub deferred: u64 }
 fn visit<G: Game>(s: &G, depth: u16, budget: u64, meter: &mut Meter) -> Interval {
     if meter.visited >= budget {
         meter.deferred += 1;
-        return Interval::UNKNOWN;
+        return Interval::unknown(s.score_limit());
     }
     meter.visited += 1;
-    if let Some(v) = s.terminal() { return Interval::exact(v); }
-    if depth == 0 { return Interval::exact(s.evaluate()); }
+    if let Some(v) = s.terminal() { assert!((-s.score_limit()..=s.score_limit()).contains(&v)); return Interval::exact(v); }
+    if depth == 0 { let v=s.evaluate(); assert!((-s.score_limit()..=s.score_limit()).contains(&v)); return Interval::exact(v); }
     let moves = s.moves();
     meter.generated += moves.len() as u64;
     let mut out = None::<Interval>;
     for m in moves {
         let b = if meter.visited >= budget {
-            meter.deferred += 1; Interval::UNKNOWN
+            meter.deferred += 1; Interval::unknown(s.score_limit())
         } else { visit(&s.successor(&m), depth-1, budget, meter) };
         out = Some(match out { Some(a) => a.join(b,s.maximizing()), None => b });
     }
@@ -71,7 +76,7 @@ pub fn analyze<G: Game>(s: &G, depth: u16, budget: u64) -> Report<G::Move> {
     meter.generated = moves.len() as u64;
     for m in moves {
         let b = if meter.visited >= budget {
-            meter.deferred += 1; Interval::UNKNOWN
+            meter.deferred += 1; Interval::unknown(s.score_limit())
         } else { visit(&s.successor(&m),depth-1,budget,&mut meter) };
         alternatives.push((m,b));
     }
