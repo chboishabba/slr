@@ -48,7 +48,7 @@ fn run(input:&mut impl BufRead,out:&mut impl Write)->R<()>{
     let n:usize=field(&mut s)?.parse().map_err(|_|"width")?;
     exact_end(&mut s)?;
     if n==0||n%8!=0||n>400000{return Err("invalid width".into())}
-    let cert={
+    let mut cert={
         let x=vector(input,n,"X")?;let w=vector(input,n,"W")?;
         Certificate::issue(g,&x,&w).map_err(str::to_string)?
     };
@@ -58,7 +58,23 @@ fn run(input:&mut impl BufRead,out:&mut impl Write)->R<()>{
         let raw=line(input)?;let mut s=raw.split_whitespace();
         let op=field(&mut s)?;
         if op=="CLOSE"{exact_end(&mut s)?;return output(out,"CLOSED")}
-        if op!="QUERY"{return Err("expected QUERY".into())}
+        if op=="ADVANCE"{
+            let previous=generation(&mut s)?;let next=generation(&mut s)?;
+            let mask:u8=field(&mut s)?.parse().map_err(|_|"changed mask")?;
+            exact_end(&mut s)?;
+            if mask>15{return Err("invalid changed mask".into())}
+            let changed=std::array::from_fn(|p| mask&(1<<p)!=0);
+            let successor=cert.advance(&previous,next,changed,|p|{
+                output(out,&format!("REPLACE {p}")).map_err(|_|"replacement write")?;
+                let x=vector(input,n/4,"X").map_err(|_|"replacement x")?;
+                let w=vector(input,n/4,"W").map_err(|_|"replacement w")?;
+                Ok((x,w))
+            }).map_err(str::to_string)?;
+            cert=successor;
+            output(out,"ADVANCED")?;
+            continue
+        }
+        if op!="QUERY"{return Err("expected QUERY or ADVANCE".into())}
         let now=generation(&mut s)?;let tolerance=float(field(&mut s)?)?;
         exact_end(&mut s)?;
         let decision=cert.evaluate(&now,tolerance,|p|{
@@ -92,5 +108,19 @@ mod tests{
         assert!(s.contains("OPEN 2\n"));assert_eq!(s.matches("OPEN ").count(),1);
         assert!(s.contains(&format!("PASS {}",bits(31.))));
         assert!(s.ends_with("CLOSED\n"));
+    }
+
+    #[test] fn session_replaces_only_declared_sector(){
+        let g=format!("{} {} 1 2","03".repeat(32),"09".repeat(32));
+        let next=format!("{} {} 2 2","03".repeat(32),"09".repeat(32));
+        let row=|tag:&str,x:&[f64]|format!("{} {}\n",tag,x.iter().map(|&v|bits(v)).collect::<Vec<_>>().join(" "));
+        let input=format!("ISSUE {g} 8\n{}{}ADVANCE {g} {next} 4\n{}{}QUERY {next} {}\n{}{}CLOSE\n",
+            row("X",&[0.,0.,0.,0.,2.,3.,0.,0.]),row("W",&[1.;8]),
+            row("X",&[6.,7.]),row("W",&[1.,1.]),bits(1e-8),row("X",&[6.,7.]),row("W",&[1.,1.]));
+        let mut out=vec![];run(&mut input.as_bytes(),&mut out).unwrap();
+        let s=String::from_utf8(out).unwrap();
+        assert!(s.contains("REPLACE 2\nADVANCED\nOPEN 2\n"));
+        assert_eq!(s.matches("REPLACE ").count(),1);
+        assert!(s.contains(&format!("PASS {}",bits(13.))));
     }
 }
