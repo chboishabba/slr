@@ -1,10 +1,13 @@
+#[cfg(feature="allocation-telemetry")]
 mod alloc_meter;
+#[cfg(feature="allocation-telemetry")]
 #[global_allocator]
 static ALLOCATOR:alloc_meter::Metered=alloc_meter::Metered;
 use std::str::FromStr;
 use sl_game_kernel::{frontier::Frontier,dag::{Dag,Limits,ResourceConfig},chess_adapter::perft,sudoku::Sudoku,history::{HistoryChess,Session},frame::{Frame,Snapshot,Receiver,Delta,read_next}};
 use chess::Board;
 fn main()->Result<(),String>{
+    #[cfg(feature="allocation-telemetry")]
     let _allocator_report=alloc_meter::Report(std::env::var("DASHI_GAME_ALLOC_TELEMETRY").as_deref()==Ok("1"));
     let args:Vec<String>=std::env::args().skip(1).collect();
     let usage="perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
