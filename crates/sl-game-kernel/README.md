@@ -1,0 +1,30 @@
+# DASHI native game kernel (2026-12-08)
+
+Johl Brown / DASHI programme; reference chess move generation by Jordan Bray's chess crate 3.2.0 (https://docs.rs/chess/3.2.0/chess/). This is an isolated SLR Rust crate, intentionally not yet added to the parent workspace/lockfile. No new Python product semantics. Related branches: [formal consumer](https://github.com/chboishabba/dashi_agda/tree/research/dashi-game-kernel-20261208), [RTX consumer roadmap](https://github.com/chboishabba/dashiRTX/tree/research/dashi-game-kernel-20261208).
+
+## Source-written
+- Shared Game interface, exact finite-horizon score range, budgeted baseline and persistent optimistic interval frontier. Each expansion charges one visited node and records child generation separately; neither is a wall-clock bound. A bound refers only to the declared rules, horizon and leaf evaluator. Unknown alternatives retain their full range.
+- Demand selection excludes children unable to change the parent value; a certified move is horizon-optimal (ties allowed). No uncalibrated neural bounds. Retained nodes support repeated refine calls without restarting.
+- Query-keyed observation retention checks exact stored dependency values. Producer completeness is a distinct proof obligation. Countercontrol: omitted castling coordinate produces an invalid retention.
+- Exact 8x8 quadtree partition / dirty mask; spatial locality alone is not adequacy.
+- Chess library-backed legal transitions, material/checkmate/stalemate evaluation, perft, castling collision, finite-horizon CLI. No history-dependent draw, UCI, custom legal generator or full FIDE terminal implementation yet.
+- Sudoku: validation, MRV branching, bounded existential search, acquired solution witness. No uniqueness proof or incremental constraint propagation yet.
+
+## Acceptance and next controlling welds
+1. Run exact-head Agda and Rust checks; generate and pin dependency lockfile, verify dependency licensing/source, then join parent workspace.
+2. Native reference tests: start perft through d4 and Kiwipete through d3; add special moves, invalid states, full history and reversible transaction tests. Independent Stockfish differential; current adapter uses an external rules library.
+3. Extend finite frontier to exact state/horizon/history transpositions and dependency-indexed observer reopening. Formalize min/max interval induction and selection completeness, then actual Rust refinement correspondence. Current Agda source proves the castling projection collision in a rule fixture and strict dominance, not the full Rust implementation.
+4. Actual Sudoku uniqueness and native incremental row/column/box incidence; Go rule/ko/scoring identity.
+5. Native frame ABI to dashiRTX: producer state/parent/query identity, complete dependency values, changed mask, exact-vs-heuristic flag, acquisition meter and payload. Reject stale frames. No rendering code in this crate; no parallel rules in RTX.
+6. Integrate spectral/LILA scoring only after exactness; evaluate matched cost and strength against dense search and Stockfish. GPU execution not attempted.
+
+## Local verification boundary
+Independent Python finite models: 10,000 baseline max/min interval/budget cases, 10,000 retained-frontier cases, one extremal early-stop and 21 quadtree partition cases passed. These were equivalent finite controls, NOT execution of the committed Rust or Agda. cargo, rustc and agda unavailable. Native perft, Sudoku adapter, frame integration, performance and UCI remain unaccepted.
+
+Planned native checks (once compilers and dependency closure available):
+```sh
+cargo test --manifest-path crates/sl-game-kernel/Cargo.toml
+cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- perft 4
+cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- chess 3 10000
+```
+No GitHub CI or GPU run requested or claimed.
