@@ -6,6 +6,7 @@ pub mod frontier;
 pub mod history;
 pub mod frame;
 pub mod memo;
+pub mod view;
 pub mod go;
 
 pub const LIMIT: i32 = 1_000_000;
