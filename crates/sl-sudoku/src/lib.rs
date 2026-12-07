@@ -4,6 +4,7 @@
 mod hall;
 mod spectral;
 pub mod masked;
+pub mod phase;
 pub use spectral::{spectral_dimensions, spectral_energy, Spectrum};
 pub use hall::HallWork;
 
