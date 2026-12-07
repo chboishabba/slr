@@ -23,7 +23,7 @@ impl Color { fn other(self)->Self {match self {Self::Black=>Self::White,Self::Wh
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Move { Place(usize), Pass }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Error { Size, Komi, Terminal, OutOfBounds, Occupied, Suicide, Repetition, WrongReceipt }
+pub enum Error { Size, Komi, Terminal, OutOfBounds, Occupied, Suicide, Repetition, WrongReceipt, StaleRegion }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Hash,Default)]
 struct Board { black:Bits, white:Bits }
 impl Board {
@@ -180,6 +180,29 @@ impl PassAlive {
             self.regions.iter().all(|r|fresh.regions.contains(r))
     }
 }
+/// One-placement geometric observation. Does NOT certify global legality:
+/// superko and terminal status are checked against the receiving state.
+#[derive(Clone,Debug)]
+pub struct RegionalMove {
+    n:usize, mover:Color, point:usize, support:Bits,
+    black:Bits,white:Bits,captured:Bits,
+}
+impl RegionalMove {
+    pub fn dependencies(&self)->Vec<usize>{self.support.points().collect()}
+    pub fn captures(&self)->Vec<usize>{self.captured.points().collect()}
+    pub fn admit(&self,s:&Go)->Result<(),Error>{
+        if s.n!=self.n||s.turn!=self.mover||
+            s.board.black.minus(s.board.black.minus(self.support))!=self.black||
+            s.board.white.minus(s.board.white.minus(self.support))!=self.white{
+            return Err(Error::StaleRegion);
+        }
+        if s.passes>=2{return Err(Error::Terminal);}
+        let mut b=s.board;b.stones_mut(self.mover).add(self.point);
+        let enemy=self.mover.other();*b.stones_mut(enemy)=b.stones(enemy).minus(self.captured);
+        if s.history.contains(b){return Err(Error::Repetition);}
+        Ok(())
+    }
+}
 /// Opaque exact inverse delta. The receiver checks the successor and lineage
 /// before consuming this receipt. A pass does not append repetition history.
 #[derive(Debug)]
@@ -254,9 +277,8 @@ impl Go {
                 board:transform_board(self.n,self.board,sym),seen:self.history.orbit[sym as usize].clone()}
         }).min().expect("eight symmetries")
     }
-    fn candidate(&self,m:Move)->Result<(Board,Bits),Error>{
-        if self.passes>=2{return Err(Error::Terminal);}
-        let Move::Place(p)=m else{return Ok((self.board,Bits::default()));};
+    /// Compute the local transition without admitting global history.
+    fn placement_geometry(&self,p:usize)->Result<(Board,Bits),Error>{
         if p>=self.n*self.n{return Err(Error::OutOfBounds);}
         if self.board.occupied().has(p){return Err(Error::Occupied);}
         let mut b=self.board;b.stones_mut(self.turn).add(p);
@@ -275,8 +297,26 @@ impl Go {
             if let Some(g)=self.groups.at(q){if g.color==self.turn{own=own.union(g.stones);}}
         }
         if liberties(self.n,b,own).empty(){return Err(Error::Suicide);}
+        Ok((b,captured))
+    }
+    fn candidate(&self,m:Move)->Result<(Board,Bits),Error>{
+        if self.passes>=2{return Err(Error::Terminal);}
+        let Move::Place(p)=m else{return Ok((self.board,Bits::default()));};
+        let (b,captured)=self.placement_geometry(p)?;
         if self.history.contains(b){return Err(Error::Repetition);}
         Ok((b,captured))
+    }
+    /// Exact geometry support = p, its neighbors, and each incident
+    /// chain's full support plus rim. External effects may change global
+    /// repetition, but cannot change this local capture/suicide calculation.
+    pub fn regional_move(&self,p:usize)->Result<RegionalMove,Error>{
+        let (_,captured)=self.placement_geometry(p)?;
+        let mut support=Bits::default();support.add(p);
+        for q in neighbors(self.n,p){support.add(q);
+            if let Some(g)=self.groups.at(q){support=support.union(g.stones).union(g.rim);}}
+        Ok(RegionalMove{n:self.n,mover:self.turn,point:p,support,
+            black:self.board.black.minus(self.board.black.minus(support)),
+            white:self.board.white.minus(self.board.white.minus(support)),captured})
     }
     pub fn play(&mut self,m:Move)->Result<Receipt,Error>{
         let (b,captured)=self.candidate(m)?;
@@ -466,6 +506,19 @@ mod tests{
         for &x in &boards{assert!(a.contains(x));assert!(Arc::ptr_eq(&a,&Seen::insert(&a,x)));}
         let mut absent=Board::default();absent.white.add(0);assert!(!a.contains(absent));
         let next=Seen::insert(&a,absent);assert!(next.contains(absent));assert!(!a.contains(absent));
+    }
+    #[test] fn local_geometry_reuse_rechecks_global_history(){
+        let mut a=Go::new(2,0).unwrap();let mut b=Go::new(2,0).unwrap();
+        for m in [Move::Pass,Move::Place(1)]{a.play(m).unwrap();}
+        for m in [Move::Place(0),Move::Place(1),Move::Place(2),Move::Pass,Move::Place(3),Move::Place(1)]{b.play(m).unwrap();}
+        let local=a.regional_move(0).unwrap();
+        assert_eq!(local.admit(&a),Ok(()));assert_eq!(local.admit(&b),Err(Error::Repetition));
+        let x=fixture(5,&[1,5,7],&[6],Color::Black);
+        let y=fixture(5,&[1,5,7],&[6,24],Color::Black);
+        let local=x.regional_move(11).unwrap();assert_eq!(local.captures(),vec![6]);
+        assert!(!local.dependencies().contains(&24));assert_eq!(local.admit(&y),Ok(()));
+        let z=fixture(5,&[1,5,7],&[6,11],Color::Black);
+        assert_eq!(local.admit(&z),Err(Error::StaleRegion));
     }
     #[test] fn retained_frontier_weld(){
         let s=Go::new(2,1).unwrap();let exact=crate::analyze(&s,3,10000);
