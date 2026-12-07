@@ -28,6 +28,7 @@ pub struct Metrics {
     pub joint_incidence_checks: u64,
     pub joint_inclusions: u64,
     pub joint_removed: u64,
+    pub joint_reopen_invalidations: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +183,13 @@ impl<'a> State<'a> {
         true
     }
     fn reopen(&mut self, cp: Checkpoint) {
+        // A restored p-only edge may invalidate a cached q→p inclusion even
+        // when q has unchanged support. Until reverse dependencies are stored,
+        // invalidate the complete joint observer cache on nontrivial rollback.
+        if self.trail.len()>cp.trail && !self.dirty_fibres.is_empty() {
+            self.metrics.joint_reopen_invalidations+=self.dirty_fibres.len() as u64;
+            self.dirty_fibres.fill(true);
+        }
         while self.selected.len() > cp.selected {
             let id = self.selected.pop().unwrap();
             for q in self.topo.cols[id] { self.covered[q] = false; }
