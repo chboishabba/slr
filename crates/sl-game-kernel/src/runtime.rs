@@ -2,7 +2,7 @@
 //! predecessor-bound frame and native spatial/nonlocal observer.
 //! Search nodes retain the original material/checkmate evaluator; attack
 //! overlays do not silently alter its semantics. Arena reclamation is open.
-use crate::{dag::Dag,frame::{Frame,Delta,Snapshot},history::{Action,HistoryChess,Session},
+use crate::{dag::{Dag,Limits,Stop},frame::{Frame,Delta,Snapshot},history::{Action,HistoryChess,Session},
     view::{BoardView,Refresh}};
 use chess::MoveGen;
 pub struct Transition{
@@ -15,16 +15,19 @@ pub struct Runtime{
 }
 impl Runtime{
     pub fn new(state:HistoryChess,stream:[u8;16],depth:u16)->Result<Self,String>{
+        Self::with_limits(state,stream,depth,Limits::default())
+    }
+    pub fn with_limits(state:HistoryChess,stream:[u8;16],depth:u16,limits:Limits)->Result<Self,String>{
         let frame=Frame::initial(stream,Snapshot::chess(&state));
         let mut view=BoardView::new();view.accept(frame.clone())?;
-        let dag=Dag::new(state.clone(),depth);
+        let dag=Dag::with_limits(state.clone(),depth,limits)?;
         Ok(Self{session:Session::new(state),actions:vec![],dag,view,frame,depth})
     }
     pub fn state(&self)->&HistoryChess{self.session.current()}
     pub fn frame(&self)->&Frame{&self.frame}
     pub fn view(&self)->&BoardView{&self.view}
     pub fn dag(&self)->&Dag<HistoryChess>{&self.dag}
-    pub fn refine(&mut self,budget:u64){self.dag.refine(budget);}
+    pub fn refine(&mut self,budget:u64)->Stop{self.dag.refine(budget)}
     pub fn set_horizon(&mut self,depth:u16){
         self.depth=depth;self.dag.reroot(self.session.current().clone(),depth);
     }
