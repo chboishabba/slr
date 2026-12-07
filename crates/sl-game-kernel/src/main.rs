@@ -1,9 +1,9 @@
 use std::str::FromStr;
-use sl_game_kernel::{frontier::Frontier,chess_adapter::perft,sudoku::Sudoku,history::{HistoryChess,Session},frame::{Frame,Snapshot,Receiver}};
+use sl_game_kernel::{frontier::Frontier,dag::Dag,chess_adapter::perft,sudoku::Sudoku,history::{HistoryChess,Session},frame::{Frame,Snapshot,Receiver,Delta,read_next}};
 use chess::Board;
 fn main()->Result<(),String>{
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="perft DEPTH [FEN] | chess DEPTH EXPANSIONS [FEN] | sudoku 81_DIGITS EXPANSIONS | go SIZE KOMI2 DEPTH EXPANSIONS [POINT|pass ...]";
+    let usage="perft DEPTH [FEN] | chess DEPTH EXPANSIONS [FEN] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go SIZE KOMI2 DEPTH EXPANSIONS [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     match cmd.as_str(){
         "perft"|"chess"=>{
@@ -18,7 +18,7 @@ fn main()->Result<(),String>{
                 let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
                 let state=if args.len()>offset{HistoryChess::from_fen(&args[offset..].join(" "))?}else{HistoryChess::start()};
                 println!("scope=finite-horizon material/checkmate; earlier history known={}",state.state_key().complete_history);
-                let mut f=Frontier::new(state,depth);f.refine(budget);
+                let mut f=Dag::new(state,depth);f.refine(budget);
                 println!("bounds={:?} meter={:?}",f.bounds(),f.meter());
                 for (m,b) in f.alternatives(){println!("{:?} {} {}",m,b.lower(),b.upper());}
                 if let Some(m)=f.certified(){println!("certified_horizon_action={:?}",m);}
@@ -37,7 +37,7 @@ fn main()->Result<(),String>{
                 let m=if token=="pass"{Move::Pass}else{Move::Place(token.parse().map_err(|_|"invalid row-major point")?)};
                 s.play(m).map_err(|e|format!("illegal move {token}: {e:?}"))?;
             }
-            let mut f=Frontier::new(s,depth);f.refine(budget);
+            let mut f=Dag::new(s,depth);f.refine(budget);
             println!("scope=positional superko, pass-exempt, no suicide, two-pass raw area; finite horizon; score units=half points");
             println!("bounds={:?} meter={:?}",f.bounds(),f.meter());
             for (m,b) in f.alternatives(){println!("{m:?} {} {}",b.lower(),b.upper());}
@@ -60,7 +60,9 @@ fn main()->Result<(),String>{
             println!("memo_cold bounds={:?} stats={:?} entries={} elapsed_us={}",cold,stats,memo.len(),t.elapsed().as_micros());
             let t=Instant::now();let (warm,stats)=memo.analyze(&state,depth,budget);
             println!("memo_warm bounds={:?} stats={:?} entries={} elapsed_us={}",warm,stats,memo.len(),t.elapsed().as_micros());
-            let bounds=[baseline.bounds,frontier.bounds(),cold,warm];
+            let t=Instant::now();let mut dag=Dag::new(state,depth);dag.refine(budget);
+            println!("dag bounds={:?} meter={:?} nodes={} elapsed_us={}",dag.bounds(),dag.meter(),dag.resident_nodes(),t.elapsed().as_micros());
+            let bounds=[baseline.bounds,frontier.bounds(),cold,warm,dag.bounds()];
             if bounds.iter().map(|b|b.lower()).max()>bounds.iter().map(|b|b.upper()).min(){
                 return Err("nonintersecting bounds for same horizon".into());
             }
@@ -73,10 +75,10 @@ fn main()->Result<(),String>{
             let mut s=HistoryChess::start();
             for m in &args[3..]{s=s.try_uci(m)?;}
             println!("repetitions={} end={:?}",s.repetitions(),s.end());
-            let mut f=Frontier::new(s,depth);f.refine(budget);
+            let mut f=Dag::new(s,depth);f.refine(budget);
             println!("bounds={:?} meter={:?} certified={:?}",f.bounds(),f.meter(),f.certified());
         }
-        "frames"=>{
+        "frames"|"delta-frames"=>{
             let id=args.get(1).ok_or(usage)?;
             if id.len()!=32 || !id.bytes().all(|b|b.is_ascii_hexdigit()){return Err("expected 32 hex digits".into());}
             let mut stream=[0;16];
@@ -88,8 +90,10 @@ fn main()->Result<(),String>{
             for m in &args[2..]{
                 if m=="undo"{if !s.undo(){return Err("cannot undo initial state".into());}}
                 else{s.uci(m)?;}
-                f=f.next(Snapshot::chess(s.current())).ok_or("sequence overflow")?;
-                f.write(&mut w).map_err(|e|e.to_string())?;
+                let next=f.next(Snapshot::chess(s.current())).ok_or("sequence overflow")?;
+                if cmd=="delta-frames"{Delta::between(&f,&next).and_then(|d|d.write(&mut w)).map_err(|e|e.to_string())?;}
+                else{next.write(&mut w).map_err(|e|e.to_string())?;}
+                f=next;
             }
         }
         "view-frames"=>{
@@ -97,7 +101,7 @@ fn main()->Result<(),String>{
             let mut reader=std::io::BufReader::new(std::io::stdin().lock());
             let mut view=sl_game_kernel::view::BoardView::new();let mut count=0;
             while !reader.fill_buf().map_err(|e|e.to_string())?.is_empty(){
-                let f=Frame::read(&mut reader).map_err(|e|e.to_string())?;
+                let f=read_next(&mut reader,view.current()).map_err(|e|e.to_string())?;
                 let r=view.accept(f)?;
                 if !view.dense_matches(){return Err("incremental/dense mismatch".into());}
                 let f=view.current().unwrap();
@@ -112,7 +116,7 @@ fn main()->Result<(),String>{
             let mut receiver=Receiver::new();
             let mut count=0u64;
             while !reader.fill_buf().map_err(|e|e.to_string())?.is_empty(){
-                let f=Frame::read(&mut reader).map_err(|e|e.to_string())?;
+                let f=read_next(&mut reader,receiver.current()).map_err(|e|e.to_string())?;
                 receiver.accept(f)?;
                 count+=1;
             }
@@ -125,7 +129,7 @@ fn main()->Result<(),String>{
             let mut cells=[0;81];for (i,c) in chars.iter().enumerate(){cells[i]=*c-b'0';}
             let s=Sudoku::new(cells).ok_or("invalid givens")?;
             let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
-            let mut f=Frontier::new(s,81);f.refine(budget);
+            let mut f=Dag::new(s,81);f.refine(budget);
             println!("existential_bounds={:?} meter={:?}",f.bounds(),f.meter());
             if f.bounds().lower()==1 {
                 if let Some(w)=f.certified_leaf(){
