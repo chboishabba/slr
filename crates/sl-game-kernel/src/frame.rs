@@ -100,7 +100,7 @@ pub struct Receiver{current:Option<Frame>}
 impl Receiver{
     pub fn new()->Self{Self{current:None}}
     pub fn current(&self)->Option<&Frame>{self.current.as_ref()}
-    pub fn accept(&mut self,frame:Frame)->Result<(),&'static str>{
+    pub fn validate(&self,frame:&Frame)->Result<(),&'static str>{
         if !frame.snapshot.valid(){return Err("invalid snapshot");}
         match &self.current{
             None=>if frame.seq!=0||frame.parent.is_some()||frame.dirty!=u64::MAX||!frame.metadata_dirty{
@@ -115,7 +115,10 @@ impl Receiver{
                 }
             }
         }
-        self.current=Some(frame);Ok(())
+        Ok(())
+    }
+    pub fn accept(&mut self,frame:Frame)->Result<(),&'static str>{
+        self.validate(&frame)?;self.current=Some(frame);Ok(())
     }
 }
 impl Default for Receiver{fn default()->Self{Self::new()}}
