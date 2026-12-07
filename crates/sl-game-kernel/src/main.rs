@@ -3,7 +3,7 @@ use sl_game_kernel::{frontier::Frontier,chess_adapter::{Chess,perft},sudoku::Sud
 use chess::Board;
 fn main()->Result<(),String>{
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="perft DEPTH [FEN] | chess DEPTH EXPANSIONS [FEN] | sudoku 81_DIGITS EXPANSIONS";
+    let usage="perft DEPTH [FEN] | chess DEPTH EXPANSIONS [FEN] | sudoku 81_DIGITS EXPANSIONS | go SIZE KOMI2 DEPTH EXPANSIONS [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     match cmd.as_str(){
         "perft"|"chess"=>{
@@ -23,6 +23,24 @@ fn main()->Result<(),String>{
                 if let Some(m)=f.certified(){println!("certified_horizon_move={}",m);}
                 else{println!("certified_horizon_move=unresolved");}
             }
+        }
+        "go"=>{
+            use sl_game_kernel::go::{Go,Move};
+            let n:usize=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid size")?;
+            let komi2:i32=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid twice-komi")?;
+            let depth:u16=args.get(3).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
+            if depth>12{return Err("depth must be <=12".into());}
+            let budget:u64=args.get(4).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
+            let mut s=Go::new(n,komi2).map_err(|e|format!("{e:?}"))?;
+            for token in &args[5..]{
+                let m=if token=="pass"{Move::Pass}else{Move::Place(token.parse().map_err(|_|"invalid row-major point")?)};
+                s.play(m).map_err(|e|format!("illegal move {token}: {e:?}"))?;
+            }
+            let mut f=Frontier::new(s,depth);f.refine(budget);
+            println!("scope=positional superko, pass-exempt, no suicide, two-pass raw area; finite horizon; score units=half points");
+            println!("bounds={:?} meter={:?}",f.bounds(),f.meter());
+            for (m,b) in f.alternatives(){println!("{m:?} {} {}",b.lower(),b.upper());}
+            println!("certified_horizon_move={:?}",f.certified());
         }
         "sudoku"=>{
             let chars=args.get(1).ok_or(usage)?.as_bytes();
