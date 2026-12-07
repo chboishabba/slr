@@ -3,6 +3,7 @@
 //! Input and witness boards use 0=blank, 1..=side for digits.
 mod hall;
 mod spectral;
+pub mod masked;
 pub use spectral::{spectral_dimensions, spectral_energy, Spectrum};
 pub use hall::HallWork;
 
@@ -26,6 +27,11 @@ pub struct Metrics {
     pub restored: u64,
     pub hall: HallWork,
     pub separator: HallWork,
+    pub masked: masked::MaskWork,
+    pub masked_snapshot_slots: u64,
+    pub masked_forced: u64,
+    pub masked_excluded: u64,
+    pub masked_contradictions: u64,
     pub joint_fibre_scans: u64,
     pub joint_candidate_scans: u64,
     pub joint_incidence_checks: u64,
@@ -126,6 +132,7 @@ struct State<'a> {
     dirty: Vec<bool>,
     dirty_fibres: Vec<bool>,
     dirty_digits: Vec<bool>,
+    masked_budget: u64,
     metrics: Metrics,
 }
 
@@ -138,7 +145,7 @@ impl<'a> State<'a> {
         Self { topo, live: vec![u64::MAX; (size+63)/64],
             covered: vec![false; topo.rows.len()],
             count: topo.rows.iter().map(Vec::len).collect(),
-            selected: vec![], trail: vec![], dirty: vec![], dirty_fibres: vec![], dirty_digits: vec![], metrics: Metrics::default() }
+            selected: vec![], trail: vec![], dirty: vec![], dirty_fibres: vec![], dirty_digits: vec![], masked_budget: 0, metrics: Metrics::default() }
     }
     fn live(&self, id: usize) -> bool {
         self.live[id/64] & (1u64 << (id%64)) != 0
@@ -407,6 +414,46 @@ impl<'a> State<'a> {
         }
         HallProgress::Stable
     }
+    // Bounded global field-work allowance for the optional affine producer.
+    // The independent receiver is applied before changing the original trail.
+    fn masked_step(&mut self) -> HallProgress {
+        if self.masked_budget==0 {return HallProgress::Stable;}
+        let live:Vec<bool>=(0..self.topo.cols.len()).map(|i|self.live(i)).collect();
+        let uncovered:Vec<bool>=self.covered.iter().map(|&v|!v).collect();
+        self.metrics.masked_snapshot_slots+=(live.len()+uncovered.len()) as u64;
+        for p in [3,2] {
+            let (out,work)=masked::acquire(self.topo,&live,&uncovered,p,self.masked_budget)
+                .expect("native state satisfies residual incidence");
+            self.masked_budget=self.masked_budget.saturating_sub(work.matrix_slots+work.pivot_scans+work.row_slots);
+            self.metrics.masked.add(&work);
+            match out {
+                masked::MaskOutcome::Certified(cert)=>match cert.deduction {
+                    masked::Deduction::Contradiction=>{
+                        self.metrics.masked_contradictions+=1;
+                        return HallProgress::Contradiction;
+                    }
+                    masked::Deduction::Force{candidate,value}=>{
+                        if value {
+                            assert!(self.select(candidate));
+                            self.metrics.masked_forced+=1;
+                        } else {
+                            assert!(self.remove(candidate));
+                            self.metrics.masked_excluded+=1;
+                        }
+                        return HallProgress::Changed;
+                    }
+                },
+                masked::MaskOutcome::BudgetExhausted=>{
+                    self.masked_budget=0;
+                    return HallProgress::Stable;
+                }
+                masked::MaskOutcome::NoDeduction=>{
+                    if self.masked_budget==0 {break;}
+                }
+            }
+        }
+        HallProgress::Stable
+    }
     fn board(&self) -> Vec<usize> {
         let n = self.topo.side;
         let mut out = vec![0; n*n];
@@ -435,30 +482,38 @@ fn next_branch(state: &mut State<'_>, stack: &mut Vec<Frame>) -> bool {
 /// witnesses or a search-node budget. BudgetExhausted is never an UNSAT claim.
 /// Counters include contraction and rollback, but not all machine instructions.
 pub fn solve(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
-    solve_mode(order,clues,node_budget,false,false,false)
+    solve_mode(order,clues,node_budget,false,false,false,0)
 }
 
 /// Same terminal contract and node budget as the reference, with certified
 /// balanced matching support closure before each unresolved branch.
 pub fn solve_hall(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
-    solve_mode(order,clues,node_budget,true,false,false)
+    solve_mode(order,clues,node_budget,true,false,false,0)
 }
 
 /// Hall closure plus support-inclusion transport between overlapping fibres.
 pub fn solve_joint(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
-    solve_mode(order,clues,node_budget,true,true,false)
+    solve_mode(order,clues,node_budget,true,true,false,0)
 }
 
 /// Joint closure plus fixed-digit row/column separator matching.
 pub fn solve_separator(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
-    solve_mode(order,clues,node_budget,true,true,true)
+    solve_mode(order,clues,node_budget,true,true,true,0)
 }
 
-fn solve_mode(order: usize, clues: &[usize], node_budget: u64, use_hall: bool, use_joint: bool, use_separator: bool) -> Result<Report, InputError> {
+/// Separator closure plus bounded, replay-checked affine field acquisition.
+/// Field budget is cumulative across branches; exhaustion falls back to search.
+pub fn solve_spectral(order: usize, clues: &[usize], node_budget: u64, field_budget:u64)
+    -> Result<Report, InputError> {
+    solve_mode(order,clues,node_budget,true,true,true,field_budget)
+}
+
+fn solve_mode(order: usize, clues: &[usize], node_budget: u64, use_hall: bool, use_joint: bool, use_separator: bool, field_budget:u64) -> Result<Report, InputError> {
     let n = side_for(order)?;
     validate(n, clues)?;
     let topo = Topology::new(order)?;
     let mut state = State::new(&topo);
+    state.masked_budget=field_budget;
     if use_hall { state.dirty=vec![true;3*n]; }
     if use_joint { state.dirty_fibres=vec![true;4*n*n]; }
     if use_separator { state.dirty_digits=vec![true;n]; }
@@ -496,9 +551,13 @@ fn solve_mode(order: usize, clues: &[usize], node_budget: u64, use_hall: bool, u
                     HallProgress::Stable => match state.separator_step() {
                         HallProgress::Changed => continue,
                         HallProgress::Contradiction => {},
-                        HallProgress::Stable => {
-                            state.metrics.branch_points += 1;
-                            stack.push(Frame { cp: state.checkpoint(), choices, next: 0 });
+                        HallProgress::Stable => match state.masked_step() {
+                            HallProgress::Changed=>continue,
+                            HallProgress::Contradiction=>{},
+                            HallProgress::Stable=>{
+                                state.metrics.branch_points+=1;
+                                stack.push(Frame { cp: state.checkpoint(), choices, next: 0 });
+                            }
                         }
                     }
                 }
@@ -603,6 +662,11 @@ mod tests {
             assert_eq!(sep.status,r.status);
             assert_eq!(sep.witnesses.len(),r.witnesses.len());
             assert!(sep.witnesses.iter().all(|b| verify(2,&clues,b)));
+            let sp=solve_spectral(2,&clues,100_000,2_000_000).unwrap();
+            assert_eq!(sp.status,r.status);
+            assert_eq!(sp.witnesses.len(),r.witnesses.len());
+            assert!(sp.witnesses.iter().all(|b|verify(2,&clues,b)));
+            assert_eq!(solve_spectral(2,&clues,100_000,0).unwrap(),sep);
         }
     }
     #[test]
