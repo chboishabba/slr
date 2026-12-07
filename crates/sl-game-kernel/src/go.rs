@@ -89,24 +89,58 @@ fn transform_board(n:usize,b:Board,sym:u8)->Board{
     }
     out
 }
+// Compressed immutable binary trie over the literal 768-bit board key.
+// Shape is determined by the set, not the insertion order. No hash-only identity.
+fn board_word(b:Board,i:usize)->u64{if i<6{b.black.0[i]}else{b.white.0[i-6]}}
+fn board_bit(b:Board,i:u16)->bool{board_word(b,i as usize/64)&(1u64<<(63-i%64))!=0}
+fn first_difference(a:Board,b:Board)->Option<u16>{
+    (0..12).find_map(|i|{let x=board_word(a,i)^board_word(b,i);
+        (x!=0).then(|| (64*i+x.leading_zeros() as usize) as u16)})
+}
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord,Hash)]
+enum Seen { Leaf(Board), Fork{bit:u16,zero:Arc<Seen>,one:Arc<Seen>} }
+impl Seen{
+    fn representative(&self)->Board{match self{Self::Leaf(b)=>*b,Self::Fork{zero,..}=>zero.representative()}}
+    fn contains(&self,b:Board)->bool{match self{
+        Self::Leaf(a)=>*a==b,
+        Self::Fork{bit,zero,one}=>if board_bit(b,*bit){one.contains(b)}else{zero.contains(b)}
+    }}
+    fn insert(root:&Arc<Self>,b:Board)->Arc<Self>{
+        let Some(d)=first_difference(root.representative(),b) else{return root.clone();};
+        match root.as_ref(){
+            Self::Fork{bit,zero,one} if *bit<=d=>{
+                if board_bit(b,*bit){let next=Self::insert(one,b);
+                    if Arc::ptr_eq(&next,one){return root.clone();}
+                    Arc::new(Self::Fork{bit:*bit,zero:zero.clone(),one:next})
+                }else{let next=Self::insert(zero,b);
+                    if Arc::ptr_eq(&next,zero){return root.clone();}
+                    Arc::new(Self::Fork{bit:*bit,zero:next,one:one.clone()})
+                }
+            }
+            _=>{let leaf=Arc::new(Self::Leaf(b));
+                let (zero,one)=if board_bit(b,d){(root.clone(),leaf)}else{(leaf,root.clone())};
+                Arc::new(Self::Fork{bit:d,zero,one})
+            }
+        }
+    }
+    #[cfg(test)]
+    fn collect(&self,out:&mut Vec<Board>){match self{
+        Self::Leaf(b)=>out.push(*b),Self::Fork{zero,one,..}=>{zero.collect(out);one.collect(out);}
+    }}
+}
 /// Exact finite-horizon value identity (fixed rules/evaluator in this module).
 /// All historical boards use ONE common spatial transformation.
 #[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord,Hash)]
-pub struct GoKey { n:usize, komi2:i32, turn:Color, passes:u8, board:Board, seen:Arc<Vec<Board>> }
+pub struct GoKey { n:usize, komi2:i32, turn:Color, passes:u8, board:Board, seen:Arc<Seen> }
 #[derive(Debug)]
-struct History { orbit:[Arc<Vec<Board>>;8] }
+struct History { orbit:[Arc<Seen>;8] }
 impl History {
     fn initial(n:usize,b:Board)->Self{
-        Self{orbit:std::array::from_fn(|i|Arc::new(vec![transform_board(n,b,i as u8)]))}
+        Self{orbit:std::array::from_fn(|i|Arc::new(Seen::Leaf(transform_board(n,b,i as u8))))}
     }
-    fn contains(&self,b:Board)->bool{self.orbit[0].binary_search(&b).is_ok()}
+    fn contains(&self,b:Board)->bool{self.orbit[0].contains(b)}
     fn append(&self,n:usize,b:Board)->Self{
-        Self{orbit:std::array::from_fn(|i|{
-            let mut v=self.orbit[i].as_ref().clone();
-            let t=transform_board(n,b,i as u8);
-            match v.binary_search(&t){Ok(_)=>{},Err(j)=>v.insert(j,t)}
-            Arc::new(v)
-        })}
+        Self{orbit:std::array::from_fn(|i|Seen::insert(&self.orbit[i],transform_board(n,b,i as u8)))}
     }
 }
 #[derive(Clone,Debug)]
@@ -395,7 +429,8 @@ mod tests{
             for sym in 0..8{
                 let mut expected:Vec<_>=raw.iter().map(|&b|transform_board(s.n,b,sym)).collect();
                 expected.sort_unstable();expected.dedup();
-                assert_eq!(*s.history.orbit[sym as usize],expected);
+                let mut actual=Vec::new();s.history.orbit[sym as usize].collect(&mut actual);
+                actual.sort_unstable();assert_eq!(actual,expected);
             }
             s.reopen(r).unwrap();assert!(Arc::ptr_eq(&s.history,&old));s.play(m).unwrap();
         }
@@ -417,6 +452,20 @@ mod tests{
         // a shared region, and the larger chain is removed on the next round.
         let s=fixture(4,&[1,2,3,5,7,10,11,13,15],&[0,8],Color::White);
         assert!(s.pass_alive(Color::Black).stones().is_empty());
+    }
+    #[test] fn seen_trie_is_order_independent_and_exact(){
+        let mut boards=Vec::new();
+        for i in 0..16{let mut b=Board::default();
+            for p in 0..4{if i&(1<<p)!=0{b.black.add(p);}}
+            boards.push(b);}
+        let mut a=Arc::new(Seen::Leaf(boards[0]));
+        for &b in &boards[1..]{a=Seen::insert(&a,b);}
+        let mut b=Arc::new(Seen::Leaf(boards[15]));
+        for &x in boards[..15].iter().rev(){b=Seen::insert(&b,x);}
+        assert_eq!(a,b);
+        for &x in &boards{assert!(a.contains(x));assert!(Arc::ptr_eq(&a,&Seen::insert(&a,x)));}
+        let mut absent=Board::default();absent.white.add(0);assert!(!a.contains(absent));
+        let next=Seen::insert(&a,absent);assert!(next.contains(absent));assert!(!a.contains(absent));
     }
     #[test] fn retained_frontier_weld(){
         let s=Go::new(2,1).unwrap();let exact=crate::analyze(&s,3,10000);
