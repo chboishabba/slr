@@ -32,6 +32,11 @@ fn main()->Result<(),String>{
             let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
             let mut f=Frontier::new(s,81);f.refine(budget);
             println!("existential_bounds={:?} meter={:?}",f.bounds(),f.meter());
+            if f.bounds().lower()==1 {
+                if let Some(w)=f.certified_leaf(){
+                    println!("solution={}",w.cells().iter().map(|v|char::from(b'0'+*v)).collect::<String>());
+                }
+            }
             if let Some(m)=f.certified(){println!("certified_horizon_assignment={:?}",m);}
             else{println!("certified_horizon_assignment=unresolved");}
         }
