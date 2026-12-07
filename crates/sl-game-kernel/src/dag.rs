@@ -28,15 +28,24 @@ struct Node<G:DagGame>{
 pub struct DagMeter{
     pub expansions:u64,pub generated:u64,pub intern_probes:u64,pub reused:u64,
     pub selection_edges:u64,pub propagation_edges:u64,pub recomputed:u64,
+    pub capacity_refusals:u64,pub reclaimed_nodes:u64,pub reclaimed_edges:u64,
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Capacity{pub nodes:usize,pub edges:usize}
 pub struct Dag<G:DagGame>{
-    nodes:Vec<Node<G>>,index:HashMap<(G::Key,u16),Id>,root:Id,meter:DagMeter,
+    nodes:Vec<Node<G>>,index:HashMap<(G::Key,u16),Id>,root:Id,meter:DagMeter,capacity:Option<Capacity>,edges:usize,
 }
 impl<G:DagGame> Dag<G>{
     pub fn new(state:G,depth:u16)->Self{
-        let mut d=Self{nodes:vec![],index:HashMap::new(),root:0,meter:DagMeter::default()};
+        let mut d=Self{nodes:vec![],index:HashMap::new(),root:0,meter:DagMeter::default(),capacity:None,edges:0};
         d.root=d.intern(state,depth);d
     }
+    /// A hard logical node/edge cap. This is not a byte or RSS limit.
+    pub fn bounded(state:G,depth:u16,capacity:Capacity)->Option<Self>{
+        if capacity.nodes==0{return None;}
+        let mut d=Self::new(state,depth);d.capacity=Some(capacity);Some(d)
+    }
+    pub fn resident_edges(&self)->usize{self.edges}
     fn intern(&mut self,state:G,depth:u16)->Id{
         self.meter.intern_probes+=1;
         let key=(state.action_key(),depth);
@@ -49,7 +58,32 @@ impl<G:DagGame> Dag<G>{
     }
     /// Same-horizon acquisition is reused; a different horizon is a new query.
     /// The arena retains all acquired nodes; memory reclamation is a later gate.
-    pub fn reroot(&mut self,state:G,depth:u16){self.root=self.intern(state,depth);}
+    pub fn reroot(&mut self,state:G,depth:u16){assert!(self.try_reroot(state,depth),"capacity exhausted; use try_reroot");}
+    pub fn try_reroot(&mut self,state:G,depth:u16)->bool{
+        let key=(state.action_key(),depth);
+        if let Some(&id)=self.index.get(&key){self.meter.intern_probes+=1;self.meter.reused+=1;self.root=id;return true;}
+        if self.capacity.is_some_and(|c|self.nodes.len()>=c.nodes){self.meter.capacity_refusals+=1;return false;}
+        self.root=self.intern(state,depth);true
+    }
+    /// Retain precisely the root-reachable graph, rebuilding reverse edges.
+    /// Bounds and action edges of retained nodes are unchanged.
+    pub fn compact(&mut self){
+        let old_nodes=self.nodes.len();let old_edges=self.edges;
+        let mut keep=vec![false;old_nodes];let mut stack=vec![self.root];
+        while let Some(id)=stack.pop(){if keep[id]{continue;}keep[id]=true;
+            if let Some(cs)=&self.nodes[id].children{stack.extend(cs.iter().map(|(_,c)|*c));}}
+        let mut remap=vec![usize::MAX;old_nodes];let mut next=Vec::new();
+        for (i,n) in std::mem::take(&mut self.nodes).into_iter().enumerate(){if keep[i]{remap[i]=next.len();next.push(n);}}
+        self.root=remap[self.root];self.index.clear();self.edges=0;
+        for (id,n) in next.iter_mut().enumerate(){n.parents.clear();
+            if let Some(cs)=n.children.as_mut(){for (_,c) in cs.iter_mut(){*c=remap[*c];}self.edges+=cs.len();}
+            self.index.insert((n.state.action_key(),n.depth),id);
+        }
+        for id in 0..next.len(){let cs:Vec<_>=next[id].children.as_ref().map(|cs|cs.iter().map(|(_,c)|*c).collect()).unwrap_or_default();
+            for c in cs{if !next[c].parents.contains(&id){next[c].parents.push(id);}}}
+        self.nodes=next;self.meter.reclaimed_nodes+=(old_nodes-self.nodes.len()) as u64;
+        self.meter.reclaimed_edges+=(old_edges-self.edges) as u64;
+    }
     pub fn bounds(&self)->Interval{self.nodes[self.root].bounds}
     pub fn meter(&self)->&DagMeter{&self.meter}
     pub fn resident_nodes(&self)->usize{self.nodes.len()}
@@ -114,15 +148,20 @@ impl<G:DagGame> Dag<G>{
             if self.aggregate(p){q.extend(self.nodes[p].parents.iter().copied());}
         }
     }
-    fn expand(&mut self,id:Id){
-        self.meter.expansions+=1;
+    fn expand(&mut self,id:Id)->bool{
         let n=&self.nodes[id];
         if let Some(v)=n.state.terminal().or_else(||(n.depth==0).then(||n.state.evaluate())){
             assert!((n.bounds.lower()..=n.bounds.upper()).contains(&v));
-            self.nodes[id].bounds=Interval::exact(v);self.propagate(id);return;
+            self.meter.expansions+=1;self.nodes[id].bounds=Interval::exact(v);self.propagate(id);return true;
         }
         let depth=n.depth-1;let moves=n.state.moves();
         assert!(!moves.is_empty());self.meter.generated+=moves.len() as u64;
+        // Conservative all-child reservation: even if some would intern to
+        // existing nodes, refuse before any partial child publication.
+        if self.capacity.is_some_and(|c|moves.len()>c.nodes.saturating_sub(self.nodes.len())||moves.len()>c.edges.saturating_sub(self.edges)){
+            self.meter.capacity_refusals+=1;return false;
+        }
+        self.meter.expansions+=1;self.edges+=moves.len();
         let mut edges=Vec::with_capacity(moves.len());
         for m in moves{
             let state=self.nodes[id].state.successor(&m);
@@ -133,10 +172,11 @@ impl<G:DagGame> Dag<G>{
         }
         self.nodes[id].children=Some(edges);
         if self.aggregate(id){self.propagate(id);}
+        true
     }
     pub fn refine(&mut self,additional_expansions:u64){
         for _ in 0..additional_expansions{
-            let Some(id)=self.select() else{break;};self.expand(id);
+            let Some(id)=self.select() else{break;};if !self.expand(id){break;}
         }
     }
 }
@@ -170,6 +210,19 @@ mod tests{
             d.reroot(root,2);let before=d.meter().expansions;d.refine(100);
             assert_eq!(d.meter().expansions,before);
         }}
+    }
+    #[test]fn capacity_refusal_keeps_unknown_and_compaction_keeps_bounds(){
+        let root=Diamond(0,1,2);
+        let mut small=Dag::bounded(root,2,Capacity{nodes:2,edges:8}).unwrap();
+        let old=small.bounds();small.refine(100);
+        assert_eq!(small.bounds(),old);assert_eq!(small.resident_nodes(),1);
+        assert_eq!(small.resident_edges(),0);assert_eq!(small.meter().capacity_refusals,1);
+        let mut d=Dag::bounded(root,2,Capacity{nodes:7,edges:6}).unwrap();
+        d.refine(100);assert_eq!(d.bounds(),Interval::exact(1));
+        assert!(d.try_reroot(Diamond(1,1,2),1));let before=d.bounds();
+        d.compact();assert_eq!(d.bounds(),before);assert_eq!(d.resident_nodes(),3);
+        assert_eq!(d.resident_edges(),2);assert!(d.certified().is_some());
+        assert!(d.meter().reclaimed_nodes>0);
     }
     #[test]fn chess_matches_baseline(){
         let s=HistoryChess::start();let baseline=crate::analyze(&s,2,10000);
