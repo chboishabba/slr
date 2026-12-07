@@ -1,7 +1,7 @@
 //! Go rules kernel: area score, positional superko, no suicide, pass exempt.
 //! Two passes end play; score the board as played (no dead-stone adjudication).
 use crate::Game;
-use std::sync::Arc;
+use std::sync::{Arc,Mutex};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Hash,Default)]
 struct Bits([u64;6]);
@@ -144,7 +144,7 @@ impl History {
     }
 }
 #[derive(Clone,Debug)]
-pub struct Go { n:usize, board:Board, turn:Color, passes:u8, komi2:i32, history:Arc<History>, groups:Arc<Groups> }
+pub struct Go { n:usize, board:Board, turn:Color, passes:u8, komi2:i32, history:Arc<History>, groups:Arc<Groups>, regional:Arc<Mutex<RegionalCache>> }
 /// Conservative two-singleton-eye certificate, not a complete Benson solver.
 /// Survival against opponent placements/pass while the owner leaves the
 /// group and both eye points unchanged. No claim about owner filling eyes.
@@ -190,7 +190,7 @@ pub struct RegionalMove {
 impl RegionalMove {
     pub fn dependencies(&self)->Vec<usize>{self.support.points().collect()}
     pub fn captures(&self)->Vec<usize>{self.captured.points().collect()}
-    pub fn admit(&self,s:&Go)->Result<(),Error>{
+    fn patch(&self,s:&Go)->Result<Board,Error>{
         if s.n!=self.n||s.turn!=self.mover||
             s.board.black.minus(s.board.black.minus(self.support))!=self.black||
             s.board.white.minus(s.board.white.minus(self.support))!=self.white{
@@ -200,7 +200,48 @@ impl RegionalMove {
         let mut b=s.board;b.stones_mut(self.mover).add(self.point);
         let enemy=self.mover.other();*b.stones_mut(enemy)=b.stones(enemy).minus(self.captured);
         if s.history.contains(b){return Err(Error::Repetition);}
-        Ok(())
+        Ok(b)
+    }
+    pub fn admit(&self,s:&Go)->Result<(),Error>{self.patch(s).map(|_|())}
+}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct RegionalStats{pub hits:u64,pub misses:u64,pub stale:u64}
+#[derive(Debug)]
+struct RegionalCache{slots:Vec<Option<RegionalMove>>,stats:RegionalStats}
+impl RegionalCache{
+    fn new(n:usize)->Self{Self{slots:vec![None;2*n*n],stats:RegionalStats::default()}}
+}
+/// A recorded legal line, not a tactical proof over opponent alternatives.
+/// Every step checks the receiving whole-board history and its local geometry.
+#[derive(Clone,Debug)]
+enum LineStep{Place(RegionalMove),Pass(Color)}
+#[derive(Clone,Debug)]
+pub struct RegionalLine{steps:Vec<LineStep>,n:usize,support:Bits}
+impl RegionalLine{
+    pub fn record(start:&Go,moves:&[Move])->Result<Self,Error>{
+        let mut s=start.clone();let mut steps=Vec::with_capacity(moves.len());let mut support=Bits::default();
+        for &m in moves{
+            match m{
+                Move::Place(p)=>{let r=s.regional_move(p)?;support=support.union(r.support);
+                    s.play_regional(&r)?;steps.push(LineStep::Place(r));}
+                Move::Pass=>{let c=s.turn;s.play(m)?;steps.push(LineStep::Pass(c));}
+            }
+        }
+        Ok(Self{steps,n:start.n,support})
+    }
+    pub fn dependencies(&self)->Vec<usize>{self.support.points().collect()}
+    /// Work on a private successor; rejection never changes receiver state.
+    pub fn replay(&self,start:&Go)->Result<Go,(usize,Error)>{
+        if self.n!=start.n{return Err((0,Error::StaleRegion));}
+        let mut s=start.clone();
+        for (i,step) in self.steps.iter().enumerate(){
+            let result=match step{
+                LineStep::Place(r)=>s.play_regional(r),
+                LineStep::Pass(c)=>if *c==s.turn{s.play(Move::Pass)}else{Err(Error::StaleRegion)},
+            };
+            result.map_err(|e|(i,e))?;
+        }
+        Ok(s)
     }
 }
 /// Opaque exact inverse delta. The receiver checks the successor and lineage
@@ -216,7 +257,7 @@ impl Go {
         if !(2..=19).contains(&n){return Err(Error::Size);}
         if !(-100..=100).contains(&komi2){return Err(Error::Komi);}
         let board=Board::default();
-        Ok(Self{n,board,turn:Color::Black,passes:0,komi2,history:Arc::new(History::initial(n,board)),groups:Arc::new(Groups::default().refresh(n,board,Bits::default()))})
+        Ok(Self{n,board,turn:Color::Black,passes:0,komi2,history:Arc::new(History::initial(n,board)),groups:Arc::new(Groups::default().refresh(n,board,Bits::default())),regional:Arc::new(Mutex::new(RegionalCache::new(n)))})
     }
     pub fn size(&self)->usize{self.n}
     pub fn turn(&self)->Color{self.turn}
@@ -302,10 +343,23 @@ impl Go {
     fn candidate(&self,m:Move)->Result<(Board,Bits),Error>{
         if self.passes>=2{return Err(Error::Terminal);}
         let Move::Place(p)=m else{return Ok((self.board,Bits::default()));};
-        let (b,captured)=self.placement_geometry(p)?;
-        if self.history.contains(b){return Err(Error::Repetition);}
-        Ok((b,captured))
+        if p>=self.n*self.n{return Err(Error::OutOfBounds);}
+        let slot=p+if self.turn==Color::Black{0}else{self.n*self.n};
+        let cached=self.regional.lock().expect("regional cache").slots[slot].clone();
+        if let Some(r)=cached{
+            match r.patch(self){
+                Err(Error::StaleRegion)=>{self.regional.lock().expect("regional cache").stats.stale+=1;}
+                result=>{self.regional.lock().expect("regional cache").stats.hits+=1;
+                    return result.map(|b|(b,r.captured));}
+            }
+        }
+        self.regional.lock().expect("regional cache").stats.misses+=1;
+        let r=self.regional_move(p)?;
+        let result=r.patch(self).map(|b|(b,r.captured));
+        self.regional.lock().expect("regional cache").slots[slot]=Some(r);
+        result
     }
+    pub fn regional_stats(&self)->RegionalStats{self.regional.lock().expect("regional cache").stats}
     /// Exact geometry support = p, its neighbors, and each incident
     /// chain's full support plus rim. External effects may change global
     /// repetition, but cannot change this local capture/suicide calculation.
@@ -320,6 +374,13 @@ impl Go {
     }
     pub fn play(&mut self,m:Move)->Result<Receipt,Error>{
         let (b,captured)=self.candidate(m)?;
+        Ok(self.commit(m,b,captured))
+    }
+    pub fn play_regional(&mut self,r:&RegionalMove)->Result<Receipt,Error>{
+        let b=r.patch(self)?;
+        Ok(self.commit(Move::Place(r.point),b,r.captured))
+    }
+    fn commit(&mut self,m:Move,b:Board,captured:Bits)->Receipt{
         let old_history=self.history.clone();let old_passes=self.passes;
         let old_groups=self.groups.clone();
         if let Move::Place(p)=m{
@@ -331,8 +392,8 @@ impl Go {
             Move::Pass=>self.passes+=1,
             Move::Place(_)=>{self.passes=0;self.history=Arc::new(old_history.append(self.n,b));}
         }
-        Ok(Receipt{mv:m,captured,old_passes,old_history,after_history:self.history.clone(),
-            after_board:b,after_turn:self.turn,after_passes:self.passes,n:self.n,komi2:self.komi2,old_groups})
+        Receipt{mv:m,captured,old_passes,old_history,after_history:self.history.clone(),
+            after_board:b,after_turn:self.turn,after_passes:self.passes,n:self.n,komi2:self.komi2,old_groups}
     }
     pub fn reopen(&mut self,r:Receipt)->Result<(),Error>{
         if self.n!=r.n||self.komi2!=r.komi2||self.board!=r.after_board||self.turn!=r.after_turn||
@@ -519,6 +580,32 @@ mod tests{
         assert!(!local.dependencies().contains(&24));assert_eq!(local.admit(&y),Ok(()));
         let z=fixture(5,&[1,5,7],&[6,11],Color::Black);
         assert_eq!(local.admit(&z),Err(Error::StaleRegion));
+    }
+    #[test] fn regional_line_replays_on_remote_exterior_and_refuses_history(){
+        let x=fixture(5,&[1,5,7],&[6],Color::Black);
+        let y=fixture(5,&[1,5,7],&[6,24],Color::Black);
+        let ms=[Move::Place(11),Move::Pass,Move::Place(6)];
+        let line=RegionalLine::record(&x,&ms).unwrap();
+        assert!(!line.dependencies().contains(&24));
+        let got=line.replay(&y).unwrap();let mut want=y.clone();
+        for m in ms{want.play(m).unwrap();}
+        assert_eq!(got.oriented_key(),want.oriented_key());
+        let mut a=Go::new(2,0).unwrap();let mut b=Go::new(2,0).unwrap();
+        for m in [Move::Pass,Move::Place(1)]{a.play(m).unwrap();}
+        for m in [Move::Place(0),Move::Place(1),Move::Place(2),Move::Pass,Move::Place(3),Move::Place(1)]{b.play(m).unwrap();}
+        let line=RegionalLine::record(&a,&[Move::Place(0)]).unwrap();
+        let before=b.oriented_key();assert!(matches!(line.replay(&b),Err((0,Error::Repetition))));
+        assert_eq!(b.oriented_key(),before);
+    }
+    #[test] fn hot_cache_matches_uncached_geometry(){
+        fn walk(s:&Go,d:u8){
+            for p in 0..s.n*s.n{
+                let oracle=s.placement_geometry(p).and_then(|(b,c)|if s.passes>=2{Err(Error::Terminal)}else if s.history.contains(b){Err(Error::Repetition)}else{Ok((b,c))});
+                if s.passes<2{assert_eq!(s.candidate(Move::Place(p)),oracle);}
+            }
+            if d>0{for m in s.moves(){walk(&s.successor(&m),d-1);}}
+        }
+        let s=Go::new(2,0).unwrap();walk(&s,5);assert!(s.regional_stats().hits>0);
     }
     #[test] fn retained_frontier_weld(){
         let s=Go::new(2,1).unwrap();let exact=crate::analyze(&s,3,10000);
