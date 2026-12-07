@@ -43,6 +43,29 @@ fn main()->Result<(),String>{
             for (m,b) in f.alternatives(){println!("{m:?} {} {}",b.lower(),b.upper());}
             println!("certified_horizon_move={:?}",f.certified());
         }
+        "bench"=>{
+            use std::time::Instant;
+            use sl_game_kernel::{analyze,memo::Memo};
+            let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
+            if depth>12{return Err("depth must be <=12".into());}
+            let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
+            let mut state=HistoryChess::start();
+            for m in &args[3..]{state=state.try_uci(m)?;}
+            let t=Instant::now();let baseline=analyze(&state,depth,budget);
+            println!("baseline bounds={:?} meter={:?} elapsed_us={}",baseline.bounds,baseline.meter,t.elapsed().as_micros());
+            let t=Instant::now();let mut frontier=Frontier::new(state.clone(),depth);frontier.refine(budget);
+            println!("frontier bounds={:?} meter={:?} elapsed_us={}",frontier.bounds(),frontier.meter(),t.elapsed().as_micros());
+            let mut memo=Memo::default();let t=Instant::now();
+            let (cold,stats)=memo.analyze(&state,depth,budget);
+            println!("memo_cold bounds={:?} stats={:?} entries={} elapsed_us={}",cold,stats,memo.len(),t.elapsed().as_micros());
+            let t=Instant::now();let (warm,stats)=memo.analyze(&state,depth,budget);
+            println!("memo_warm bounds={:?} stats={:?} entries={} elapsed_us={}",warm,stats,memo.len(),t.elapsed().as_micros());
+            let bounds=[baseline.bounds,frontier.bounds(),cold,warm];
+            if bounds.iter().map(|b|b.lower()).max()>bounds.iter().map(|b|b.upper()).min(){
+                return Err("nonintersecting bounds for same horizon".into());
+            }
+            println!("all_exact={}",bounds.iter().all(|b|b.is_exact()));
+        }
         "history"=>{
             let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
             if depth>12{return Err("depth must be <=12".into());}
