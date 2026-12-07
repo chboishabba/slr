@@ -72,3 +72,25 @@ independent replayable certificates; test generalized hard puzzle families;
 compare total cost and memory against the reference modes and external
 DLX/SAT; multi-unit separator certificates. No polynomial global solver
 claim and no benchmark speedup claim.
+
+
+## Exact spectral/energy and cross-unit separator extension
+
+- `spectral_dimensions(order)`: five multiplicities of A^T A at
+  eigenvalues 0, side, 2*side, 3*side, 4*side.
+- `spectral_energy(order, boolean_candidates)`: integer-scaled five-band
+  energies of side*x-1; exact Parseval reconstruction, no FFT roundoff.
+  Reference uses explicit marginal sweeps, not optimized shared Fourier
+  execution. Marginal visits are recorded; no runtime superiority claim.
+- `solve_separator`: joint closure plus fixed-digit row/column matching
+  (arbitrary fish sizes), same certified Hall receiver and undo journal.
+  Digit slices dirtied on any affected candidate deletion or restoration.
+  Tests compare all four modes and plant a 9x9 X-wing with 14 removals.
+  Test source is not a native execution receipt.
+
+The raw scalar energy decreases by exactly 4 on every compatible
+selection. Five-band masses alone cannot identify a valid completion.
+The next producer must consume masked nullspace/phase and Boolean support
+constraints, not promote spectral energy ranking into a decision rule.
+See dashi_agda PR #1583, Docs/roadmaps/SudokuSpectralEnergy.md, for
+the analytic derivation and independent executed controls.
