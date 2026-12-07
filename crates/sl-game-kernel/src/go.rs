@@ -532,6 +532,7 @@ impl Game for CaptureQuery{
 impl crate::dag::DagGame for CaptureQuery{
     type Key=(GoKey,usize,Color);
     fn action_key(&self)->Self::Key{(self.state.oriented_key(),self.target,self.defender)}
+    fn allocations(&self)->Vec<crate::resources::Allocation>{self.state.allocations()}
     fn acquisition_priorities(&self,moves:&[Move])->Vec<i32>{
         let mut priorities=self.state.geometry_priorities(moves);
         if let Some(g)=self.state.groups.at(self.target){
