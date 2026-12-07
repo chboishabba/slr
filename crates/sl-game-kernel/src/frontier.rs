@@ -8,7 +8,8 @@ struct Node<G:Game>{
 }
 impl<G:Game> Node<G>{
     fn new(state:G,depth:u16)->Self{
-        Self{state,depth,bounds:Interval::UNKNOWN,children:None}
+        let bounds=Interval::unknown(state.score_limit());
+        Self{state,depth,bounds,children:None}
     }
     fn step(&mut self,meter:&mut Meter)->bool{
         if self.bounds.is_exact(){return false;}
@@ -31,13 +32,14 @@ impl<G:Game> Node<G>{
             return true;
         }
         meter.visited+=1;
-        if let Some(v)=self.state.terminal(){self.bounds=Interval::exact(v);return true;}
-        if self.depth==0{self.bounds=Interval::exact(self.state.evaluate());return true;}
+        if let Some(v)=self.state.terminal(){assert!((self.bounds.lower()..=self.bounds.upper()).contains(&v));self.bounds=Interval::exact(v);return true;}
+        if self.depth==0{let v=self.state.evaluate();assert!((self.bounds.lower()..=self.bounds.upper()).contains(&v));self.bounds=Interval::exact(v);return true;}
         let moves=self.state.moves();
         assert!(!moves.is_empty(),"nonterminal state must have alternatives");
         meter.generated+=moves.len() as u64;
         self.children=Some(moves.into_iter().map(|m|{
             let state=self.state.successor(&m);
+            assert_eq!(state.score_limit(),self.state.score_limit(),"game score range changed");
             (m,Node::new(state,self.depth-1))
         }).collect());
         true
