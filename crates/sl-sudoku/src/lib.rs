@@ -572,6 +572,62 @@ pub fn solve_spectral(order: usize, clues: &[usize], node_budget: u64, field_bud
     solve_mode(order,clues,node_budget,true,true,true,field_budget,0)
 }
 
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum ConstructStatus { Witness, Contradiction, Unresolved }
+
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct ConstructReport {
+    pub status:ConstructStatus,
+    pub witness:Option<Vec<usize>>,
+    pub metrics:Metrics,
+}
+
+/// Standalone spectral-only construction. No branching or matching/field
+/// elimination. Each deduction uses the original shared exact-cover trail.
+/// A witness is existence only, never a uniqueness declaration.
+pub fn construct_projected(order:usize,clues:&[usize],mut round_budget:u64)
+    ->Result<ConstructReport,InputError>{
+    let n=side_for(order)?;validate(n,clues)?;
+    let topo=Topology::new(order)?;
+    let mut state=State::new(&topo);
+    for (cell,&d) in clues.iter().enumerate(){
+        if d==0{continue;}
+        state.metrics.clue_attempts+=1;
+        if !state.select(cell*n+d-1){
+            return Ok(ConstructReport{status:ConstructStatus::Contradiction,witness:None,metrics:state.metrics});
+        }
+    }
+    let (status,witness)=loop{
+        if state.selected.len()==n*n{
+            let board=state.board();assert!(verify(order,clues,&board));
+            break (ConstructStatus::Witness,Some(board));
+        }
+        if round_budget==0{break (ConstructStatus::Unresolved,None);}
+        let live:Vec<bool>=(0..topo.cols.len()).map(|i|state.live(i)).collect();
+        let mut fixed=vec![false;live.len()];
+        for &i in &state.selected{fixed[i]=true;}
+        let (out,work)=projection::project(&topo,order,&live,&fixed,round_budget.min(64));
+        round_budget=round_budget.saturating_sub(work.rounds);
+        state.metrics.projection.add(&work);
+        match out{
+            projection::ProjectionOutcome::Certified(cert)=>match cert.deduction{
+                masked::Deduction::Contradiction=>break (ConstructStatus::Contradiction,None),
+                masked::Deduction::Force{candidate,value}=>{
+                    if value{assert!(state.select(candidate));}else{assert!(state.remove(candidate));}
+                }
+            },
+            projection::ProjectionOutcome::Witness(board)=>{
+                assert!(verify(order,clues,&board));
+                state.metrics.projection_witnesses+=1;
+                break (ConstructStatus::Witness,Some(board));
+            },
+            projection::ProjectionOutcome::Scores(_)|projection::ProjectionOutcome::Unsupported=>
+                break (ConstructStatus::Unresolved,None),
+        }
+    };
+    Ok(ConstructReport{status,witness,metrics:state.metrics})
+}
+
 /// Constructive projected spectral acquisition, before modular acquisition.
 pub fn solve_projected(order:usize,clues:&[usize],node_budget:u64,field_budget:u64,projection_budget:u64)
     ->Result<Report,InputError>{
@@ -670,6 +726,16 @@ mod tests {
             assert!(s.selected.is_empty() && s.trail.is_empty());
             assert_eq!(s.metrics.removed,s.metrics.restored);
         }
+    }
+    #[test]
+    fn spectral_only_classic_witness(){
+        let c=digits(concat!("530070000","600195000","098000060",
+            "800060003","400803001","700020006","060000280","000419005","000080079"));
+        let r=construct_projected(3,&c,1500).unwrap();
+        assert_eq!(r.status,ConstructStatus::Witness);
+        assert!(verify(3,&c,&r.witness.unwrap()));
+        assert_eq!(r.metrics.branch_attempts,0);
+        assert_eq!(construct_projected(3,&c,0).unwrap().status,ConstructStatus::Unresolved);
     }
     #[test]
     fn classic_unique() {
