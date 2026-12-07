@@ -224,6 +224,22 @@ mod tests{
         let s=HistoryChess::from_fen("7k/8/5KQ1/8/8/8/8/8 w - - 149 75").unwrap();
         assert_eq!(s.try_uci("g6g7").unwrap().end(),Some(End::WhiteMate));
     }
+    #[test]fn special_move_roundtrip(){
+        for (fen,m,changed) in [
+            ("4k3/8/8/8/8/8/8/4K2R w K - 7 10","e1g1",4),
+            ("k7/8/8/3pP3/8/8/8/4K3 w - d6 0 1","e5d6",3),
+            ("4k3/P7/8/8/8/8/8/4K3 w - - 0 1","a7a8n",2)]{
+            let mut s=Session::new(HistoryChess::from_fen(fen).unwrap());
+            let old=s.current().state_key().clone();
+            let old_board=*s.current().board();
+            let old_s=crate::frame::Snapshot::chess(s.current());
+            s.uci(m).unwrap();
+            let new_s=crate::frame::Snapshot::chess(s.current());
+            assert_eq!(crate::changed_mask(&old_s.squares,&new_s.squares).count_ones(),changed);
+            assert!(s.undo());assert_eq!(s.current().state_key(),&old);
+            assert_eq!(s.current().board(),&old_board);
+        }
+    }
     #[test]fn unknown_history_and_failed_move(){
         let mut s=Session::new(HistoryChess::from_fen(START_FEN).unwrap());
         assert!(!s.current().state_key().complete_history);
