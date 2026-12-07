@@ -151,6 +151,13 @@ impl Go {
         let a=eyes.next()?;let b=eyes.next()?;
         Some(TwoEyeCertificate{n:self.n,color:g.color,stones:g.stones,eyes:[a,b]})
     }
+    /// Exact oriented identity for action-bearing search graph.
+    pub fn oriented_key(&self)->GoKey{
+        let mut seen=Vec::new();let mut h=Some(self.history.as_ref());
+        while let Some(node)=h{seen.push(node.board);h=node.previous.as_deref();}
+        seen.sort_unstable();seen.dedup();
+        GoKey{n:self.n,komi2:self.komi2,turn:self.turn,passes:self.passes,board:self.board,seen}
+    }
     pub fn canonical_key(&self)->GoKey{
         let mut raw=Vec::new();let mut h=Some(self.history.as_ref());
         while let Some(node)=h{raw.push(node.board);h=node.previous.as_deref();}
