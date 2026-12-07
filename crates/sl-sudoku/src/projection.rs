@@ -96,6 +96,26 @@ pub fn verify_box(order:usize,live:&[bool],uncovered:&[bool],cert:&BoxCertificat
     replay(&t,live,uncovered,cert,&mut ProjectionWork::default())
 }
 
+/// Exact positive lower bound on squared residual energy over the real box:
+/// E >= gap^2 / norm_squared. Store the unsquared gap to avoid overflow.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct BoxEnergyBound {pub gap:u128,pub norm_squared:u128}
+
+pub fn box_energy_bound(order:usize,live:&[bool],uncovered:&[bool],cert:&BoxCertificate)
+    ->Option<BoxEnergyBound>{
+    if cert.deduction!=Deduction::Contradiction{return None;}
+    let t=Topology::new(order).ok()?;
+    let (rhs,lo,hi,_)=interval(&t,live,uncovered,&cert.weights,&mut ProjectionWork::default())?;
+    let gap=if rhs<lo{(lo-rhs) as u128}else if rhs>hi{(rhs-hi) as u128}else{return None;};
+    let mut norm_squared=0u128;
+    for &w in &cert.weights{
+        let v=(w as i128).unsigned_abs();
+        norm_squared=norm_squared.checked_add(v.checked_mul(v)?)?;
+    }
+    if norm_squared==0{return None;}
+    Some(BoxEnergyBound{gap,norm_squared})
+}
+
 pub(crate) fn project(t:&Topology,order:usize,live:&[bool],fixed:&[bool],rounds:u64)
     ->(ProjectionOutcome,ProjectionWork){
     let mut work=ProjectionWork::default();
@@ -194,6 +214,8 @@ mod tests{
         let ProjectionOutcome::Certified(c)=result else{panic!("expected contradiction");};
         assert_eq!(c.deduction,Deduction::Contradiction);
         assert!(verify_box(2,&live,&vec![true;64],&c));
+        let bound=box_energy_bound(2,&live,&vec![true;64],&c).unwrap();
+        assert!(bound.gap>0&&bound.norm_squared>0);
         assert!(!verify_box(2,&vec![true;64],&vec![true;64],&c));
     }
 }
