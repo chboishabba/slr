@@ -424,6 +424,10 @@ impl Go {
             pressure+reuse+256-u[p].abs()
         }).collect()
     }
+    /// Isolate cache counters and warm state for matched benchmarks.
+    pub fn cold_cache_clone(&self)->Self{
+        let mut s=self.clone();s.regional=Arc::new(Mutex::new(RegionalCache::new(self.n)));s
+    }
     pub fn regional_stats(&self)->RegionalStats{self.regional.lock().expect("regional cache").stats}
     /// Exact geometry support = p, its neighbors, and each incident
     /// chain's full support plus rim. External effects may change global
