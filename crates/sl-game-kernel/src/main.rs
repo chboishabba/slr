@@ -1,5 +1,5 @@
 use std::str::FromStr;
-use sl_game_kernel::{frontier::Frontier,chess_adapter::{Chess,perft},sudoku::Sudoku};
+use sl_game_kernel::{frontier::Frontier,chess_adapter::perft,sudoku::Sudoku,history::{HistoryChess,Session},frame::{Frame,Snapshot,Receiver}};
 use chess::Board;
 fn main()->Result<(),String>{
     let args:Vec<String>=std::env::args().skip(1).collect();
@@ -16,11 +16,12 @@ fn main()->Result<(),String>{
             if cmd=="perft"{println!("perft={}",perft(&b,depth as u8));}
             else{
                 let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
-                let mut f=Frontier::new(Chess(b),depth);f.refine(budget);
-                println!("scope=board-only finite-horizon material/checkmate; history draws not modeled");
+                let state=if args.len()>offset{HistoryChess::from_fen(&args[offset..].join(" "))?}else{HistoryChess::start()};
+                println!("scope=finite-horizon material/checkmate; earlier history known={}",state.state_key().complete_history);
+                let mut f=Frontier::new(state,depth);f.refine(budget);
                 println!("bounds={:?} meter={:?}",f.bounds(),f.meter());
-                for (m,b) in f.alternatives(){println!("{} {} {}",m,b.lower(),b.upper());}
-                if let Some(m)=f.certified(){println!("certified_horizon_move={}",m);}
+                for (m,b) in f.alternatives(){println!("{:?} {} {}",m,b.lower(),b.upper());}
+                if let Some(m)=f.certified(){println!("certified_horizon_action={:?}",m);}
                 else{println!("certified_horizon_move=unresolved");}
             }
         }
@@ -41,6 +42,45 @@ fn main()->Result<(),String>{
             println!("bounds={:?} meter={:?}",f.bounds(),f.meter());
             for (m,b) in f.alternatives(){println!("{m:?} {} {}",b.lower(),b.upper());}
             println!("certified_horizon_move={:?}",f.certified());
+        }
+        "history"=>{
+            let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
+            if depth>12{return Err("depth must be <=12".into());}
+            let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
+            let mut s=HistoryChess::start();
+            for m in &args[3..]{s=s.try_uci(m)?;}
+            println!("repetitions={} end={:?}",s.repetitions(),s.end());
+            let mut f=Frontier::new(s,depth);f.refine(budget);
+            println!("bounds={:?} meter={:?} certified={:?}",f.bounds(),f.meter(),f.certified());
+        }
+        "frames"=>{
+            let id=args.get(1).ok_or(usage)?;
+            if id.len()!=32 || !id.bytes().all(|b|b.is_ascii_hexdigit()){return Err("expected 32 hex digits".into());}
+            let mut stream=[0;16];
+            for (i,b) in stream.iter_mut().enumerate(){*b=u8::from_str_radix(&id[2*i..2*i+2],16).map_err(|_|"invalid hex")?;}
+            let mut s=Session::new(HistoryChess::start());
+            let mut f=Frame::initial(stream,Snapshot::chess(s.current()));
+            let mut w=std::io::stdout().lock();
+            f.write(&mut w).map_err(|e|e.to_string())?;
+            for m in &args[2..]{
+                if m=="undo"{if !s.undo(){return Err("cannot undo initial state".into());}}
+                else{s.uci(m)?;}
+                f=f.next(Snapshot::chess(s.current())).ok_or("sequence overflow")?;
+                f.write(&mut w).map_err(|e|e.to_string())?;
+            }
+        }
+        "verify-frames"=>{
+            use std::io::BufRead;
+            let mut reader=std::io::BufReader::new(std::io::stdin().lock());
+            let mut receiver=Receiver::new();
+            let mut count=0u64;
+            while !reader.fill_buf().map_err(|e|e.to_string())?.is_empty(){
+                let f=Frame::read(&mut reader).map_err(|e|e.to_string())?;
+                receiver.accept(f)?;
+                count+=1;
+            }
+            if count==0{return Err("empty frame stream".into());}
+            println!("validated_frames={}",count);
         }
         "sudoku"=>{
             let chars=args.get(1).ok_or(usage)?.as_bytes();
