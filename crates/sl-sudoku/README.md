@@ -129,3 +129,29 @@ masks and 65536 combined modular rows plus 4088 seed reopening checks;
 exact phase roundtrip/direct/relative checks 32/160/192. Native Rust
 tests source-written only (including zero-budget comparator, wire
 tamper, and phase countercontrols); no compiler or CI execution here.
+
+
+## Constructive spectral projector
+
+`projection::project_masked` derives the exact affine correction from
+11 marginal terms and integer row weights. Fixed-point clipping is
+only a proposal method; `verify_box` independently checks all signed
+interval deductions on authoritative masks. `box_energy_bound` returns
+gap and squared weight norm for a strict bound gap²/norm² over [0,1]^R,
+not over unrestricted real vectors. General order 1..4 in this reference.
+`construct_projected` performs certified contraction without branching
+and reports Witness, Contradiction or Unresolved (not uniqueness).
+`solve_projected` inserts this acquisition before modular acquisition
+at unresolved nodes and orders exhaustive alternatives without discarding
+any unsupported by an exact certificate. Both have cumulative projection
+round budgets. Work metrics count marginal/correction/interval/proposal
+visits; allocation, index decoding, snapshot and all machine work not
+fully charged. No speed claim. Current projection reconstructs each
+iteration, not an incremental factorization.
+
+Independent local NumPy controls: 24 projector checks, 512 masked/fixed
+4x4 cases (139 contradiction, 300 contraction, 16 witnesses, 57 unresolved);
+classic 9x9 branch-free witness (batched 611 rounds, one deduction at a
+time 988 rounds); hard control unresolved after 64 rounds. These are
+independent algorithm controls, not execution of the native source.
+Rust/Agda remain unexecuted here. See dashi_agda #1583 roadmap.
