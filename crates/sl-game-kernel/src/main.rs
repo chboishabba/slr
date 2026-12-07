@@ -3,7 +3,7 @@ use sl_game_kernel::{frontier::Frontier,dag::Dag,chess_adapter::perft,sudoku::Su
 use chess::Board;
 fn main()->Result<(),String>{
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="perft DEPTH [FEN] | chess DEPTH EXPANSIONS [FEN] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go|go-bench SIZE KOMI2 DEPTH EXPANSIONS [POINT|pass ...]";
+    let usage="perft DEPTH [FEN] | chess DEPTH EXPANSIONS [FEN] | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go|go-bench SIZE KOMI2 DEPTH EXPANSIONS [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     match cmd.as_str(){
         "perft"|"chess"=>{
@@ -87,6 +87,23 @@ fn main()->Result<(),String>{
                 return Err("nonintersecting bounds for same horizon".into());
             }
             println!("all_exact={}",bounds.iter().all(|b|b.is_exact()));
+        }
+        "session"=>{
+            let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
+            if depth>12{return Err("depth must be <=12".into());}
+            let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
+            // CLI-local stream, not exported to another producer.
+            let mut r=sl_game_kernel::runtime::Runtime::new(HistoryChess::start(),[0;16],depth)?;
+            r.refine(budget);
+            println!("initial bounds={:?} nodes={}",r.dag().bounds(),r.dag().resident_nodes());
+            for m in &args[3..]{
+                let t=if m=="undo"{r.undo()?}else{r.play_uci(m)?};
+                if !r.view().dense_matches(){return Err("incremental/dense mismatch".into());}
+                r.refine(budget);
+                println!("seq={} delta_bytes={} refresh={:?} reused={} nodes={} bounds={:?}",
+                    t.frame.seq,t.delta.encoded_len(),t.refresh,t.search_reused,
+                    r.dag().resident_nodes(),r.dag().bounds());
+            }
         }
         "history"=>{
             let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
