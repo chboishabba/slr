@@ -137,56 +137,141 @@ impl Certificate {
         }
     }
 }
-/// Optional source-owner path. Raw represented bits are retained in the owner,
-/// NOT in Certificate. The full new snapshot is paid before deriving a dirty
-/// mask, so this is exact byte comparison, not a hash-only unchanged claim,
-/// gradient inference, or sparse upstream acquisition. No GPU residency claim.
+/// Exact pair-preserving signed permutation of the represented lanes.
+/// Each entry maps a destination lane to a source lane (low 3 bits),
+/// with sign flip in bit 3. The same action applies to every block and
+/// both represented arrays. This is not arbitrary C30 complex rotation.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct PairActor([u8;8]);
+impl PairActor {
+    pub fn new(lanes:[u8;8])->R<Self>{
+        let mut seen=0u8;
+        for &v in &lanes{
+            if v>=16{return Err("invalid actor lane")}
+            let bit=1u8<<(v&7);
+            if seen&bit!=0{return Err("duplicate actor lane")}
+            seen|=bit;
+        }
+        for p in 0..4{
+            if (lanes[2*p]&7)/2!=(lanes[2*p+1]&7)/2{return Err("actor splits sector")}
+        }
+        Ok(Self(lanes))
+    }
+    pub const IDENTITY:Self=Self([0,1,2,3,4,5,6,7]);
+    pub const QUARTER:Self=Self([9,0,11,2,13,4,15,6]);
+    pub const ANTIPODAL:Self=Self([8,9,10,11,12,13,14,15]);
+    pub const CONJUGATE:Self=Self([0,9,2,11,4,13,6,15]);
+    /// Apply self then after. All signs are bit flips, no floating arithmetic.
+    pub fn then(self,after:Self)->Self{
+        Self(std::array::from_fn(|i|self.0[(after.0[i]&7) as usize]^(after.0[i]&8)))
+    }
+    pub fn inverse(self)->Self{
+        let mut a=[0;8];
+        for (i,&v) in self.0.iter().enumerate(){a[(v&7) as usize]=(i as u8)|(v&8)}
+        Self(a)
+    }
+    fn canonical_sector(self,p:usize)->usize{((self.0[2*p]&7)/2) as usize}
+    fn logical_sector(self,p:usize)->usize{self.inverse().canonical_sector(p)}
+    fn sign(v:f64,lane:u8)->f64{f64::from_bits(v.to_bits()^(((lane&8) as u64)<<60))}
+    /// Invert the current view on a complete logical sector packet.
+    fn canonical_packet(self,p:usize,x:&[f64])->Vec<f64>{
+        let a=self.0[2*p];let b=self.0[2*p+1];
+        x.chunks_exact(2).flat_map(|v|{
+            let mut y=[0.;2];
+            y[(a&1) as usize]=Self::sign(v[0],a);
+            y[(b&1) as usize]=Self::sign(v[1],b);
+            y
+        }).collect()
+    }
+}
+use std::sync::Arc;
+/// Authoritative immutable represented packets. Canonical commitments stay
+/// attached to bytes, not logical lane names. The view is a small exact actor.
+/// Pure transport shares every packet; a paid replacement shares untouched
+/// packets. No external unchanged claim, no arbitrary learned-change inference.
 #[derive(Debug,Clone)]
 pub struct OwnedSnapshot {
     certificate: Certificate,
-    x: Vec<f64>,
-    w: Vec<f64>,
+    x: [Arc<Vec<f64>>;4],
+    w: [Arc<Vec<f64>>;4],
+    view: PairActor,
 }
 impl OwnedSnapshot {
     pub fn issue(generation:Generation,x:Vec<f64>,w:Vec<f64>)->R<Self>{
         let certificate=Certificate::issue(generation,&x,&w)?;
-        Ok(Self{certificate,x,w})
+        Ok(Self{certificate,x:std::array::from_fn(|p|Arc::new(packet(&x,p))),
+            w:std::array::from_fn(|p|Arc::new(packet(&w,p))),view:PairActor::IDENTITY})
     }
     pub fn generation(&self)->&Generation{self.certificate.generation()}
-    /// Both old arrays are owned, immutable, and compared exactly to the new
-    /// represented arrays. Separate counters must advance if their respective
-    /// bytes change. Signed zeros count as changes. No mutation on refusal.
+    pub fn view(&self)->PairActor{self.view}
+    /// New generation is the result of the actor command on this owner.
+    /// Both counters advance conservatively. Source and chart remain fixed.
+    /// No new represented coefficients, energy arithmetic or rehashing.
+    pub fn transport(&self,previous:&Generation,next:Generation,actor:PairActor)->R<Self>{
+        if previous!=self.generation(){return Err("stale transport predecessor")}
+        if next.source!=previous.source||next.chart!=previous.chart||
+            next.state<=previous.state||next.covector<=previous.covector{
+            return Err("invalid transport generation")
+        }
+        let mut successor=self.clone();
+        successor.certificate.generation=next;
+        successor.view=self.view.then(actor);
+        Ok(successor)
+    }
+    /// Full external snapshot path (still pays every input byte). Input is
+    /// in current logical view. Delegate to the same owned sector writer.
     pub fn advance(&self,previous:&Generation,next:Generation,x:Vec<f64>,w:Vec<f64>)->R<(Self,[bool;4])>{
+        if x.len()!=self.certificate.width||w.len()!=self.certificate.width{
+            return Err("invalid owned replacement")
+        }
+        self.replace_sectors(previous,next,(0..4).map(|p|(p,packet(&x,p),packet(&w,p))).collect())
+    }
+    /// Actual write transaction, NOT a claimed sparse description of an
+    /// independently mutated external source. Only listed logical sectors
+    /// may be changed; every other owned packet is structurally retained.
+    /// Return dirty mask in logical coordinates. No predecessor mutation.
+    pub fn replace_sectors(&self,previous:&Generation,next:Generation,
+        replacements:Vec<(usize,Vec<f64>,Vec<f64>)>)->R<(Self,[bool;4])>{
         if previous!=self.generation(){return Err("stale owned predecessor")}
         if next.source!=previous.source||next.chart!=previous.chart||
            next.state<previous.state||next.covector<previous.covector||
            (next.state==previous.state&&next.covector==previous.covector){
             return Err("invalid owned generation")
         }
-        if x.len()!=self.x.len()||w.len()!=self.w.len()||
-           x.iter().chain(&w).any(|v|!v.is_finite()){return Err("invalid owned replacement")}
-        let mut changed=[false;4];
+        let mut x=self.x.clone();let mut w=self.w.clone();
+        let mut seen=[false;4];let mut logical=[false;4];let mut changed=[false;4];
         let(mut state_changed,mut covector_changed)=(false,false);
-        for i in 0..x.len(){
-            let dx=x[i].to_bits()!=self.x[i].to_bits();
-            let dw=w[i].to_bits()!=self.w[i].to_bits();
+        for (p,a,b) in replacements{
+            if p>=4||seen[p]{return Err("invalid or duplicate replacement sector")}
+            seen[p]=true;
+            if a.len()!=self.certificate.width/4||b.len()!=self.certificate.width/4||
+                a.iter().chain(&b).any(|v|!v.is_finite()){return Err("invalid owned replacement")}
+            let q=self.view.canonical_sector(p);
+            let a=self.view.canonical_packet(p,&a);let b=self.view.canonical_packet(p,&b);
+            let dx=a.iter().zip(self.x[q].iter()).any(|(a,b)|a.to_bits()!=b.to_bits());
+            let dw=b.iter().zip(self.w[q].iter()).any(|(a,b)|a.to_bits()!=b.to_bits());
             state_changed|=dx;covector_changed|=dw;
-            changed[(i%8)/2]|=dx||dw;
+            logical[p]=dx||dw;changed[q]=logical[p];
+            if dx{x[q]=Arc::new(a)} if dw{w[q]=Arc::new(b)}
         }
         if (state_changed&&next.state==previous.state)||
            (covector_changed&&next.covector==previous.covector){
             return Err("owned bytes changed without corresponding generation")
         }
         let certificate=self.certificate.advance(previous,next,changed,|p|
-            Ok((packet(&x,p),packet(&w,p))))?;
-        Ok((Self{certificate,x,w},changed))
+            Ok((x[p].as_ref().clone(),w[p].as_ref().clone())))?;
+        Ok((Self{certificate,x,w,view:self.view},logical))
     }
-    /// Native acquisition is from the owned immutable represented snapshot.
-    /// Only requested pairs are materialized for scoring. The earlier full
-    /// snapshot read and bit comparisons are not hidden from accounting.
+    /// Query canonical packets under canonical commitments. Simultaneous
+    /// orthogonal transport preserves the exact real dot product and sector
+    /// bounds. Only the reported sector labels need moving into the view.
     pub fn evaluate(&self,current:&Generation,tolerance:f64)->R<Option<Decision>>{
         self.certificate.evaluate(current,tolerance,|p|
-            Ok((packet(&self.x,p),packet(&self.w,p))))
+            Ok((self.x[p].as_ref().clone(),self.w[p].as_ref().clone())))
+            .map(|d|d.map(|mut d|{
+                for p in &mut d.opened{*p=self.view.logical_sector(*p)}
+                d
+            }))
     }
 }
 
@@ -238,6 +323,39 @@ mod tests{
         let mut bad=y;bad[0]=f64::NAN;
         let mut next2=next.clone();next2.state+=1;
         assert!(e.advance(&next,next2,bad,v).is_err());
+        assert_eq!(c.evaluate(&g,1e-8).unwrap().unwrap().score,10.);
+    }
+
+    #[test] fn exact_transport_and_sparse_owned_write(){
+        let g=generation();let x=vec![1.,2.,0.,0.,3.,4.,0.,0.];let w=vec![1.;8];
+        let c=OwnedSnapshot::issue(g.clone(),x,w).unwrap();
+        assert_eq!(PairActor::QUARTER.then(PairActor::QUARTER),PairActor::ANTIPODAL);
+        assert_eq!(PairActor::QUARTER.then(PairActor::inverse(PairActor::QUARTER)),PairActor::IDENTITY);
+        assert!(PairActor::new([0,2,1,3,4,5,6,7]).is_err());
+        assert!(PairActor::new([0,0,2,3,4,5,6,7]).is_err());
+        let actor=PairActor::new([13,4,2,3,9,0,6,7]).unwrap();
+        let mut n=g.clone();n.state+=1;n.covector+=1;
+        let d=c.transport(&g,n.clone(),actor).unwrap();
+        for p in 0..4{
+            assert!(Arc::ptr_eq(&c.x[p],&d.x[p])&&Arc::ptr_eq(&c.w[p],&d.w[p]));
+            assert_eq!(c.certificate.sectors[p].commitment,d.certificate.sectors[p].commitment);
+        }
+        assert_eq!(d.evaluate(&n,1e-8).unwrap().unwrap().score,10.);
+        assert!(d.evaluate(&g,1e9).is_err());
+        let mut n2=n.clone();n2.state+=1;
+        // Logical p0 = signed/swap of canonical p2; w stays [-1,1].
+        let (e,dirty)=d.replace_sectors(&n,n2.clone(),vec![(0,vec![-7.,6.],vec![-1.,1.])]).unwrap();
+        assert_eq!(dirty,[true,false,false,false]);
+        assert_eq!(e.evaluate(&n2,1e-8).unwrap().unwrap().score,16.);
+        assert!(Arc::ptr_eq(&d.x[0],&e.x[0]));
+        assert!(!Arc::ptr_eq(&d.x[2],&e.x[2]));
+        assert!(Arc::ptr_eq(&d.w[2],&e.w[2]));
+        let mut n3=n2.clone();n3.state+=1;
+        assert!(e.replace_sectors(&n2,n3.clone(),vec![(0,vec![-7.,6.],vec![1.,1.])]).is_err());
+        assert!(e.replace_sectors(&n2,n3.clone(),vec![(0,vec![0.;2],vec![0.;2]),(0,vec![0.;2],vec![0.;2])]).is_err());
+        let (f,mask)=e.advance(&n2,n3.clone(),vec![-7.,6.,0.,0.,-2.,1.,0.,0.],
+            vec![-1.,1.,1.,1.,-1.,1.,1.,1.]).unwrap();
+        assert_eq!(mask,[false;4]);assert_eq!(f.evaluate(&n3,1e-8).unwrap().unwrap().score,16.);
         assert_eq!(c.evaluate(&g,1e-8).unwrap().unwrap().score,10.);
     }
 

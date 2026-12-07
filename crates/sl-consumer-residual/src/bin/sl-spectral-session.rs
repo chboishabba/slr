@@ -2,7 +2,7 @@
 //! Caller owns current generation and supplies requested sector bytes.
 //! No fallback, no background acquisition; session dies on invalid packet.
 use std::io::{self,BufRead,Read,Write};
-use sensiblaw_consumer_residual::spectral::persistent::{Certificate,Generation,OwnedSnapshot};
+use sensiblaw_consumer_residual::spectral::persistent::{Certificate,Generation,OwnedSnapshot,PairActor};
 const LIMIT:u64=7_000_000;
 type R<T>=Result<T,String>;
 fn line(b:&mut impl BufRead)->R<String>{
@@ -60,7 +60,33 @@ fn run_owned(input:&mut impl BufRead,out:&mut impl Write,n:usize,g:Generation)->
             output(out,&format!("ADVANCED_OWNED {mask}"))?;
             continue
         }
-        if op!="QUERY_OWNED"{return Err("expected QUERY_OWNED or ADVANCE_OWNED".into())}
+        if op=="TRANSPORT_OWNED"{
+            let previous=generation(&mut s)?;let next=generation(&mut s)?;
+            let mut lanes=[0u8;8];
+            for lane in &mut lanes{*lane=field(&mut s)?.parse().map_err(|_|"actor lane")?;}
+            exact_end(&mut s)?;
+            let actor=PairActor::new(lanes).map_err(str::to_string)?;
+            owner=owner.transport(&previous,next,actor).map_err(str::to_string)?;
+            output(out,"TRANSPORTED_OWNED")?;continue
+        }
+        if op=="REPLACE_OWNED"{
+            let previous=generation(&mut s)?;let next=generation(&mut s)?;
+            let count:usize=field(&mut s)?.parse().map_err(|_|"replacement count")?;
+            if count>4||owner.generation()!=&previous{return Err("invalid owned replacement header".into())}
+            let sectors=(0..count).map(|_|field(&mut s)?.parse::<usize>().map_err(|_|"sector".into())).collect::<R<Vec<_>>>()?;
+            exact_end(&mut s)?;
+            let mut replacements=Vec::with_capacity(count);
+            let mut seen=[false;4];
+            for p in sectors{
+                if p>=4||seen[p]{return Err("invalid owned sector list".into())}
+                seen[p]=true;
+                replacements.push((p,vector(input,n/4,"X")?,vector(input,n/4,"W")?));
+            }
+            let (successor,dirty)=owner.replace_sectors(&previous,next,replacements).map_err(str::to_string)?;
+            let mask=dirty.iter().enumerate().fold(0u8,|m,(i,b)|if *b{m|(1u8<<i)}else{m});
+            owner=successor;output(out,&format!("REPLACED_OWNED {mask}"))?;continue
+        }
+        if op!="QUERY_OWNED"{return Err("invalid owned command".into())}
         let now=generation(&mut s)?;let tolerance=float(field(&mut s)?)?;
         exact_end(&mut s)?;
         match owner.evaluate(&now,tolerance).map_err(str::to_string)?{
