@@ -2,16 +2,22 @@
 //! Unlike value-only symmetry memoization, keys must preserve action labels.
 //! Parent propagation uses a decreasing horizon on every edge (acyclic).
 use crate::{Game,Interval,history::{HistoryChess,SearchKey},sudoku::Sudoku,go::{Go,GoKey}};
-use std::{collections::{HashMap,VecDeque},hash::Hash};
+use std::{collections::{HashMap,VecDeque},hash::Hash,mem::size_of};
+use crate::resources::{Allocation,Ledger,Usage};
 pub trait DagGame:Game{
     type Key:Eq+Hash;
     fn action_key(&self)->Self::Key;
+    /// Stable inventory; default only for inline-only states/keys/moves.
+    fn allocations(&self)->Vec<Allocation>{vec![]}
+    fn local_payload(&self)->usize{0}
     /// Scheduling only: one integer per legal action, larger is preferred.
     fn acquisition_priorities(&self,moves:&[Self::Move])->Vec<i32>{vec![0;moves.len()]}
 }
 impl DagGame for HistoryChess{
     type Key=SearchKey;
     fn action_key(&self)->Self::Key{self.search_key()}
+    fn allocations(&self)->Vec<Allocation>{HistoryChess::allocations(self)}
+    fn local_payload(&self)->usize{self.replay_payload()}
 }
 impl DagGame for Sudoku{
     type Key=[u8;81];
@@ -20,6 +26,7 @@ impl DagGame for Sudoku{
 impl DagGame for Go{
     type Key=GoKey;
     fn action_key(&self)->Self::Key{self.oriented_key()}
+    fn allocations(&self)->Vec<Allocation>{Go::allocations(self)}
     fn acquisition_priorities(&self,moves:&[Self::Move])->Vec<i32>{self.geometry_priorities(moves)}
 }
 type Id=usize;
@@ -28,12 +35,16 @@ type Id=usize;
 struct Edge<M>{action:M,child:Option<Id>,retained:Interval,priority:i32}
 struct Node<G:DagGame>{
     state:G,depth:u16,bounds:Interval,parents:Vec<Id>,children:Option<Vec<Edge<G::Move>>>,
+    inventory:Vec<Allocation>,local_charge:usize,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Limits{pub nodes:usize,pub edges:usize}
 impl Default for Limits{fn default()->Self{Self{nodes:65536,edges:1048576}}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Stop{Exact,Budget,Residency}
+pub enum Stop{Exact,Budget,Residency,Payload}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct ResourceConfig{pub payload_cap:usize,pub external_reserved:usize}
+impl Default for ResourceConfig{fn default()->Self{Self{payload_cap:256*1024*1024,external_reserved:0}}}
 #[derive(Default,Debug)]
 pub struct DagMeter{
     pub expansions:u64,pub generated:u64,pub intern_probes:u64,pub reused:u64,
@@ -43,25 +54,47 @@ pub struct DagMeter{
 }
 pub struct Dag<G:DagGame>{
     nodes:Vec<Option<Node<G>>>,free:Vec<Id>,index:HashMap<(G::Key,u16),Id>,
-    root:Id,meter:DagMeter,limits:Limits,edges:usize,last_stop:Stop,geometry_order:bool,
+    root:Id,meter:DagMeter,limits:Limits,edges:usize,last_stop:Stop,geometry_order:bool,ledger:Ledger,
 }
 enum Demand{Expand(Id),Attach(Id,usize)}
 impl<G:DagGame> Dag<G>{
     pub fn new(state:G,depth:u16)->Self{Self::with_limits(state,depth,Limits::default()).expect("valid default limits")}
     pub fn with_limits(state:G,depth:u16,limits:Limits)->Result<Self,&'static str>{
+        Self::with_resources(state,depth,limits,ResourceConfig::default())
+    }
+    pub fn with_resources(state:G,depth:u16,limits:Limits,resources:ResourceConfig)->Result<Self,&'static str>{
         if limits.nodes==0{return Err("node limit must be positive");}
-        let mut d=Self{nodes:vec![],free:vec![],index:HashMap::new(),root:0,meter:DagMeter::default(),limits,edges:0,last_stop:Stop::Budget,geometry_order:false};
-        d.root=d.insert(state,depth);Ok(d)
+        let ledger=Ledger::new(resources.payload_cap,resources.external_reserved)?;
+        let mut d=Self{nodes:vec![],free:vec![],index:HashMap::new(),root:0,meter:DagMeter::default(),limits,edges:0,last_stop:Stop::Budget,geometry_order:false,ledger};
+        let (local,inventory)=Self::inventory(&state)?;
+        d.root=d.insert(state,depth,local,inventory)?;Ok(d)
+    }
+    pub fn payload(&self)->Usage{self.ledger.usage()}
+    pub fn payload_cap(&self)->usize{self.ledger.cap()}
+    pub fn shared_objects(&self)->usize{self.ledger.shared_objects()}
+    pub fn reserve_external(&mut self,bytes:usize)->Result<(),&'static str>{self.ledger.set_reserved(bytes)}
+    fn inventory(state:&G)->Result<(usize,Vec<Allocation>),&'static str>{
+        let a=Ledger::canonical(state.allocations())?;
+        let local=size_of::<Option<Node<G>>>().saturating_add(size_of::<((G::Key,u16),Id)>())
+            .saturating_add(size_of::<Id>()).saturating_add(state.local_payload())
+            .saturating_add(a.capacity().saturating_mul(size_of::<Allocation>()));
+        Ok((local,a))
+    }
+    fn edge_charge(n:usize)->usize{n.saturating_mul(size_of::<Edge<G::Move>>()+size_of::<Id>())}
+    fn retire_charge(&mut self,n:&Node<G>){
+        self.ledger.remove(n.local_charge,&n.inventory);
+        self.ledger.remove(Self::edge_charge(n.children.as_ref().map_or(0,Vec::len)),&[]);
     }
     fn n(&self,id:Id)->&Node<G>{self.nodes[id].as_ref().expect("live node")}
     fn nmut(&mut self,id:Id)->&mut Node<G>{self.nodes[id].as_mut().expect("live node")}
-    fn insert(&mut self,state:G,depth:u16)->Id{
+    fn insert(&mut self,state:G,depth:u16,local_charge:usize,inventory:Vec<Allocation>)->Result<Id,&'static str>{
+        self.ledger.add(local_charge,&inventory)?;
         let key=(state.action_key(),depth);
         let bounds=Interval::unknown(state.score_limit());
-        let node=Node{state,depth,bounds,parents:vec![],children:None};
+        let node=Node{state,depth,bounds,parents:vec![],children:None,inventory,local_charge};
         let id=if let Some(id)=self.free.pop(){self.nodes[id]=Some(node);id}
         else{let id=self.nodes.len();self.nodes.push(Some(node));id};
-        assert!(self.index.insert(key,id).is_none());id
+        assert!(self.index.insert(key,id).is_none());Ok(id)
     }
     fn lookup(&mut self,state:&G,depth:u16)->Option<Id>{
         self.meter.intern_probes+=1;
@@ -117,7 +150,7 @@ impl<G:DagGame> Dag<G>{
         })?;
         let state=n.state.successor(&e.action);let depth=n.depth-1;
         self.meter.steps+=1;self.meter.materialized+=1;
-        self.reroot(state,depth);
+        if self.reroot(state,depth).is_err(){self.last_stop=Stop::Payload;return None;}
         assert!(self.bounds().lower()<=expected&&expected<=self.bounds().upper());
         Some(expected)
     }
@@ -162,6 +195,7 @@ impl<G:DagGame> Dag<G>{
         for id in 0..self.nodes.len(){
             if live[id]{self.nmut(id).parents.retain(|p|live[*p]);}
             else if let Some(n)=self.nodes[id].take(){
+                self.retire_charge(&n);
                 self.edges-=n.children.as_ref().map_or(0,Vec::len);
                 self.index.remove(&(n.state.action_key(),n.depth));self.free.push(id);self.meter.evicted+=1;
             }
@@ -172,6 +206,7 @@ impl<G:DagGame> Dag<G>{
     fn evict_exact(&mut self,id:Id){
         let n=self.nodes[id].take().expect("live exact victim");
         assert!(n.bounds.is_exact()&&id!=self.root);
+        self.retire_charge(&n);
         for p in n.parents{
             for e in self.nmut(p).children.as_mut().expect("incoming parent"){
                 if e.child==Some(id){e.child=None;e.retained=n.bounds;}
@@ -183,27 +218,33 @@ impl<G:DagGame> Dag<G>{
         }
         self.index.remove(&(n.state.action_key(),n.depth));self.free.push(id);self.meter.evicted+=1;
     }
-    fn room(&mut self,nodes:usize,edges:usize)->bool{
-        let fits=|d:&Self|nodes<=d.limits.nodes-d.resident_nodes()&&edges<=d.limits.edges-d.edges;
+    fn room(&mut self,nodes:usize,edges:usize,local:usize,inventory:&[Allocation])->bool{
+        let logical=|d:&Self|nodes<=d.limits.nodes-d.resident_nodes()&&edges<=d.limits.edges-d.edges;
+        let fits=|d:&Self|logical(d)&&d.ledger.can_add(local,inventory);
         if fits(self){return true;}
         self.collect();
         while !fits(self){
             let victim=self.nodes.iter().enumerate().find(|(i,n)|*i!=self.root&&n.as_ref().is_some_and(|n|n.bounds.is_exact())).map(|(i,_)|i);
             self.meter.gc_scanned+=self.nodes.len() as u64;
-            let Some(id)=victim else{return false;};self.evict_exact(id);
+            let Some(id)=victim else{
+                self.last_stop=if logical(self){Stop::Payload}else{Stop::Residency};return false;
+            };
+            self.evict_exact(id);
         }
         true
     }
-    pub fn reroot(&mut self,state:G,depth:u16){
-        self.last_stop=Stop::Budget;
-        if let Some(id)=self.lookup(&state,depth){self.root=id;return;}
-        // At a full arena a new external root is always admitted by
-        // explicitly discarding the old query, never carrying its bounds.
-        if self.resident_nodes()==self.limits.nodes{
+    pub fn reroot(&mut self,state:G,depth:u16)->Result<(),&'static str>{
+        if let Some(id)=self.lookup(&state,depth){self.root=id;self.last_stop=Stop::Budget;return Ok(());}
+        let (local,inventory)=Self::inventory(&state)?;
+        let empty=Ledger::new(self.ledger.cap(),self.ledger.usage().reserved)?;
+        if !empty.can_add(local,&inventory){return Err("new root exceeds payload cap");}
+        if self.resident_nodes()==self.limits.nodes||!self.ledger.can_add(local,&inventory){
             self.meter.evicted+=self.resident_nodes() as u64;self.meter.resets+=1;
+            for id in 0..self.nodes.len(){if let Some(n)=self.nodes[id].take(){self.retire_charge(&n);}}
             self.nodes.clear();self.free.clear();self.index.clear();self.edges=0;
         }
-        self.root=self.insert(state,depth);
+        self.root=self.insert(state,depth,local,inventory)?;
+        self.last_stop=Stop::Budget;Ok(())
     }
     fn expand(&mut self,id:Id)->bool{
         let n=self.n(id);
@@ -219,7 +260,9 @@ impl<G:DagGame> Dag<G>{
             assert_eq!(result.len(),moves.len());self.meter.priority_batches+=1;
             self.meter.priority_actions+=moves.len() as u64;result
         }else{vec![0;moves.len()]};
-        if !self.room(0,moves.len()){return false;}
+        let charge=Self::edge_charge(moves.len());
+        if !self.room(0,moves.len(),charge,&[]){return false;}
+        self.ledger.add(charge,&[]).expect("admitted edge payload");
         self.edges+=moves.len();self.meter.expansions+=1;
         self.nmut(id).children=Some(moves.into_iter().zip(priorities).map(|(action,priority)|Edge{action,child:None,retained:bound,priority}).collect());
         true
@@ -231,7 +274,11 @@ impl<G:DagGame> Dag<G>{
         let state=n.state.successor(&n.children.as_ref().unwrap()[i].action);
         assert_eq!(state.score_limit(),n.state.score_limit());self.meter.materialized+=1;
         let c=if let Some(c)=self.lookup(&state,depth){c}
-            else{if !self.room(1,0){return false;}self.insert(state,depth)};
+            else{
+                let Ok((local,inventory))=Self::inventory(&state)else{self.last_stop=Stop::Payload;return false;};
+                if !self.room(1,0,local,&inventory){return false;}
+                self.insert(state,depth,local,inventory).expect("admitted node payload")
+            };
         if !self.n(c).parents.contains(&id){self.nmut(c).parents.push(id);}
         self.nmut(id).children.as_mut().unwrap()[i].child=Some(c);
         if self.aggregate(id){self.propagate(id);}true
@@ -242,7 +289,7 @@ impl<G:DagGame> Dag<G>{
             let Some(d)=self.select()else{self.last_stop=Stop::Exact;return self.last_stop;};
             self.meter.steps+=1;
             let ok=match d{Demand::Expand(id)=>self.expand(id),Demand::Attach(id,i)=>self.attach(id,i)};
-            if !ok{self.meter.refusals+=1;self.last_stop=Stop::Residency;return self.last_stop;}
+            if !ok{self.meter.refusals+=1;return self.last_stop;}
         }
         if self.bounds().is_exact(){self.last_stop=Stop::Exact;}self.last_stop
     }
@@ -357,7 +404,7 @@ mod tests{
             }
             assert_eq!(d.bounds(),Interval::exact(a.min(b)));
             assert!(d.certified().is_some());assert!(d.resident_nodes()<=5);
-            d.reroot(root,2);let before=d.meter().expansions;d.refine(100);
+            d.reroot(root,2).unwrap();let before=d.meter().expansions;d.refine(100);
             assert_eq!(d.meter().expansions,before);
         }}
     }
@@ -372,11 +419,11 @@ mod tests{
         assert!(d.resident_nodes()<=4&&d.resident_edges()<=8);
         assert!(d.certified().is_some());
         // A new external root must never inherit the old query's value.
-        d.reroot(Diamond(0,-2,-1),2);
+        d.reroot(Diamond(0,-2,-1),2).unwrap();
         assert_eq!(d.bounds(),Interval::unknown(3));
         assert_eq!(d.refine(100),Stop::Exact);
         assert_eq!(d.bounds(),Interval::exact(-2));
-        d.reroot(root,2);d.refine(100);assert_eq!(d.bounds(),Interval::exact(1));
+        d.reroot(root,2).unwrap();d.refine(100);assert_eq!(d.bounds(),Interval::exact(1));
     }
     #[test]fn retired_exact_leaf_requires_actual_reopening(){
         let mut d=Dag::with_limits(Diamond(0,1,2),2,Limits{nodes:4,edges:8}).unwrap();
