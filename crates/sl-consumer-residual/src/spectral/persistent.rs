@@ -137,6 +137,59 @@ impl Certificate {
         }
     }
 }
+/// Optional source-owner path. Raw represented bits are retained in the owner,
+/// NOT in Certificate. The full new snapshot is paid before deriving a dirty
+/// mask, so this is exact byte comparison, not a hash-only unchanged claim,
+/// gradient inference, or sparse upstream acquisition. No GPU residency claim.
+#[derive(Debug,Clone)]
+pub struct OwnedSnapshot {
+    certificate: Certificate,
+    x: Vec<f64>,
+    w: Vec<f64>,
+}
+impl OwnedSnapshot {
+    pub fn issue(generation:Generation,x:Vec<f64>,w:Vec<f64>)->R<Self>{
+        let certificate=Certificate::issue(generation,&x,&w)?;
+        Ok(Self{certificate,x,w})
+    }
+    pub fn generation(&self)->&Generation{self.certificate.generation()}
+    /// Both old arrays are owned, immutable, and compared exactly to the new
+    /// represented arrays. Separate counters must advance if their respective
+    /// bytes change. Signed zeros count as changes. No mutation on refusal.
+    pub fn advance(&self,previous:&Generation,next:Generation,x:Vec<f64>,w:Vec<f64>)->R<(Self,[bool;4])>{
+        if previous!=self.generation(){return Err("stale owned predecessor")}
+        if next.source!=previous.source||next.chart!=previous.chart||
+           next.state<previous.state||next.covector<previous.covector||
+           (next.state==previous.state&&next.covector==previous.covector){
+            return Err("invalid owned generation")
+        }
+        if x.len()!=self.x.len()||w.len()!=self.w.len()||
+           x.iter().chain(&w).any(|v|!v.is_finite()){return Err("invalid owned replacement")}
+        let mut changed=[false;4];
+        let(mut state_changed,mut covector_changed)=(false,false);
+        for i in 0..x.len(){
+            let dx=x[i].to_bits()!=self.x[i].to_bits();
+            let dw=w[i].to_bits()!=self.w[i].to_bits();
+            state_changed|=dx;covector_changed|=dw;
+            changed[(i%8)/2]|=dx||dw;
+        }
+        if (state_changed&&next.state==previous.state)||
+           (covector_changed&&next.covector==previous.covector){
+            return Err("owned bytes changed without corresponding generation")
+        }
+        let certificate=self.certificate.advance(previous,next,changed,|p|
+            Ok((packet(&x,p),packet(&w,p))))?;
+        Ok((Self{certificate,x,w},changed))
+    }
+    /// Native acquisition is from the owned immutable represented snapshot.
+    /// Only requested pairs are materialized for scoring. The earlier full
+    /// snapshot read and bit comparisons are not hidden from accounting.
+    pub fn evaluate(&self,current:&Generation,tolerance:f64)->R<Option<Decision>>{
+        self.certificate.evaluate(current,tolerance,|p|
+            Ok((packet(&self.x,p),packet(&self.w,p))))
+    }
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -158,6 +211,34 @@ mod tests{
         let d=c.evaluate(&g,1e-9,|p|Ok((packet(&x,p),packet(&w,p)))).unwrap().unwrap();
         assert_eq!(d.opened,[2]);assert_eq!(d.score,31.);
         assert!(c.evaluate(&g,0.,|p|Ok((packet(&x,p),packet(&w,p)))).unwrap().is_none());
+    }
+
+    #[test] fn owned_exact_dirty_and_independent_generations(){
+        let g=generation();let x=vec![1.,2.,0.,0.,3.,4.,0.,0.];let w=vec![1.;8];
+        let c=OwnedSnapshot::issue(g.clone(),x.clone(),w.clone()).unwrap();
+        let mut y=x.clone();y[4]=6.;y[5]=7.;y[6]=-0.;
+        let mut v=w.clone();v[2]=2.;
+        let mut n=g.clone();n.state+=1;n.covector+=1;
+        let (d,dirty)=c.advance(&g,n.clone(),y.clone(),v.clone()).unwrap();
+        assert_eq!(dirty,[false,true,true,true]);
+        assert_eq!(d.certificate.sectors[0].commitment,c.certificate.sectors[0].commitment);
+        assert_eq!(d.certificate.sectors[0].issued,g);
+        assert_eq!(d.evaluate(&n,1e-8).unwrap().unwrap().score,16.);
+        assert!(d.evaluate(&g,1e9).is_err());
+        let mut bad=g.clone();bad.state+=1;
+        assert!(c.advance(&g,bad,y.clone(),v.clone()).is_err());
+        let mut bad=g.clone();bad.covector+=1;
+        assert!(c.advance(&g,bad,y.clone(),v.clone()).is_err());
+        let mut next=n.clone();next.state+=1;
+        let (e,mask)=d.advance(&n,next.clone(),y.clone(),v.clone()).unwrap();
+        assert_eq!(mask,[false;4]);
+        assert_eq!(e.evaluate(&next,1e9).unwrap().unwrap().opened.len(),0);
+        let mut other=next.clone();other.chart=[0;32];other.state+=1;
+        assert!(e.advance(&next,other,y.clone(),v.clone()).is_err());
+        let mut bad=y;bad[0]=f64::NAN;
+        let mut next2=next.clone();next2.state+=1;
+        assert!(e.advance(&next,next2,bad,v).is_err());
+        assert_eq!(c.evaluate(&g,1e-8).unwrap().unwrap().score,10.);
     }
 
     #[test] fn atomic_changed_sector_successor(){

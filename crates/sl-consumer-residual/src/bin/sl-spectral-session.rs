@@ -2,7 +2,7 @@
 //! Caller owns current generation and supplies requested sector bytes.
 //! No fallback, no background acquisition; session dies on invalid packet.
 use std::io::{self,BufRead,Read,Write};
-use sensiblaw_consumer_residual::spectral::persistent::{Certificate,Generation};
+use sensiblaw_consumer_residual::spectral::persistent::{Certificate,Generation,OwnedSnapshot};
 const LIMIT:u64=7_000_000;
 type R<T>=Result<T,String>;
 fn line(b:&mut impl BufRead)->R<String>{
@@ -41,13 +41,50 @@ fn vector(b:&mut impl BufRead,n:usize,tag:&str)->R<Vec<f64>>{
 fn output(b:&mut impl Write,s:&str)->R<()>{
     writeln!(b,"{}",s).and_then(|_|b.flush()).map_err(|e|e.to_string())
 }
+fn run_owned(input:&mut impl BufRead,out:&mut impl Write,n:usize,g:Generation)->R<()>{
+    let x=vector(input,n,"X")?;let w=vector(input,n,"W")?;
+    let mut owner=OwnedSnapshot::issue(g,x,w).map_err(str::to_string)?;
+    output(out,"READY SL-SPECTRAL-OWNED-V1")?;
+    for _ in 0..1024{
+        let raw=line(input)?;let mut s=raw.split_whitespace();
+        let op=field(&mut s)?;
+        if op=="CLOSE"{exact_end(&mut s)?;return output(out,"CLOSED")}
+        if op=="ADVANCE_OWNED"{
+            let previous=generation(&mut s)?;let next=generation(&mut s)?;
+            exact_end(&mut s)?;
+            if owner.generation()!=&previous{return Err("stale owned predecessor".into())}
+            let x=vector(input,n,"X")?;let w=vector(input,n,"W")?;
+            let (successor,dirty)=owner.advance(&previous,next,x,w).map_err(str::to_string)?;
+            let mask=dirty.iter().enumerate().fold(0u8,|m,(i,b)|if *b{m|(1u8<<i)}else{m});
+            owner=successor;
+            output(out,&format!("ADVANCED_OWNED {mask}"))?;
+            continue
+        }
+        if op!="QUERY_OWNED"{return Err("expected QUERY_OWNED or ADVANCE_OWNED".into())}
+        let now=generation(&mut s)?;let tolerance=float(field(&mut s)?)?;
+        exact_end(&mut s)?;
+        match owner.evaluate(&now,tolerance).map_err(str::to_string)?{
+            None=>output(out,"REFUSE")?,
+            Some(d)=>{
+                let mut row=format!("PASS_OWNED {:016x} {:016x} {:016x} {} {}",
+                    d.score.to_bits(),d.error_upper.to_bits(),d.tail_upper.to_bits(),
+                    d.coefficient_pairs_read,d.opened.len());
+                for p in d.opened{row.push_str(&format!(" {p}"))}
+                output(out,&row)?;
+            }
+        }
+    }
+    Err("owned query budget exhausted".into())
+}
 fn run(input:&mut impl BufRead,out:&mut impl Write)->R<()>{
     let raw=line(input)?;let mut s=raw.split_whitespace();
-    if field(&mut s)?!="ISSUE"{return Err("expected ISSUE".into())}
+    let op=field(&mut s)?;
+    if op!="ISSUE"&&op!="ISSUE_OWNED"{return Err("expected ISSUE or ISSUE_OWNED".into())}
     let g=generation(&mut s)?;
     let n:usize=field(&mut s)?.parse().map_err(|_|"width")?;
     exact_end(&mut s)?;
     if n==0||n%8!=0||n>400000{return Err("invalid width".into())}
+    if op=="ISSUE_OWNED"{return run_owned(input,out,n,g)}
     let mut cert={
         let x=vector(input,n,"X")?;let w=vector(input,n,"W")?;
         Certificate::issue(g,&x,&w).map_err(str::to_string)?
@@ -107,6 +144,21 @@ mod tests{
         let s=String::from_utf8(out).unwrap();
         assert!(s.contains("OPEN 2\n"));assert_eq!(s.matches("OPEN ").count(),1);
         assert!(s.contains(&format!("PASS {}",bits(31.))));
+        assert!(s.ends_with("CLOSED\n"));
+    }
+
+    #[test] fn owned_protocol_no_trusted_mask_or_external_openings(){
+        let g=format!("{} {} 1 2","03".repeat(32),"09".repeat(32));
+        let next=format!("{} {} 2 2","03".repeat(32),"09".repeat(32));
+        let row=|tag:&str,x:&[f64]|format!("{} {}\n",tag,x.iter().map(|&v|bits(v)).collect::<Vec<_>>().join(" "));
+        let input=format!("ISSUE_OWNED {g} 8\n{}{}ADVANCE_OWNED {g} {next}\n{}{}QUERY_OWNED {next} {}\nCLOSE\n",
+            row("X",&[0.,0.,0.,0.,2.,3.,0.,0.]),row("W",&[1.;8]),
+            row("X",&[0.,0.,0.,0.,6.,7.,-0.,0.]),row("W",&[1.;8]),bits(1e-8));
+        let mut out=vec![];run(&mut input.as_bytes(),&mut out).unwrap();
+        let s=String::from_utf8(out).unwrap();
+        assert!(s.starts_with("READY SL-SPECTRAL-OWNED-V1\nADVANCED_OWNED 12\n"));
+        assert!(s.contains(&format!("PASS_OWNED {}",bits(13.))));
+        assert!(!s.contains("REPLACE "));assert!(!s.contains("OPEN "));
         assert!(s.ends_with("CLOSED\n"));
     }
 
