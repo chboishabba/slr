@@ -147,3 +147,120 @@ mod tests{
         let mut bad=b.clone();bad.metadata_dirty=false;assert!(r.accept(bad).is_err());r.accept(b).unwrap();
     }
 }
+
+/// Compact successor frame. Square replacements follow ascending dirty-bit
+/// order; history is retained prefix + appended suffix (undo truncates).
+/// DGD1 requires an already admitted DGF1/DGD1 predecessor.
+const DELTA_MAGIC:[u8;4]=*b"DGD1";
+pub struct Delta{
+    stream:[u8;16],parent:u64,dirty:u64,values:Vec<u8>,
+    side:u8,castling:[u8;2],ep:u8,half:u32,full:u32,
+    complete:bool,claimed:bool,outcome:u8,prefix:usize,suffix:Vec<PositionKey>,
+}
+impl Delta{
+    pub fn between(old:&Frame,next:&Frame)->io::Result<Self>{
+        if !old.snapshot.valid()||!next.snapshot.valid() ||
+            next.stream!=old.stream || next.parent!=Some(old.seq) ||
+            old.seq.checked_add(1)!=Some(next.seq) ||
+            next.dirty!=changed_mask(&old.snapshot.squares,&next.snapshot.squares) ||
+            next.metadata_dirty==old.snapshot.metadata_eq(&next.snapshot){
+            return Err(invalid("invalid successor for delta"));
+        }
+        let s=&next.snapshot;
+        let prefix=old.snapshot.history.iter().zip(&s.history).take_while(|(a,b)|a==b).count();
+        let values=(0..64).filter(|i|next.dirty&(1u64<<i)!=0).map(|i|s.squares[i]).collect();
+        Ok(Self{stream:next.stream,parent:old.seq,dirty:next.dirty,values,
+            side:s.side,castling:s.castling,ep:s.ep,half:s.half,full:s.full,
+            complete:s.complete,claimed:s.claimed,outcome:s.outcome,prefix,
+            suffix:s.history[prefix..].to_vec()})
+    }
+    pub fn encoded_len(&self)->usize{59+self.values.len()+68*self.suffix.len()}
+    pub fn write<W:Write>(&self,w:&mut W)->io::Result<()>{
+        w.write_all(&DELTA_MAGIC)?;w.write_all(&self.stream)?;
+        w.write_all(&self.parent.to_le_bytes())?;w.write_all(&self.dirty.to_le_bytes())?;
+        w.write_all(&[self.side,self.castling[0],self.castling[1],self.ep])?;
+        w.write_all(&self.half.to_le_bytes())?;w.write_all(&self.full.to_le_bytes())?;
+        w.write_all(&[u8::from(self.complete),u8::from(self.claimed),self.outcome])?;
+        w.write_all(&(self.prefix as u32).to_le_bytes())?;
+        w.write_all(&(self.suffix.len() as u32).to_le_bytes())?;
+        w.write_all(&self.values)?;
+        for p in &self.suffix{w.write_all(&p.0)?;}Ok(())
+    }
+    fn read_body<R:Read>(r:&mut R)->io::Result<Self>{
+        fn bytes<const N:usize,R:Read>(r:&mut R)->io::Result<[u8;N]>{
+            let mut a=[0;N];r.read_exact(&mut a)?;Ok(a)
+        }
+        let stream=bytes::<16,_>(r)?;let parent=u64::from_le_bytes(bytes(r)?);
+        let dirty=u64::from_le_bytes(bytes(r)?);let m=bytes::<4,_>(r)?;
+        let half=u32::from_le_bytes(bytes(r)?);let full=u32::from_le_bytes(bytes(r)?);
+        let flags=bytes::<3,_>(r)?;
+        if flags[0]>1||flags[1]>1{return Err(invalid("invalid boolean"));}
+        let prefix=u32::from_le_bytes(bytes(r)?) as usize;
+        let n=u32::from_le_bytes(bytes(r)?) as usize;
+        if prefix>MAX_HISTORY||n>MAX_HISTORY-prefix{return Err(invalid("delta history bound"));}
+        let mut values=vec![0;dirty.count_ones()as usize];r.read_exact(&mut values)?;
+        let mut suffix=Vec::with_capacity(n);
+        for _ in 0..n{suffix.push(PositionKey(bytes::<68,_>(r)?));}
+        Ok(Self{stream,parent,dirty,values,side:m[0],castling:[m[1],m[2]],ep:m[3],
+            half,full,complete:flags[0]!=0,claimed:flags[1]!=0,outcome:flags[2],prefix,suffix})
+    }
+    pub fn reconstruct(&self,old:&Frame)->io::Result<Frame>{
+        if self.stream!=old.stream||self.parent!=old.seq||
+            self.prefix>old.snapshot.history.len()||
+            self.values.len()!=self.dirty.count_ones()as usize||
+            self.prefix>MAX_HISTORY||self.suffix.len()>MAX_HISTORY-self.prefix{
+            return Err(invalid("delta predecessor or bounds mismatch"));
+        }
+        let mut squares=old.snapshot.squares;
+        for (i,v) in (0..64).filter(|i|self.dirty&(1u64<<i)!=0).zip(&self.values){
+            if *v==squares[i]{return Err(invalid("redundant changed coordinate"));}
+            squares[i]=*v;
+        }
+        let mut history=old.snapshot.history[..self.prefix].to_vec();
+        history.extend_from_slice(&self.suffix);
+        let s=Snapshot{squares,side:self.side,castling:self.castling,ep:self.ep,
+            half:self.half,full:self.full,complete:self.complete,claimed:self.claimed,
+            outcome:self.outcome,history};
+        if !s.valid(){return Err(invalid("invalid reconstructed snapshot"));}
+        let next=old.next(s).ok_or_else(||invalid("sequence overflow"))?;
+        if next.dirty!=self.dirty{return Err(invalid("inconsistent delta mask"));}
+        Ok(next)
+    }
+}
+/// Read a full checkpoint or compact successor. Admission still belongs to Receiver.
+pub fn read_next<R:Read>(r:&mut R,old:Option<&Frame>)->io::Result<Frame>{
+    let mut magic=[0;4];r.read_exact(&mut magic)?;
+    if magic==MAGIC{
+        return Frame::read(&mut std::io::Cursor::new(magic).chain(r));
+    }
+    if magic==DELTA_MAGIC{
+        let old=old.ok_or_else(||invalid("delta without checkpoint"))?;
+        return Delta::read_body(r)?.reconstruct(old);
+    }
+    Err(invalid("unknown frame version"))
+}
+#[cfg(test)]
+mod delta_tests{
+    use super::*;
+    use crate::history::{Session,Action};
+    #[test]fn mixed_stream_forward_and_undo(){
+        let mut s=Session::new(HistoryChess::start());
+        let a=Frame::initial([8;16],Snapshot::chess(s.current()));
+        s.uci("e2e4").unwrap();let b=a.next(Snapshot::chess(s.current())).unwrap();
+        let d=Delta::between(&a,&b).unwrap();let mut bytes=vec![];d.write(&mut bytes).unwrap();
+        assert_eq!(bytes.len(),129);assert_eq!(bytes.len(),d.encoded_len());
+        assert_eq!(read_next(&mut bytes.as_slice(),Some(&a)).unwrap(),b);
+        assert!(read_next(&mut bytes.as_slice(),None).is_err());
+        assert!(read_next(&mut bytes.as_slice(),Some(&b)).is_err());
+        assert!(s.undo());let c=b.next(Snapshot::chess(s.current())).unwrap();
+        let d=Delta::between(&b,&c).unwrap();assert_eq!(d.encoded_len(),61);
+        assert_eq!(d.reconstruct(&b).unwrap(),c);assert_eq!(c.snapshot,a.snapshot);
+    }
+    #[test]fn metadata_only_claim_delta(){
+        let mut s=Session::new(HistoryChess::from_fen("4k3/8/8/8/8/8/8/R3K3 w - - 100 51").unwrap());
+        let a=Frame::initial([9;16],Snapshot::chess(s.current()));
+        s.apply(Action::ClaimNow).unwrap();let b=a.next(Snapshot::chess(s.current())).unwrap();
+        let d=Delta::between(&a,&b).unwrap();assert_eq!(d.encoded_len(),59);
+        assert_eq!(d.reconstruct(&a).unwrap(),b);
+    }
+}
