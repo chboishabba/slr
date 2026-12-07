@@ -3,7 +3,7 @@ use sl_game_kernel::{frontier::Frontier,dag::{Dag,Limits},chess_adapter::perft,s
 use chess::Board;
 fn main()->Result<(),String>{
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="perft DEPTH [FEN] | chess DEPTH EXPANSIONS [FEN] | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go|go-bench SIZE KOMI2 DEPTH EXPANSIONS [POINT|pass ...]";
+    let usage="perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go|go-bench SIZE KOMI2 DEPTH EXPANSIONS [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     fn cap(name:&str,default:usize)->Result<usize,String>{
         match std::env::var(name){
@@ -179,13 +179,25 @@ fn main()->Result<(),String>{
             let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
             let mut f=Dag::with_limits(s,81,limits)?;f.refine(budget);
             println!("existential_bounds={:?} stop={:?} meter={:?}",f.bounds(),f.last_stop(),f.meter());
-            if f.bounds().lower()==1 {
-                if let Some(w)=f.certified_leaf(){
-                    println!("solution={}",w.cells().iter().map(|v|char::from(b'0'+*v)).collect::<String>());
-                }
-            }
             if let Some(m)=f.certified(){println!("certified_horizon_assignment={:?}",m);}
             else{println!("certified_horizon_assignment=unresolved");}
+            if f.bounds().lower()==1 {
+                // Reopen only if an exact value survived but the concrete
+                // witness was evicted; use the same total acquisition budget.
+                while f.certified_leaf().is_none() && f.meter().steps<budget {
+                    let Some(expected)=f.reopen_exact_successor() else{break;};
+                    let remaining=budget.saturating_sub(f.meter().steps);
+                    f.refine(remaining);
+                    if f.bounds().lower()>expected||f.bounds().upper()<expected{
+                        return Err("reopened witness value mismatch".into());
+                    }
+                    if !f.bounds().is_exact(){break;}
+                }
+                if let Some(w)=f.certified_leaf(){
+                    if w.cells().iter().any(|v|*v==0){return Err("incomplete solution witness".into());}
+                    println!("solution={}",w.cells().iter().map(|v|char::from(b'0'+*v)).collect::<String>());
+                }else{println!("solution_witness=deferred");}
+            }
         }
         _=>return Err(usage.into())
     }
