@@ -1053,30 +1053,15 @@ impl<'a> NativeProviderWorksetSession<'a>{
         if keys.len()>10000||!(1..=32).contains(&limit){return Err("invalid enrichment bound".into());}
         let mut tx=self.db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
         tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
-        let rows=tx.query("SELECT k.record_key FROM ingest.source_report_provider_workset_key k
+        let sql=format!(r#"SELECT k.record_key FROM ingest.source_report_provider_workset_key k
           JOIN ingest.source_report_provider_workset w USING(consumer_ref,campaign_ref,operation_ref)
           JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
           LEFT JOIN ingest.source_report_provider_record live ON live.consumer_ref=k.consumer_ref AND live.campaign_ref=k.campaign_ref
             AND live.kind=k.kind AND live.record_key=k.record_key
           WHERE k.consumer_ref=$1 AND k.campaign_ref=$2 AND k.operation_ref=$3 AND w.binding=$4
-          AND s.source_published AND k.kind='search' AND COALESCE(k.payload_sha256,live.payload_sha256) IS NOT NULL AND k.record_key=ANY($5)
-          AND NOT EXISTS(SELECT 1 FROM ingest.source_report_discovery_enrichment e
-             WHERE e.consumer_ref=k.consumer_ref AND e.campaign_ref=k.campaign_ref AND e.operation_ref=k.operation_ref
-               AND e.search_key=k.record_key AND e.terminal_complete)
-          AND (NOT EXISTS(SELECT 1 FROM ingest.source_report_discovery_enrichment e
-             WHERE e.consumer_ref=k.consumer_ref AND e.campaign_ref=k.campaign_ref AND e.operation_ref=k.operation_ref
-               AND e.search_key=k.record_key AND e.search_payload_sha256=COALESCE(k.payload_sha256,live.payload_sha256))
-           OR EXISTS(SELECT 1 FROM LATERAL (
-             SELECT e.missing_entity_keys FROM ingest.source_report_discovery_enrichment e
-              WHERE e.consumer_ref=k.consumer_ref AND e.campaign_ref=k.campaign_ref AND e.operation_ref=k.operation_ref
-                AND e.search_key=k.record_key AND e.search_payload_sha256=COALESCE(k.payload_sha256,live.payload_sha256)
-              ORDER BY jsonb_array_length(e.entity_readset) DESC,e.contribution_ref LIMIT 1
-             ) last_seen CROSS JOIN LATERAL jsonb_array_elements_text(last_seen.missing_entity_keys) m(record_key)
-             JOIN ingest.source_report_provider_workset_key ek
-               ON ek.consumer_ref=k.consumer_ref AND ek.campaign_ref=k.campaign_ref AND ek.operation_ref=k.operation_ref
-                AND ek.kind='entity' AND ek.record_key=m.record_key AND ek.payload_sha256 IS NOT NULL))
-          ORDER BY k.record_key COLLATE \"C\" LIMIT $6",
-          &[&self.consumer,&self.campaign,&self.operation,self.binding,&keys,&limit]).map_err(pg)?;
+          AND s.source_published AND k.record_key=ANY($5) AND ({})
+          ORDER BY k.record_key COLLATE "C" LIMIT $6"#,UNPUBLISHED_SEARCH_CANDIDATE);
+        let rows=tx.query(sql.as_str(),&[&self.consumer,&self.campaign,&self.operation,self.binding,&keys,&limit]).map_err(pg)?;
         let out=rows.into_iter().map(|r|r.get::<_,String>(0)).collect();
         tx.rollback().map_err(pg)?;Ok(out)
     }
@@ -1334,19 +1319,10 @@ pub fn next_deferred_provider_operation(config:&DatabaseConfig,c:&str,g:&str,aft
       ORDER BY w.operation_ref COLLATE \"C\" LIMIT 1",&[&c,&g,&after]).map_err(pg)?;
     tx.rollback().map_err(pg)?;Ok(row.map(|r|r.get(0)))
 }
-/// Select only published operations with an actual pending registered numeric
-/// consumer fibre. This is a traversal coordinate over the original queue,
-/// not a second durable queue or a completion claim. The selected executor
-/// independently rechecks its source selection and parser digest.
-pub fn next_indexed_affected_numeric_operation(config:&DatabaseConfig,c:&str,g:&str,after:&str)->Result<Option<String>,String>{
-    if after.len()>1024{return Err("affected operation cursor bound".into());}
-    let mut db=workset_tx(config)?;
-    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
-    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
-    let row=tx.query_opt("SELECT w.operation_ref FROM ingest.source_report_provider_workset w
-      JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
-      WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND s.source_published AND w.operation_ref COLLATE \"C\">$3
-      AND EXISTS(
+// Reuse exactly the original numeric queue join and enrichment publication
+// anti-join. Selection is a candidate projection, not an authority grant.
+const NUMERIC_RECURRENT_CANDIDATE:&str=r#"
+EXISTS(
         SELECT 1 FROM execution.slr_native_consumer_source_interval i
         JOIN execution.semantic_pnf_consumer_horizon_work_queue q USING(demand_id,consumer_ref,query_ref,policy_ref)
         JOIN ingest.generic_source_revision gs ON gs.source_revision_ref=i.source_revision_ref
@@ -1358,7 +1334,68 @@ pub fn next_indexed_affected_numeric_operation(config:&DatabaseConfig,c:&str,g:&
           AND gs.document_ref=i.document_ref AND gs.content_digest_ref='sha256:'||i.source_sha256
           AND encode(p.content_sha256,'hex')=i.source_sha256 AND r.run_ref=i.run_ref AND r.document_ref=i.document_ref
       )
-      ORDER BY w.operation_ref COLLATE \"C\" LIMIT 1",&[&c,&g,&after]).map_err(pg)?;
+"#;
+const UNPUBLISHED_SEARCH_CANDIDATE:&str=r#"
+k.kind='search' AND COALESCE(k.payload_sha256,live.payload_sha256) IS NOT NULL
+          AND NOT EXISTS(SELECT 1 FROM ingest.source_report_discovery_enrichment e
+             WHERE e.consumer_ref=k.consumer_ref AND e.campaign_ref=k.campaign_ref AND e.operation_ref=k.operation_ref
+               AND e.search_key=k.record_key AND e.terminal_complete)
+          AND (NOT EXISTS(SELECT 1 FROM ingest.source_report_discovery_enrichment e
+             WHERE e.consumer_ref=k.consumer_ref AND e.campaign_ref=k.campaign_ref AND e.operation_ref=k.operation_ref
+               AND e.search_key=k.record_key AND e.search_payload_sha256=COALESCE(k.payload_sha256,live.payload_sha256))
+           OR EXISTS(SELECT 1 FROM LATERAL (
+             SELECT e.missing_entity_keys FROM ingest.source_report_discovery_enrichment e
+              WHERE e.consumer_ref=k.consumer_ref AND e.campaign_ref=k.campaign_ref AND e.operation_ref=k.operation_ref
+                AND e.search_key=k.record_key AND e.search_payload_sha256=COALESCE(k.payload_sha256,live.payload_sha256)
+              ORDER BY jsonb_array_length(e.entity_readset) DESC,e.contribution_ref LIMIT 1
+             ) last_seen CROSS JOIN LATERAL jsonb_array_elements_text(last_seen.missing_entity_keys) m(record_key)
+             JOIN ingest.source_report_provider_workset_key ek
+               ON ek.consumer_ref=k.consumer_ref AND ek.campaign_ref=k.campaign_ref AND ek.operation_ref=k.operation_ref
+                AND ek.kind='entity' AND ek.record_key=m.record_key AND ek.payload_sha256 IS NOT NULL))
+"#;
+
+/// Retain the numeric-only selector for existing explicit callers.
+pub fn next_indexed_affected_numeric_operation(config:&DatabaseConfig,c:&str,g:&str,after:&str)->Result<Option<String>,String>{
+    next_indexed_recurrent_candidate(config,c,g,after,false)
+}
+
+/// One repeatable-read statement over existing numeric, registered
+/// nomination and enrichment owners. H9 live discovery is already covered
+/// by the pending H9 queue join. Enrichment candidates may be outside live
+/// focus; the original receiver must recheck exact focus and retained bytes.
+/// Empty selection never certifies global closure.
+pub fn next_indexed_affected_recurrent_operation(config:&DatabaseConfig,c:&str,g:&str,after:&str)->Result<Option<String>,String>{
+    next_indexed_recurrent_candidate(config,c,g,after,true)
+}
+
+fn next_indexed_recurrent_candidate(config:&DatabaseConfig,c:&str,g:&str,after:&str,include_nonnumeric:bool)->Result<Option<String>,String>{
+    if after.len()>1024{return Err("affected operation cursor bound".into());}
+    let mut db=workset_tx(config)?;
+    let mut tx=db.build_transaction().isolation_level(IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
+    let condition=if include_nonnumeric{
+        format!(r#"({} OR EXISTS(
+          SELECT 1 FROM ingest.source_report_source_representation r
+          JOIN ingest.source_report_candidate_delta delta USING(consumer_ref,delta_ref)
+          JOIN ingest.source_report_campaign_head h ON h.consumer_ref=r.consumer_ref AND h.campaign_ref=r.campaign_ref
+          CROSS JOIN LATERAL (SELECT r.consumer_ref,r.campaign_ref,r.operation_ref,delta.source_revision_ref) anchor
+          JOIN formal_bridge.demand d ON d.consumer_ref=anchor.consumer_ref
+          JOIN legal_controversy.proof_obligation o USING(obligation_ref)
+          WHERE r.consumer_ref=w.consumer_ref AND r.campaign_ref=w.campaign_ref AND r.operation_ref=w.operation_ref
+            AND delta.sealed AND ({})
+        ) OR EXISTS(
+          SELECT 1 FROM ingest.source_report_provider_workset_key k
+          LEFT JOIN ingest.source_report_provider_record live ON live.consumer_ref=k.consumer_ref AND live.campaign_ref=k.campaign_ref
+            AND live.kind=k.kind AND live.record_key=k.record_key
+          WHERE k.consumer_ref=w.consumer_ref AND k.campaign_ref=w.campaign_ref AND k.operation_ref=w.operation_ref
+            AND ({})
+        ))"#,NUMERIC_RECURRENT_CANDIDATE,crate::source_report_registered_work::REGISTERED_CATCHUP_CANDIDATE,UNPUBLISHED_SEARCH_CANDIDATE)
+    }else{NUMERIC_RECURRENT_CANDIDATE.to_owned()};
+    let sql=format!(r#"SELECT w.operation_ref FROM ingest.source_report_provider_workset w
+      JOIN ingest.source_report_discovery_scope s USING(consumer_ref,campaign_ref,operation_ref)
+      WHERE w.consumer_ref=$1 AND w.campaign_ref=$2 AND s.source_published AND w.operation_ref COLLATE "C">$3
+      AND ({}) ORDER BY w.operation_ref COLLATE "C" LIMIT 1"#,condition);
+    let row=tx.query_opt(sql.as_str(),&[&c,&g,&after]).map_err(pg)?;
     tx.rollback().map_err(pg)?;Ok(row.map(|r|r.get(0)))
 }
 
