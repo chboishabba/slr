@@ -102,6 +102,22 @@ impl History {
 }
 #[derive(Clone,Debug)]
 pub struct Go { n:usize, board:Board, turn:Color, passes:u8, komi2:i32, history:Arc<History>, groups:Arc<Groups> }
+/// Conservative two-singleton-eye certificate, not a complete Benson solver.
+/// Survival against opponent placements/pass while the owner leaves the
+/// group and both eye points unchanged. No claim about owner filling eyes.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct TwoEyeCertificate{n:usize,color:Color,stones:Bits,eyes:[usize;2]}
+impl TwoEyeCertificate{
+    pub fn eyes(&self)->[usize;2]{self.eyes}
+    pub fn recheck(&self,s:&Go)->bool{
+        if s.n!=self.n{return false;}
+        let Some(p)=self.stones.first() else{return false;};
+        let Some(g)=s.groups.at(p) else{return false;};
+        g.color==self.color && self.stones.minus(g.stones).empty() &&
+            self.eyes.iter().all(|&q|s.at(q).is_none() &&
+                neighbors(s.n,q).all(|r|g.stones.has(r)))
+    }
+}
 /// Opaque exact inverse delta. The receiver checks the successor and lineage
 /// before consuming this receipt. A pass does not append repetition history.
 #[derive(Debug)]
@@ -127,6 +143,13 @@ impl Go {
     pub fn group_liberties(&self,p:usize)->Option<i32>{
         if p>=self.n*self.n{return None;}
         self.groups.at(p).map(|g|g.free.count())
+    }
+    pub fn two_eye_certificate(&self,p:usize)->Option<TwoEyeCertificate>{
+        if p>=self.n*self.n{return None;}
+        let g=self.groups.at(p)?;
+        let mut eyes=g.free.points().filter(|&q|neighbors(self.n,q).all(|r|g.stones.has(r)));
+        let a=eyes.next()?;let b=eyes.next()?;
+        Some(TwoEyeCertificate{n:self.n,color:g.color,stones:g.stones,eyes:[a,b]})
     }
     pub fn canonical_key(&self)->GoKey{
         let mut raw=Vec::new();let mut h=Some(self.history.as_ref());
@@ -296,6 +319,14 @@ mod tests{
                 s.reopen(r).unwrap();assert!(Arc::ptr_eq(&s.groups,&old));}
         }
         walk(&mut Go::new(2,0).unwrap(),7);
+    }
+    #[test] fn two_eye_boundary_certificate(){
+        let mut s=fixture(5,&[0,1,2,3,4,5,7,9,10,11,12,13,14],&[],Color::White);
+        let cert=s.two_eye_certificate(0).unwrap();
+        assert_eq!(cert.eyes(),[6,8]);assert!(cert.recheck(&s));
+        for eye in cert.eyes(){assert_eq!(s.play(Move::Place(eye)).unwrap_err(),Error::Suicide);}
+        s.play(Move::Place(24)).unwrap();assert!(cert.recheck(&s));
+        s.play(Move::Place(6)).unwrap();assert!(!cert.recheck(&s));
     }
     #[test] fn retained_frontier_weld(){
         let s=Go::new(2,1).unwrap();let exact=crate::analyze(&s,3,10000);
