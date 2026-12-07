@@ -38,10 +38,18 @@ case "$1" in
      lanes:[{consumer_ref:$a,pending_numeric:$pending,authority_debt:[]},{consumer_ref:$b,pending_numeric:0,authority_debt:[]}],
      numeric_queue_empty_at_cut:($pending==0),postgres_snapshot:"mock-only",observed_owner_cut_consistent:true,
      shared_read_only_transaction:true,writes_database:false,global_frontier_complete:false}' ;;
+ jmd-check-gwb-office-pairs)
+   jq -nc --arg f "$2" '{schema:"slr.gwb-office-local-check-observation.v1",family_ref:$f,consumer_ref:"office",local_mathematical_check_passed:true,all_six_declarations_observed:true,source_current_after_check:true,authority_authenticated:false,writes_database:false,proof_payment_created:false}' ;;
+ mp-source-panel-indexed)
+   printf 'populate:%s:%s:%s\n' "$2" "$3" "$4" >> "$MOCK_SCOPE_LOG"
+   echo '{}' ;;
+ mp-audit-source-features-indexed)
+   printf 'inverse:%s:%s:%s\n' "$2" "$3" "$4" >> "$MOCK_SCOPE_LOG"
+   jq -nc --arg c "$2" --arg r "$3" --arg p "$4" --arg sha "${3%-revision}-sha" '{schema:"slr.native-mp-source-feature-audit.v1",consumer_ref:$c,source_revision_ref:$r,parser_run_ref:$p,source_sha256:$sha,exact_nonempty_original_features_equal:true,expected_rows:2,actual_rows:2,missing_rows:0,extra_rows:0,changed_feature_rows:0,expected_rows_sha256:"same",actual_rows_sha256:"same",retained_inventory_matches:true,shared_read_only_transaction:true,writes_database:false}' ;;
  mp-audit-indexed)
    printf '%s\n' "$2" >> "$MOCK_AUDIT_LOG"
-   if [[ "$2" == book ]];then owners='[]';else owners='["a","b"]';fi
-   jq -nc --argjson owners "$owners" '{schema:"slr.native-indexed-mp-explicit-audit.v2",full_rebuild_reference_checked:true,transpose_support_frequency_scope_hashes_checked:true,owner_order:$owners,integer_panel:{n:($owners|length),columns:[]},whole_campaign_mp_coverage_paid:false,candidate_only:true}' ;;
+   if [[ "${MOCK_SCOPE_POSITIVE:-0}" == 1 ]];then owners='["a","b"]';columns='["feature"]';elif [[ "$2" == book ]];then owners='[]';columns='[]';else owners='["a","b"]';columns='[]';fi
+   jq -nc --argjson owners "$owners" --argjson columns "$columns" '{schema:"slr.native-indexed-mp-explicit-audit.v2",full_rebuild_reference_checked:true,transpose_support_frequency_scope_hashes_checked:true,owner_order:$owners,integer_panel:{n:($owners|length),columns:$columns},whole_campaign_mp_coverage_paid:false,candidate_only:true}' ;;
  *) exit 44;;
 esac
 MOCK
@@ -109,3 +117,27 @@ export MOCK_FRONTIER_PENDING=1
 expect_hold --commit
 jq -e '.registered_owner_cut_observed and (.numeric_queue_empty_at_cut|not) and (.holds|index("registered-numeric-work-remains-at-cut")!=null) and (.global_frontier_complete|not)' "$tmp/receipt" >/dev/null
 printf 'PASS: bounded restart, terminal replay, mode refusal, sparse restart, deferred full audits, interrupted lane recovery, late cross-lane wake, nonvacuous MP hold\n'
+
+# Exercise the recovered original-scope loop, not only the missing-family path.
+bash -n "$fixture"
+export SLR_P0_OUT="$tmp/positive-scopes" MOCK_SCOPE_POSITIVE=1 MOCK_SCOPE_LOG="$tmp/scopes.log"
+export GWB_FAMILY_REF=family MOCK_FRONTIER_PENDING=0 MOCK_BOOK_LATE_WAKE=0 SLR_GWB_CHECK_AUTHORITY=0
+mkdir -p "$tmp/checkout/artifacts/gwb/multiview-native"
+jq -n '{schema:"slr.gwb-office-query-candidate-cohort.v1",views:[("en","es","simple")|{edition:.,source_revision_ref:(.+ "-revision"),parser_run_ref:(.+ "-parser"),source_sha256:(.+ "-sha")}]}' > "$tmp/checkout/artifacts/gwb/multiview-native/gwb-office-query-candidate-cohort-v1.json"
+printf '%s\n' '{"consumer_ref":"office"}' > "$tmp/checkout/artifacts/gwb/multiview-native/gwb-product-consumer-plan-v1.json"
+expect_hold --commit
+[[ ! -e "$MOCK_SCOPE_LOG" ]]
+expect_hold --commit
+cat > "$tmp/expected-scopes" <<'EXPECTED'
+populate:office:en-revision:en-parser
+inverse:office:en-revision:en-parser
+populate:office:es-revision:es-parser
+inverse:office:es-revision:es-parser
+populate:office:simple-revision:simple-parser
+inverse:office:simple-revision:simple-parser
+populate:book:book-revision:book-parser
+inverse:book:book-revision:book-parser
+EXPECTED
+diff -u "$tmp/expected-scopes" "$MOCK_SCOPE_LOG"
+jq -e '.local_pair_computation_observed and .original_scope_mp_inverse_observed and (.authenticated_queries_observed|not) and (.authority_holds|index("authenticated-query-check-deferred")!=null) and (.holds|index("authenticated-query-check-deferred")==null) and (.full_workload_acceptance_paid|not)' "$tmp/receipt" >/dev/null
+printf 'PASS: original four scopes, native inverse order, independent authority deferral\n'
