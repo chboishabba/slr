@@ -247,6 +247,70 @@ impl<G:DagGame> Dag<G>{
         if self.bounds().is_exact(){self.last_stop=Stop::Exact;}self.last_stop
     }
 }
+/// Quantified binary-game witness. Every leaf must be an actual terminal
+/// or horizon evaluation. A universal node must cover every legal action.
+#[derive(Clone,Debug)]
+pub enum BinaryProof<M>{Leaf,Exists(M,Box<BinaryProof<M>>),All(Vec<(M,BinaryProof<M>)>)}
+impl<G:DagGame> Dag<G>{
+    /// Export only acquired exact witnesses; detached exact receipts cannot
+    /// stand in for a missing proof. The caller must use a binary 0/1 game.
+    pub fn binary_proof(&self,budget:usize)->Option<(i32,BinaryProof<G::Move>)>{
+        let b=self.bounds();let v=b.lower();
+        if !b.is_exact()||!(0..=1).contains(&v){return None;}
+        let mut left=budget;
+        Some((v,self.binary_at(self.root,v,&mut left)?))
+    }
+    fn binary_at(&self,id:Id,v:i32,left:&mut usize)->Option<BinaryProof<G::Move>>{
+        *left=left.checked_sub(1)?;
+        let n=self.n(id);
+        if n.bounds!=Interval::exact(v){return None;}
+        if let Some(x)=n.state.terminal().or_else(||(n.depth==0).then(||n.state.evaluate())){
+            return (x==v).then_some(BinaryProof::Leaf);
+        }
+        let es=n.children.as_ref()?;
+        let existential=n.state.maximizing()==(v==1);
+        if existential{
+            for e in es{
+                if self.edge_bounds(e)!=Interval::exact(v){continue;}
+                if let Some(c)=e.child{
+                    if let Some(proof)=self.binary_at(c,v,left){
+                        return Some(BinaryProof::Exists(e.action.clone(),Box::new(proof)));
+                    }
+                }
+            }
+            None
+        }else{
+            let mut out=Vec::with_capacity(es.len());
+            for e in es{let c=e.child?;out.push((e.action.clone(),self.binary_at(c,v,left)?));}
+            Some(BinaryProof::All(out))
+        }
+    }
+}
+/// Independent semantic replay. Never trusts DAG values, IDs or action
+/// inventory. Budget meters proof nodes, not whole-board generation work.
+pub fn verify_binary<G:Game>(s:&G,depth:u16,v:i32,proof:&BinaryProof<G::Move>,budget:usize)->bool
+where G::Move:Eq{
+    fn walk<G:Game>(s:&G,d:u16,v:i32,p:&BinaryProof<G::Move>,left:&mut usize)->bool
+    where G::Move:Eq{
+        let Some(next)=left.checked_sub(1)else{return false;};*left=next;
+        if let Some(x)=s.terminal().or_else(||(d==0).then(||s.evaluate())){
+            return x==v&&matches!(p,BinaryProof::Leaf);
+        }
+        let moves=s.moves();if moves.is_empty(){return false;}
+        match p{
+            BinaryProof::Exists(m,q) if s.maximizing()==(v==1)=>
+                moves.contains(m)&&walk(&s.successor(m),d-1,v,q,left),
+            BinaryProof::All(es) if s.maximizing()!=(v==1)=>
+                es.len()==moves.len()&&moves.iter().all(|m|{
+                    let mut same=es.iter().filter(|(a,_)|a==m);
+                    let Some((_,q))=same.next()else{return false;};
+                    same.next().is_none()&&walk(&s.successor(m),d-1,v,q,left)
+                }),
+            _=>false
+        }
+    }
+    let mut left=budget;(0..=1).contains(&v)&&walk(s,depth,v,proof,&mut left)
+}
 /// Accounted resident allocation payload; not allocator overhead, RSS,
 /// temporary acquisition storage, or a byte admission bound.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
