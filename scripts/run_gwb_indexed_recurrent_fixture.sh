@@ -185,7 +185,22 @@ if [[ -n "${GWB_FAMILY_REF:-}" ]];then
          holds+=("$tag-mp-feature-inverse");source_mp_checked=false
        fi
      }
-     while IFS=if [[ "$lane" == book ]];then consumer="$SLR_GWB_BOOK_CONSUMER";fi
+      while IFS=$'\t' read -r edition sr pr sh;do
+       scope_mp "office-$edition" "$family_consumer" "$sr" "$pr" "$sh"
+     done < <(jq -r '.views[]|[.edition,.source_revision_ref,.parser_run_ref,.source_sha256]|@tsv' "$cohort")
+     scope_mp original-book "$SLR_GWB_BOOK_CONSUMER" "$rev" "$parser" "$source_sha"
+     # Reopen the full family-consumer panel after all three contributions.
+     if ! stage office-mp "$DRIVER" "$RUN/scratch" mp-audit-indexed "$family_consumer" ||
+        ! jq -e '.schema=="slr.native-indexed-mp-explicit-audit.v2" and .full_rebuild_reference_checked==true
+          and .transpose_support_frequency_scope_hashes_checked==true and .integer_panel.n>=2
+          and (.integer_panel.columns|type=="array" and length>0) and .integer_panel.n==(.owner_order|length)' "$RUN/office-mp.json" >/dev/null;then
+       holds+=(office-mp-nonvacuous-reference);source_mp_checked=false
+     fi
+   fi
+ else holds+=(missing-original-office-mp-coordinates);fi
+fi
+for lane in article book;do
+ consumer="$C";if [[ "$lane" == book ]];then consumer="$SLR_GWB_BOOK_CONSUMER";fi
  if ! stage "$lane-mp" "$DRIVER" "$RUN/scratch" mp-audit-indexed "$consumer";then holds+=("$lane-mp-execution");fi
 done
 for audit in article-mp book-mp;do
@@ -294,121 +309,4 @@ jq -n --arg head "$SLR_EXPECTED_HEAD" --argjson a "${article:-null}" --argjson b
  global_frontier_complete:false,full_workload_acceptance_paid:false}' >"$RUN/fixture.json"
 cat "$RUN/fixture.json"
 printf 'HOLD: bounded GWB fixture only; original integrated GWB + Vesper acceptance remains separate from authority.\n' >&2
-exit 3
-\t' read -r edition sr pr sh;do
-       scope_mp "office-$edition" "$family_consumer" "$sr" "$pr" "$sh"
-     done < <(jq -r '.views[]|[.edition,.source_revision_ref,.parser_run_ref,.source_sha256]|@tsv' "$cohort")
-     scope_mp original-book "$SLR_GWB_BOOK_CONSUMER" "$rev" "$parser" "$source_sha"
-     # Reopen the full family-consumer panel after all three contributions.
-     if ! stage office-mp "$DRIVER" "$RUN/scratch" mp-audit-indexed "$family_consumer" ||
-        ! jq -e '.schema=="slr.native-indexed-mp-explicit-audit.v2" and .full_rebuild_reference_checked==true
-          and .transpose_support_frequency_scope_hashes_checked==true and .integer_panel.n>=2
-          and (.integer_panel.columns|type=="array" and length>0) and .integer_panel.n==(.owner_order|length)' "$RUN/office-mp.json" >/dev/null;then
-       holds+=(office-mp-nonvacuous-reference);source_mp_checked=false
-     fi
-   fi
- else holds+=(missing-original-office-mp-coordinates);fi
-fi
-for lane in article book;do
- consumer="$C";if [[ "$lane" == book ]];then consumer="$SLR_GWB_BOOK_CONSUMER";fi
- if ! stage "$lane-mp" "$DRIVER" "$RUN/scratch" mp-audit-indexed "$consumer";then holds+=("$lane-mp-execution");fi
-done
-for audit in article-mp book-mp;do
- if ! jq -e '.schema=="slr.native-indexed-mp-explicit-audit.v2" and .full_rebuild_reference_checked==true
-   and .transpose_support_frequency_scope_hashes_checked==true and (.owner_order|type=="array" and length>0)
-   and (.integer_panel.n|type=="number" and .>=2) and (.integer_panel.columns|type=="array" and length>0)
-   and .integer_panel.n==(.owner_order|length)
-   and .whole_campaign_mp_coverage_paid==false and .candidate_only==true' "$RUN/$audit.json" >/dev/null;then
-    holds+=("$audit-nonvacuous-reference")
- fi
-done
-# Original C04 reference inventory: do not substitute the old numeric
-# prefix or regenerate the historical reference from the current database.
-reference_dir=artifacts/gwb/c04-prepared-report-20261130
-article_ref="$reference_dir/article-batch.json"
-article_capsule="$reference_dir/article-capsule-receipt.json"
-book_manifest="$reference_dir/book-window-export-manifest.json"
-manifest_digest=sha256:d22f7c9445eb15baa565b76962ce17833e5a2ac51a2614a26d0e0ed93bdd40df
-article_digest=sha256:0356bb5c3b012505041d8eb74c8029b11edcdc4cb143b247477646e22599442d
-if [[ -f "$article_ref" && -f "$article_capsule" ]] &&
- jq -e --arg d "$article_digest" '.original_input_sha256==$d' "$article_capsule" >/dev/null &&
- jq -e '.historical_reports|length>0' "$article_ref" >/dev/null;then
- mapfile -t aargs < <(jq -er '.historical_reports[0].report|[.source_revision_ref,.parser_run_ref,.consumer_ref,.source_sha256][]' "$article_ref")
- if ! stage original-article-reference "$BIN" numeric-pnf-native verify-source-report-reference "${aargs[@]}" "$article_digest" ||
-    ! jq -e --arg d "$article_digest" '.schema=="slr.native-source-report-reference.v1" and
-      .expected_input_sha256==$d and .actual_input_sha256==$d and .exact_recorded_reference_equal==true
-      and .writes_database==false and .semantic_coverage_paid==false' "$RUN/original-article-reference.json" >/dev/null;then
-   holds+=(original-article-reference)
- fi
-else holds+=(missing-original-article-reference);fi
-if [[ -f "$book_manifest" ]] &&
- jq -e --arg d "$manifest_digest" --arg r "$rev" --arg p "$parser" --arg s "$source_sha" --arg c "$SLR_GWB_BOOK_CONSUMER" '
- .manifest_sha256==$d and .manifest.source_revision_ref==$r and .manifest.parser_run_ref==$p
- and .manifest.source_sha256==$s and .manifest.consumer_ref==$c and .manifest.total_parser_job_regions==6730
- and (.manifest.windows|length)==106' "$book_manifest" >/dev/null;then
- # A timeout is an explicit hold. The same CLI supports bounded page checks
- # for diagnosing changed windows; their union is not a common snapshot.
- if ! stage original-book-reference "$BIN" numeric-pnf-native verify-source-report-reference-page "$book_manifest" "$manifest_digest" "$rev" "$parser" "$SLR_GWB_BOOK_CONSUMER" 0 106 ||
-    ! jq -e --arg d "$manifest_digest" '.schema=="slr.native-source-report-reference-page.v1"
-      and .manifest_sha256==$d and .same_snapshot_full_recorded_reference_equal==true
-      and .shared_read_only_transaction==true and .selected_regions==6730 and .matched_windows==106
-      and (.observed_windows|length)==106 and .next_ordinal==null and .writes_database==false
-      and .semantic_coverage_paid==false' "$RUN/original-book-reference.json" >/dev/null;then
-   holds+=(original-book-reference)
- fi
-else holds+=(missing-or-foreign-original-book-reference);fi
-if [[ -n "${SLR_GWB_PARITY_PUBLICATION:-}" ]];then
- jq -e --arg r "$rev" --arg p "$parser" --arg s "$source_sha" '.schema=="slr.native-source-relation-prefix.v1"
- and .source_revision_ref==$r and .parser_run_ref==$p and .source_sha256==$s and .candidate_only==true and .world_truth_paid==false
- and ([.numeric_run_ref,.document_ref,.snapshot_ref,.packet_sha256,.source_sha256]|all(type=="string" and length>0))' "$SLR_GWB_PARITY_PUBLICATION" >/dev/null
- mapfile -t args < <(jq -r --arg c "$SLR_GWB_BOOK_CONSUMER" '[.source_revision_ref,.parser_run_ref,$c,.numeric_run_ref,.document_ref,.snapshot_ref,.packet_sha256,.source_sha256][]' "$SLR_GWB_PARITY_PUBLICATION")
- if ! stage source-parity "$BIN" numeric-pnf-native source-report-discovery-parity "${args[@]}" ||
-    ! jq -e '.same_snapshot_exact_report_parity==true and .source_local_incidence_parity==true and .incidence_count>0
- and .writes_database==false and .semantic_payment_created==false' "$RUN/source-parity.json" >/dev/null;then holds+=(source-parity);fi
-else holds+=(missing-original-reference-publication);fi
-if [[ -n "${GWB_FAMILY_REF:-}" ]];then
- if ! SLR_NATIVE_EXECUTABLE="$BIN" GWB_QUERY_OUT="$RUN/typed-queries" GWB_TIMEOUT_SECONDS="$LIMIT" bash scripts/run_gwb_query_consumers.sh >"$RUN/typed-queries.log" 2>&1;then holds+=(typed-query-authentication);fi
-else holds+=(missing-original-positive-family);fi
-# This cut is deliberately after reference observations. A no-progress
-# sweep is not proof that durable owners are empty at the next observation.
-if stage joint-registered-frontier "$DRIVER" "$RUN/scratch" inspect-joint-registered-frontier "$C" "$G" "$SLR_GWB_BOOK_CONSUMER" &&
- jq -e --arg a "$C" --arg g "$G" --arg b "$SLR_GWB_BOOK_CONSUMER" '
-   .schema=="slr.joint-registered-frontier-observation.v1" and .article_consumer_ref==$a and
-   .book_consumer_ref==$b and .campaign_ref==$g and .observed_owner_cut_consistent==true and
-   .shared_read_only_transaction==true and .writes_database==false and .global_frontier_complete==false
-   and ([.lanes[].consumer_ref]==[$a,$b]) and (.numeric_queue_empty_at_cut|type=="boolean")
-   and all(.lanes[];(.authority_debt|type=="array") and (.pending_numeric|type=="number" and .>=0))
-   and (.numeric_queue_empty_at_cut==all(.lanes[];.pending_numeric==0))
-   and (.postgres_snapshot|type=="string" and length>0)' "$RUN/joint-registered-frontier.json" >/dev/null;then
- registered_cut=true
- numeric_empty_at_cut="$(jq -r .numeric_queue_empty_at_cut "$RUN/joint-registered-frontier.json")"
- if [[ "$numeric_empty_at_cut" != true ]];then holds+=(registered-numeric-work-remains-at-cut);fi
- if jq -e 'any(.lanes[];.authority_debt|length>0)' "$RUN/joint-registered-frontier.json" >/dev/null;then
-   holds+=(registered-authority-debt-remains-at-cut)
- fi
-else holds+=(joint-registered-frontier-observation);fi
-else
- holds+=(reference-checks-deferred-until-traversal-exhausted)
-fi
-verify_bins
-if [[ "$article_done" != true ]];then holds+=(article-sweep-incomplete);fi
-if [[ "$book_done" != true ]];then holds+=(book-sweep-incomplete);fi
-printf '%s\n' "${holds[@]}" >"$RUN/holds.txt"
-# Nonvacuous recorded source/reference parity and authenticated query checks
-# are distinct from semantic closure and from the original Vesper leg.
-reference_observed=false
-if [[ ${#holds[@]} == 0 ]];then reference_observed=true;fi
-holds_json="$(jq -n --args '$ARGS.positional' "${holds[@]}")"
-jq -n --arg head "$SLR_EXPECTED_HEAD" --argjson a "${article:-null}" --argjson b "${book_cursor:-null}" \
- --argjson ad "$article_done" --argjson bd "$book_done" --arg mode "$article_mode" --argjson observed "$reference_observed" --argjson holds "$holds_json" \
- --argjson round "$joint_round" --argjson changed "$joint_round_changed" \
- --argjson cut "$registered_cut" --argjson empty "$numeric_empty_at_cut" \
- '{schema:"slr.gwb-indexed-recurrent-fixture.v1",runtime_head:$head,article_mode:$mode,article_next_cursor:$a,book_next_cursor:$b,
- article_sweep_exhausted:$ad,book_sweep_exhausted:$bd,joint_round:$round,joint_round_changed:$changed,
- joint_no_observed_progress_round:($ad and $bd and ($changed|not)),registered_owner_cut_observed:$cut,
- numeric_queue_empty_at_cut:(if $cut then $empty else null end),consistent_pg_frontier_observed:false,adopted_attempt_count_unchanged:true,
- recorded_reference_checks_and_sweeps_observed:$observed,holds:$holds,
- global_frontier_complete:false,full_workload_acceptance_paid:false}' >"$RUN/fixture.json"
-cat "$RUN/fixture.json"
-printf 'HOLD: bounded GWB fixture only; independent issuance, live convergence and reference acceptance must be established.\n' >&2
 exit 3
