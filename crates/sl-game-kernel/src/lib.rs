@@ -3,6 +3,7 @@
 pub mod chess_adapter;
 pub mod sudoku;
 pub mod frontier;
+pub mod dag;
 pub mod history;
 pub mod frame;
 pub mod memo;
