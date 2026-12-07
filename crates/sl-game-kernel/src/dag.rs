@@ -217,6 +217,25 @@ impl<G:DagGame> Dag<G>{
         if self.bounds().is_exact(){self.last_stop=Stop::Exact;}self.last_stop
     }
 }
+/// Accounted resident allocation payload; not allocator overhead, RSS,
+/// temporary acquisition storage, or a byte admission bound.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct GoPayload {pub arena:usize,pub index_estimate:usize,pub shared_go:usize}
+impl Dag<Go>{
+    pub fn accounted_payload(&self)->GoPayload{
+        use std::{mem::size_of,collections::HashSet};
+        let mut seen=HashSet::new();
+        let mut arena=self.nodes.capacity()*size_of::<Option<Node<Go>>>()+
+            self.free.capacity()*size_of::<Id>();
+        let mut shared_go=0;
+        for n in self.nodes.iter().flatten(){
+            arena+=n.parents.capacity()*size_of::<Id>();
+            if let Some(es)=&n.children{arena+=es.capacity()*size_of::<Edge<crate::go::Move>>();}
+            shared_go+=n.state.shared_payload(&mut seen);
+        }
+        GoPayload{arena,index_estimate:self.index.capacity()*size_of::<((GoKey,u16),Id)>(),shared_go}
+    }
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -282,6 +301,16 @@ mod tests{
         let s=HistoryChess::start();let baseline=crate::analyze(&s,2,10000);
         let mut d=Dag::new(s,2);d.refine(10000);
         assert!(baseline.bounds.is_exact());assert_eq!(d.bounds(),baseline.bounds);
+    }
+    #[test]fn go_payload_and_lazy_action_counts(){
+        let mut d=Dag::with_limits(Go::new(19,15).unwrap(),1,Limits{nodes:3,edges:362}).unwrap();
+        let before=d.accounted_payload();
+        assert_eq!(d.refine(1),Stop::Budget);assert_eq!(d.resident_nodes(),1);
+        assert_eq!(d.resident_edges(),362);assert_eq!(d.meter().materialized,0);
+        let after=d.accounted_payload();assert!(after.arena>before.arena);
+        assert_eq!(after.shared_go,before.shared_go);
+        d.refine(10000);assert!(d.resident_nodes()<=3);
+        assert!(d.accounted_payload().shared_go>0);
     }
     #[test]fn go_action_keys_do_not_merge_rotations(){
         use crate::go::Move;
