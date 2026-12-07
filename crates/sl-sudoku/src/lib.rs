@@ -25,6 +25,7 @@ pub struct Metrics {
     pub removed: u64,
     pub restored: u64,
     pub hall: HallWork,
+    pub separator: HallWork,
     pub joint_fibre_scans: u64,
     pub joint_candidate_scans: u64,
     pub joint_incidence_checks: u64,
@@ -124,6 +125,7 @@ struct State<'a> {
     trail: Vec<usize>,
     dirty: Vec<bool>,
     dirty_fibres: Vec<bool>,
+    dirty_digits: Vec<bool>,
     metrics: Metrics,
 }
 
@@ -136,7 +138,7 @@ impl<'a> State<'a> {
         Self { topo, live: vec![u64::MAX; (size+63)/64],
             covered: vec![false; topo.rows.len()],
             count: topo.rows.iter().map(Vec::len).collect(),
-            selected: vec![], trail: vec![], dirty: vec![], dirty_fibres: vec![], metrics: Metrics::default() }
+            selected: vec![], trail: vec![], dirty: vec![], dirty_fibres: vec![], dirty_digits: vec![], metrics: Metrics::default() }
     }
     fn live(&self, id: usize) -> bool {
         self.live[id/64] & (1u64 << (id%64)) != 0
@@ -150,6 +152,7 @@ impl<'a> State<'a> {
         Checkpoint { trail: self.trail.len(), selected: self.selected.len() }
     }
     fn mark_units(&mut self, id: usize) {
+        if !self.dirty_digits.is_empty() { self.dirty_digits[id%self.topo.side]=true; }
         if !self.dirty_fibres.is_empty() {
             for q in self.topo.cols[id] { self.dirty_fibres[q]=true; }
         }
@@ -350,6 +353,60 @@ impl<'a> State<'a> {
         }
         HallProgress::Stable
     }
+    // Fixed-digit row/column separator. Every completion induces a balanced
+    // perfect matching on its uncovered row-digit and column-digit fibres.
+    // Parallel observers (boxes) remain live through the same candidate trail.
+    fn separator_step(&mut self) -> HallProgress {
+        let n=self.topo.side;
+        let m=n*n;
+        for d in 0..self.dirty_digits.len() {
+            self.metrics.separator.unit_scans+=1;
+            if !self.dirty_digits[d] {continue;}
+            self.dirty_digits[d]=false;
+            let mut available=0u128;
+            let mut rows=Vec::new();
+            let mut graph=Vec::new();
+            for c in 0..n {
+                self.metrics.separator.graph_slots+=1;
+                if !self.covered[2*m+c*n+d] {available|=1u128<<c;}
+            }
+            for r in 0..n {
+                self.metrics.separator.graph_slots+=1;
+                if self.covered[m+r*n+d] {continue;}
+                let mut adj=0u128;
+                for c in 0..n {
+                    self.metrics.separator.graph_slots+=1;
+                    if self.live((r*n+c)*n+d) {adj|=1u128<<c;}
+                }
+                rows.push(r);
+                graph.push(adj);
+            }
+            match hall::analyze(&graph,available,n,&mut self.metrics.separator) {
+                hall::Outcome::Deficient(_)=>return HallProgress::Contradiction,
+                hall::Outcome::Tight(cuts)=>{
+                    let mut changed=false;
+                    for cut in cuts {
+                        for (i,&r) in rows.iter().enumerate() {
+                            self.metrics.separator.exclusion_slots+=1;
+                            if cut.cells&(1u128<<i)!=0 {continue;}
+                            let mut bad=graph[i]&cut.digits;
+                            while bad!=0 {
+                                let c=bad.trailing_zeros() as usize;
+                                bad&=bad-1;
+                                self.metrics.separator.exclusion_slots+=1;
+                                if self.remove((r*n+c)*n+d) {
+                                    self.metrics.separator.removed+=1;
+                                    changed=true;
+                                }
+                            }
+                        }
+                    }
+                    if changed {return HallProgress::Changed;}
+                }
+            }
+        }
+        HallProgress::Stable
+    }
     fn board(&self) -> Vec<usize> {
         let n = self.topo.side;
         let mut out = vec![0; n*n];
@@ -378,27 +435,33 @@ fn next_branch(state: &mut State<'_>, stack: &mut Vec<Frame>) -> bool {
 /// witnesses or a search-node budget. BudgetExhausted is never an UNSAT claim.
 /// Counters include contraction and rollback, but not all machine instructions.
 pub fn solve(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
-    solve_mode(order,clues,node_budget,false,false)
+    solve_mode(order,clues,node_budget,false,false,false)
 }
 
 /// Same terminal contract and node budget as the reference, with certified
 /// balanced matching support closure before each unresolved branch.
 pub fn solve_hall(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
-    solve_mode(order,clues,node_budget,true,false)
+    solve_mode(order,clues,node_budget,true,false,false)
 }
 
 /// Hall closure plus support-inclusion transport between overlapping fibres.
 pub fn solve_joint(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
-    solve_mode(order,clues,node_budget,true,true)
+    solve_mode(order,clues,node_budget,true,true,false)
 }
 
-fn solve_mode(order: usize, clues: &[usize], node_budget: u64, use_hall: bool, use_joint: bool) -> Result<Report, InputError> {
+/// Joint closure plus fixed-digit row/column separator matching.
+pub fn solve_separator(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
+    solve_mode(order,clues,node_budget,true,true,true)
+}
+
+fn solve_mode(order: usize, clues: &[usize], node_budget: u64, use_hall: bool, use_joint: bool, use_separator: bool) -> Result<Report, InputError> {
     let n = side_for(order)?;
     validate(n, clues)?;
     let topo = Topology::new(order)?;
     let mut state = State::new(&topo);
     if use_hall { state.dirty=vec![true;3*n]; }
     if use_joint { state.dirty_fibres=vec![true;4*n*n]; }
+    if use_separator { state.dirty_digits=vec![true;n]; }
     let mut witnesses = Vec::new();
     let mut stack = Vec::new();
     for (cell, &digit) in clues.iter().enumerate() {
@@ -430,9 +493,13 @@ fn solve_mode(order: usize, clues: &[usize], node_budget: u64, use_hall: bool, u
                 match state.hall_step() {
                     HallProgress::Changed => continue,
                     HallProgress::Contradiction => {},
-                    HallProgress::Stable => {
-                        state.metrics.branch_points += 1;
-                        stack.push(Frame { cp: state.checkpoint(), choices, next: 0 });
+                    HallProgress::Stable => match state.separator_step() {
+                        HallProgress::Changed => continue,
+                        HallProgress::Contradiction => {},
+                        HallProgress::Stable => {
+                            state.metrics.branch_points += 1;
+                            stack.push(Frame { cp: state.checkpoint(), choices, next: 0 });
+                        }
                     }
                 }
             }
@@ -532,7 +599,33 @@ mod tests {
             assert_eq!(j.status,r.status);
             assert_eq!(j.witnesses.len(),r.witnesses.len());
             assert!(j.witnesses.iter().all(|b| verify(2,&clues,b)));
+            let sep=solve_separator(2,&clues,100_000).unwrap();
+            assert_eq!(sep.status,r.status);
+            assert_eq!(sep.witnesses.len(),r.witnesses.len());
+            assert!(sep.witnesses.iter().all(|b| verify(2,&clues,b)));
         }
+    }
+    #[test]
+    fn separator_fish_and_reopen() {
+        let t=Topology::new(3).unwrap();
+        let mut s=State::new(&t);
+        s.dirty_digits=vec![true;9];
+        // Digit zero in rows zero and four is restricted to columns one/six.
+        for r in [0,4] {for c in 0..9 {
+            if c!=1 && c!=6 {assert!(s.remove((r*9+c)*9));}
+        }}
+        let cp=s.checkpoint();
+        let before=(s.live.clone(),s.count.clone(),s.covered.clone());
+        assert!(matches!(s.separator_step(),HallProgress::Changed));
+        assert_eq!(s.metrics.separator.removed,14);
+        for r in 0..9 {if r!=0 && r!=4 {
+            assert!(!s.live((r*9+1)*9));
+            assert!(!s.live((r*9+6)*9));
+        }}
+        s.reopen(cp);
+        assert_eq!((s.live.clone(),s.count.clone(),s.covered.clone()),before);
+        assert!(s.dirty_digits[0]);
+        assert!(matches!(s.separator_step(),HallProgress::Changed));
     }
     #[test]
     fn joint_locked_candidate_and_reopen() {
