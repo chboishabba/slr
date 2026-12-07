@@ -4,6 +4,7 @@ pub mod chess_adapter;
 pub mod sudoku;
 pub mod frontier;
 pub mod dag;
+pub mod resources;
 pub mod history;
 mod counts;
 pub mod frame;
