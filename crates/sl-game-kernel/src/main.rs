@@ -3,7 +3,7 @@ use sl_game_kernel::{frontier::Frontier,dag::{Dag,Limits},chess_adapter::perft,s
 use chess::Board;
 fn main()->Result<(),String>{
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go|go-bench SIZE KOMI2 DEPTH EXPANSIONS [POINT|pass ...]";
+    let usage="perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     fn cap(name:&str,default:usize)->Result<usize,String>{
         match std::env::var(name){
@@ -35,7 +35,7 @@ fn main()->Result<(),String>{
                 else{println!("certified_horizon_move=unresolved");}
             }
         }
-        "go"|"go-bench"=>{
+        "go"|"go-bench"|"go-capture"=>{
             use sl_game_kernel::go::{Go,Move};
             let n:usize=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid size")?;
             let komi2:i32=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid twice-komi")?;
@@ -43,23 +43,36 @@ fn main()->Result<(),String>{
             if depth>12{return Err("depth must be <=12".into());}
             let budget:u64=args.get(4).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
             let mut s=Go::new(n,komi2).map_err(|e|format!("{e:?}"))?;
-            for token in &args[5..]{
+            let target=if cmd=="go-capture"{Some(args.get(5).ok_or(usage)?.parse::<usize>().map_err(|_|"invalid target")?)}else{None};
+            for token in &args[if target.is_some(){6}else{5}..]{
                 let m=if token=="pass"{Move::Pass}else{Move::Place(token.parse().map_err(|_|"invalid row-major point")?)};
                 s.play(m).map_err(|e|format!("illegal move {token}: {e:?}"))?;
             }
             println!("scope=positional superko, pass-exempt, no suicide, two-pass raw area; finite horizon; score units=half points");
-            if cmd=="go-bench"{
+            if let Some(target)=target{
+                use sl_game_kernel::go::CaptureQuery;
+                let q=CaptureQuery::new(s,target).ok_or("capture target must be occupied")?;
+                let mut d=Dag::with_limits(q.clone(),depth,limits)?;d.enable_geometry_order();d.refine(budget);
+                let proof_budget=100_000;
+                let accepted=d.binary_proof(proof_budget).map(|(v,p)|(v,q.verify(depth,v,&p,proof_budget)));
+                println!("capture_within_horizon bounds={:?} stop={:?} proof={accepted:?} meter={:?}",d.bounds(),d.last_stop(),d.meter());
+                if matches!(accepted,Some((_,false))){return Err("capture proof replay failed".into());}
+            }else if cmd=="go-bench"{
                 use sl_game_kernel::{analyze,memo::GoMemo};
                 use std::time::Instant;
-                let t=Instant::now();let base=analyze(&s,depth,budget);
+                let t=Instant::now();let base=analyze(&s.cold_cache_clone(),depth,budget);
                 println!("baseline bounds={:?} meter={:?} elapsed_us={}",base.bounds,base.meter,t.elapsed().as_micros());
-                let t=Instant::now();let mut f=Frontier::new(s.clone(),depth);f.refine(budget);
+                let t=Instant::now();let mut f=Frontier::new(s.cold_cache_clone(),depth);f.refine(budget);
                 println!("tree bounds={:?} meter={:?} elapsed_us={}",f.bounds(),f.meter(),t.elapsed().as_micros());
-                let t=Instant::now();let mut d=Dag::with_limits(s.clone(),depth,limits)?;d.refine(budget);
+                let t=Instant::now();let plain=s.cold_cache_clone();let mut d=Dag::with_limits(plain.clone(),depth,limits)?;d.refine(budget);
                 println!("dag bounds={:?} stop={:?} meter={:?} nodes={} edges={} elapsed_us={}",d.bounds(),d.last_stop(),d.meter(),d.resident_nodes(),d.resident_edges(),t.elapsed().as_micros());
-                let mut memo=GoMemo::default();let t=Instant::now();let (v,m)=memo.analyze(&s,depth,budget);
+                println!("dag_plain_cache={:?} payload={:?}",plain.regional_stats(),d.accounted_payload());
+                let geo=s.cold_cache_clone();let t=Instant::now();let mut gd=Dag::with_limits(geo.clone(),depth,limits)?;
+                gd.enable_geometry_order();gd.refine(budget);
+                println!("dag_geometry bounds={:?} stop={:?} meter={:?} cache={:?} payload={:?} elapsed_us={}",gd.bounds(),gd.last_stop(),gd.meter(),geo.regional_stats(),gd.accounted_payload(),t.elapsed().as_micros());
+                let mut memo=GoMemo::default();let t=Instant::now();let (v,m)=memo.analyze(&s.cold_cache_clone(),depth,budget);
                 println!("memo bounds={v:?} meter={m:?} entries={} elapsed_us={}",memo.len(),t.elapsed().as_micros());
-                let bounds=[base.bounds,f.bounds(),d.bounds(),v];
+                let bounds=[base.bounds,f.bounds(),d.bounds(),gd.bounds(),v];
                 if bounds.iter().map(|b|b.lower()).max()>bounds.iter().map(|b|b.upper()).min(){return Err("same-horizon intervals disagree".into());}
                 println!("all_exact={}",bounds.iter().all(|b|b.is_exact()));
             }else{
@@ -67,7 +80,7 @@ fn main()->Result<(),String>{
                 for c in [Color::Black,Color::White]{
                     let life=s.pass_alive(c);println!("pass_alive {c:?} stones={:?} regions={:?}",life.stones(),life.regions());
                 }
-                let mut d=Dag::with_limits(s,depth,limits)?;d.refine(budget);
+                let mut d=Dag::with_limits(s,depth,limits)?;d.enable_geometry_order();d.refine(budget);
                 println!("bounds={:?} meter={:?} nodes={}",d.bounds(),d.meter(),d.resident_nodes());
                 for (m,b) in d.alternatives(){println!("{m:?} {} {}",b.lower(),b.upper());}
                 println!("certified_horizon_move={:?}",d.certified());
