@@ -2,6 +2,8 @@
 //! Candidate order is (row, column, digit), all zero-based internally.
 //! Input and witness boards use 0=blank, 1..=side for digits.
 mod hall;
+mod spectral;
+pub use spectral::{spectral_dimensions, spectral_energy, Spectrum};
 pub use hall::HallWork;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
