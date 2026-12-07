@@ -1,6 +1,9 @@
 //! DASHI/SLR exact-cover reference kernel. No uncharged spectral pruning.
 //! Candidate order is (row, column, digit), all zero-based internally.
 //! Input and witness boards use 0=blank, 1..=side for digits.
+mod hall;
+pub use hall::HallWork;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputError { UnsupportedOrder, WrongLength, InvalidDigit }
 
@@ -19,6 +22,7 @@ pub struct Metrics {
     pub support_updates: u64,
     pub removed: u64,
     pub restored: u64,
+    pub hall: HallWork,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +37,7 @@ struct Topology {
     side: usize,
     cols: Vec<[usize; 4]>,
     rows: Vec<Vec<usize>>,
+    units: Vec<Vec<usize>>,
 }
 
 fn side_for(order: usize) -> Result<usize, InputError> {
@@ -59,7 +64,14 @@ impl Topology {
                 }
             }
         }
-        Ok(Self { side, cols, rows })
+        let mut units = vec![Vec::with_capacity(side); 3 * side];
+        for r in 0..side {
+            for c in 0..side {
+                let b=(r/order)*order+c/order;
+                for u in [r,side+c,2*side+b] { units[u].push(r*side+c); }
+            }
+        }
+        Ok(Self { side, cols, rows, units })
     }
 }
 
@@ -100,10 +112,12 @@ struct State<'a> {
     count: Vec<usize>,
     selected: Vec<usize>,
     trail: Vec<usize>,
+    dirty: Vec<bool>,
     metrics: Metrics,
 }
 
 enum Observation { Done, Contradiction, Fibre(usize) }
+enum HallProgress { Stable, Changed, Contradiction }
 
 impl<'a> State<'a> {
     fn new(topo: &'a Topology) -> Self {
@@ -111,7 +125,7 @@ impl<'a> State<'a> {
         Self { topo, live: vec![u64::MAX; (size+63)/64],
             covered: vec![false; topo.rows.len()],
             count: topo.rows.iter().map(Vec::len).collect(),
-            selected: vec![], trail: vec![], metrics: Metrics::default() }
+            selected: vec![], trail: vec![], dirty: vec![], metrics: Metrics::default() }
     }
     fn live(&self, id: usize) -> bool {
         self.live[id/64] & (1u64 << (id%64)) != 0
@@ -124,6 +138,25 @@ impl<'a> State<'a> {
     fn checkpoint(&self) -> Checkpoint {
         Checkpoint { trail: self.trail.len(), selected: self.selected.len() }
     }
+    fn mark_units(&mut self, id: usize) {
+        if self.dirty.is_empty() { return; }
+        let n=self.topo.side;
+        for q in &self.topo.cols[id][1..] {
+            self.dirty[(*q-n*n)/n]=true;
+        }
+    }
+    fn remove(&mut self, id: usize) -> bool {
+        if !self.live(id) { return false; }
+        self.mark(id,false);
+        self.trail.push(id);
+        self.metrics.removed += 1;
+        for q in self.topo.cols[id] {
+            self.count[q]-=1;
+            self.metrics.support_updates += 1;
+        }
+        self.mark_units(id);
+        true
+    }
     fn select(&mut self, id: usize) -> bool {
         if !self.live(id) { return false; }
         let columns = self.topo.cols[id];
@@ -134,15 +167,7 @@ impl<'a> State<'a> {
             for i in 0..self.topo.rows[q].len() {
                 let candidate = self.topo.rows[q][i];
                 self.metrics.candidate_scans += 1;
-                if self.live(candidate) {
-                    self.mark(candidate, false);
-                    self.trail.push(candidate);
-                    self.metrics.removed += 1;
-                    for k in self.topo.cols[candidate] {
-                        self.count[k] -= 1;
-                        self.metrics.support_updates += 1;
-                    }
-                }
+                self.remove(candidate);
             }
         }
         true
@@ -155,6 +180,7 @@ impl<'a> State<'a> {
         while self.trail.len() > cp.trail {
             let id = self.trail.pop().unwrap();
             self.mark(id, true);
+            self.mark_units(id);
             self.metrics.restored += 1;
             for q in self.topo.cols[id] {
                 self.count[q] += 1;
@@ -182,6 +208,63 @@ impl<'a> State<'a> {
         }
         assert_eq!(out.len(), self.count[q]);
         out
+    }
+    // All three observer families share the original authoritative live mask.
+    // A deletion dirties exactly the incident units; undo dirties them again.
+    // Process one productive dirty unit and return to singleton propagation.
+    fn hall_step(&mut self) -> HallProgress {
+        let n=self.topo.side;
+        let m=n*n;
+        for unit in 0..self.dirty.len() {
+            self.metrics.hall.unit_scans += 1;
+            if !self.dirty[unit] { continue; }
+            self.dirty[unit]=false;
+            let mut available=0u128;
+            for d in 0..n {
+                self.metrics.hall.graph_slots += 1;
+                if !self.covered[m+unit*n+d] { available |= 1u128<<d; }
+            }
+            let mut cells=Vec::new();
+            let mut graph=Vec::new();
+            for &cell in &self.topo.units[unit] {
+                self.metrics.hall.graph_slots += 1;
+                if self.covered[cell] { continue; }
+                let mut row=0u128;
+                for d in 0..n {
+                    self.metrics.hall.graph_slots += 1;
+                    if self.live(cell*n+d) { row |= 1u128<<d; }
+                }
+                cells.push(cell);
+                graph.push(row);
+            }
+            match hall::analyze(&graph,available,n,&mut self.metrics.hall) {
+                hall::Outcome::Deficient(cut) => {
+                    debug_assert!(cut.digits.count_ones()<cut.cells.count_ones());
+                    return HallProgress::Contradiction;
+                }
+                hall::Outcome::Tight(cuts) => {
+                    let mut changed=false;
+                    for cut in cuts {
+                        for (i,&cell) in cells.iter().enumerate() {
+                            self.metrics.hall.exclusion_slots+=1;
+                            if cut.cells&(1u128<<i)!=0 { continue; }
+                            let mut forbidden=graph[i]&cut.digits;
+                            while forbidden!=0 {
+                                let d=forbidden.trailing_zeros() as usize;
+                                forbidden &= forbidden-1;
+                                self.metrics.hall.exclusion_slots+=1;
+                                if self.remove(cell*n+d) {
+                                    changed=true;
+                                    self.metrics.hall.removed+=1;
+                                }
+                            }
+                        }
+                    }
+                    if changed { return HallProgress::Changed; }
+                }
+            }
+        }
+        HallProgress::Stable
     }
     fn board(&self) -> Vec<usize> {
         let n = self.topo.side;
@@ -211,10 +294,21 @@ fn next_branch(state: &mut State<'_>, stack: &mut Vec<Frame>) -> bool {
 /// witnesses or a search-node budget. BudgetExhausted is never an UNSAT claim.
 /// Counters include contraction and rollback, but not all machine instructions.
 pub fn solve(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
+    solve_mode(order,clues,node_budget,false)
+}
+
+/// Same terminal contract and node budget as the reference, with certified
+/// balanced matching support closure before each unresolved branch.
+pub fn solve_hall(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
+    solve_mode(order,clues,node_budget,true)
+}
+
+fn solve_mode(order: usize, clues: &[usize], node_budget: u64, use_hall: bool) -> Result<Report, InputError> {
     let n = side_for(order)?;
     validate(n, clues)?;
     let topo = Topology::new(order)?;
     let mut state = State::new(&topo);
+    if use_hall { state.dirty=vec![true;3*n]; }
     let mut witnesses = Vec::new();
     let mut stack = Vec::new();
     for (cell, &digit) in clues.iter().enumerate() {
@@ -242,8 +336,14 @@ pub fn solve(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, 
                     assert!(state.select(choices[0]));
                     continue;
                 }
-                state.metrics.branch_points += 1;
-                stack.push(Frame { cp: state.checkpoint(), choices, next: 0 });
+                match state.hall_step() {
+                    HallProgress::Changed => continue,
+                    HallProgress::Contradiction => {},
+                    HallProgress::Stable => {
+                        state.metrics.branch_points += 1;
+                        stack.push(Frame { cp: state.checkpoint(), choices, next: 0 });
+                    }
+                }
             }
         }
         if !next_branch(&mut state, &mut stack) {
@@ -333,7 +433,28 @@ mod tests {
             assert_eq!(r.status,match expected {0=>Status::Unsatisfiable,1=>Status::Unique,_=>Status::Multiple});
             assert_eq!(r.witnesses.len(),expected.min(2));
             assert!(r.witnesses.iter().all(|b| verify(2,&clues,b)));
+            let h=solve_hall(2,&clues,100_000).unwrap();
+            assert_eq!(h.status,r.status);
+            assert_eq!(h.witnesses.len(),r.witnesses.len());
+            assert!(h.witnesses.iter().all(|b| verify(2,&clues,b)));
         }
+    }
+    #[test]
+    fn hall_overlap_and_reopen() {
+        let t=Topology::new(2).unwrap();
+        let mut s=State::new(&t);
+        s.dirty=vec![true;12];
+        // r0c0/r0c1 reserve digits 0,1; the other two cells must lose them.
+        for cell in [0,1] { for d in [2,3] { assert!(s.remove(cell*4+d)); } }
+        let cp=s.checkpoint();
+        let before=(s.live.clone(),s.count.clone(),s.covered.clone());
+        assert!(matches!(s.hall_step(),HallProgress::Changed));
+        assert!(!s.live(2*4) && !s.live(3*4+1));
+        assert!(s.metrics.hall.removed>=4);
+        s.reopen(cp);
+        assert_eq!((s.live.clone(),s.count.clone(),s.covered.clone()),before);
+        assert!(s.dirty[0]);
+        assert!(matches!(s.hall_step(),HallProgress::Changed));
     }
     #[test]
     fn sixteen_and_one() {
