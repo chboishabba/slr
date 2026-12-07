@@ -5,6 +5,7 @@ mod hall;
 mod spectral;
 pub mod masked;
 pub mod phase;
+pub mod projection;
 pub use spectral::{spectral_dimensions, spectral_energy, Spectrum};
 pub use hall::HallWork;
 
@@ -29,6 +30,9 @@ pub struct Metrics {
     pub hall: HallWork,
     pub separator: HallWork,
     pub masked: masked::MaskWork,
+    pub projection: projection::ProjectionWork,
+    pub projection_witnesses: u64,
+    pub projection_orderings: u64,
     pub masked_snapshot_slots: u64,
     pub masked_forced: u64,
     pub masked_excluded: u64,
@@ -134,6 +138,8 @@ struct State<'a> {
     dirty_fibres: Vec<bool>,
     dirty_digits: Vec<bool>,
     masked_budget: u64,
+    projection_budget: u64,
+    order: usize,
     masked_seeds: Vec<masked::Certificate>,
     metrics: Metrics,
 }
@@ -147,7 +153,7 @@ impl<'a> State<'a> {
         Self { topo, live: vec![u64::MAX; (size+63)/64],
             covered: vec![false; topo.rows.len()],
             count: topo.rows.iter().map(Vec::len).collect(),
-            selected: vec![], trail: vec![], dirty: vec![], dirty_fibres: vec![], dirty_digits: vec![], masked_budget: 0, masked_seeds: vec![], metrics: Metrics::default() }
+            selected: vec![], trail: vec![], dirty: vec![], dirty_fibres: vec![], dirty_digits: vec![], masked_budget: 0, projection_budget: 0, order: 0, masked_seeds: vec![], metrics: Metrics::default() }
     }
     fn live(&self, id: usize) -> bool {
         self.live[id/64] & (1u64 << (id%64)) != 0
@@ -476,6 +482,42 @@ impl<'a> State<'a> {
         }
         HallProgress::Stable
     }
+    // Scores may reorder the exhaustive alternatives; only independently
+    // replayed box deductions may prune. A projected witness prioritizes
+    // its candidate, but is not counted twice or used to assert uniqueness.
+    fn projection_step(&mut self,choices:&mut [usize])->HallProgress{
+        if self.projection_budget==0{return HallProgress::Stable;}
+        let live:Vec<bool>=(0..self.topo.cols.len()).map(|i|self.live(i)).collect();
+        let mut fixed=vec![false;live.len()];
+        for &i in &self.selected{fixed[i]=true;}
+        let (result,work)=projection::project(self.topo,self.order,&live,&fixed,self.projection_budget.min(24));
+        self.projection_budget=self.projection_budget.saturating_sub(work.rounds);
+        self.metrics.projection.add(&work);
+        match result{
+            projection::ProjectionOutcome::Certified(cert)=>match cert.deduction{
+                masked::Deduction::Contradiction=>HallProgress::Contradiction,
+                masked::Deduction::Force{candidate,value}=>{
+                    if value{assert!(self.select(candidate));}else{assert!(self.remove(candidate));}
+                    HallProgress::Changed
+                }
+            },
+            projection::ProjectionOutcome::Witness(board)=>{
+                self.metrics.projection_witnesses+=1;
+                let n=self.topo.side;
+                choices.sort_by_key(|&id|(board[id/n]!=id%n+1,id));
+                self.metrics.projection_orderings+=1;
+                HallProgress::Stable
+            }
+            projection::ProjectionOutcome::Scores(scores)=>{
+                choices.sort_by_key(|&id|(std::cmp::Reverse(scores[id]),id));
+                self.metrics.projection_orderings+=1;
+                HallProgress::Stable
+            }
+            projection::ProjectionOutcome::Unsupported=>{
+                self.projection_budget=0;HallProgress::Stable
+            }
+        }
+    }
     fn board(&self) -> Vec<usize> {
         let n = self.topo.side;
         let mut out = vec![0; n*n];
@@ -504,38 +546,46 @@ fn next_branch(state: &mut State<'_>, stack: &mut Vec<Frame>) -> bool {
 /// witnesses or a search-node budget. BudgetExhausted is never an UNSAT claim.
 /// Counters include contraction and rollback, but not all machine instructions.
 pub fn solve(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
-    solve_mode(order,clues,node_budget,false,false,false,0)
+    solve_mode(order,clues,node_budget,false,false,false,0,0)
 }
 
 /// Same terminal contract and node budget as the reference, with certified
 /// balanced matching support closure before each unresolved branch.
 pub fn solve_hall(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
-    solve_mode(order,clues,node_budget,true,false,false,0)
+    solve_mode(order,clues,node_budget,true,false,false,0,0)
 }
 
 /// Hall closure plus support-inclusion transport between overlapping fibres.
 pub fn solve_joint(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
-    solve_mode(order,clues,node_budget,true,true,false,0)
+    solve_mode(order,clues,node_budget,true,true,false,0,0)
 }
 
 /// Joint closure plus fixed-digit row/column separator matching.
 pub fn solve_separator(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
-    solve_mode(order,clues,node_budget,true,true,true,0)
+    solve_mode(order,clues,node_budget,true,true,true,0,0)
 }
 
 /// Separator closure plus bounded, replay-checked affine field acquisition.
 /// Field budget is cumulative across branches; exhaustion falls back to search.
 pub fn solve_spectral(order: usize, clues: &[usize], node_budget: u64, field_budget:u64)
     -> Result<Report, InputError> {
-    solve_mode(order,clues,node_budget,true,true,true,field_budget)
+    solve_mode(order,clues,node_budget,true,true,true,field_budget,0)
 }
 
-fn solve_mode(order: usize, clues: &[usize], node_budget: u64, use_hall: bool, use_joint: bool, use_separator: bool, field_budget:u64) -> Result<Report, InputError> {
+/// Constructive projected spectral acquisition, before modular acquisition.
+pub fn solve_projected(order:usize,clues:&[usize],node_budget:u64,field_budget:u64,projection_budget:u64)
+    ->Result<Report,InputError>{
+    solve_mode(order,clues,node_budget,true,true,true,field_budget,projection_budget)
+}
+
+fn solve_mode(order: usize, clues: &[usize], node_budget: u64, use_hall: bool, use_joint: bool, use_separator: bool, field_budget:u64,projection_budget:u64) -> Result<Report, InputError> {
     let n = side_for(order)?;
     validate(n, clues)?;
     let topo = Topology::new(order)?;
     let mut state = State::new(&topo);
     state.masked_budget=field_budget;
+    state.projection_budget=projection_budget;
+    state.order=order;
     if use_hall { state.dirty=vec![true;3*n]; }
     if use_joint { state.dirty_fibres=vec![true;4*n*n]; }
     if use_separator { state.dirty_digits=vec![true;n]; }
@@ -560,7 +610,7 @@ fn solve_mode(order: usize, clues: &[usize], node_budget: u64, use_hall: bool, u
             }
             Observation::Contradiction => {}
             Observation::Fibre(q) => {
-                let choices = state.alternatives(q);
+                let mut choices = state.alternatives(q);
                 if choices.len() == 1 {
                     state.metrics.forced += 1;
                     assert!(state.select(choices[0]));
@@ -573,12 +623,16 @@ fn solve_mode(order: usize, clues: &[usize], node_budget: u64, use_hall: bool, u
                     HallProgress::Stable => match state.separator_step() {
                         HallProgress::Changed => continue,
                         HallProgress::Contradiction => {},
-                        HallProgress::Stable => match state.masked_step() {
+                        HallProgress::Stable => match state.projection_step(&mut choices) {
                             HallProgress::Changed=>continue,
                             HallProgress::Contradiction=>{},
-                            HallProgress::Stable=>{
-                                state.metrics.branch_points+=1;
-                                stack.push(Frame { cp: state.checkpoint(), choices, next: 0 });
+                            HallProgress::Stable=>match state.masked_step() {
+                                HallProgress::Changed=>continue,
+                                HallProgress::Contradiction=>{},
+                                HallProgress::Stable=>{
+                                    state.metrics.branch_points+=1;
+                                    stack.push(Frame { cp: state.checkpoint(), choices, next: 0 });
+                                }
                             }
                         }
                     }
@@ -689,6 +743,11 @@ mod tests {
             assert_eq!(sp.witnesses.len(),r.witnesses.len());
             assert!(sp.witnesses.iter().all(|b|verify(2,&clues,b)));
             assert_eq!(solve_spectral(2,&clues,100_000,0).unwrap(),sep);
+            let pr=solve_projected(2,&clues,100_000,0,128).unwrap();
+            assert_eq!(pr.status,r.status);
+            assert_eq!(pr.witnesses.len(),r.witnesses.len());
+            assert!(pr.witnesses.iter().all(|b|verify(2,&clues,b)));
+            assert_eq!(solve_projected(2,&clues,100_000,0,0).unwrap(),sep);
         }
     }
     #[test]
