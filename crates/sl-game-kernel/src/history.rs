@@ -1,0 +1,219 @@
+//! History-aware analysis adapter. Position identity is structural, not a hash.
+//! FEN-only imports retain known halfmove counters but do not invent earlier repetitions.
+//! Full FIDE dead-position detection and arbiter/tournament events remain out of scope.
+use chess::{Board,BoardStatus,ChessMove,Color,MoveGen,Piece,ALL_SQUARES};
+use crate::{Game,LIMIT,chess_adapter::Chess};
+use std::str::FromStr;
+
+pub const START_FEN:&str="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+#[derive(Clone,Debug,PartialEq,Eq,Hash)]
+pub struct PositionKey(pub [u8;68]);
+pub fn position_key(b:&Board)->PositionKey{
+    let mut k=[0u8;68];
+    for s in ALL_SQUARES {
+        if let Some(p)=b.piece_on(s){
+            let n=match p{Piece::Pawn=>1,Piece::Knight=>2,Piece::Bishop=>3,
+                Piece::Rook=>4,Piece::Queen=>5,Piece::King=>6};
+            k[s.to_index()]=n+if b.color_on(s)==Some(Color::Black){6}else{0};
+        }
+    }
+    k[64]=if b.side_to_move()==Color::White{0}else{1};
+    k[65]=b.castle_rights(Color::White).to_index() as u8;
+    k[66]=b.castle_rights(Color::Black).to_index() as u8;
+    // The library's EP square represents the vulnerable pawn. Repetition
+    // identity requires a LEGAL capture, not merely a pseudo-legal EP flag.
+    if b.en_passant().is_some(){
+        for m in MoveGen::new_legal(b){
+            if b.piece_on(m.get_source())==Some(Piece::Pawn) &&
+                m.get_source().get_file()!=m.get_dest().get_file() &&
+                b.piece_on(m.get_dest()).is_none(){
+                k[67]=m.get_dest().to_index() as u8+1;break;
+            }
+        }
+    }
+    PositionKey(k)
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Action{Move(ChessMove),ClaimNow,ClaimByMove(ChessMove)}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum End{WhiteMate,BlackMate,Stalemate,DeadMaterial,Fivefold,SeventyFiveMove,Claimed}
+#[derive(Clone,Debug,PartialEq,Eq,Hash)]
+pub struct StateKey{
+    pub history:Vec<PositionKey>,pub halfmove:u32,pub fullmove:u32,
+    pub complete_history:bool,pub claimed:bool,
+}
+#[derive(Clone)]
+pub struct HistoryChess{board:Board,key:StateKey}
+impl HistoryChess{
+    pub fn start()->Self{
+        let mut s=Self::from_fen(START_FEN).expect("canonical initial position");
+        s.key.complete_history=true;s
+    }
+    pub fn from_fen(fen:&str)->Result<Self,String>{
+        let fields:Vec<_>=fen.split_whitespace().collect();
+        if fields.len()!=6{return Err("expected six FEN fields".into());}
+        let board=Board::from_str(fen).map_err(|_|"invalid FEN")?;
+        let halfmove:u32=fields[4].parse().map_err(|_|"invalid halfmove")?;
+        let fullmove:u32=fields[5].parse().map_err(|_|"invalid fullmove")?;
+        // Bound imported counters so legal transitions cannot overflow.
+        if fullmove==0 || fullmove>1_000_000 || halfmove>150{
+            return Err("FEN counters outside admitted analysis range".into());
+        }
+        Ok(Self{board,key:StateKey{history:vec![position_key(&board)],halfmove,
+            fullmove,complete_history:false,claimed:false}})
+    }
+    pub fn board(&self)->&Board{&self.board}
+    pub fn state_key(&self)->&StateKey{&self.key}
+    pub fn current(&self)->&PositionKey{self.key.history.last().expect("nonempty history")}
+    pub fn repetitions(&self)->usize{self.key.history.iter().filter(|k|*k==self.current()).count()}
+    pub fn end(&self)->Option<End>{
+        // Mate takes precedence over automatic move-count adjudication.
+        match self.board.status(){
+            BoardStatus::Checkmate=>return Some(if self.board.side_to_move()==Color::White{End::BlackMate}else{End::WhiteMate}),
+            BoardStatus::Stalemate=>return Some(End::Stalemate),
+            BoardStatus::Ongoing=>{}
+        }
+        if self.key.claimed{return Some(End::Claimed);}
+        if dead_material(&self.board){return Some(End::DeadMaterial);}
+        if self.repetitions()>=5{return Some(End::Fivefold);}
+        if self.key.halfmove>=150{return Some(End::SeventyFiveMove);}
+        None
+    }
+    fn claim_condition(&self)->bool{self.repetitions()>=3||self.key.halfmove>=100}
+    pub fn can_claim(&self)->bool{self.end().is_none()&&self.claim_condition()}
+    fn after_legal_move(&self,m:ChessMove)->Self{
+        let reset=self.board.piece_on(m.get_source())==Some(Piece::Pawn) ||
+            self.board.piece_on(m.get_dest()).is_some();
+        let board=self.board.make_move_new(m);
+        let mut key=self.key.clone();
+        key.halfmove=if reset{0}else{key.halfmove+1};
+        key.fullmove+=u32::from(self.board.side_to_move()==Color::Black);
+        // Retain full observed sequence, not just a collision-prone hash.
+        key.history.push(position_key(&board));
+        Self{board,key}
+    }
+    pub fn try_action(&self,a:Action)->Result<Self,String>{
+        if self.end().is_some(){return Err("terminal game".into());}
+        match a{
+            Action::ClaimNow if self.claim_condition()=>{
+                let mut s=self.clone();s.key.claimed=true;Ok(s)
+            }
+            Action::Move(m)|Action::ClaimByMove(m)=>{
+                if !MoveGen::new_legal(&self.board).any(|legal|legal==m){
+                    return Err("illegal move".into());
+                }
+                let next=self.after_legal_move(m);
+                if matches!(a,Action::Move(_)){return Ok(next);}
+                // Claim the intended move, without playing it on the board.
+                if !next.claim_condition(){return Err("intended move does not support claim".into());}
+                let mut s=self.clone();s.key.claimed=true;Ok(s)
+            }
+            _=>Err("draw claim unavailable".into())
+        }
+    }
+    pub fn try_uci(&self,uci:&str)->Result<Self,String>{
+        let m=MoveGen::new_legal(&self.board).find(|m|m.to_string()==uci)
+            .ok_or("illegal UCI move")?;
+        self.try_action(Action::Move(m))
+    }
+}
+fn dead_material(b:&Board)->bool{
+    let mut minors=0;let mut bishops=0;let mut colors=0u8;
+    for s in ALL_SQUARES{
+        match b.piece_on(s){
+            Some(Piece::Pawn|Piece::Rook|Piece::Queen)=>return false,
+            Some(Piece::Knight)=>minors+=1,
+            Some(Piece::Bishop)=>{minors+=1;bishops+=1;
+                colors|=1<<((s.get_file().to_index()+s.get_rank().to_index())%2);}
+            _=>{}
+        }
+    }
+    minors<=1 || (minors==bishops && colors.count_ones()==1)
+}
+impl Game for HistoryChess{
+    type Move=Action;
+    fn maximizing(&self)->bool{self.board.side_to_move()==Color::White}
+    fn terminal(&self)->Option<i32>{self.end().map(|e|match e{
+        End::WhiteMate=>LIMIT,End::BlackMate=>-LIMIT,_=>0})}
+    fn evaluate(&self)->i32{Chess(self.board).evaluate()}
+    fn moves(&self)->Vec<Action>{
+        if self.end().is_some(){return vec![];}
+        let mut out=Vec::new();
+        if self.claim_condition(){out.push(Action::ClaimNow);}
+        for m in MoveGen::new_legal(&self.board){
+            out.push(Action::Move(m));
+            if !self.claim_condition() && (self.key.halfmove>=99 ||
+                self.key.history.len()>=4) && self.after_legal_move(m).claim_condition(){
+                out.push(Action::ClaimByMove(m));
+            }
+        }
+        out
+    }
+    fn successor(&self,m:&Action)->Self{self.try_action(*m).expect("generated legal action")}
+}
+/// Reversible transaction owner. Stores full previous states as a correctness
+/// baseline; compact deltas and allocation optimization are later gates.
+pub struct Session{states:Vec<HistoryChess>}
+impl Session{
+    pub fn new(s:HistoryChess)->Self{Self{states:vec![s]}}
+    pub fn current(&self)->&HistoryChess{self.states.last().unwrap()}
+    pub fn apply(&mut self,a:Action)->Result<(),String>{
+        let next=self.current().try_action(a)?;self.states.push(next);Ok(())
+    }
+    pub fn uci(&mut self,m:&str)->Result<(),String>{
+        let next=self.current().try_uci(m)?;self.states.push(next);Ok(())
+    }
+    pub fn undo(&mut self)->bool{if self.states.len()==1{false}else{self.states.pop();true}}
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    const CYCLE:[&str;4]=["g1f3","g8f6","f3g1","f6g8"];
+    #[test]fn repetition_claim_and_undo(){
+        let mut s=Session::new(HistoryChess::start());
+        let root=s.current().state_key().clone();
+        for _ in 0..2{for m in CYCLE{s.uci(m).unwrap();}}
+        assert_eq!(s.current().repetitions(),3);
+        assert_eq!(s.current().end(),None);
+        let before=s.current().state_key().clone();
+        s.apply(Action::ClaimNow).unwrap();
+        assert_eq!(s.current().end(),Some(End::Claimed));
+        assert!(s.undo());assert_eq!(s.current().state_key(),&before);
+        for _ in 0..8{assert!(s.undo());}
+        assert_eq!(s.current().state_key(),&root);assert!(!s.undo());
+        for _ in 0..4{for m in CYCLE{s.uci(m).unwrap();}}
+        assert_eq!(s.current().end(),Some(End::Fivefold));
+    }
+    #[test]fn intended_claim_not_played(){
+        let mut s=HistoryChess::start();
+        for m in CYCLE.into_iter().chain(CYCLE.into_iter().take(3)){s=s.try_uci(m).unwrap();}
+        let a=s.moves().into_iter().find(|a|matches!(a,Action::ClaimByMove(m) if m.to_string()=="f6g8")).unwrap();
+        let t=s.try_action(a).unwrap();
+        assert_eq!(s.current(),t.current());assert_eq!(t.end(),Some(End::Claimed));
+    }
+    #[test]fn legal_ep_identity(){
+        let a=HistoryChess::from_fen("k3r3/8/8/3pP3/8/8/8/4K3 w - d6 0 1").unwrap();
+        let b=HistoryChess::from_fen("k3r3/8/8/3pP3/8/8/8/4K3 w - - 0 1").unwrap();
+        assert_eq!(a.current(),b.current()); // pinned e5 pawn cannot capture EP
+        let c=HistoryChess::from_fen("k7/8/8/3pP3/8/8/8/4K3 w - d6 0 1").unwrap();
+        let d=HistoryChess::from_fen("k7/8/8/3pP3/8/8/8/4K3 w - - 0 1").unwrap();
+        assert_ne!(c.current(),d.current());
+        assert_eq!(c.try_uci("e5d6").unwrap().state_key().halfmove,0);
+    }
+    #[test]fn move_count_and_mate_precedence(){
+        let s=HistoryChess::from_fen("4k3/8/8/8/8/8/8/R3K3 w - - 99 50").unwrap();
+        assert!(!s.can_claim());
+        assert!(s.try_uci("a1a2").unwrap().can_claim());
+        let s=HistoryChess::from_fen("4k3/8/8/8/8/8/8/R3K3 w - - 149 75").unwrap();
+        assert_eq!(s.try_uci("a1a2").unwrap().end(),Some(End::SeventyFiveMove));
+        let s=HistoryChess::from_fen("7k/8/5KQ1/8/8/8/8/8 w - - 149 75").unwrap();
+        assert_eq!(s.try_uci("g6g7").unwrap().end(),Some(End::WhiteMate));
+    }
+    #[test]fn unknown_history_and_failed_move(){
+        let mut s=Session::new(HistoryChess::from_fen(START_FEN).unwrap());
+        assert!(!s.current().state_key().complete_history);
+        let key=s.current().state_key().clone();
+        assert!(s.uci("e2e5").is_err());assert_eq!(s.current().state_key(),&key);
+    }
+}
