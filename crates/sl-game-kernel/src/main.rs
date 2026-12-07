@@ -1,7 +1,11 @@
+mod alloc_meter;
+#[global_allocator]
+static ALLOCATOR:alloc_meter::Metered=alloc_meter::Metered;
 use std::str::FromStr;
-use sl_game_kernel::{frontier::Frontier,dag::{Dag,Limits},chess_adapter::perft,sudoku::Sudoku,history::{HistoryChess,Session},frame::{Frame,Snapshot,Receiver,Delta,read_next}};
+use sl_game_kernel::{frontier::Frontier,dag::{Dag,Limits,ResourceConfig},chess_adapter::perft,sudoku::Sudoku,history::{HistoryChess,Session},frame::{Frame,Snapshot,Receiver,Delta,read_next}};
 use chess::Board;
 fn main()->Result<(),String>{
+    let _allocator_report=alloc_meter::Report(std::env::var("DASHI_GAME_ALLOC_TELEMETRY").as_deref()==Ok("1"));
     let args:Vec<String>=std::env::args().skip(1).collect();
     let usage="perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
@@ -15,6 +19,8 @@ fn main()->Result<(),String>{
     let defaults=Limits::default();
     let limits=Limits{nodes:cap("DASHI_GAME_MAX_NODES",defaults.nodes)?,
         edges:cap("DASHI_GAME_MAX_EDGES",defaults.edges)?};
+    let resources=ResourceConfig{payload_cap:cap("DASHI_GAME_MAX_PAYLOAD_BYTES",ResourceConfig::default().payload_cap)?,
+        external_reserved:cap("DASHI_GAME_EXTERNAL_RESERVE_BYTES",0)?};
     match cmd.as_str(){
         "perft"|"chess"=>{
             let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
@@ -28,8 +34,8 @@ fn main()->Result<(),String>{
                 let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
                 let state=if args.len()>offset{HistoryChess::from_fen(&args[offset..].join(" "))?}else{HistoryChess::start()};
                 println!("scope=finite-horizon material/checkmate; earlier history known={}",state.state_key().complete_history);
-                let mut f=Dag::with_limits(state,depth,limits)?;f.refine(budget);
-                println!("bounds={:?} stop={:?} meter={:?}",f.bounds(),f.last_stop(),f.meter());
+                let mut f=Dag::with_resources(state,depth,limits,resources)?;f.refine(budget);
+                println!("bounds={:?} stop={:?} meter={:?} ledger={:?}",f.bounds(),f.last_stop(),f.meter(),f.payload());
                 for (m,b) in f.alternatives(){println!("{:?} {} {}",m,b.lower(),b.upper());}
                 if let Some(m)=f.certified(){println!("certified_horizon_action={:?}",m);}
                 else{println!("certified_horizon_move=unresolved");}
@@ -53,7 +59,7 @@ fn main()->Result<(),String>{
             if let Some(target)=target{
                 use sl_game_kernel::go::CaptureQuery;
                 let q=CaptureQuery::new(s,target).ok_or("capture target must be occupied")?;
-                let mut d=Dag::with_limits(q.clone(),depth,limits)?;d.enable_geometry_order();d.refine(budget);
+                let mut d=Dag::with_resources(q.clone(),depth,limits,resources)?;d.enable_geometry_order();d.refine(budget);
                 let proof_budget=100_000;
                 let accepted=d.binary_proof(proof_budget).map(|(v,p)|(v,q.verify(depth,v,&p,proof_budget)));
                 println!("capture_within_horizon bounds={:?} stop={:?} proof={accepted:?} meter={:?}",d.bounds(),d.last_stop(),d.meter());
@@ -65,12 +71,12 @@ fn main()->Result<(),String>{
                 println!("baseline bounds={:?} meter={:?} elapsed_us={}",base.bounds,base.meter,t.elapsed().as_micros());
                 let t=Instant::now();let mut f=Frontier::new(s.cold_cache_clone(),depth);f.refine(budget);
                 println!("tree bounds={:?} meter={:?} elapsed_us={}",f.bounds(),f.meter(),t.elapsed().as_micros());
-                let t=Instant::now();let plain=s.cold_cache_clone();let mut d=Dag::with_limits(plain.clone(),depth,limits)?;d.refine(budget);
+                let t=Instant::now();let plain=s.cold_cache_clone();let mut d=Dag::with_resources(plain.clone(),depth,limits,resources)?;d.refine(budget);
                 println!("dag bounds={:?} stop={:?} meter={:?} nodes={} edges={} elapsed_us={}",d.bounds(),d.last_stop(),d.meter(),d.resident_nodes(),d.resident_edges(),t.elapsed().as_micros());
-                println!("dag_plain_cache={:?} payload={:?}",plain.regional_stats(),d.accounted_payload());
-                let geo=s.cold_cache_clone();let t=Instant::now();let mut gd=Dag::with_limits(geo.clone(),depth,limits)?;
+                println!("dag_plain_cache={:?} payload_diagnostic={:?} ledger={:?}",plain.regional_stats(),d.accounted_payload(),d.payload());
+                let geo=s.cold_cache_clone();let t=Instant::now();let mut gd=Dag::with_resources(geo.clone(),depth,limits,resources)?;
                 gd.enable_geometry_order();gd.refine(budget);
-                println!("dag_geometry bounds={:?} stop={:?} meter={:?} cache={:?} payload={:?} elapsed_us={}",gd.bounds(),gd.last_stop(),gd.meter(),geo.regional_stats(),gd.accounted_payload(),t.elapsed().as_micros());
+                println!("dag_geometry bounds={:?} stop={:?} meter={:?} cache={:?} payload_diagnostic={:?} ledger={:?} elapsed_us={}",gd.bounds(),gd.last_stop(),gd.meter(),geo.regional_stats(),gd.accounted_payload(),gd.payload(),t.elapsed().as_micros());
                 let mut memo=GoMemo::default();let t=Instant::now();let (v,m)=memo.analyze(&s.cold_cache_clone(),depth,budget);
                 println!("memo bounds={v:?} meter={m:?} entries={} elapsed_us={}",memo.len(),t.elapsed().as_micros());
                 let bounds=[base.bounds,f.bounds(),d.bounds(),gd.bounds(),v];
@@ -81,7 +87,7 @@ fn main()->Result<(),String>{
                 for c in [Color::Black,Color::White]{
                     let life=s.pass_alive(c);println!("pass_alive {c:?} stones={:?} regions={:?}",life.stones(),life.regions());
                 }
-                let mut d=Dag::with_limits(s,depth,limits)?;d.enable_geometry_order();d.refine(budget);
+                let mut d=Dag::with_resources(s,depth,limits,resources)?;d.enable_geometry_order();d.refine(budget);
                 println!("bounds={:?} meter={:?} nodes={}",d.bounds(),d.meter(),d.resident_nodes());
                 for (m,b) in d.alternatives(){println!("{m:?} {} {}",b.lower(),b.upper());}
                 println!("certified_horizon_move={:?}",d.certified());
@@ -105,8 +111,8 @@ fn main()->Result<(),String>{
             println!("memo_cold bounds={:?} stats={:?} entries={} elapsed_us={}",cold,stats,memo.len(),t.elapsed().as_micros());
             let t=Instant::now();let (warm,stats)=memo.analyze(&state,depth,budget);
             println!("memo_warm bounds={:?} stats={:?} entries={} elapsed_us={}",warm,stats,memo.len(),t.elapsed().as_micros());
-            let t=Instant::now();let mut dag=Dag::with_limits(state,depth,limits)?;dag.refine(budget);
-            println!("dag bounds={:?} stop={:?} meter={:?} nodes={} edges={} elapsed_us={}",dag.bounds(),dag.last_stop(),dag.meter(),dag.resident_nodes(),dag.resident_edges(),t.elapsed().as_micros());
+            let t=Instant::now();let mut dag=Dag::with_resources(state,depth,limits,resources)?;dag.refine(budget);
+            println!("dag bounds={:?} stop={:?} meter={:?} nodes={} edges={} ledger={:?} elapsed_us={}",dag.bounds(),dag.last_stop(),dag.meter(),dag.resident_nodes(),dag.resident_edges(),dag.payload(),t.elapsed().as_micros());
             let bounds=[baseline.bounds,frontier.bounds(),cold,warm,dag.bounds()];
             if bounds.iter().map(|b|b.lower()).max()>bounds.iter().map(|b|b.upper()).min(){
                 return Err("nonintersecting bounds for same horizon".into());
@@ -118,16 +124,16 @@ fn main()->Result<(),String>{
             if depth>12{return Err("depth must be <=12".into());}
             let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
             // CLI-local stream, not exported to another producer.
-            let mut r=sl_game_kernel::runtime::Runtime::with_limits(HistoryChess::start(),[0;16],depth,limits)?;
+            let mut r=sl_game_kernel::runtime::Runtime::with_resources(HistoryChess::start(),[0;16],depth,limits,resources)?;
             r.refine(budget);
-            println!("initial bounds={:?} stop={:?} nodes={} edges={}",r.dag().bounds(),r.dag().last_stop(),r.dag().resident_nodes(),r.dag().resident_edges());
+            println!("initial bounds={:?} stop={:?} nodes={} edges={} ledger={:?}",r.dag().bounds(),r.dag().last_stop(),r.dag().resident_nodes(),r.dag().resident_edges(),r.dag().payload());
             for m in &args[3..]{
                 let t=if m=="undo"{r.undo()?}else{r.play_uci(m)?};
                 if !r.view().dense_matches(){return Err("incremental/dense mismatch".into());}
                 r.refine(budget);
-                println!("seq={} delta_bytes={} refresh={:?} reused={} nodes={} edges={} bounds={:?} stop={:?}",
+                println!("seq={} delta_bytes={} refresh={:?} reused={} nodes={} edges={} bounds={:?} stop={:?} ledger={:?}",
                     t.frame.seq,t.delta.encoded_len(),t.refresh,t.search_reused,
-                    r.dag().resident_nodes(),r.dag().resident_edges(),r.dag().bounds(),r.dag().last_stop());
+                    r.dag().resident_nodes(),r.dag().resident_edges(),r.dag().bounds(),r.dag().last_stop(),r.dag().payload());
             }
         }
         "history"=>{
@@ -137,7 +143,7 @@ fn main()->Result<(),String>{
             let mut s=HistoryChess::start();
             for m in &args[3..]{s=s.try_uci(m)?;}
             println!("repetitions={} end={:?}",s.repetitions(),s.end());
-            let mut f=Dag::with_limits(s,depth,limits)?;f.refine(budget);
+            let mut f=Dag::with_resources(s,depth,limits,resources)?;f.refine(budget);
             println!("bounds={:?} stop={:?} meter={:?} certified={:?}",f.bounds(),f.last_stop(),f.meter(),f.certified());
         }
         "frames"|"delta-frames"=>{
@@ -191,7 +197,7 @@ fn main()->Result<(),String>{
             let mut cells=[0;81];for (i,c) in chars.iter().enumerate(){cells[i]=*c-b'0';}
             let s=Sudoku::new(cells).ok_or("invalid givens")?;
             let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
-            let mut f=Dag::with_limits(s,81,limits)?;f.refine(budget);
+            let mut f=Dag::with_resources(s,81,limits,resources)?;f.refine(budget);
             println!("existential_bounds={:?} stop={:?} meter={:?}",f.bounds(),f.last_stop(),f.meter());
             if let Some(m)=f.certified(){println!("certified_horizon_assignment={:?}",m);}
             else{println!("certified_horizon_assignment=unresolved");}
