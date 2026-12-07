@@ -1073,12 +1073,76 @@ fn recurrent_affected_pass(raw:&Value,initial:bool)->Res<bool>{
     }
 }
 
+// Campaign-step MP deltas need not have provider worksets. Drain the existing
+// exact sealed-delta inverse at the full traversal boundary, one bounded
+// native owner transition per invocation. Cursor is observation only.
+fn recurrent_campaign_mp_cursor(c:&str,g:&str,head:&str,acquire:bool,affected_only:bool,
+    changed:bool,stalled:Option<&str>)->Value{
+    json!({"consumer_ref":c,"campaign_ref":g,"golden_head":head,"acquire":acquire,
+        "affected_numeric_only":affected_only,"affected_pass":false,
+        "campaign_mp_catchup":true,"campaign_mp_changed":changed,"last_stalled_delta":stalled})
+}
+
+fn dispatch_campaign_mp_recurrent(db:&DatabaseConfig,c:&str,g:&str,head:&str,acquire:bool,
+    affected_only:bool,raw:&Value)->Res<Value>{
+    use sensiblaw_pg_source_store::{next_indexed_mp_catchup_delta,next_deferred_provider_operation,
+        materialize_native_candidate_delta_panel_if_needed};
+    if raw["consumer_ref"]!=c||raw["campaign_ref"]!=g||raw["golden_head"]!=head
+        ||raw["acquire"]!=acquire||raw["affected_numeric_only"]!=affected_only
+        ||raw["affected_pass"]!=false||raw["campaign_mp_catchup"]!=true{
+        return Err("foreign campaign MP recurrent cursor".into());
+    }
+    let changed=raw["campaign_mp_changed"].as_bool().ok_or("missing campaign MP progress bit")?;
+    let stalled=match &raw["last_stalled_delta"]{
+        Value::Null=>None,Value::String(s) if !s.is_empty()=>Some(s.as_str()),
+        _=>return Err("invalid campaign MP stall coordinate".into()),
+    };
+    let started=std::time::Instant::now();
+    let target=next_indexed_mp_catchup_delta(db,c,g)?;
+    let (operation,result,progress,next,repeated)=if let Some(target)=target{
+        let op=required(&target,"operation_ref")?;
+        let delta=required(&target,"delta_ref")?;
+        // Reopening the same unfulfilled target without an observed owner
+        // transition is a hold, not progress and not an exhausted frontier.
+        if stalled==Some(delta){return Err("sealed campaign MP target remains unresolved after no-progress materialization".into());}
+        let result=materialize_native_candidate_delta_panel_if_needed(db,c,delta,
+            &sensiblaw_proof_search_loop::world_observation::source_report_batch_feature_row)?;
+        let progress=recurrent_numeric_progress("mp-source-panel",&result);
+        let next=recurrent_campaign_mp_cursor(c,g,head,acquire,affected_only,
+            changed||progress,if progress{None}else{Some(delta)});
+        (Some(op.to_owned()),result,progress,Some(next),false)
+    }else{
+        // Drain all targeted deltas first. Only then reopen the conservative
+        // registry once if a changed MP product may have woken another owner.
+        let next=if changed{
+            next_deferred_provider_operation(db,c,g,"")?.map(|op|json!({
+                "consumer_ref":c,"campaign_ref":g,"golden_head":head,"acquire":acquire,
+                "affected_numeric_only":affected_only,"affected_pass":false,
+                "numeric_sweep_changed":false,"producer_sweep_changed":false,
+                "operation_ref":op,"phase":0,"after":""}))
+        }else{None};
+        let repeated=next.is_some();
+        (None,json!({"status":"sealed_mp_catchup_exhausted",
+            "scope":"published_sealed_native_deltas_only","adopted_archival_source_coverage_paid":false,
+            "whole_campaign_mp_coverage_paid":false}),false,next,repeated)
+    };
+    Ok(json!({"schema":"slr.indexed-recurrent-step.v1","consumer_ref":c,"campaign_ref":g,
+        "operation_ref":operation,"phase":"mp-campaign-catchup","result":result,"next_cursor":next,
+        "affected_numeric_only":affected_only,"affected_pass":false,"numeric_progress":progress,
+        "automatic_affected_resweep":repeated,"elapsed_ms":started.elapsed().as_millis(),
+        "sweep_exhausted":next.is_none(),"global_frontier_complete":false,
+        "independent_issuance_performed":false,"full_workload_acceptance_paid":false}))
+}
+
 fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,golden_root:&str,
     cursor:&str,acquire:bool,affected_only:bool)->Res<Value>{
     use sensiblaw_pg_source_store::{next_deferred_provider_operation,next_indexed_affected_numeric_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric_checked_after};
     const PHASES:[&str;9]=["registered-catchup","enrichment","numeric","formal-admission","formal-source","focused-acquisition","h9-retained-discovery","h9-provider","mp-source-panel"];
     if cursor.len()>4096{return Err("recurrent cursor bound".into());}
     let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
+    if raw.get("campaign_mp_catchup").is_some(){
+        return dispatch_campaign_mp_recurrent(db,c,g,head,acquire,affected_only,&raw);
+    }
     let mut affected_pass=recurrent_affected_pass(&raw,affected_only)?;
     let mut sweep_changed=raw["numeric_sweep_changed"]==true;
     let mut producer_changed=raw["producer_sweep_changed"]==true;
@@ -1089,8 +1153,8 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
         let mut first=next_operation("",affected_pass)?;
         if first.is_none()&&affected_pass{affected_pass=false;first=next_operation("",false)?;}
         let Some(op)=first else{
-            return Ok(json!({"status":"retained_sweep_exhausted","next_cursor":null,
-                "affected_numeric_only":affected_only,"affected_pass":affected_pass,"global_frontier_complete":false}));};
+            return dispatch_campaign_mp_recurrent(db,c,g,head,acquire,affected_only,
+                &recurrent_campaign_mp_cursor(c,g,head,acquire,affected_only,false,None));};
         (op,0usize,String::new())
     }else{
         if raw["consumer_ref"]!=c||raw["campaign_ref"]!=g||raw["golden_head"]!=head||raw["acquire"]!=acquire
@@ -1166,7 +1230,8 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
     let cursor=next.map(|(op,phase,after)|json!({"consumer_ref":c,"campaign_ref":g,"golden_head":head,
         "acquire":acquire,"affected_numeric_only":affected_only,"affected_pass":affected_pass,
         "numeric_sweep_changed":sweep_changed,"producer_sweep_changed":producer_changed,
-        "operation_ref":op,"phase":phase,"after":after}));
+        "operation_ref":op,"phase":phase,"after":after}))
+        .or_else(||Some(recurrent_campaign_mp_cursor(c,g,head,acquire,affected_only,false,None)));
     Ok(json!({"schema":"slr.indexed-recurrent-step.v1","consumer_ref":c,"campaign_ref":g,"operation_ref":op,
         "phase":PHASES[phase],"result":result,"next_cursor":cursor,"affected_numeric_only":affected_only,
         "affected_pass":affected_pass,"numeric_progress":progress,"automatic_affected_resweep":repeated,
@@ -1244,4 +1309,21 @@ fn producer_full_fallback_survives_sparse_command_resume(){
     assert!(!recurrent_affected_pass(&json!({"affected_pass":false}),true).unwrap());
     assert!(recurrent_affected_pass(&json!({"affected_pass":true}),false).unwrap());
     assert!(recurrent_affected_pass(&json!({"affected_pass":"false"}),true).is_err());
+}
+
+
+#[cfg(test)]
+#[test]
+fn campaign_mp_recurrent_cursor_retains_scope_and_stall(){
+    let cursor=recurrent_campaign_mp_cursor("c","g","h",false,true,true,Some("delta:1"));
+    assert_eq!(cursor["consumer_ref"],"c");
+    assert_eq!(cursor["campaign_ref"],"g");
+    assert_eq!(cursor["golden_head"],"h");
+    assert_eq!(cursor["acquire"],false);
+    assert_eq!(cursor["affected_numeric_only"],true);
+    assert_eq!(cursor["affected_pass"],false);
+    assert_eq!(cursor["campaign_mp_catchup"],true);
+    assert_eq!(cursor["campaign_mp_changed"],true);
+    assert_eq!(cursor["last_stalled_delta"],"delta:1");
+    assert!(recurrent_campaign_mp_cursor("c","g","h",false,false,false,None)["last_stalled_delta"].is_null());
 }
