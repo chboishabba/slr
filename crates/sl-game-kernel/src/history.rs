@@ -80,6 +80,18 @@ impl HistoryChess{
         Ok(Self{board,history:Arc::new(HistoryNode{position:p,len:1,previous:None}),counts,
             halfmove,fullmove,complete_history:false,claimed:false,replay:OnceLock::new()})
     }
+    pub(crate) fn allocations(&self)->Vec<crate::resources::Allocation>{
+        let mut out=vec![];let mut h=Some(&self.history);
+        while let Some(n)=h{
+            out.push(crate::resources::Allocation{address:Arc::as_ptr(n) as usize,bytes:std::mem::size_of::<HistoryNode>()});
+            h=n.previous.as_ref();
+        }
+        self.counts.allocations(&mut out);out
+    }
+    // Reserve the replay vector even when OnceLock has not materialized it.
+    pub(crate) fn replay_payload(&self)->usize{
+        self.history.len.saturating_mul(std::mem::size_of::<PositionKey>())
+    }
     pub fn board(&self)->&Board{&self.board}
     /// Chronological snapshot is materialized only for replay/transport, not search.
     pub fn state_key(&self)->&StateKey{
