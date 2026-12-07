@@ -20,164 +20,201 @@ impl DagGame for Go{
     fn action_key(&self)->Self::Key{self.oriented_key()}
 }
 type Id=usize;
+// Detached edges contain either an unknown range or an exact value receipt.
+// No partial result is silently narrowed during eviction.
+struct Edge<M>{action:M,child:Option<Id>,retained:Interval}
 struct Node<G:DagGame>{
-    state:G, depth:u16, bounds:Interval, parents:Vec<Id>,
-    children:Option<Vec<(G::Move,Id)>>,
+    state:G,depth:u16,bounds:Interval,parents:Vec<Id>,children:Option<Vec<Edge<G::Move>>>,
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Limits{pub nodes:usize,pub edges:usize}
+impl Default for Limits{fn default()->Self{Self{nodes:65536,edges:1048576}}}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Stop{Exact,Budget,Residency}
 #[derive(Default,Debug)]
 pub struct DagMeter{
     pub expansions:u64,pub generated:u64,pub intern_probes:u64,pub reused:u64,
     pub selection_edges:u64,pub propagation_edges:u64,pub recomputed:u64,
-    pub capacity_refusals:u64,pub reclaimed_nodes:u64,pub reclaimed_edges:u64,
+    pub steps:u64,pub materialized:u64,pub evicted:u64,pub gc_scanned:u64,
+    pub refusals:u64,pub resets:u64,
 }
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub struct Capacity{pub nodes:usize,pub edges:usize}
 pub struct Dag<G:DagGame>{
-    nodes:Vec<Node<G>>,index:HashMap<(G::Key,u16),Id>,root:Id,meter:DagMeter,capacity:Option<Capacity>,edges:usize,
+    nodes:Vec<Option<Node<G>>>,free:Vec<Id>,index:HashMap<(G::Key,u16),Id>,
+    root:Id,meter:DagMeter,limits:Limits,edges:usize,last_stop:Stop,
 }
+enum Demand{Expand(Id),Attach(Id,usize)}
 impl<G:DagGame> Dag<G>{
-    pub fn new(state:G,depth:u16)->Self{
-        let mut d=Self{nodes:vec![],index:HashMap::new(),root:0,meter:DagMeter::default(),capacity:None,edges:0};
-        d.root=d.intern(state,depth);d
+    pub fn new(state:G,depth:u16)->Self{Self::with_limits(state,depth,Limits::default()).expect("valid default limits")}
+    pub fn with_limits(state:G,depth:u16,limits:Limits)->Result<Self,&'static str>{
+        if limits.nodes==0{return Err("node limit must be positive");}
+        let mut d=Self{nodes:vec![],free:vec![],index:HashMap::new(),root:0,meter:DagMeter::default(),limits,edges:0,last_stop:Stop::Budget};
+        d.root=d.insert(state,depth);Ok(d)
     }
-    /// A hard logical node/edge cap. This is not a byte or RSS limit.
-    pub fn bounded(state:G,depth:u16,capacity:Capacity)->Option<Self>{
-        if capacity.nodes==0{return None;}
-        let mut d=Self::new(state,depth);d.capacity=Some(capacity);Some(d)
+    fn n(&self,id:Id)->&Node<G>{self.nodes[id].as_ref().expect("live node")}
+    fn nmut(&mut self,id:Id)->&mut Node<G>{self.nodes[id].as_mut().expect("live node")}
+    fn insert(&mut self,state:G,depth:u16)->Id{
+        let key=(state.action_key(),depth);
+        let bounds=Interval::unknown(state.score_limit());
+        let node=Node{state,depth,bounds,parents:vec![],children:None};
+        let id=if let Some(id)=self.free.pop(){self.nodes[id]=Some(node);id}
+        else{let id=self.nodes.len();self.nodes.push(Some(node));id};
+        assert!(self.index.insert(key,id).is_none());id
     }
-    pub fn resident_edges(&self)->usize{self.edges}
-    fn intern(&mut self,state:G,depth:u16)->Id{
+    fn lookup(&mut self,state:&G,depth:u16)->Option<Id>{
         self.meter.intern_probes+=1;
-        let key=(state.action_key(),depth);
-        if let Some(&id)=self.index.get(&key){
-            self.meter.reused+=1;return id;
-        }
-        let id=self.nodes.len();let bounds=Interval::unknown(state.score_limit());
-        self.nodes.push(Node{state,depth,bounds,parents:vec![],children:None});
-        self.index.insert(key,id);id
+        let found=self.index.get(&(state.action_key(),depth)).copied();
+        if found.is_some(){self.meter.reused+=1;}found
     }
-    /// Same-horizon acquisition is reused; a different horizon is a new query.
-    /// The arena retains all acquired nodes; memory reclamation is a later gate.
-    pub fn reroot(&mut self,state:G,depth:u16){assert!(self.try_reroot(state,depth),"capacity exhausted; use try_reroot");}
-    pub fn try_reroot(&mut self,state:G,depth:u16)->bool{
-        let key=(state.action_key(),depth);
-        if let Some(&id)=self.index.get(&key){self.meter.intern_probes+=1;self.meter.reused+=1;self.root=id;return true;}
-        if self.capacity.is_some_and(|c|self.nodes.len()>=c.nodes){self.meter.capacity_refusals+=1;return false;}
-        self.root=self.intern(state,depth);true
-    }
-    /// Retain precisely the root-reachable graph, rebuilding reverse edges.
-    /// Bounds and action edges of retained nodes are unchanged.
-    pub fn compact(&mut self){
-        let old_nodes=self.nodes.len();let old_edges=self.edges;
-        let mut keep=vec![false;old_nodes];let mut stack=vec![self.root];
-        while let Some(id)=stack.pop(){if keep[id]{continue;}keep[id]=true;
-            if let Some(cs)=&self.nodes[id].children{stack.extend(cs.iter().map(|(_,c)|*c));}}
-        let mut remap=vec![usize::MAX;old_nodes];let mut next=Vec::new();
-        for (i,n) in std::mem::take(&mut self.nodes).into_iter().enumerate(){if keep[i]{remap[i]=next.len();next.push(n);}}
-        self.root=remap[self.root];self.index.clear();self.edges=0;
-        for (id,n) in next.iter_mut().enumerate(){n.parents.clear();
-            if let Some(cs)=n.children.as_mut(){for (_,c) in cs.iter_mut(){*c=remap[*c];}self.edges+=cs.len();}
-            self.index.insert((n.state.action_key(),n.depth),id);
-        }
-        for id in 0..next.len(){let cs:Vec<_>=next[id].children.as_ref().map(|cs|cs.iter().map(|(_,c)|*c).collect()).unwrap_or_default();
-            for c in cs{if !next[c].parents.contains(&id){next[c].parents.push(id);}}}
-        self.nodes=next;self.meter.reclaimed_nodes+=(old_nodes-self.nodes.len()) as u64;
-        self.meter.reclaimed_edges+=(old_edges-self.edges) as u64;
-    }
-    pub fn bounds(&self)->Interval{self.nodes[self.root].bounds}
+    fn edge_bounds(&self,e:&Edge<G::Move>)->Interval{e.child.map(|id|self.n(id).bounds).unwrap_or(e.retained)}
+    pub fn bounds(&self)->Interval{self.n(self.root).bounds}
     pub fn meter(&self)->&DagMeter{&self.meter}
-    pub fn resident_nodes(&self)->usize{self.nodes.len()}
+    pub fn resident_nodes(&self)->usize{self.index.len()}
+    pub fn resident_edges(&self)->usize{self.edges}
+    pub fn limits(&self)->Limits{self.limits}
+    pub fn last_stop(&self)->Stop{self.last_stop}
     pub fn alternatives(&self)->Vec<(&G::Move,Interval)>{
-        self.nodes[self.root].children.as_ref().map(|edges|edges.iter()
-            .map(|(m,id)|(m,self.nodes[*id].bounds)).collect()).unwrap_or_default()
+        self.n(self.root).children.as_ref().map(|es|es.iter().map(|e|(&e.action,self.edge_bounds(e))).collect()).unwrap_or_default()
     }
     pub fn certified(&self)->Option<&G::Move>{
-        let max=self.nodes[self.root].state.maximizing();
-        let edges=self.alternatives();
-        edges.iter().enumerate().find(|(i,(_,a))|edges.iter().enumerate()
-            .all(|(j,(_,b))|*i==j || if max{a.lower()>=b.upper()}else{a.upper()<=b.lower()}))
-            .map(|(_, (m,_))|*m)
+        let max=self.n(self.root).state.maximizing();let es=self.alternatives();
+        es.iter().enumerate().find(|(i,(_,a))|es.iter().enumerate().all(|(j,(_,b))|
+            *i==j||if max{a.lower()>=b.upper()}else{a.upper()<=b.lower()})).map(|(_, (m,_))|*m)
     }
-    /// An acquired horizon/terminal representative, not a chronological replay.
+    /// Exact value receipts are not concrete witnesses. An evicted leaf
+    /// can require a separate replay; never return an unacquired state.
     pub fn certified_leaf(&self)->Option<&G>{
         let mut id=self.root;
         loop{
-            let n=&self.nodes[id];if !n.bounds.is_exact(){return None;}
-            let Some(edges)=&n.children else{return Some(&n.state);};
+            let n=self.n(id);if !n.bounds.is_exact(){return None;}
+            let Some(es)=&n.children else{return Some(&n.state);};
             let max=n.state.maximizing();
-            let (_,(_,c))=edges.iter().enumerate().find(|(i,(_,a))|{
-                let v=self.nodes[*a].bounds;
-                v.is_exact() && edges.iter().enumerate().all(|(j,(_,b))|{
-                    let w=self.nodes[*b].bounds;*i==j ||
-                        if max{v.lower()>=w.upper()}else{v.upper()<=w.lower()}
-                })
+            id=es.iter().enumerate().find_map(|(i,e)|{
+                let v=self.edge_bounds(e);
+                if !v.is_exact()||!es.iter().enumerate().all(|(j,f)|{
+                    let w=self.edge_bounds(f);i==j||if max{v.lower()>=w.upper()}else{v.upper()<=w.lower()}
+                }){return None;}e.child
             })?;
-            id=*c;
         }
     }
-    fn select(&mut self)->Option<Id>{
+    fn select(&mut self)->Option<Demand>{
         let mut id=self.root;
         loop{
-            let n=&self.nodes[id];
-            if n.bounds.is_exact(){return None;}
-            let Some(edges)=&n.children else{return Some(id);};
-            let max=n.state.maximizing();self.meter.selection_edges+=edges.len() as u64;
-            id=edges.iter().enumerate().filter(|(_,(_,c))|{
-                let b=self.nodes[*c].bounds;
-                !b.is_exact() && if max{b.upper()>=n.bounds.lower()}else{b.lower()<=n.bounds.upper()}
-            }).max_by_key(|(i,(_,c))|{
-                let b=self.nodes[*c].bounds;
-                (if max{b.upper()}else{-b.lower()},std::cmp::Reverse(*i))
-            }).map(|(_,(_,c))|*c).expect("nonexact aggregate has unresolved relevant child");
+            let n=self.n(id);if n.bounds.is_exact(){return None;}
+            let Some(es)=&n.children else{return Some(Demand::Expand(id));};
+            let max=n.state.maximizing();let count=es.len();
+            let (i,child)=es.iter().enumerate().filter_map(|(i,e)|{
+                let b=self.edge_bounds(e);
+                (!b.is_exact()&&if max{b.upper()>=n.bounds.lower()}else{b.lower()<=n.bounds.upper()})
+                    .then_some((i,e.child,b))
+            }).max_by_key(|(i,_,b)|(if max{b.upper()}else{-b.lower()},std::cmp::Reverse(*i)))
+                .map(|(i,c,_)|(i,c)).expect("unresolved aggregate has relevant edge");
+            self.meter.selection_edges+=count as u64;
+            if let Some(c)=child{id=c;}else{return Some(Demand::Attach(id,i));}
         }
     }
     fn aggregate(&mut self,id:Id)->bool{
-        let n=&self.nodes[id];
-        let Some(edges)=&n.children else{return false;};
-        let max=n.state.maximizing();
-        self.meter.recomputed+=1;self.meter.propagation_edges+=edges.len() as u64;
-        let next=edges.iter().map(|(_,c)|self.nodes[*c].bounds)
-            .reduce(|a,b|a.join(b,max)).expect("nonterminal state has alternatives");
+        let n=self.n(id);let Some(es)=&n.children else{return false;};
+        let count=es.len();let max=n.state.maximizing();
+        let next=es.iter().map(|e|self.edge_bounds(e)).reduce(|a,b|a.join(b,max)).expect("nonempty moves");
         let old=n.bounds;
+        self.meter.recomputed+=1;self.meter.propagation_edges+=count as u64;
         assert!(old.lower()<=next.lower()&&next.upper()<=old.upper(),"nonmonotone refinement");
-        self.nodes[id].bounds=next;old!=next
+        self.nmut(id).bounds=next;old!=next
     }
     fn propagate(&mut self,id:Id){
-        let mut q:VecDeque<Id>=self.nodes[id].parents.iter().copied().collect();
-        while let Some(p)=q.pop_front(){
-            if self.aggregate(p){q.extend(self.nodes[p].parents.iter().copied());}
+        let mut q:VecDeque<Id>=self.n(id).parents.iter().copied().collect();
+        while let Some(p)=q.pop_front(){if self.aggregate(p){q.extend(self.n(p).parents.iter().copied());}}
+    }
+    // Remove an unreachable component as a whole. No retained node can
+    // have an outgoing edge into the garbage set by reachability closure.
+    fn collect(&mut self){
+        let mut live=vec![false;self.nodes.len()];let mut q=vec![self.root];
+        while let Some(id)=q.pop(){
+            if live[id]{continue;}live[id]=true;
+            if let Some(es)=&self.n(id).children{q.extend(es.iter().filter_map(|e|e.child));}
+        }
+        self.meter.gc_scanned+=self.nodes.len() as u64;
+        for id in 0..self.nodes.len(){
+            if live[id]{self.nmut(id).parents.retain(|p|live[*p]);}
+            else if let Some(n)=self.nodes[id].take(){
+                self.edges-=n.children.as_ref().map_or(0,Vec::len);
+                self.index.remove(&(n.state.action_key(),n.depth));self.free.push(id);self.meter.evicted+=1;
+            }
         }
     }
-    fn expand(&mut self,id:Id)->bool{
-        let n=&self.nodes[id];
-        if let Some(v)=n.state.terminal().or_else(||(n.depth==0).then(||n.state.evaluate())){
-            assert!((n.bounds.lower()..=n.bounds.upper()).contains(&v));
-            self.meter.expansions+=1;self.nodes[id].bounds=Interval::exact(v);self.propagate(id);return true;
+    // Eviction of an exact node replaces EVERY incoming edge with its
+    // exact interval. Outgoing reverse incidence is removed before reuse.
+    fn evict_exact(&mut self,id:Id){
+        let n=self.nodes[id].take().expect("live exact victim");
+        assert!(n.bounds.is_exact()&&id!=self.root);
+        for p in n.parents{
+            for e in self.nmut(p).children.as_mut().expect("incoming parent"){
+                if e.child==Some(id){e.child=None;e.retained=n.bounds;}
+            }
         }
-        let depth=n.depth-1;let moves=n.state.moves();
-        assert!(!moves.is_empty());self.meter.generated+=moves.len() as u64;
-        // Conservative all-child reservation: even if some would intern to
-        // existing nodes, refuse before any partial child publication.
-        if self.capacity.is_some_and(|c|moves.len()>c.nodes.saturating_sub(self.nodes.len())||moves.len()>c.edges.saturating_sub(self.edges)){
-            self.meter.capacity_refusals+=1;return false;
+        if let Some(es)=n.children{
+            self.edges-=es.len();
+            for e in es{if let Some(c)=e.child{self.nmut(c).parents.retain(|p|*p!=id);}}
         }
-        self.meter.expansions+=1;self.edges+=moves.len();
-        let mut edges=Vec::with_capacity(moves.len());
-        for m in moves{
-            let state=self.nodes[id].state.successor(&m);
-            assert_eq!(state.score_limit(),self.nodes[id].state.score_limit());
-            let c=self.intern(state,depth);
-            if !self.nodes[c].parents.contains(&id){self.nodes[c].parents.push(id);}
-            edges.push((m,c));
+        self.index.remove(&(n.state.action_key(),n.depth));self.free.push(id);self.meter.evicted+=1;
+    }
+    fn room(&mut self,nodes:usize,edges:usize)->bool{
+        let fits=|d:&Self|nodes<=d.limits.nodes-d.resident_nodes()&&edges<=d.limits.edges-d.edges;
+        if fits(self){return true;}
+        self.collect();
+        while !fits(self){
+            let victim=self.nodes.iter().enumerate().find(|(i,n)|*i!=self.root&&n.as_ref().is_some_and(|n|n.bounds.is_exact())).map(|(i,_)|i);
+            self.meter.gc_scanned+=self.nodes.len() as u64;
+            let Some(id)=victim else{return false;};self.evict_exact(id);
         }
-        self.nodes[id].children=Some(edges);
-        if self.aggregate(id){self.propagate(id);}
         true
     }
-    pub fn refine(&mut self,additional_expansions:u64){
-        for _ in 0..additional_expansions{
-            let Some(id)=self.select() else{break;};if !self.expand(id){break;}
+    pub fn reroot(&mut self,state:G,depth:u16){
+        self.last_stop=Stop::Budget;
+        if let Some(id)=self.lookup(&state,depth){self.root=id;return;}
+        // At a full arena a new external root is always admitted by
+        // explicitly discarding the old query, never carrying its bounds.
+        if self.resident_nodes()==self.limits.nodes{
+            self.meter.evicted+=self.resident_nodes() as u64;self.meter.resets+=1;
+            self.nodes.clear();self.free.clear();self.index.clear();self.edges=0;
         }
+        self.root=self.insert(state,depth);
+    }
+    fn expand(&mut self,id:Id)->bool{
+        let n=self.n(id);
+        if let Some(v)=n.state.terminal().or_else(||(n.depth==0).then(||n.state.evaluate())){
+            assert!((n.bounds.lower()..=n.bounds.upper()).contains(&v));
+            self.meter.expansions+=1;self.nmut(id).bounds=Interval::exact(v);self.propagate(id);return true;
+        }
+        let moves=n.state.moves();assert!(!moves.is_empty());
+        let bound=Interval::unknown(n.state.score_limit());
+        self.meter.generated+=moves.len() as u64;
+        if !self.room(0,moves.len()){return false;}
+        self.edges+=moves.len();self.meter.expansions+=1;
+        self.nmut(id).children=Some(moves.into_iter().map(|action|Edge{action,child:None,retained:bound}).collect());
+        true
+    }
+    fn attach(&mut self,id:Id,i:usize)->bool{
+        // Select first, materialise only that successor. Even a refused
+        // attempt is counted; temporary state is outside resident-node cap.
+        let n=self.n(id);let depth=n.depth-1;
+        let state=n.state.successor(&n.children.as_ref().unwrap()[i].action);
+        assert_eq!(state.score_limit(),n.state.score_limit());self.meter.materialized+=1;
+        let c=if let Some(c)=self.lookup(&state,depth){c}
+            else{if !self.room(1,0){return false;}self.insert(state,depth)};
+        if !self.n(c).parents.contains(&id){self.nmut(c).parents.push(id);}
+        self.nmut(id).children.as_mut().unwrap()[i].child=Some(c);
+        if self.aggregate(id){self.propagate(id);}true
+    }
+    pub fn refine(&mut self,additional_steps:u64)->Stop{
+        self.last_stop=Stop::Budget;
+        for _ in 0..additional_steps{
+            let Some(d)=self.select()else{self.last_stop=Stop::Exact;return self.last_stop;};
+            self.meter.steps+=1;
+            let ok=match d{Demand::Expand(id)=>self.expand(id),Demand::Attach(id,i)=>self.attach(id,i)};
+            if !ok{self.meter.refusals+=1;self.last_stop=Stop::Residency;return self.last_stop;}
+        }
+        if self.bounds().is_exact(){self.last_stop=Stop::Exact;}self.last_stop
     }
 }
 #[cfg(test)]
@@ -200,7 +237,7 @@ mod tests{
     #[test]fn shared_diamond_propagates_and_reuses(){
         for a in -3..=3{for b in -3..=3{
             let root=Diamond(0,a,b);let mut d=Dag::new(root,2);
-            for _ in 0..5{
+            for _ in 0..24{
                 let old=d.bounds();d.refine(1);let v=d.bounds();
                 assert!(v.lower()>=old.lower()&&v.upper()<=old.upper());
                 assert!(v.lower()<=a.min(b)&&a.min(b)<=v.upper());
