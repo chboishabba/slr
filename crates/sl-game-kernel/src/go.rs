@@ -55,10 +55,10 @@ fn liberties(n:usize,b:Board,g:Bits)->Bits{boundary(n,g).minus(b.occupied())}
 #[derive(Clone,Debug,PartialEq,Eq)]
 struct Group { color:Color, stones:Bits, rim:Bits, free:Bits }
 #[derive(Clone,Debug,Default,PartialEq,Eq)]
-struct Groups(Vec<Group>);
+struct Groups { items:Vec<Group>, index:Vec<Option<usize>> }
 impl Groups {
     fn refresh(&self,n:usize,b:Board,dirty:Bits)->Self {
-        let mut retained:Vec<Group>=self.0.iter().filter(|g|!g.stones.union(g.rim).intersects(dirty)).cloned().collect();
+        let mut retained:Vec<Group>=self.items.iter().filter(|g|!g.stones.union(g.rim).intersects(dirty)).cloned().collect();
         let mut covered=retained.iter().fold(Bits::default(),|a,g|a.union(g.stones));
         let mut remaining=b.occupied().minus(covered);
         while let Some(p)=remaining.first(){
@@ -70,9 +70,11 @@ impl Groups {
             retained.push(Group{color,stones,rim,free:rim.minus(b.occupied())});
         }
         retained.sort_by_key(|g|g.stones.first());
-        Self(retained)
+        let mut index=vec![None;n*n];
+        for (i,g) in retained.iter().enumerate(){for p in g.stones.points(){index[p]=Some(i);}}
+        Self{items:retained,index}
     }
-    fn at(&self,p:usize)->Option<&Group>{self.0.iter().find(|g|g.stones.has(p))}
+    fn at(&self,p:usize)->Option<&Group>{self.index.get(p).copied().flatten().map(|i|&self.items[i])}
 }
 fn transform_point(n:usize,p:usize,sym:u8)->usize{
     let (mut x,mut y)=(p%n,p/n);
@@ -90,14 +92,21 @@ fn transform_board(n:usize,b:Board,sym:u8)->Board{
 /// Exact finite-horizon value identity (fixed rules/evaluator in this module).
 /// All historical boards use ONE common spatial transformation.
 #[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord,Hash)]
-pub struct GoKey { n:usize, komi2:i32, turn:Color, passes:u8, board:Board, seen:Vec<Board> }
+pub struct GoKey { n:usize, komi2:i32, turn:Color, passes:u8, board:Board, seen:Arc<Vec<Board>> }
 #[derive(Debug)]
-struct History { board:Board, previous:Option<Arc<History>> }
+struct History { orbit:[Arc<Vec<Board>>;8] }
 impl History {
-    fn contains(&self,b:Board)->bool{
-        let mut h=Some(self);
-        while let Some(node)=h{if node.board==b{return true;}h=node.previous.as_deref();}
-        false
+    fn initial(n:usize,b:Board)->Self{
+        Self{orbit:std::array::from_fn(|i|Arc::new(vec![transform_board(n,b,i as u8)]))}
+    }
+    fn contains(&self,b:Board)->bool{self.orbit[0].binary_search(&b).is_ok()}
+    fn append(&self,n:usize,b:Board)->Self{
+        Self{orbit:std::array::from_fn(|i|{
+            let mut v=self.orbit[i].as_ref().clone();
+            let t=transform_board(n,b,i as u8);
+            match v.binary_search(&t){Ok(_)=>{},Err(j)=>v.insert(j,t)}
+            Arc::new(v)
+        })}
     }
 }
 #[derive(Clone,Debug)]
@@ -131,7 +140,7 @@ impl Go {
         if !(2..=19).contains(&n){return Err(Error::Size);}
         if !(-100..=100).contains(&komi2){return Err(Error::Komi);}
         let board=Board::default();
-        Ok(Self{n,board,turn:Color::Black,passes:0,komi2,history:Arc::new(History{board,previous:None}),groups:Arc::new(Groups::default())})
+        Ok(Self{n,board,turn:Color::Black,passes:0,komi2,history:Arc::new(History::initial(n,board)),groups:Arc::new(Groups::default().refresh(n,board,Bits::default()))})
     }
     pub fn size(&self)->usize{self.n}
     pub fn turn(&self)->Color{self.turn}
@@ -153,19 +162,12 @@ impl Go {
     }
     /// Exact oriented identity for action-bearing search graph.
     pub fn oriented_key(&self)->GoKey{
-        let mut seen=Vec::new();let mut h=Some(self.history.as_ref());
-        while let Some(node)=h{seen.push(node.board);h=node.previous.as_deref();}
-        seen.sort_unstable();seen.dedup();
-        GoKey{n:self.n,komi2:self.komi2,turn:self.turn,passes:self.passes,board:self.board,seen}
+        GoKey{n:self.n,komi2:self.komi2,turn:self.turn,passes:self.passes,board:self.board,seen:self.history.orbit[0].clone()}
     }
     pub fn canonical_key(&self)->GoKey{
-        let mut raw=Vec::new();let mut h=Some(self.history.as_ref());
-        while let Some(node)=h{raw.push(node.board);h=node.previous.as_deref();}
         (0..8).map(|sym|{
-            let mut seen:Vec<_>=raw.iter().map(|b|transform_board(self.n,*b,sym)).collect();
-            seen.sort_unstable();seen.dedup();
             GoKey{n:self.n,komi2:self.komi2,turn:self.turn,passes:self.passes,
-                board:transform_board(self.n,self.board,sym),seen}
+                board:transform_board(self.n,self.board,sym),seen:self.history.orbit[sym as usize].clone()}
         }).min().expect("eight symmetries")
     }
     fn candidate(&self,m:Move)->Result<(Board,Bits),Error>{
@@ -203,7 +205,7 @@ impl Go {
         self.board=b;self.turn=self.turn.other();
         match m{
             Move::Pass=>self.passes+=1,
-            Move::Place(_)=>{self.passes=0;self.history=Arc::new(History{board:b,previous:Some(old_history.clone())});}
+            Move::Place(_)=>{self.passes=0;self.history=Arc::new(old_history.append(self.n,b));}
         }
         Ok(Receipt{mv:m,captured,old_passes,old_history,after_history:self.history.clone(),
             after_board:b,after_turn:self.turn,after_passes:self.passes,n:self.n,komi2:self.komi2,old_groups})
@@ -255,7 +257,7 @@ mod tests{
         let mut s=Go::new(n,0).unwrap();
         for &p in black{s.board.black.add(p);}
         for &p in white{s.board.white.add(p);}
-        s.turn=turn;s.history=Arc::new(History{board:s.board,previous:None});s.groups=Arc::new(Groups::default().refresh(n,s.board,Bits::default()));s
+        s.turn=turn;s.history=Arc::new(History::initial(n,s.board));s.groups=Arc::new(Groups::default().refresh(n,s.board,Bits::default()));s
     }
     #[test] fn capture_and_reopen(){
         let mut s=fixture(3,&[1,3,5],&[4],Color::Black);
@@ -334,6 +336,19 @@ mod tests{
         for eye in cert.eyes(){assert_eq!(s.play(Move::Place(eye)).unwrap_err(),Error::Suicide);}
         s.play(Move::Place(24)).unwrap();assert!(cert.recheck(&s));
         s.play(Move::Place(6)).unwrap();assert!(!cert.recheck(&s));
+    }
+    #[test] fn incremental_orbit_matches_replay(){
+        let mut s=Go::new(3,1).unwrap();let mut raw=vec![s.board];
+        for m in [Move::Place(0),Move::Place(4),Move::Pass,Move::Place(8),Move::Place(1)]{
+            let old=s.history.clone();let r=s.play(m).unwrap();
+            if matches!(m,Move::Place(_)){raw.push(s.board);}
+            for sym in 0..8{
+                let mut expected:Vec<_>=raw.iter().map(|&b|transform_board(s.n,b,sym)).collect();
+                expected.sort_unstable();expected.dedup();
+                assert_eq!(*s.history.orbit[sym as usize],expected);
+            }
+            s.reopen(r).unwrap();assert!(Arc::ptr_eq(&s.history,&old));s.play(m).unwrap();
+        }
     }
     #[test] fn retained_frontier_weld(){
         let s=Go::new(2,1).unwrap();let exact=crate::analyze(&s,3,10000);
