@@ -477,7 +477,8 @@ pub(crate) fn require_jmd_issuer(tx:&mut Transaction<'_>)->Result<(),String>{
     let allowed:bool=tx.query_one("SELECT current_user=session_user
       AND has_table_privilege(current_user,'formal.referee_receipt','SELECT')
       AND has_table_privilege(current_user,'formal.referee_receipt','INSERT')
-      AND NOT EXISTS(SELECT 1 FROM pg_roles r WHERE pg_has_role(session_user,r.oid,'MEMBER')
+      AND NOT EXISTS(SELECT 1 FROM pg_roles r WHERE r.oid <> (SELECT oid FROM pg_roles WHERE rolname=session_user)
+        AND pg_has_role(session_user,r.oid,'MEMBER')
         AND (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR has_table_privilege(r.oid,'formal.referee_receipt','UPDATE,DELETE,TRUNCATE,TRIGGER')
           OR has_any_column_privilege(r.oid,'formal.referee_receipt','UPDATE')
           OR has_schema_privilege(r.oid,'formal','CREATE')
