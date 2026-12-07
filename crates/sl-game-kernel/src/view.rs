@@ -9,6 +9,7 @@ impl BoardView{
     pub fn new()->Self{Self{receiver:Receiver::new(),cells:[b'.';64],attacks:AttackIndex::new([0;64]).unwrap()}}
     pub fn current(&self)->Option<&Frame>{self.receiver.current()}
     pub fn cells(&self)->&[u8;64]{&self.cells}
+    pub fn validate(&self,f:&Frame)->Result<(),&'static str>{self.receiver.validate(f)}
     pub fn accept(&mut self,f:Frame)->Result<Refresh,&'static str>{
         // Reject stale or inconsistent input before touching retained cells.
         self.receiver.accept(f)?;
