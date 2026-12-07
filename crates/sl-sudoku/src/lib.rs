@@ -23,6 +23,11 @@ pub struct Metrics {
     pub removed: u64,
     pub restored: u64,
     pub hall: HallWork,
+    pub joint_fibre_scans: u64,
+    pub joint_candidate_scans: u64,
+    pub joint_incidence_checks: u64,
+    pub joint_inclusions: u64,
+    pub joint_removed: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +118,7 @@ struct State<'a> {
     selected: Vec<usize>,
     trail: Vec<usize>,
     dirty: Vec<bool>,
+    dirty_fibres: Vec<bool>,
     metrics: Metrics,
 }
 
@@ -125,7 +131,7 @@ impl<'a> State<'a> {
         Self { topo, live: vec![u64::MAX; (size+63)/64],
             covered: vec![false; topo.rows.len()],
             count: topo.rows.iter().map(Vec::len).collect(),
-            selected: vec![], trail: vec![], dirty: vec![], metrics: Metrics::default() }
+            selected: vec![], trail: vec![], dirty: vec![], dirty_fibres: vec![], metrics: Metrics::default() }
     }
     fn live(&self, id: usize) -> bool {
         self.live[id/64] & (1u64 << (id%64)) != 0
@@ -139,6 +145,9 @@ impl<'a> State<'a> {
         Checkpoint { trail: self.trail.len(), selected: self.selected.len() }
     }
     fn mark_units(&mut self, id: usize) {
+        if !self.dirty_fibres.is_empty() {
+            for q in self.topo.cols[id] { self.dirty_fibres[q]=true; }
+        }
         if self.dirty.is_empty() { return; }
         let n=self.topo.side;
         for q in &self.topo.cols[id][1..] {
@@ -208,6 +217,50 @@ impl<'a> State<'a> {
         }
         assert_eq!(out.len(), self.count[q]);
         out
+    }
+    // For any two uncovered constraints q,p, support(q)⊆support(p)
+    // implies every completion covers p through q. The candidate incidence
+    // intersection gives all such p without enumerating all fibre pairs.
+    fn joint_step(&mut self) -> bool {
+        for q in 0..self.dirty_fibres.len() {
+            self.metrics.joint_fibre_scans+=1;
+            if !self.dirty_fibres[q] { continue; }
+            self.dirty_fibres[q]=false;
+            if self.covered[q] || self.count[q]<2 { continue; }
+            let mut shared=[usize::MAX;4];
+            let mut started=false;
+            for &id in &self.topo.rows[q] {
+                self.metrics.joint_candidate_scans+=1;
+                if !self.live(id) { continue; }
+                let cols=self.topo.cols[id];
+                if !started { shared=cols; started=true; }
+                else {
+                    for p in &mut shared {
+                        if *p==usize::MAX { continue; }
+                        self.metrics.joint_incidence_checks+=1;
+                        if !cols.contains(p) { *p=usize::MAX; }
+                    }
+                }
+            }
+            assert!(started);
+            let mut changed=false;
+            for p in shared {
+                if p==usize::MAX || p==q || self.covered[p] { continue; }
+                self.metrics.joint_inclusions+=1;
+                for i in 0..self.topo.rows[p].len() {
+                    let id=self.topo.rows[p][i];
+                    self.metrics.joint_candidate_scans+=1;
+                    if !self.live(id) { continue; }
+                    self.metrics.joint_incidence_checks+=1;
+                    if !self.topo.cols[id].contains(&q) && self.remove(id) {
+                        self.metrics.joint_removed+=1;
+                        changed=true;
+                    }
+                }
+            }
+            if changed { return true; }
+        }
+        false
     }
     // All three observer families share the original authoritative live mask.
     // A deletion dirties exactly the incident units; undo dirties them again.
@@ -294,21 +347,27 @@ fn next_branch(state: &mut State<'_>, stack: &mut Vec<Frame>) -> bool {
 /// witnesses or a search-node budget. BudgetExhausted is never an UNSAT claim.
 /// Counters include contraction and rollback, but not all machine instructions.
 pub fn solve(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
-    solve_mode(order,clues,node_budget,false)
+    solve_mode(order,clues,node_budget,false,false)
 }
 
 /// Same terminal contract and node budget as the reference, with certified
 /// balanced matching support closure before each unresolved branch.
 pub fn solve_hall(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
-    solve_mode(order,clues,node_budget,true)
+    solve_mode(order,clues,node_budget,true,false)
 }
 
-fn solve_mode(order: usize, clues: &[usize], node_budget: u64, use_hall: bool) -> Result<Report, InputError> {
+/// Hall closure plus support-inclusion transport between overlapping fibres.
+pub fn solve_joint(order: usize, clues: &[usize], node_budget: u64) -> Result<Report, InputError> {
+    solve_mode(order,clues,node_budget,true,true)
+}
+
+fn solve_mode(order: usize, clues: &[usize], node_budget: u64, use_hall: bool, use_joint: bool) -> Result<Report, InputError> {
     let n = side_for(order)?;
     validate(n, clues)?;
     let topo = Topology::new(order)?;
     let mut state = State::new(&topo);
     if use_hall { state.dirty=vec![true;3*n]; }
+    if use_joint { state.dirty_fibres=vec![true;4*n*n]; }
     let mut witnesses = Vec::new();
     let mut stack = Vec::new();
     for (cell, &digit) in clues.iter().enumerate() {
@@ -336,6 +395,7 @@ fn solve_mode(order: usize, clues: &[usize], node_budget: u64, use_hall: bool) -
                     assert!(state.select(choices[0]));
                     continue;
                 }
+                if state.joint_step() { continue; }
                 match state.hall_step() {
                     HallProgress::Changed => continue,
                     HallProgress::Contradiction => {},
@@ -437,7 +497,29 @@ mod tests {
             assert_eq!(h.status,r.status);
             assert_eq!(h.witnesses.len(),r.witnesses.len());
             assert!(h.witnesses.iter().all(|b| verify(2,&clues,b)));
+            let j=solve_joint(2,&clues,100_000).unwrap();
+            assert_eq!(j.status,r.status);
+            assert_eq!(j.witnesses.len(),r.witnesses.len());
+            assert!(j.witnesses.iter().all(|b| verify(2,&clues,b)));
         }
+    }
+    #[test]
+    fn joint_locked_candidate_and_reopen() {
+        let t=Topology::new(2).unwrap();
+        let mut s=State::new(&t);
+        s.dirty_fibres=vec![true;64];
+        // Digit 0 in row 0 is restricted to box 0.
+        assert!(s.remove(2*4));
+        assert!(s.remove(3*4));
+        let cp=s.checkpoint();
+        let before=(s.live.clone(),s.count.clone(),s.covered.clone());
+        assert!(s.joint_step());
+        assert!(!s.live(4*4) && !s.live(5*4));
+        assert!(s.metrics.joint_removed>=2);
+        s.reopen(cp);
+        assert_eq!((s.live.clone(),s.count.clone(),s.covered.clone()),before);
+        assert!(s.dirty_fibres[16] || s.dirty_fibres[48]);
+        assert!(s.joint_step());
     }
     #[test]
     fn hall_overlap_and_reopen() {
