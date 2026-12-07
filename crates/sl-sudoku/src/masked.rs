@@ -36,6 +36,8 @@ pub struct MaskWork {
     pub budget_stops:u64,
     pub certificates:u64,
     pub real_duals:u64,
+    pub transport_slots:u64,
+    pub transported:u64,
 }
 impl MaskWork {
     pub(crate) fn add(&mut self,b:&Self) {
@@ -44,6 +46,7 @@ impl MaskWork {
         self.residue_steps+=b.residue_steps;self.replay_candidates+=b.replay_candidates;
         self.replay_weights+=b.replay_weights;self.budget_stops+=b.budget_stops;
         self.certificates+=b.certificates;self.real_duals+=b.real_duals;
+        self.transport_slots+=b.transport_slots;self.transported+=b.transported;
     }
 }
 
@@ -198,6 +201,75 @@ pub(crate) fn acquire(t:&Topology,live:&[bool],uncovered:&[bool],p:u8,budget:u64
     Ok((MaskOutcome::NoDeduction,w))
 }
 
+/// Reopen a retained row weight on a new authoritative residual. The seed
+/// itself is never overwritten: zeroing covered rows is local to this view.
+/// The prior deduction is NOT reused; derive and replay a new one.
+pub(crate) fn transport(t:&Topology,live:&[bool],uncovered:&[bool],seed:&Certificate,
+                        work:&mut MaskWork)->Option<Certificate>{
+    let p=seed.prime;
+    valid(t,live,uncovered,p).ok()?;
+    if seed.weights.len()!=uncovered.len()||seed.weights.iter().any(|&v|v>=p){return None;}
+    let mut weights=seed.weights.clone();
+    for (q,w) in weights.iter_mut().enumerate(){
+        work.transport_slots+=1;
+        if !uncovered[q]{*w=0;}
+    }
+    let rhs=weights.iter().fold(0u8,|a,&b|(a+b)%p);
+    let mut ids=Vec::new();let mut row=Vec::new();
+    for (i,&v) in live.iter().enumerate(){
+        work.transport_slots+=1;
+        if v{
+            let a=t.cols[i].iter().map(|&q|weights[q]).sum::<u8>()%p;
+            if a!=0{ids.push(i);row.push(a);}
+        }
+    }
+    let deduction=row_deduction(&row,rhs,&ids,p,work)?;
+    let cert=Certificate{prime:p,weights,deduction};
+    assert!(replay(t,live,uncovered,&cert,work),"transported certificate mismatch");
+    work.transported+=1;work.certificates+=1;
+    if real_bound(t,live,uncovered,&cert).is_some(){work.real_duals+=1;}
+    Some(cert)
+}
+
+pub fn transport_masked(order:usize,live:&[bool],uncovered:&[bool],seed:&Certificate)->Option<Certificate>{
+    let t=Topology::new(order).ok()?;
+    transport(&t,live,uncovered,seed,&mut MaskWork::default())
+}
+
+/// Stable standalone certificate wire, containing original constraint weights.
+/// The caller must supply the authoritative current live/uncovered mask to replay.
+/// Encoding is not authentication and does not prove a search path from clues.
+impl Certificate {
+    pub fn encode(&self)->Vec<u8>{
+        let mut out=b"DSMC\x01".to_vec();
+        out.push(self.prime);
+        let (tag,id)=match self.deduction {
+            Deduction::Contradiction=>(0,0),
+            Deduction::Force{candidate,value}=>(if value{2}else{1},candidate as u64),
+        };
+        out.push(tag);
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&(self.weights.len() as u64).to_le_bytes());
+        out.extend_from_slice(&self.weights);
+        out
+    }
+    pub fn decode(bytes:&[u8])->Option<Self>{
+        if bytes.len()<23||&bytes[..5]!=b"DSMC\x01"{return None;}
+        let prime=bytes[5];if prime!=2&&prime!=3{return None;}
+        let id=u64::from_le_bytes(bytes[7..15].try_into().ok()?);
+        let len=usize::try_from(u64::from_le_bytes(bytes[15..23].try_into().ok()?)).ok()?;
+        if len>4*81*81||bytes.len().checked_sub(23)?!=len{return None;}
+        let deduction=match bytes[6]{
+            0 if id==0=>Deduction::Contradiction,
+            1|2=>Deduction::Force{candidate:usize::try_from(id).ok()?,value:bytes[6]==2},
+            _=>return None,
+        };
+        let weights=bytes[23..].to_vec();
+        if weights.iter().any(|&v|v>=prime){return None;}
+        Some(Self{prime,weights,deduction})
+    }
+}
+
 pub fn analyze_masked(order:usize,live:&[bool],uncovered:&[bool],prime:u8,budget:u64)
     ->Result<(MaskOutcome,MaskWork),MaskError>{
     side_for(order).map_err(|_|MaskError::Order)?;
@@ -218,6 +290,13 @@ mod tests{
         let MaskOutcome::Certified(cert)=out else{panic!("empty fibre");};
         assert_eq!(cert.deduction,Deduction::Contradiction);
         assert!(verify_masked(2,&live,&uncovered,&cert));
+        let bytes=cert.encode();
+        assert_eq!(Certificate::decode(&bytes),Some(cert.clone()));
+        assert!(Certificate::decode(&bytes[..bytes.len()-1]).is_none());
+        let reopened=vec![true;t.cols.len()];
+        let old=Certificate{prime:3,weights:{let mut w=vec![0;64];w[0]=1;w},deduction:Deduction::Contradiction};
+        assert!(transport_masked(2,&reopened,&uncovered,&old).is_none());
+        assert!(transport_masked(2,&live,&uncovered,&old).is_some());
         // A literal unit-weight zero-support certificate has real bound 1.
         let mut weights=vec![0;64];weights[0]=1;
         let direct=Certificate{prime:3,weights,deduction:Deduction::Contradiction};
