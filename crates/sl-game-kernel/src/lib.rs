@@ -9,6 +9,7 @@ pub mod frame;
 pub mod memo;
 pub mod view;
 pub mod attack;
+pub mod runtime;
 pub mod go;
 
 pub const LIMIT: i32 = 1_000_000;
