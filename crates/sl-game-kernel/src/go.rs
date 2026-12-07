@@ -127,6 +127,25 @@ impl TwoEyeCertificate{
                 neighbors(s.n,q).all(|r|g.stones.has(r)))
     }
 }
+/// Benson-style pass-alive fixed point restricted to initially empty
+/// monochromatically enclosed regions. No classification of omitted groups
+/// as dead, and no assumption that an arbitrary owner move preserves life.
+/// Attribution: D. B. Benson, Life in the Game of Go (1976).
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct PassAlive {
+    n:usize,color:Color,stones:Bits,regions:Vec<Bits>,
+}
+impl PassAlive {
+    pub fn stones(&self)->Vec<usize>{self.stones.points().collect()}
+    pub fn regions(&self)->Vec<Vec<usize>>{self.regions.iter().map(|r|r.points().collect()).collect()}
+    /// Recompute the fixed point, not just a stale dirty-mask test.
+    pub fn recheck(&self,s:&Go)->bool{
+        if self.n!=s.n{return false;}
+        let fresh=s.pass_alive(self.color);
+        self.stones.minus(fresh.stones).empty() &&
+            self.regions.iter().all(|r|fresh.regions.contains(r))
+    }
+}
 /// Opaque exact inverse delta. The receiver checks the successor and lineage
 /// before consuming this receipt. A pass does not append repetition history.
 #[derive(Debug)]
@@ -163,6 +182,37 @@ impl Go {
     /// Exact oriented identity for action-bearing search graph.
     pub fn oriented_key(&self)->GoKey{
         GoKey{n:self.n,komi2:self.komi2,turn:self.turn,passes:self.passes,board:self.board,seen:self.history.orbit[0].clone()}
+    }
+    pub fn pass_alive(&self,color:Color)->PassAlive{
+        let groups=&self.groups.items;
+        let mut active:Vec<bool>=groups.iter().map(|g|g.color==color).collect();
+        let mut empty=Bits::default();
+        for p in 0..self.n*self.n{if !self.board.occupied().has(p){empty.add(p);}}
+        // Each region carries ALL enclosing chains and its vital incidence.
+        let mut regions:Vec<(Bits,Vec<usize>,Vec<usize>)>=Vec::new();
+        while let Some(p)=empty.first(){
+            let r=component(self.n,empty,p);empty=empty.minus(r);
+            let rim=boundary(self.n,r);
+            if rim.empty()||!rim.minus(self.board.stones(color)).empty(){continue;}
+            let enclosing:Vec<_>=groups.iter().enumerate()
+                .filter(|(_,g)|g.stones.intersects(rim)).map(|(i,_)|i).collect();
+            let vital=enclosing.iter().copied().filter(|&i|r.minus(groups[i].free).empty()).collect();
+            regions.push((r,enclosing,vital));
+        }
+        loop{
+            regions.retain(|(_,border,_)|border.iter().all(|&i|active[i]));
+            let remove:Vec<_>=active.iter().enumerate().filter(|(i,live)|
+                **live && regions.iter().filter(|(_,_,v)|v.contains(i)).count()<2)
+                .map(|(i,_)|i).collect();
+            if remove.is_empty(){break;}
+            for i in remove{active[i]=false;}
+        }
+        let stones=groups.iter().enumerate().filter(|(i,_)|active[*i])
+            .fold(Bits::default(),|a,(_,g)|a.union(g.stones));
+        // Report only regions vital to at least one surviving group.
+        let regions=regions.into_iter().filter(|(_,_,v)|v.iter().any(|&i|active[i]))
+            .map(|(r,_,_)|r).collect();
+        PassAlive{n:self.n,color,stones,regions}
     }
     pub fn canonical_key(&self)->GoKey{
         (0..8).map(|sym|{
@@ -349,6 +399,25 @@ mod tests{
             }
             s.reopen(r).unwrap();assert!(Arc::ptr_eq(&s.history,&old));s.play(m).unwrap();
         }
+    }
+    #[test] fn pass_alive_counts_regions_not_points(){
+        let black:Vec<_>=(0..49).filter(|p|![8,9,11,12].contains(p)).collect();
+        let s=fixture(7,&black,&[],Color::White);
+        let life=s.pass_alive(Color::Black);
+        assert_eq!(life.stones(),black);assert_eq!(life.regions(),vec![vec![8,9],vec![11,12]]);
+        assert!(life.recheck(&s));assert!(s.pass_alive(Color::White).stones().is_empty());
+        assert!(s.two_eye_certificate(0).is_none());
+        let black:Vec<_>=(0..49).filter(|p|![8,9].contains(p)).collect();
+        let t=fixture(7,&black,&[],Color::White);
+        assert!(t.pass_alive(Color::Black).stones().is_empty());
+        assert!(!life.recheck(&t));
+    }
+    #[test] fn pass_alive_region_boundary_cascade(){
+        // Black outer chain has two singleton vital regions, but the
+        // third region encloses a separate non-vital single stone.
+        let black:Vec<_>=(0..25).filter(|p|matches!(*p,0..=4|5|9|10|12|14|15|19|20..=24)).collect();
+        let s=fixture(5,&black,&[],Color::White);
+        assert!(s.pass_alive(Color::Black).stones().is_empty());
     }
     #[test] fn retained_frontier_weld(){
         let s=Go::new(2,1).unwrap();let exact=crate::analyze(&s,3,10000);
