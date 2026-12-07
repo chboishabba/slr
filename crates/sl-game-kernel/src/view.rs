@@ -1,12 +1,12 @@
 //! Native spatial observer for dashiRTX's selective refresh contract.
 //! Only display cells are cached here; rule metadata remains a separate channel.
-use crate::{frame::{Frame,Receiver},quadrant_mask};
+use crate::{frame::{Frame,Receiver},quadrant_mask,attack::AttackIndex};
 #[derive(Debug,Default,PartialEq,Eq)]
-pub struct Refresh{pub nodes_examined:u32,pub cells_updated:u32,pub metadata_changed:bool}
+pub struct Refresh{pub nodes_examined:u32,pub cells_updated:u32,pub metadata_changed:bool,pub attacks_reopened:u32,pub attack_targets_changed:u64}
 const GLYPHS:[u8;13]=*b".PNBRQKpnbrqk";
-pub struct BoardView{receiver:Receiver,cells:[u8;64]}
+pub struct BoardView{receiver:Receiver,cells:[u8;64],attacks:AttackIndex}
 impl BoardView{
-    pub fn new()->Self{Self{receiver:Receiver::new(),cells:[b'.';64]}}
+    pub fn new()->Self{Self{receiver:Receiver::new(),cells:[b'.';64],attacks:AttackIndex::new([0;64]).unwrap()}}
     pub fn current(&self)->Option<&Frame>{self.receiver.current()}
     pub fn cells(&self)->&[u8;64]{&self.cells}
     pub fn accept(&mut self,f:Frame)->Result<Refresh,&'static str>{
@@ -25,11 +25,15 @@ impl BoardView{
             for (a,b) in [(x,y),(x+h,y),(x,y+h),(x+h,y+h)]{refresh(a,b,h,mask,src,dst,r);}
         }
         refresh(0,0,8,f.dirty,&f.snapshot.squares,&mut self.cells,&mut receipt);
+        let attack=self.attacks.update(f.snapshot.squares).expect("admitted piece codes");
+        receipt.attacks_reopened=attack.reopened.count_ones();
+        receipt.attack_targets_changed=attack.targets_changed;
         Ok(receipt)
     }
+    pub fn attack_counts(&self)->&[[u8;64];2]{self.attacks.counts()}
     pub fn dense_matches(&self)->bool{
         self.receiver.current().map(|f|self.cells.iter().zip(f.snapshot.squares.iter())
-            .all(|(a,b)|*a==GLYPHS[*b as usize])).unwrap_or(false)
+            .all(|(a,b)|*a==GLYPHS[*b as usize]) && self.attacks.dense_matches()).unwrap_or(false)
     }
     pub fn ascii(&self)->String{
         let mut out=String::new();
