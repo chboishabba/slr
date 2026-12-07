@@ -22,6 +22,12 @@ fn add_up(a:f64,b:f64)->R<f64>{if a==0.0&&b==0.0{Ok(0.0)}else{up(a+b)}}
 fn mul_up(a:f64,b:f64)->R<f64>{if a==0.0||b==0.0{Ok(0.0)}else{up(a*b)}}
 fn sqrt_upper(x:f64)->R<f64>{
     if x==0.0{return Ok(0.0)}
+    // Scale subnormal energies exactly into the normal range before
+    // checking the downward square; otherwise one subnormal ulp can
+    // dwarf several ulps of its square root.
+    if x<f64::MIN_POSITIVE {
+        return up(sqrt_upper(x*18014398509481984.0)?/134217728.0);
+    }
     let mut y=up(x.sqrt())?;
     // Certify by downward-rounded square, rather than trusting sqrt alone.
     for _ in 0..4 {if down(y*y)? >= x {return Ok(y)} y=up(y)?;}
