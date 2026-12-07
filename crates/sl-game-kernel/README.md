@@ -28,3 +28,11 @@ cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- perft 4
 cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- chess 3 10000
 ```
 No GitHub CI or GPU run requested or claimed.
+
+
+## Go continuation (2026-12-08)
+Native Go module `src/go.rs`: six-word color bitboards, nonperiodic board neighbors, exact component and liberty flood, incident multi-group capture, suicide rejection, positional superko with exact persistent board history, pass exemption, two-pass raw area scoring (no external dead-stone adjudication), twice-komi, transactional rejection, checked J+1 undo, shared Game and retained frontier CLI. Supports 2–19 board widths and twice-komi -100..100. Current leaf estimator is stone count, not certified ownership. Search values refer only to chosen horizon and estimator.
+`cargo test --manifest-path crates/sl-game-kernel/Cargo.toml go::tests`
+`cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- go 9 15 2 5000`
+Optional zero-based row-major points or pass tokens replay exact history. The commands are acceptance specifications, not a request to run before remaining formal/native gates are ready.
+P0: G0 rules source and G2 inverse source written; G1 bitboards written but group/liberty cache not incremental (incident flood only); G3 persistent exact history written, no history-safe transposition canonicalization; G4 life/death, ladders/seki/ko threats open; G5 separator adequacy open; G6 influence and G7 strategic search open (shared finite frontier wired); G8 Vulkan, G9 GTP/SGF, G10 KataGo differential, G11 workspace and frame ABI open. Existing frontier materializes all children and is not a bounded-memory 19x19 search. Native Rust tests and Agda proof kernel not executed. No CI or GPU invocation.
