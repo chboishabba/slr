@@ -199,6 +199,14 @@ mod tests{
         let r=a.play(Move::Place(0)).unwrap();b.play(Move::Place(0)).unwrap();
         assert_eq!(b.reopen(r),Err(Error::WrongReceipt));
     }
+    #[test] fn reachable_history_collision(){
+        let mut a=Go::new(2,0).unwrap();let mut b=Go::new(2,0).unwrap();
+        for m in [Move::Pass,Move::Place(1)]{a.play(m).unwrap();}
+        for m in [Move::Place(0),Move::Place(1),Move::Place(2),Move::Pass,Move::Place(3),Move::Place(1)]{b.play(m).unwrap();}
+        assert_eq!(a.board,b.board);assert_eq!(a.turn,b.turn);assert_eq!(a.passes,b.passes);
+        assert!(a.play(Move::Place(0)).is_ok());
+        assert_eq!(b.play(Move::Place(0)).unwrap_err(),Error::Repetition);
+    }
     #[test] fn retained_frontier_weld(){
         let s=Go::new(2,1).unwrap();let exact=crate::analyze(&s,3,10000);
         let mut f=crate::frontier::Frontier::new(s,3);f.refine(10000);
