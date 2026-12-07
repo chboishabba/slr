@@ -3,6 +3,8 @@
 pub mod chess_adapter;
 pub mod sudoku;
 pub mod frontier;
+pub mod history;
+pub mod frame;
 pub mod go;
 
 pub const LIMIT: i32 = 1_000_000;
