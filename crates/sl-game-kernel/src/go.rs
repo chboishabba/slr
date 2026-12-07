@@ -3,7 +3,7 @@
 use crate::Game;
 use std::sync::Arc;
 
-#[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Hash,Default)]
 struct Bits([u64;6]);
 impl Bits {
     fn has(self,p:usize)->bool { self.0[p/64] & (1u64<<(p%64)) != 0 }
@@ -14,15 +14,17 @@ impl Bits {
     fn union(self,b:Self)->Self { Self(std::array::from_fn(|i|self.0[i]|b.0[i])) }
     fn minus(self,b:Self)->Self { Self(std::array::from_fn(|i|self.0[i]&!b.0[i])) }
     fn empty(self)->bool {self.first().is_none()}
+    fn intersects(self,b:Self)->bool {self.minus(b)!=self}
+    fn points(self)->impl Iterator<Item=usize>{(0..384).filter(move |&p|self.has(p))}
 }
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Hash)]
 pub enum Color { Black, White }
 impl Color { fn other(self)->Self {match self {Self::Black=>Self::White,Self::White=>Self::Black}} }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Move { Place(usize), Pass }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Error { Size, Komi, Terminal, OutOfBounds, Occupied, Suicide, Repetition, WrongReceipt }
-#[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Hash,Default)]
 struct Board { black:Bits, white:Bits }
 impl Board {
     fn stones(self,c:Color)->Bits {match c {Color::Black=>self.black,Color::White=>self.white}}
@@ -48,6 +50,47 @@ fn boundary(n:usize,g:Bits)->Bits{
     out.minus(g)
 }
 fn liberties(n:usize,b:Board,g:Bits)->Bits{boundary(n,g).minus(b.occupied())}
+// A group observation depends on its entire support and open boundary.
+// If those coordinates do not change, neither membership nor liberties change.
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct Group { color:Color, stones:Bits, rim:Bits, free:Bits }
+#[derive(Clone,Debug,Default,PartialEq,Eq)]
+struct Groups(Vec<Group>);
+impl Groups {
+    fn refresh(&self,n:usize,b:Board,dirty:Bits)->Self {
+        let mut retained:Vec<Group>=self.0.iter().filter(|g|!g.stones.union(g.rim).intersects(dirty)).cloned().collect();
+        let mut covered=retained.iter().fold(Bits::default(),|a,g|a.union(g.stones));
+        let mut remaining=b.occupied().minus(covered);
+        while let Some(p)=remaining.first(){
+            let color=if b.black.has(p){Color::Black}else{Color::White};
+            let stones=component(n,b.stones(color),p);
+            let rim=boundary(n,stones);
+            debug_assert!(!stones.intersects(covered));
+            covered=covered.union(stones);remaining=remaining.minus(stones);
+            retained.push(Group{color,stones,rim,free:rim.minus(b.occupied())});
+        }
+        retained.sort_by_key(|g|g.stones.first());
+        Self(retained)
+    }
+    fn at(&self,p:usize)->Option<&Group>{self.0.iter().find(|g|g.stones.has(p))}
+}
+fn transform_point(n:usize,p:usize,sym:u8)->usize{
+    let (mut x,mut y)=(p%n,p/n);
+    if sym>=4{x=n-1-x;}
+    for _ in 0..sym%4{(x,y)=(n-1-y,x);}
+    y*n+x
+}
+fn transform_board(n:usize,b:Board,sym:u8)->Board{
+    let mut out=Board::default();
+    for c in [Color::Black,Color::White]{
+        for p in b.stones(c).points(){out.stones_mut(c).add(transform_point(n,p,sym));}
+    }
+    out
+}
+/// Exact finite-horizon value identity (fixed rules/evaluator in this module).
+/// All historical boards use ONE common spatial transformation.
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord,Hash)]
+pub struct GoKey { n:usize, komi2:i32, turn:Color, passes:u8, board:Board, seen:Vec<Board> }
 #[derive(Debug)]
 struct History { board:Board, previous:Option<Arc<History>> }
 impl History {
@@ -58,21 +101,21 @@ impl History {
     }
 }
 #[derive(Clone,Debug)]
-pub struct Go { n:usize, board:Board, turn:Color, passes:u8, komi2:i32, history:Arc<History> }
+pub struct Go { n:usize, board:Board, turn:Color, passes:u8, komi2:i32, history:Arc<History>, groups:Arc<Groups> }
 /// Opaque exact inverse delta. The receiver checks the successor and lineage
 /// before consuming this receipt. A pass does not append repetition history.
 #[derive(Debug)]
 pub struct Receipt {
     mv:Move, captured:Bits, old_passes:u8, old_history:Arc<History>,
     after_history:Arc<History>, after_board:Board, after_turn:Color,
-    after_passes:u8,n:usize,komi2:i32,
+    after_passes:u8,n:usize,komi2:i32,old_groups:Arc<Groups>,
 }
 impl Go {
     pub fn new(n:usize,komi2:i32)->Result<Self,Error>{
         if !(2..=19).contains(&n){return Err(Error::Size);}
         if !(-100..=100).contains(&komi2){return Err(Error::Komi);}
         let board=Board::default();
-        Ok(Self{n,board,turn:Color::Black,passes:0,komi2,history:Arc::new(History{board,previous:None})})
+        Ok(Self{n,board,turn:Color::Black,passes:0,komi2,history:Arc::new(History{board,previous:None}),groups:Arc::new(Groups::default())})
     }
     pub fn size(&self)->usize{self.n}
     pub fn turn(&self)->Color{self.turn}
@@ -82,7 +125,18 @@ impl Go {
         if self.board.black.has(p){Some(Color::Black)}else if self.board.white.has(p){Some(Color::White)}else{None}
     }
     pub fn group_liberties(&self,p:usize)->Option<i32>{
-        let c=self.at(p)?;Some(liberties(self.n,self.board,component(self.n,self.board.stones(c),p)).count())
+        if p>=self.n*self.n{return None;}
+        self.groups.at(p).map(|g|g.free.count())
+    }
+    pub fn canonical_key(&self)->GoKey{
+        let mut raw=Vec::new();let mut h=Some(self.history.as_ref());
+        while let Some(node)=h{raw.push(node.board);h=node.previous.as_deref();}
+        (0..8).map(|sym|{
+            let mut seen:Vec<_>=raw.iter().map(|b|transform_board(self.n,*b,sym)).collect();
+            seen.sort_unstable();seen.dedup();
+            GoKey{n:self.n,komi2:self.komi2,turn:self.turn,passes:self.passes,
+                board:transform_board(self.n,self.board,sym),seen}
+        }).min().expect("eight symmetries")
     }
     fn candidate(&self,m:Move)->Result<(Board,Bits),Error>{
         if self.passes>=2{return Err(Error::Terminal);}
@@ -94,12 +148,16 @@ impl Go {
         // Collect each incident enemy component before removing any of them.
         for q in neighbors(self.n,p){
             if b.stones(enemy).has(q)&&!captured.has(q){
-                let g=component(self.n,b.stones(enemy),q);
-                if liberties(self.n,b,g).empty(){captured=captured.union(g);}
+                let g=self.groups.at(q).expect("occupied enemy group");
+                let mut free=g.free;free.remove(p);
+                if free.empty(){captured=captured.union(g.stones);}
             }
         }
         *b.stones_mut(enemy)=b.stones(enemy).minus(captured);
-        let own=component(self.n,b.stones(self.turn),p);
+        let mut own=Bits::default();own.add(p);
+        for q in neighbors(self.n,p){
+            if let Some(g)=self.groups.at(q){if g.color==self.turn{own=own.union(g.stones);}}
+        }
         if liberties(self.n,b,own).empty(){return Err(Error::Suicide);}
         if self.history.contains(b){return Err(Error::Repetition);}
         Ok((b,captured))
@@ -107,13 +165,18 @@ impl Go {
     pub fn play(&mut self,m:Move)->Result<Receipt,Error>{
         let (b,captured)=self.candidate(m)?;
         let old_history=self.history.clone();let old_passes=self.passes;
+        let old_groups=self.groups.clone();
+        if let Move::Place(p)=m{
+            let mut dirty=captured;dirty.add(p);
+            self.groups=Arc::new(self.groups.refresh(self.n,b,dirty));
+        }
         self.board=b;self.turn=self.turn.other();
         match m{
             Move::Pass=>self.passes+=1,
             Move::Place(_)=>{self.passes=0;self.history=Arc::new(History{board:b,previous:Some(old_history.clone())});}
         }
         Ok(Receipt{mv:m,captured,old_passes,old_history,after_history:self.history.clone(),
-            after_board:b,after_turn:self.turn,after_passes:self.passes,n:self.n,komi2:self.komi2})
+            after_board:b,after_turn:self.turn,after_passes:self.passes,n:self.n,komi2:self.komi2,old_groups})
     }
     pub fn reopen(&mut self,r:Receipt)->Result<(),Error>{
         if self.n!=r.n||self.komi2!=r.komi2||self.board!=r.after_board||self.turn!=r.after_turn||
@@ -123,7 +186,7 @@ impl Go {
             self.board.stones_mut(mover).remove(p);
             *self.board.stones_mut(self.turn)=self.board.stones(self.turn).union(r.captured);
         }
-        self.turn=mover;self.passes=r.old_passes;self.history=r.old_history;
+        self.turn=mover;self.passes=r.old_passes;self.history=r.old_history;self.groups=r.old_groups;
         Ok(())
     }
     /// Twice the black-minus-white area score, minus twice komi.
@@ -162,7 +225,7 @@ mod tests{
         let mut s=Go::new(n,0).unwrap();
         for &p in black{s.board.black.add(p);}
         for &p in white{s.board.white.add(p);}
-        s.turn=turn;s.history=Arc::new(History{board:s.board,previous:None});s
+        s.turn=turn;s.history=Arc::new(History{board:s.board,previous:None});s.groups=Arc::new(Groups::default().refresh(n,s.board,Bits::default()));s
     }
     #[test] fn capture_and_reopen(){
         let mut s=fixture(3,&[1,3,5],&[4],Color::Black);
@@ -204,8 +267,35 @@ mod tests{
         for m in [Move::Pass,Move::Place(1)]{a.play(m).unwrap();}
         for m in [Move::Place(0),Move::Place(1),Move::Place(2),Move::Pass,Move::Place(3),Move::Place(1)]{b.play(m).unwrap();}
         assert_eq!(a.board,b.board);assert_eq!(a.turn,b.turn);assert_eq!(a.passes,b.passes);
+        assert_ne!(a.canonical_key(),b.canonical_key());
         assert!(a.play(Move::Place(0)).is_ok());
         assert_eq!(b.play(Move::Place(0)).unwrap_err(),Error::Repetition);
+    }
+    #[test] fn symmetry_transports_all_history(){
+        let mut a=Go::new(5,13).unwrap();let mut b=a.clone();
+        for p in [0,7,1,8,12]{
+            a.play(Move::Place(p)).unwrap();
+            b.play(Move::Place(transform_point(5,p,5))).unwrap();
+            assert_eq!(a.canonical_key(),b.canonical_key());
+            assert_eq!(a.area_score2(),b.area_score2());
+        }
+        let mut bm:Vec<_>=b.moves().iter().filter_map(|m|if let Move::Place(p)=m{Some(*p)}else{None}).collect();
+        let mut am:Vec<_>=a.moves().iter().filter_map(|m|if let Move::Place(p)=m{Some(transform_point(5,*p,5))}else{None}).collect();
+        bm.sort_unstable();am.sort_unstable();assert_eq!(am,bm);
+    }
+    #[test] fn incremental_group_oracle(){
+        fn walk(s:&mut Go,d:u8){
+            let full=Groups::default().refresh(s.n,s.board,Bits::default());
+            assert_eq!(*s.groups,full);
+            for p in 0..s.n*s.n{
+                let oracle=s.at(p).map(|c|liberties(s.n,s.board,component(s.n,s.board.stones(c),p)).count());
+                assert_eq!(s.group_liberties(p),oracle);
+            }
+            if d==0{return;}
+            for m in s.moves(){let old=s.groups.clone();let r=s.play(m).unwrap();walk(s,d-1);
+                s.reopen(r).unwrap();assert!(Arc::ptr_eq(&s.groups,&old));}
+        }
+        walk(&mut Go::new(2,0).unwrap(),7);
     }
     #[test] fn retained_frontier_weld(){
         let s=Go::new(2,1).unwrap();let exact=crate::analyze(&s,3,10000);
