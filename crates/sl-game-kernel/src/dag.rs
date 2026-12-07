@@ -64,6 +64,23 @@ impl<G:DagGame> Dag<G>{
             .all(|(j,(_,b))|*i==j || if max{a.lower()>=b.upper()}else{a.upper()<=b.lower()}))
             .map(|(_, (m,_))|*m)
     }
+    /// An acquired horizon/terminal representative, not a chronological replay.
+    pub fn certified_leaf(&self)->Option<&G>{
+        let mut id=self.root;
+        loop{
+            let n=&self.nodes[id];if !n.bounds.is_exact(){return None;}
+            let Some(edges)=&n.children else{return Some(&n.state);};
+            let max=n.state.maximizing();
+            let (_,(_,c))=edges.iter().enumerate().find(|(i,(_,a))|{
+                let v=self.nodes[*a].bounds;
+                v.is_exact() && edges.iter().enumerate().all(|(j,(_,b))|{
+                    let w=self.nodes[*b].bounds;*i==j ||
+                        if max{v.lower()>=w.upper()}else{v.upper()<=w.lower()}
+                })
+            })?;
+            id=*c;
+        }
+    }
     fn select(&mut self)->Option<Id>{
         let mut id=self.root;
         loop{
