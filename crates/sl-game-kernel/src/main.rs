@@ -1,0 +1,41 @@
+use std::str::FromStr;
+use sl_game_kernel::{frontier::Frontier,chess_adapter::{Chess,perft},sudoku::Sudoku};
+use chess::Board;
+fn main()->Result<(),String>{
+    let args:Vec<String>=std::env::args().skip(1).collect();
+    let usage="perft DEPTH [FEN] | chess DEPTH EXPANSIONS [FEN] | sudoku 81_DIGITS EXPANSIONS";
+    let cmd=args.first().ok_or(usage)?;
+    match cmd.as_str(){
+        "perft"|"chess"=>{
+            let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
+            if depth>12{return Err("depth must be <=12".into());}
+            let offset=if cmd=="chess"{3}else{2};
+            let b=if args.len()>offset{
+                Board::from_str(&args[offset..].join(" ")).map_err(|_|"invalid FEN")?
+            }else{Board::default()};
+            if cmd=="perft"{println!("perft={}",perft(&b,depth as u8));}
+            else{
+                let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
+                let mut f=Frontier::new(Chess(b),depth);f.refine(budget);
+                println!("scope=board-only finite-horizon material/checkmate; history draws not modeled");
+                println!("bounds={:?} meter={:?}",f.bounds(),f.meter());
+                for (m,b) in f.alternatives(){println!("{} {} {}",m,b.lower(),b.upper());}
+                if let Some(m)=f.certified(){println!("certified_horizon_move={}",m);}
+                else{println!("certified_horizon_move=unresolved");}
+            }
+        }
+        "sudoku"=>{
+            let chars=args.get(1).ok_or(usage)?.as_bytes();
+            if chars.len()!=81 || !chars.iter().all(u8::is_ascii_digit){return Err("expected 81 ASCII digits".into());}
+            let mut cells=[0;81];for (i,c) in chars.iter().enumerate(){cells[i]=*c-b'0';}
+            let s=Sudoku::new(cells).ok_or("invalid givens")?;
+            let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
+            let mut f=Frontier::new(s,81);f.refine(budget);
+            println!("existential_bounds={:?} meter={:?}",f.bounds(),f.meter());
+            if let Some(m)=f.certified(){println!("certified_horizon_assignment={:?}",m);}
+            else{println!("certified_horizon_assignment=unresolved");}
+        }
+        _=>return Err(usage.into())
+    }
+    Ok(())
+}
