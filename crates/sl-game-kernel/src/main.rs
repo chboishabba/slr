@@ -3,7 +3,7 @@ use sl_game_kernel::{frontier::Frontier,dag::Dag,chess_adapter::perft,sudoku::Su
 use chess::Board;
 fn main()->Result<(),String>{
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="perft DEPTH [FEN] | chess DEPTH EXPANSIONS [FEN] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go SIZE KOMI2 DEPTH EXPANSIONS [POINT|pass ...]";
+    let usage="perft DEPTH [FEN] | chess DEPTH EXPANSIONS [FEN] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go|go-bench SIZE KOMI2 DEPTH EXPANSIONS [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     match cmd.as_str(){
         "perft"|"chess"=>{
@@ -25,7 +25,7 @@ fn main()->Result<(),String>{
                 else{println!("certified_horizon_move=unresolved");}
             }
         }
-        "go"=>{
+        "go"|"go-bench"=>{
             use sl_game_kernel::go::{Go,Move};
             let n:usize=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid size")?;
             let komi2:i32=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid twice-komi")?;
@@ -37,11 +37,31 @@ fn main()->Result<(),String>{
                 let m=if token=="pass"{Move::Pass}else{Move::Place(token.parse().map_err(|_|"invalid row-major point")?)};
                 s.play(m).map_err(|e|format!("illegal move {token}: {e:?}"))?;
             }
-            let mut f=Dag::new(s,depth);f.refine(budget);
             println!("scope=positional superko, pass-exempt, no suicide, two-pass raw area; finite horizon; score units=half points");
-            println!("bounds={:?} meter={:?}",f.bounds(),f.meter());
-            for (m,b) in f.alternatives(){println!("{m:?} {} {}",b.lower(),b.upper());}
-            println!("certified_horizon_move={:?}",f.certified());
+            if cmd=="go-bench"{
+                use sl_game_kernel::{analyze,memo::GoMemo};
+                use std::time::Instant;
+                let t=Instant::now();let base=analyze(&s,depth,budget);
+                println!("baseline bounds={:?} meter={:?} elapsed_us={}",base.bounds,base.meter,t.elapsed().as_micros());
+                let t=Instant::now();let mut f=Frontier::new(s.clone(),depth);f.refine(budget);
+                println!("tree bounds={:?} meter={:?} elapsed_us={}",f.bounds(),f.meter(),t.elapsed().as_micros());
+                let t=Instant::now();let mut d=Dag::new(s.clone(),depth);d.refine(budget);
+                println!("dag bounds={:?} meter={:?} nodes={} elapsed_us={}",d.bounds(),d.meter(),d.resident_nodes(),t.elapsed().as_micros());
+                let mut memo=GoMemo::default();let t=Instant::now();let (v,m)=memo.analyze(&s,depth,budget);
+                println!("memo bounds={v:?} meter={m:?} entries={} elapsed_us={}",memo.len(),t.elapsed().as_micros());
+                let bounds=[base.bounds,f.bounds(),d.bounds(),v];
+                if bounds.iter().map(|b|b.lower()).max()>bounds.iter().map(|b|b.upper()).min(){return Err("same-horizon intervals disagree".into());}
+                println!("all_exact={}",bounds.iter().all(|b|b.is_exact()));
+            }else{
+                use sl_game_kernel::go::Color;
+                for c in [Color::Black,Color::White]{
+                    let life=s.pass_alive(c);println!("pass_alive {c:?} stones={:?} regions={:?}",life.stones(),life.regions());
+                }
+                let mut d=Dag::new(s,depth);d.refine(budget);
+                println!("bounds={:?} meter={:?} nodes={}",d.bounds(),d.meter(),d.resident_nodes());
+                for (m,b) in d.alternatives(){println!("{m:?} {} {}",b.lower(),b.upper());}
+                println!("certified_horizon_move={:?}",d.certified());
+            }
         }
         "bench"=>{
             use std::time::Instant;
