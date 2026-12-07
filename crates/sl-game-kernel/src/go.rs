@@ -501,6 +501,47 @@ impl Game for Go {
     }
     fn successor(&self,m:&Move)->Self{let mut s=self.clone();s.play(*m).expect("legal move");s}
 }
+/// Bounded whole-board capture game. The original target stone is
+/// followed until first removal (even if its chain merges). All legal
+/// opponent actions, including remote threats and pass, remain admitted.
+#[derive(Clone,Debug)]
+pub struct CaptureQuery{state:Go,target:usize,defender:Color}
+impl CaptureQuery{
+    pub fn new(state:Go,target:usize)->Option<Self>{
+        let defender=state.at(target)?;Some(Self{state,target,defender})
+    }
+    pub fn verify(&self,depth:u16,value:i32,proof:&crate::dag::BinaryProof<Move>,budget:usize)->bool{
+        crate::dag::verify_binary(self,depth,value,proof,budget)
+    }
+}
+impl Game for CaptureQuery{
+    type Move=Move;
+    fn score_limit(&self)->i32{1}
+    fn maximizing(&self)->bool{self.state.turn!=self.defender}
+    fn terminal(&self)->Option<i32>{
+        if self.state.at(self.target)!=Some(self.defender){Some(1)}
+        else if self.state.passes>=2{Some(0)}else{None}
+    }
+    fn evaluate(&self)->i32{0} // not captured by the specified horizon
+    fn moves(&self)->Vec<Move>{if self.terminal().is_some(){vec![]}else{self.state.moves()}}
+    fn successor(&self,m:&Move)->Self{Self{state:self.state.successor(m),target:self.target,defender:self.defender}}
+}
+impl crate::dag::DagGame for CaptureQuery{
+    type Key=(GoKey,usize,Color);
+    fn action_key(&self)->Self::Key{(self.state.oriented_key(),self.target,self.defender)}
+    fn acquisition_priorities(&self,moves:&[Move])->Vec<i32>{
+        let mut priorities=self.state.geometry_priorities(moves);
+        if let Some(g)=self.state.groups.at(self.target){
+            for (i,m) in moves.iter().enumerate(){
+                if let Move::Place(p)=*m{
+                    if g.free.has(p){priorities[i]+=4096;}
+                }
+            }
+        }
+        priorities
+    }
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -681,6 +722,25 @@ mod tests{
         }
         let swapped=fixture(5,&[3,8,22],&[0,6,11],Color::White);
         assert_eq!(a.influence(4),swapped.influence(4).into_iter().map(|x|-x).collect::<Vec<_>>());
+    }
+    #[test] fn capture_query_certificate_covers_remote_and_pass(){
+        use crate::dag::{Dag,BinaryProof};
+        // White is on one liberty; Black can force immediate capture.
+        let s=fixture(3,&[1,3,5],&[4],Color::Black);
+        let q=CaptureQuery::new(s,4).unwrap();
+        let mut d=Dag::new(q.clone(),1);assert!(d.enable_geometry_order());d.refine(10000);
+        let (v,p)=d.binary_proof(100).unwrap();assert_eq!(v,1);assert!(q.verify(1,v,&p,100));
+        assert!(!q.verify(1,v,&BinaryProof::Leaf,100));
+        // At a defender root, proving survival is existential; at an
+        // attacker root, failure to capture is universal.
+        let s=fixture(3,&[0],&[8],Color::Black);
+        let q=CaptureQuery::new(s,8).unwrap();
+        let mut d=Dag::new(q.clone(),1);d.refine(10000);
+        let (v,p)=d.binary_proof(100).unwrap();assert_eq!(v,0);assert!(q.verify(1,v,&p,100));
+        let BinaryProof::All(mut es)=p else{panic!("universal proof required");};
+        assert!(es.iter().any(|(m,_)|*m==Move::Pass));es.pop();
+        assert!(!q.verify(1,v,&BinaryProof::All(es),100));
+        assert!(d.binary_proof(0).is_none());
     }
     #[test] fn retained_frontier_weld(){
         let s=Go::new(2,1).unwrap();let exact=crate::analyze(&s,3,10000);
