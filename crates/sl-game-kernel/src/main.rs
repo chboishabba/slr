@@ -92,6 +92,20 @@ fn main()->Result<(),String>{
                 f.write(&mut w).map_err(|e|e.to_string())?;
             }
         }
+        "view-frames"=>{
+            use std::io::BufRead;
+            let mut reader=std::io::BufReader::new(std::io::stdin().lock());
+            let mut view=sl_game_kernel::view::BoardView::new();let mut count=0;
+            while !reader.fill_buf().map_err(|e|e.to_string())?.is_empty(){
+                let f=Frame::read(&mut reader).map_err(|e|e.to_string())?;
+                let r=view.accept(f)?;
+                if !view.dense_matches(){return Err("incremental/dense mismatch".into());}
+                let f=view.current().unwrap();
+                println!("seq={} dirty={:016x} refresh={:?} outcome={}",f.seq,f.dirty,r,f.snapshot.outcome);
+                print!("{}",view.ascii());count+=1;
+            }
+            if count==0{return Err("empty frame stream".into());}
+        }
         "verify-frames"=>{
             use std::io::BufRead;
             let mut reader=std::io::BufReader::new(std::io::stdin().lock());
