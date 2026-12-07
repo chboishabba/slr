@@ -39,3 +39,21 @@ P0: G0 rules source and G2 inverse source written; G1 bitboards written but grou
 
 
 Independent finite model execution: 22,175 candidate-transition comparisons across reachable 2x2 states at depths 0..8, local incident enemy-group scan versus whole-board enemy-group scan, exact board restoration for accepted placements. This is independent Python control evidence, not committed Rust execution. Reachable same-board history collision (0-based row-major): replay A = pass,1; replay B = 0,1,2,pass,3,1. Both reach (empty,White,empty,empty), Black to play, zero consecutive passes; placement 0 allowed in A and forbidden by superko in B. Native regression added; still unexecuted.
+
+## Continuation — history, exact memoization and native spatial transport
+
+Source-written: `history.rs` (structural 68-byte position key, legal EP normalization, observed repetition history, claim actions, automatic draws, conservative dead-material cases, snapshot undo); `memo.rs` (exact value cache keyed by current position, canonical repetition multiplicities, clock, history completeness, claimed status and horizon); `frame.rs` (DGF1 binary frame codec and ordered receiver); `view.rs` (quadtree-guided display refresh, dense comparator). The original board-only adapter remains a perft/reference donor; chess CLI now uses history-aware state. Replay retains chronology; search quotient omits it only for this fixed evaluator/rules model. The full FIDE dead-position theorem and missing pre-FEN history remain open. Claim-by-move does not alter placement; equivalent claim actions are collapsed when an immediate claim exists.
+
+DGF1 is a full snapshot baseline, not a bandwidth-compressed delta or authenticated protocol. Snapshot validation checks structure and exact dirty receipts, not rule legality of untrusted sources. Each producer must use a unique stream identity. Frame length = 129 + 68*n bytes (1 <= n <= 16384); all integers LE. See dashiRTX GAME_ENGINE_ROADMAP.md for the layout. Frame view has no duplicate game semantics.
+
+New executable paths, not yet run with Rust:
+```sh
+cargo test --manifest-path crates/sl-game-kernel/Cargo.toml
+cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- bench 3 10000
+cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- frames 0123456789abcdef0123456789abcdef e2e4 e7e5 g1f3 undo > /tmp/game.dgf
+cargo run --release --manifest-path crates/sl-game-kernel/Cargo.toml -- view-frames < /tmp/game.dgf
+```
+
+New independently executed local Python controls: 94,626 abstract count/clock transport cases; 4,096 two-square dirty-mask cases; 4,160 randomized quadtree incremental/dense cases across 0..64 changed cells; one independent fixed-layout encoding (129-byte header + 68-byte key = 197 bytes). These are independent finite controls, not native source executions. The first layout assertion incorrectly expected 128 bytes; corrected to actual 129 and reran successfully. Earlier verification entries are inherited and not re-executed in this continuation. cargo/rustc/agda not installed. No CI or GPU.
+
+Remaining: native compile/lockfile/workspace acceptance; actual Agda/Rust legal transition and quotient correspondence; compact reversible delta, incremental counts and attack incidence; merge exact memo into persistent frontier DAG, charged cache/memory and wall-time comparison; full FIDE dead-position adjudication and UCI; Sudoku uniqueness and Go; actual graphical RTX integration, Fourier/LILA, independent Stockfish and hardware benchmark.
