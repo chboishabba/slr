@@ -41,3 +41,34 @@ Formal source: chboishabba/dashi_agda branch
 agent/dashi-sudoku-exact-cover-20261208. P vs NP controlling PR #1548.
 The native reference is ordinary exact cover; improved collective contraction
 must beat that baseline with all costs charged. No GPU requirement.
+
+
+## Collective and joint contraction extension
+
+- `solve`: original exact-cover baseline.
+- `solve_hall`: checked all-different matching support filtering in dirty units.
+- `solve_joint`: Hall plus directed support inclusion between any uncovered
+  fibres. All three share the same search, statuses, node budget, and verifier.
+
+Hall producer uses u128 adjacency (up to 81 digits), augmenting paths and
+bitset transitive reachability. Every cut is checked against the original
+unit graph by neighbourhood union/cardinality; cut deletions use the same
+trail as ordinary conflicts. Cuts are checked internally but not serialized
+in Report; independent terminal contradiction/uniqueness replay remains open.
+Joint propagation intersects the four incidences of surviving q-candidates.
+Rollback dirties restored units and reverse incident fibre neighbourhoods,
+not the complete observer cache; sorting/deduplication work is not yet
+fully counted. The metrics distinguish candidate scans, matching edges,
+reach steps, certificate row scans, joint removal and reopening activity.
+
+Native tests source-written: all 65536 4x4 unit graphs compared to the
+permutation oracle; sparse digit 80; Hall and locked-candidate rollback;
+256 clue-set cases compared across all three modes.
+Independent arithmetic controls executed in dashi_agda #1583 (65536 graph
+and 1024 mask cases); those are not Rust execution or performance receipts.
+
+Remaining P0: execute Rust tests; complete formal/native live+fixed relation;
+independent replayable certificates; test generalized hard puzzle families;
+compare total cost and memory against the reference modes and external
+DLX/SAT; multi-unit separator certificates. No polynomial global solver
+claim and no benchmark speedup claim.
