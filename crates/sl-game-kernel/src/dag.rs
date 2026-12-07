@@ -327,6 +327,7 @@ impl<G:DagGame> Dag<G>{
             }
             None
         }else{
+            if es.len()>*left{return None;}
             let mut out=Vec::with_capacity(es.len());
             for e in es{let c=e.child?;out.push((e.action.clone(),self.binary_at(c,v,left)?));}
             Some(BinaryProof::All(out))
