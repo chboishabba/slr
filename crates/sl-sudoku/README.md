@@ -94,3 +94,38 @@ The next producer must consume masked nullspace/phase and Boolean support
 constraints, not promote spectral energy ranking into a decision rule.
 See dashi_agda PR #1583, Docs/roadmaps/SudokuSpectralEnergy.md, for
 the analytic derivation and independent executed controls.
+
+
+## Masked affine and exact phase cut
+
+`solve_spectral(order, clues, node_budget, field_budget)` enables bounded
+F3/F2 affine acquisition after existing separator closure, with original
+weight certificates, Boolean prefix/suffix residue exclusions, and
+independent replay. A field-budget stop falls back to the reference
+search, not UNSAT. The allowance covers dense matrix initialization,
+pivot probes, row slots and seed-transport scans; it does not yet cover
+all allocation, residue DP, validation/replay, or wall-time costs.
+Hard matrix cap 4,000,000 byte entries. Retain up to 32 original row
+seeds, rederive each conclusion against the current mask. This is
+seed reuse, not dynamic matrix factorization.
+
+`masked::analyze_masked`, `verify_masked`, `transport_masked`,
+`masked_real_bound` and Certificate encode/decode expose a standalone
+residual receiver. Replay requires the exact authoritative masks;
+full clue-to-terminal trace is not yet serialized. Real dual bounds
+require a separate exact signed integer annihilation check, not merely
+a modular zero.
+
+`phase::ternary_forward`, `ternary_zero_residual`,
+`ternary_inverse_boolean`, `verify_ternary_solution`, and
+`ternary_toggle` expose exact Z[omega] character phases and relative
+toggle. Standard 9x9 only for this exact C3^6 receiver; generalized
+spectral-energy and affine APIs retain the prior order cap.
+The exact phase receiver is not yet a phase-driven search algorithm.
+No implied speedup, real-dual completeness, or P/NP result.
+
+Independent local arithmetic probes in dashi_agda #1583 executed 512
+masks and 65536 combined modular rows plus 4088 seed reopening checks;
+exact phase roundtrip/direct/relative checks 32/160/192. Native Rust
+tests source-written only (including zero-budget comparator, wire
+tamper, and phase countercontrols); no compiler or CI execution here.
