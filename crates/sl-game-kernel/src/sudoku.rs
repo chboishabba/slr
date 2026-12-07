@@ -29,6 +29,7 @@ impl Sudoku{
 }
 impl Game for Sudoku{
     type Move=(usize,u8);
+    fn score_limit(&self)->i32{1}
     fn maximizing(&self)->bool{true}
     fn terminal(&self)->Option<i32>{
         match self.branch(){None=>Some(1),Some((_,0))=>Some(-1),_=>None}
