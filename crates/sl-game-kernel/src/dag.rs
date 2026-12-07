@@ -96,6 +96,24 @@ impl<G:DagGame> Dag<G>{
             })?;
         }
     }
+    /// Reopen an exact optimal successor when its concrete witness was
+    /// retired. Changes the root deliberately; a missing node starts with
+    /// unknown bounds, not a forged terminal certificate. Returns the
+    /// retained expected value for comparison with reacquisition.
+    pub fn reopen_exact_successor(&mut self)->Option<i32>{
+        let n=self.n(self.root);
+        if !n.bounds.is_exact()||n.depth==0{return None;}
+        let es=n.children.as_ref()?;
+        let expected=n.bounds.lower();
+        let e=es.iter().find(|e|{
+            let b=self.edge_bounds(e);b.is_exact()&&b.lower()==expected
+        })?;
+        let state=n.state.successor(&e.action);let depth=n.depth-1;
+        self.meter.steps+=1;self.meter.materialized+=1;
+        self.reroot(state,depth);
+        assert!(self.bounds().lower()<=expected&&expected<=self.bounds().upper());
+        Some(expected)
+    }
     fn select(&mut self)->Option<Demand>{
         let mut id=self.root;
         loop{
@@ -283,6 +301,19 @@ mod tests{
         assert_eq!(d.refine(100),Stop::Exact);
         assert_eq!(d.bounds(),Interval::exact(-2));
         d.reroot(root,2);d.refine(100);assert_eq!(d.bounds(),Interval::exact(1));
+    }
+    #[test]fn retired_exact_leaf_requires_actual_reopening(){
+        let mut d=Dag::with_limits(Diamond(0,1,2),2,Limits{nodes:4,edges:8}).unwrap();
+        assert_eq!(d.refine(100),Stop::Exact);
+        let expected=d.bounds().lower();
+        // Follow value-preserving actions even if the exact leaf was evicted.
+        for _ in 0..2{
+            if d.certified_leaf().is_some(){break;}
+            assert_eq!(d.reopen_exact_successor(),Some(expected));
+            assert_eq!(d.refine(100),Stop::Exact);
+            assert_eq!(d.bounds(),Interval::exact(expected));
+        }
+        assert!(d.certified_leaf().is_some());
     }
     #[test]fn capacity_refusal_is_not_a_certificate(){
         let mut d=Dag::with_limits(Diamond(0,1,2),2,Limits{nodes:1,edges:2}).unwrap();
