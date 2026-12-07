@@ -6,6 +6,8 @@ use std::{collections::{HashMap,VecDeque},hash::Hash};
 pub trait DagGame:Game{
     type Key:Eq+Hash;
     fn action_key(&self)->Self::Key;
+    /// Scheduling only: one integer per legal action, larger is preferred.
+    fn acquisition_priorities(&self,moves:&[Self::Move])->Vec<i32>{vec![0;moves.len()]}
 }
 impl DagGame for HistoryChess{
     type Key=SearchKey;
@@ -18,11 +20,12 @@ impl DagGame for Sudoku{
 impl DagGame for Go{
     type Key=GoKey;
     fn action_key(&self)->Self::Key{self.oriented_key()}
+    fn acquisition_priorities(&self,moves:&[Self::Move])->Vec<i32>{self.geometry_priorities(moves)}
 }
 type Id=usize;
 // Detached edges contain either an unknown range or an exact value receipt.
 // No partial result is silently narrowed during eviction.
-struct Edge<M>{action:M,child:Option<Id>,retained:Interval}
+struct Edge<M>{action:M,child:Option<Id>,retained:Interval,priority:i32}
 struct Node<G:DagGame>{
     state:G,depth:u16,bounds:Interval,parents:Vec<Id>,children:Option<Vec<Edge<G::Move>>>,
 }
@@ -36,18 +39,18 @@ pub struct DagMeter{
     pub expansions:u64,pub generated:u64,pub intern_probes:u64,pub reused:u64,
     pub selection_edges:u64,pub propagation_edges:u64,pub recomputed:u64,
     pub steps:u64,pub materialized:u64,pub evicted:u64,pub gc_scanned:u64,
-    pub refusals:u64,pub resets:u64,
+    pub refusals:u64,pub resets:u64,pub priority_batches:u64,pub priority_actions:u64,
 }
 pub struct Dag<G:DagGame>{
     nodes:Vec<Option<Node<G>>>,free:Vec<Id>,index:HashMap<(G::Key,u16),Id>,
-    root:Id,meter:DagMeter,limits:Limits,edges:usize,last_stop:Stop,
+    root:Id,meter:DagMeter,limits:Limits,edges:usize,last_stop:Stop,geometry_order:bool,
 }
 enum Demand{Expand(Id),Attach(Id,usize)}
 impl<G:DagGame> Dag<G>{
     pub fn new(state:G,depth:u16)->Self{Self::with_limits(state,depth,Limits::default()).expect("valid default limits")}
     pub fn with_limits(state:G,depth:u16,limits:Limits)->Result<Self,&'static str>{
         if limits.nodes==0{return Err("node limit must be positive");}
-        let mut d=Self{nodes:vec![],free:vec![],index:HashMap::new(),root:0,meter:DagMeter::default(),limits,edges:0,last_stop:Stop::Budget};
+        let mut d=Self{nodes:vec![],free:vec![],index:HashMap::new(),root:0,meter:DagMeter::default(),limits,edges:0,last_stop:Stop::Budget,geometry_order:false};
         d.root=d.insert(state,depth);Ok(d)
     }
     fn n(&self,id:Id)->&Node<G>{self.nodes[id].as_ref().expect("live node")}
@@ -72,6 +75,10 @@ impl<G:DagGame> Dag<G>{
     pub fn resident_edges(&self)->usize{self.edges}
     pub fn limits(&self)->Limits{self.limits}
     pub fn last_stop(&self)->Stop{self.last_stop}
+    /// Set before the first acquisition. Changing policy never changes values.
+    pub fn enable_geometry_order(&mut self)->bool{
+        if self.meter.expansions!=0{return false;}self.geometry_order=true;true
+    }
     pub fn alternatives(&self)->Vec<(&G::Move,Interval)>{
         self.n(self.root).children.as_ref().map(|es|es.iter().map(|e|(&e.action,self.edge_bounds(e))).collect()).unwrap_or_default()
     }
@@ -124,7 +131,7 @@ impl<G:DagGame> Dag<G>{
                 let b=self.edge_bounds(e);
                 (!b.is_exact()&&if max{b.upper()>=n.bounds.lower()}else{b.lower()<=n.bounds.upper()})
                     .then_some((i,e.child,b))
-            }).max_by_key(|(i,_,b)|(if max{b.upper()}else{-b.lower()},std::cmp::Reverse(*i)))
+            }).max_by_key(|(i,_,b)|(if max{b.upper()}else{-b.lower()},es[*i].priority,std::cmp::Reverse(*i)))
                 .map(|(i,c,_)|(i,c)).expect("unresolved aggregate has relevant edge");
             self.meter.selection_edges+=count as u64;
             if let Some(c)=child{id=c;}else{return Some(Demand::Attach(id,i));}
@@ -207,9 +214,14 @@ impl<G:DagGame> Dag<G>{
         let moves=n.state.moves();assert!(!moves.is_empty());
         let bound=Interval::unknown(n.state.score_limit());
         self.meter.generated+=moves.len() as u64;
+        let priorities=if self.geometry_order{
+            let result=self.n(id).state.acquisition_priorities(&moves);
+            assert_eq!(result.len(),moves.len());self.meter.priority_batches+=1;
+            self.meter.priority_actions+=moves.len() as u64;result
+        }else{vec![0;moves.len()]};
         if !self.room(0,moves.len()){return false;}
         self.edges+=moves.len();self.meter.expansions+=1;
-        self.nmut(id).children=Some(moves.into_iter().map(|action|Edge{action,child:None,retained:bound}).collect());
+        self.nmut(id).children=Some(moves.into_iter().zip(priorities).map(|(action,priority)|Edge{action,child:None,retained:bound,priority}).collect());
         true
     }
     fn attach(&mut self,id:Id,i:usize)->bool{
@@ -342,6 +354,17 @@ mod tests{
         assert_eq!(after.shared_go,before.shared_go);
         d.refine(10000);assert!(d.resident_nodes()<=3);
         assert!(d.accounted_payload().shared_go>0);
+    }
+    #[test]fn go_geometry_order_preserves_horizon_value(){
+        let s=Go::new(2,1).unwrap();let want=crate::analyze(&s,3,10000).bounds;
+        let mut d=Dag::new(s,3);assert!(d.enable_geometry_order());
+        for _ in 0..10000{
+            let stop=d.refine(1);let b=d.bounds();
+            assert!(b.lower()<=want.lower()&&want.upper()<=b.upper());
+            if stop==Stop::Exact{break;}
+        }
+        assert_eq!(d.bounds(),want);assert!(d.meter().priority_actions>0);
+        assert!(!d.enable_geometry_order());
     }
     #[test]fn go_action_keys_do_not_merge_rotations(){
         use crate::go::Move;
