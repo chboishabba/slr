@@ -382,6 +382,49 @@ impl Go {
         self.regional.lock().expect("regional cache").slots[slot]=Some(r);
         result
     }
+    /// Integer graph heat filter on the actual nonperiodic board.
+    /// Polynomial in the graph Laplacian, with deterministic rounding.
+    /// This is an influence heuristic, never a territory or value bound.
+    pub fn influence(&self,rounds:u8)->Vec<i32>{
+        let mut u:Vec<i32>=(0..self.n*self.n).map(|p|match self.at(p){
+            Some(Color::Black)=>256,Some(Color::White)=>-256,None=>0
+        }).collect();
+        for _ in 0..rounds.min(16){
+            u=(0..u.len()).map(|p|{
+                let mut sum=8*u[p];
+                for q in neighbors(self.n,p){sum+=u[q]-u[p];}
+                sum/8
+            }).collect();
+        }
+        u
+    }
+    /// Prefer tactical pressure, contested influence and small/cached
+    /// geometric acquisitions, only among decision-relevant alternatives.
+    /// No value or legality promotion follows from this score.
+    pub fn geometry_priorities(&self,moves:&[Move])->Vec<i32>{
+        let u=self.influence(4);
+        let cache=self.regional.lock().expect("regional cache");
+        moves.iter().map(|m|{
+            let Move::Place(p)=*m else{return -4096;};
+            if p>=u.len(){return i32::MIN;}
+            let slot=p+if self.turn==Color::Black{0}else{self.n*self.n};
+            let mut adjacent=Bits::default();let mut pressure=0;
+            for q in neighbors(self.n,p){
+                if let Some(g)=self.groups.at(q){
+                    if adjacent.intersects(g.stones){continue;}
+                    adjacent=adjacent.union(g.stones);
+                    if g.free.count()==1{pressure+=512+64*g.stones.count();}
+                    else if g.free.count()==2{pressure+=96;}
+                }
+            }
+            let reuse=cache.slots[slot].as_ref().filter(|r|
+                r.n==self.n && r.mover==self.turn &&
+                self.board.black.minus(self.board.black.minus(r.support))==r.black &&
+                self.board.white.minus(self.board.white.minus(r.support))==r.white
+            ).map_or(0,|r|256+128*r.captured.count()-r.support.count());
+            pressure+reuse+256-u[p].abs()
+        }).collect()
+    }
     pub fn regional_stats(&self)->RegionalStats{self.regional.lock().expect("regional cache").stats}
     /// Exact geometry support = p, its neighbors, and each incident
     /// chain's full support plus rim. External effects may change global
@@ -629,6 +672,15 @@ mod tests{
             if d>0{for m in s.moves(){walk(&s.successor(&m),d-1);}}
         }
         let s=Go::new(2,0).unwrap();walk(&s,5);assert!(s.regional_stats().hits>0);
+    }
+    #[test] fn influence_is_bounded_and_d4_equivariant(){
+        let a=fixture(5,&[0,6,11],&[3,8,22],Color::Black);
+        let b=fixture(5,&[0,6,11].map(|p|transform_point(5,p,5)),&[3,8,22].map(|p|transform_point(5,p,5)),Color::Black);
+        for rounds in 0..=16{let u=a.influence(rounds);let v=b.influence(rounds);
+            for p in 0..25{assert!((-256..=256).contains(&u[p]));assert_eq!(u[p],v[transform_point(5,p,5)]);}
+        }
+        let swapped=fixture(5,&[3,8,22],&[0,6,11],Color::White);
+        assert_eq!(a.influence(4),swapped.influence(4).into_iter().map(|x|-x).collect::<Vec<_>>());
     }
     #[test] fn retained_frontier_weld(){
         let s=Go::new(2,1).unwrap();let exact=crate::analyze(&s,3,10000);
