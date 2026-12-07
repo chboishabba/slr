@@ -61,6 +61,20 @@ impl<G:Game> Frontier<G>{
         self.root.children.as_ref().map(|cs|cs.iter().map(|(m,c)|(m,c.bounds)).collect())
             .unwrap_or_default()
     }
+    /// Follow certified decisions to an actually acquired terminal/horizon state.
+    pub fn certified_leaf(&self)->Option<&G>{
+        let mut n=&self.root;
+        loop{
+            if !n.bounds.is_exact(){return None;}
+            let Some(cs)=n.children.as_ref() else{return Some(&n.state);};
+            let max=n.state.maximizing();
+            let (_,(_,child))=cs.iter().enumerate().find(|(i,(_,a))|
+                cs.iter().enumerate().all(|(j,(_,b))| *i==j ||
+                if max {a.bounds.lower()>=b.bounds.upper()}
+                else {a.bounds.upper()<=b.bounds.lower()}))?;
+            n=child;
+        }
+    }
     pub fn certified(&self)->Option<&G::Move>{
         let cs=self.root.children.as_ref()?;
         let max=self.root.state.maximizing();
