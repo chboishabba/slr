@@ -8,5 +8,8 @@ license = "AGPL-3.0-or-later"
 # Isolated initial consumer; join the parent workspace after lockfile and native acceptance.
 [workspace]
 
+[features]
+allocation-telemetry = []
+
 [dependencies]
 chess = "=3.2.0"
