@@ -261,6 +261,36 @@ mod tests{
         assert_eq!(d.resident_edges(),2);assert!(d.certified().is_some());
         assert!(d.meter().reclaimed_nodes>0);
     }
+    #[test]fn bounded_lazy_and_exact_eviction(){
+        let root=Diamond(0,1,2);
+        let mut d=Dag::with_limits(root,2,Limits{nodes:4,edges:8}).unwrap();
+        assert_eq!(d.refine(1),Stop::Budget);
+        assert_eq!(d.resident_nodes(),1);assert_eq!(d.meter().materialized,0);
+        assert_eq!(d.resident_edges(),2);
+        assert_eq!(d.refine(100),Stop::Exact);
+        assert_eq!(d.bounds(),Interval::exact(1));assert!(d.meter().evicted>0);
+        assert!(d.resident_nodes()<=4&&d.resident_edges()<=8);
+        assert!(d.certified().is_some());
+        // A new external root must never inherit the old query's value.
+        d.reroot(Diamond(0,-2,-1),2);
+        assert_eq!(d.bounds(),Interval::unknown(3));
+        assert_eq!(d.refine(100),Stop::Exact);
+        assert_eq!(d.bounds(),Interval::exact(-2));
+        d.reroot(root,2);d.refine(100);assert_eq!(d.bounds(),Interval::exact(1));
+    }
+    #[test]fn capacity_refusal_is_not_a_certificate(){
+        let mut d=Dag::with_limits(Diamond(0,1,2),2,Limits{nodes:1,edges:2}).unwrap();
+        assert_eq!(d.refine(100),Stop::Residency);
+        assert_eq!(d.bounds(),Interval::unknown(3));assert!(d.certified().is_none());
+        assert_eq!(d.resident_nodes(),1);assert_eq!(d.meter().refusals,1);
+        let mut d=Dag::with_limits(Diamond(0,1,2),2,Limits{nodes:10,edges:1}).unwrap();
+        assert_eq!(d.refine(100),Stop::Residency);assert_eq!(d.resident_edges(),0);
+    }
+    #[test]fn extreme_pruning_does_not_materialize_all_actions(){
+        let mut d=Dag::new(Diamond(1,-3,2),1);
+        assert_eq!(d.refine(100),Stop::Exact);assert_eq!(d.bounds(),Interval::exact(-3));
+        assert_eq!(d.meter().generated,2);assert_eq!(d.meter().materialized,1);
+    }
     #[test]fn chess_matches_baseline(){
         let s=HistoryChess::start();let baseline=crate::analyze(&s,2,10000);
         let mut d=Dag::new(s,2);d.refine(10000);
