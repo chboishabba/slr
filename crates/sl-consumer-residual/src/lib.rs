@@ -472,3 +472,6 @@ pub fn read_to_end_exact<R: Read>(reader: &mut R, buffer: &mut Vec<u8>) -> Resul
         }
     }
 }
+
+/// Separate numerical consumer receipt; never pays semantic authority.
+pub mod spectral;
