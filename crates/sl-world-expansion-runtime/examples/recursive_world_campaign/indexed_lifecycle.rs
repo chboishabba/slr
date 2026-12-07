@@ -1134,9 +1134,21 @@ fn dispatch_campaign_mp_recurrent(db:&DatabaseConfig,c:&str,g:&str,head:&str,acq
         "independent_issuance_performed":false,"full_workload_acceptance_paid":false}))
 }
 
+// Ordered union of existing owner frontiers. Independent read snapshots can
+// race with arrivals; the full-registry fallback and original transaction
+// guards remain binding. Never interpret sparse exhaustion as closure.
+fn first_recurrent_candidate(numeric:Option<String>,formal:Option<String>)->Option<String>{
+    match (numeric,formal){
+        (Some(n),Some(f))=>Some(n.min(f)),
+        (Some(n),None)=>Some(n),
+        (None,Some(f))=>Some(f),
+        (None,None)=>None,
+    }
+}
+
 fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,golden_root:&str,
     cursor:&str,acquire:bool,affected_only:bool)->Res<Value>{
-    use sensiblaw_pg_source_store::{next_deferred_provider_operation,next_indexed_affected_numeric_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric_checked_after};
+    use sensiblaw_pg_source_store::{next_deferred_provider_operation,next_indexed_affected_numeric_operation,next_indexed_registered_catchup_operation,catchup_native_registered_source_work,dispatch_indexed_registered_numeric_checked_after};
     const PHASES:[&str;9]=["registered-catchup","enrichment","numeric","formal-admission","formal-source","focused-acquisition","h9-retained-discovery","h9-provider","mp-source-panel"];
     if cursor.len()>4096{return Err("recurrent cursor bound".into());}
     let raw:Value=if cursor.is_empty(){Value::Null}else{serde_json::from_str(cursor)?};
@@ -1146,9 +1158,11 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
     let mut affected_pass=recurrent_affected_pass(&raw,affected_only)?;
     let mut sweep_changed=raw["numeric_sweep_changed"]==true;
     let mut producer_changed=raw["producer_sweep_changed"]==true;
-    let next_operation=|after:&str,affected:bool|if affected{
-        next_indexed_affected_numeric_operation(db,c,g,after)
-    }else{next_deferred_provider_operation(db,c,g,after)};
+    let next_operation=|after:&str,affected:bool|->Result<Option<String>,String>{if affected{
+        Ok(first_recurrent_candidate(
+            next_indexed_affected_numeric_operation(db,c,g,after)?,
+            next_indexed_registered_catchup_operation(db,c,g,after)?))
+    }else{next_deferred_provider_operation(db,c,g,after)}};
     let (op,phase,after)=if raw.is_null(){
         let mut first=next_operation("",affected_pass)?;
         if first.is_none()&&affected_pass{affected_pass=false;first=next_operation("",false)?;}
@@ -1234,7 +1248,8 @@ fn dispatch_recurrent(root:&Path,db:&DatabaseConfig,c:&str,g:&str,head:&str,gold
         .or_else(||Some(recurrent_campaign_mp_cursor(c,g,head,acquire,affected_only,false,None)));
     Ok(json!({"schema":"slr.indexed-recurrent-step.v1","consumer_ref":c,"campaign_ref":g,"operation_ref":op,
         "phase":PHASES[phase],"result":result,"next_cursor":cursor,"affected_numeric_only":affected_only,
-        "affected_pass":affected_pass,"numeric_progress":progress,"automatic_affected_resweep":repeated,
+        "affected_pass":affected_pass,"affected_selector":"numeric_or_registered_nomination_candidate",
+        "numeric_progress":progress,"automatic_affected_resweep":repeated,
         "elapsed_ms":started.elapsed().as_millis(),
         "sweep_exhausted":cursor.is_none(),"global_frontier_complete":false,
         "independent_issuance_performed":false,"full_workload_acceptance_paid":false}))
@@ -1326,4 +1341,17 @@ fn campaign_mp_recurrent_cursor_retains_scope_and_stall(){
     assert_eq!(cursor["campaign_mp_changed"],true);
     assert_eq!(cursor["last_stalled_delta"],"delta:1");
     assert!(recurrent_campaign_mp_cursor("c","g","h",false,false,false,None)["last_stalled_delta"].is_null());
+}
+
+
+#[cfg(test)]
+#[test]
+fn sparse_recurrent_union_preserves_formal_only_and_numeric_only_coordinates(){
+    let p=|s:&str|Some(s.to_owned());
+    assert_eq!(first_recurrent_candidate(None,p("formal")),p("formal"));
+    assert_eq!(first_recurrent_candidate(p("numeric"),None),p("numeric"));
+    assert_eq!(first_recurrent_candidate(p("b"),p("a")),p("a"));
+    assert_eq!(first_recurrent_candidate(p("a"),p("b")),p("a"));
+    assert_eq!(first_recurrent_candidate(p("a"),p("a")),p("a"));
+    assert_eq!(first_recurrent_candidate(None,None),None);
 }
