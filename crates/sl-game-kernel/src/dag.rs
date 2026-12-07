@@ -7,8 +7,8 @@ use crate::resources::{Allocation,Ledger,Usage};
 pub trait DagGame:Game{
     type Key:Eq+Hash;
     fn action_key(&self)->Self::Key;
-    /// Stable inventory; default only for inline-only states/keys/moves.
-    fn allocations(&self)->Vec<Allocation>{vec![]}
+    /// Explicit stable inventory, empty only for inline-only state/key/moves.
+    fn allocations(&self)->Vec<Allocation>;
     fn local_payload(&self)->usize{0}
     /// Scheduling only: one integer per legal action, larger is preferred.
     fn acquisition_priorities(&self,moves:&[Self::Move])->Vec<i32>{vec![0;moves.len()]}
@@ -22,6 +22,7 @@ impl DagGame for HistoryChess{
 impl DagGame for Sudoku{
     type Key=[u8;81];
     fn action_key(&self)->Self::Key{*self.cells()}
+    fn allocations(&self)->Vec<Allocation>{vec![]}
 }
 impl DagGame for Go{
     type Key=GoKey;
@@ -371,7 +372,7 @@ impl Dag<Go>{
             self.free.capacity()*size_of::<Id>();
         let mut shared_go=0;
         for n in self.nodes.iter().flatten(){
-            arena+=n.parents.capacity()*size_of::<Id>();
+            arena+=n.parents.capacity()*size_of::<Id>()+n.inventory.capacity()*size_of::<Allocation>();
             if let Some(es)=&n.children{arena+=es.capacity()*size_of::<Edge<crate::go::Move>>();}
             shared_go+=n.state.shared_payload(&mut seen);
         }
@@ -394,6 +395,7 @@ mod tests{
     impl DagGame for Diamond{
         type Key=(u8,i32,i32);
         fn action_key(&self)->Self::Key{(self.0,self.1,self.2)}
+        fn allocations(&self)->Vec<Allocation>{vec![]}
     }
     #[test]fn shared_diamond_propagates_and_reuses(){
         for a in -3..=3{for b in -3..=3{
@@ -438,6 +440,32 @@ mod tests{
             assert_eq!(d.bounds(),Interval::exact(expected));
         }
         assert!(d.certified_leaf().is_some());
+    }
+    #[test]fn payload_cap_refusal_and_release(){
+        let root=Diamond(0,1,2);
+        let initial=Dag::new(root,2).payload().total();
+        let limits=Limits{nodes:4,edges:8};
+        let mut d=Dag::with_resources(root,2,limits,ResourceConfig{payload_cap:initial,external_reserved:0}).unwrap();
+        assert_eq!(d.refine(1),Stop::Payload);assert_eq!(d.resident_edges(),0);
+        assert_eq!(d.payload().total(),initial);assert_eq!(d.bounds(),Interval::unknown(3));
+        let mut d=Dag::with_resources(root,2,limits,ResourceConfig{payload_cap:initial*8,external_reserved:11}).unwrap();
+        assert_eq!(d.refine(100),Stop::Exact);assert!(d.payload().peak<=d.payload_cap());
+        assert!(d.meter().evicted>0);
+        let before=d.payload();
+        assert!(d.reserve_external(d.payload_cap()).is_err());assert_eq!(d.payload(),before);
+        d.reroot(Diamond(0,-2,-1),2).unwrap();d.refine(100);
+        assert!(d.payload().total()<=d.payload_cap());
+        assert_eq!(d.bounds(),Interval::exact(-2));
+    }
+    #[test]fn shared_chess_history_and_go_inventory(){
+        let chess=HistoryChess::start();
+        let mut d=Dag::new(chess,1);let initial=d.payload();
+        d.refine(1);assert_eq!(d.payload().shared,initial.shared);
+        d.refine(1);assert!(d.payload().shared>initial.shared);
+        let go=Go::new(3,0).unwrap();
+        let mut d=Dag::new(go,1);let initial=d.payload();
+        d.refine(1);assert_eq!(d.payload().shared,initial.shared);
+        d.refine(1);assert_eq!(d.payload().shared,d.accounted_payload().shared_go);
     }
     #[test]fn capacity_refusal_is_not_a_certificate(){
         let mut d=Dag::with_limits(Diamond(0,1,2),2,Limits{nodes:1,edges:2}).unwrap();
