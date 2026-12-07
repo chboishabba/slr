@@ -413,10 +413,9 @@ mod tests{
         assert!(!life.recheck(&t));
     }
     #[test] fn pass_alive_region_boundary_cascade(){
-        // Black outer chain has two singleton vital regions, but the
-        // third region encloses a separate non-vital single stone.
-        let black:Vec<_>=(0..25).filter(|p|matches!(*p,0..=4|5|9|10|12|14|15|19|20..=24)).collect();
-        let s=fixture(5,&black,&[],Color::White);
+        // Chain at 13 has too few vital regions; its removal invalidates
+        // a shared region, and the larger chain is removed on the next round.
+        let s=fixture(4,&[1,2,3,5,7,10,11,13,15],&[0,8],Color::White);
         assert!(s.pass_alive(Color::Black).stones().is_empty());
     }
     #[test] fn retained_frontier_weld(){
