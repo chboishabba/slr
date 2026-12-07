@@ -133,6 +133,7 @@ struct State<'a> {
     dirty_fibres: Vec<bool>,
     dirty_digits: Vec<bool>,
     masked_budget: u64,
+    masked_seeds: Vec<masked::Certificate>,
     metrics: Metrics,
 }
 
@@ -145,7 +146,7 @@ impl<'a> State<'a> {
         Self { topo, live: vec![u64::MAX; (size+63)/64],
             covered: vec![false; topo.rows.len()],
             count: topo.rows.iter().map(Vec::len).collect(),
-            selected: vec![], trail: vec![], dirty: vec![], dirty_fibres: vec![], dirty_digits: vec![], masked_budget: 0, metrics: Metrics::default() }
+            selected: vec![], trail: vec![], dirty: vec![], dirty_fibres: vec![], dirty_digits: vec![], masked_budget: 0, masked_seeds: vec![], metrics: Metrics::default() }
     }
     fn live(&self, id: usize) -> bool {
         self.live[id/64] & (1u64 << (id%64)) != 0
@@ -416,32 +417,52 @@ impl<'a> State<'a> {
     }
     // Bounded global field-work allowance for the optional affine producer.
     // The independent receiver is applied before changing the original trail.
+    fn admit_masked(&mut self,cert:masked::Certificate)->HallProgress {
+        match cert.deduction {
+            masked::Deduction::Contradiction=>{
+                self.metrics.masked_contradictions+=1;
+                HallProgress::Contradiction
+            }
+            masked::Deduction::Force{candidate,value}=>{
+                if value {
+                    assert!(self.select(candidate));
+                    self.metrics.masked_forced+=1;
+                } else {
+                    assert!(self.remove(candidate));
+                    self.metrics.masked_excluded+=1;
+                }
+                HallProgress::Changed
+            }
+        }
+    }
     fn masked_step(&mut self) -> HallProgress {
         if self.masked_budget==0 {return HallProgress::Stable;}
         let live:Vec<bool>=(0..self.topo.cols.len()).map(|i|self.live(i)).collect();
         let uncovered:Vec<bool>=self.covered.iter().map(|&v|!v).collect();
         self.metrics.masked_snapshot_slots+=(live.len()+uncovered.len()) as u64;
+        // These are equation seeds, not cached conclusions. They can survive
+        // rollback and sibling branches because each is replayed on this mask.
+        let slots=(live.len()+uncovered.len()) as u64;
+        for seed in &self.masked_seeds {
+            if slots>self.masked_budget {break;}
+            self.masked_budget-=slots;
+            let mut work=masked::MaskWork::default();
+            let cert=masked::transport(self.topo,&live,&uncovered,seed,&mut work);
+            self.metrics.masked.add(&work);
+            if let Some(cert)=cert {return self.admit_masked(cert);}
+        }
         for p in [3,2] {
             let (out,work)=masked::acquire(self.topo,&live,&uncovered,p,self.masked_budget)
                 .expect("native state satisfies residual incidence");
             self.masked_budget=self.masked_budget.saturating_sub(work.matrix_slots+work.pivot_scans+work.row_slots);
             self.metrics.masked.add(&work);
             match out {
-                masked::MaskOutcome::Certified(cert)=>match cert.deduction {
-                    masked::Deduction::Contradiction=>{
-                        self.metrics.masked_contradictions+=1;
-                        return HallProgress::Contradiction;
+                masked::MaskOutcome::Certified(cert)=>{
+                    if !self.masked_seeds.iter().any(|old|old.prime==cert.prime&&old.weights==cert.weights){
+                        if self.masked_seeds.len()==32 {self.masked_seeds.remove(0);}
+                        self.masked_seeds.push(cert.clone());
                     }
-                    masked::Deduction::Force{candidate,value}=>{
-                        if value {
-                            assert!(self.select(candidate));
-                            self.metrics.masked_forced+=1;
-                        } else {
-                            assert!(self.remove(candidate));
-                            self.metrics.masked_excluded+=1;
-                        }
-                        return HallProgress::Changed;
-                    }
+                    return self.admit_masked(cert);
                 },
                 masked::MaskOutcome::BudgetExhausted=>{
                     self.masked_budget=0;
