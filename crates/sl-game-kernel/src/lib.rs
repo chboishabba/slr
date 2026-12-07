@@ -2,6 +2,7 @@
 //! All intervals refer to the declared evaluator and horizon, not true game value.
 pub mod chess_adapter;
 pub mod sudoku;
+pub mod frontier;
 
 pub const LIMIT: i32 = 1_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
