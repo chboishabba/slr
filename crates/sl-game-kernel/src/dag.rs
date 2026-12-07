@@ -73,6 +73,21 @@ impl<G:DagGame> Dag<G>{
     pub fn payload(&self)->Usage{self.ledger.usage()}
     pub fn payload_cap(&self)->usize{self.ledger.cap()}
     pub fn shared_objects(&self)->usize{self.ledger.shared_objects()}
+    /// Expensive diagnostic: rebuild ownership from actual live state payloads.
+    /// No call in the hot acquisition path.
+    pub fn audit_payload(&self)->Result<(),&'static str>{
+        let mut audit=Ledger::new(self.ledger.cap(),self.payload().reserved)?;
+        let mut edges=0usize;
+        for n in self.nodes.iter().flatten(){
+            let actual=Ledger::canonical(n.state.allocations())?;
+            if actual!=n.inventory{return Err("changed allocation inventory");}
+            audit.add(n.local_charge,&actual)?;
+            edges+=n.children.as_ref().map_or(0,Vec::len);
+        }
+        if edges!=self.edges{return Err("edge count mismatch");}
+        audit.add(Self::edge_charge(edges),&[])?;
+        if !audit.same_live(&self.ledger){return Err("payload ledger mismatch");}Ok(())
+    }
     pub fn reserve_external(&mut self,bytes:usize)->Result<(),&'static str>{self.ledger.set_reserved(bytes)}
     fn inventory(state:&G)->Result<(usize,Vec<Allocation>),&'static str>{
         let a=Ledger::canonical(state.allocations())?;
@@ -242,7 +257,7 @@ impl<G:DagGame> Dag<G>{
         if self.resident_nodes()==self.limits.nodes||!self.ledger.can_add(local,&inventory){
             self.meter.evicted+=self.resident_nodes() as u64;self.meter.resets+=1;
             for id in 0..self.nodes.len(){if let Some(n)=self.nodes[id].take(){self.retire_charge(&n);}}
-            self.nodes.clear();self.free.clear();self.index.clear();self.edges=0;
+            self.nodes=Vec::new();self.free=Vec::new();self.index=HashMap::new();self.edges=0;
         }
         self.root=self.insert(state,depth,local,inventory)?;
         self.last_stop=Stop::Budget;Ok(())
@@ -446,26 +461,26 @@ mod tests{
         let initial=Dag::new(root,2).payload().total();
         let limits=Limits{nodes:4,edges:8};
         let mut d=Dag::with_resources(root,2,limits,ResourceConfig{payload_cap:initial,external_reserved:0}).unwrap();
-        assert_eq!(d.refine(1),Stop::Payload);assert_eq!(d.resident_edges(),0);
+        assert_eq!(d.refine(1),Stop::Payload);assert_eq!(d.resident_edges(),0);d.audit_payload().unwrap();
         assert_eq!(d.payload().total(),initial);assert_eq!(d.bounds(),Interval::unknown(3));
         let mut d=Dag::with_resources(root,2,limits,ResourceConfig{payload_cap:initial*8,external_reserved:11}).unwrap();
         assert_eq!(d.refine(100),Stop::Exact);assert!(d.payload().peak<=d.payload_cap());
-        assert!(d.meter().evicted>0);
+        assert!(d.meter().evicted>0);d.audit_payload().unwrap();
         let before=d.payload();
         assert!(d.reserve_external(d.payload_cap()).is_err());assert_eq!(d.payload(),before);
         d.reroot(Diamond(0,-2,-1),2).unwrap();d.refine(100);
         assert!(d.payload().total()<=d.payload_cap());
-        assert_eq!(d.bounds(),Interval::exact(-2));
+        assert_eq!(d.bounds(),Interval::exact(-2));d.audit_payload().unwrap();
     }
     #[test]fn shared_chess_history_and_go_inventory(){
         let chess=HistoryChess::start();
         let mut d=Dag::new(chess,1);let initial=d.payload();
         d.refine(1);assert_eq!(d.payload().shared,initial.shared);
-        d.refine(1);assert!(d.payload().shared>initial.shared);
+        d.refine(1);assert!(d.payload().shared>initial.shared);d.audit_payload().unwrap();
         let go=Go::new(3,0).unwrap();
         let mut d=Dag::new(go,1);let initial=d.payload();
         d.refine(1);assert_eq!(d.payload().shared,initial.shared);
-        d.refine(1);assert_eq!(d.payload().shared,d.accounted_payload().shared_go);
+        d.refine(1);assert_eq!(d.payload().shared,d.accounted_payload().shared_go);d.audit_payload().unwrap();
     }
     #[test]fn capacity_refusal_is_not_a_certificate(){
         let mut d=Dag::with_limits(Diamond(0,1,2),2,Limits{nodes:1,edges:2}).unwrap();
