@@ -1,10 +1,20 @@
 use std::str::FromStr;
-use sl_game_kernel::{frontier::Frontier,dag::Dag,chess_adapter::perft,sudoku::Sudoku,history::{HistoryChess,Session},frame::{Frame,Snapshot,Receiver,Delta,read_next}};
+use sl_game_kernel::{frontier::Frontier,dag::{Dag,Limits},chess_adapter::perft,sudoku::Sudoku,history::{HistoryChess,Session},frame::{Frame,Snapshot,Receiver,Delta,read_next}};
 use chess::Board;
 fn main()->Result<(),String>{
     let args:Vec<String>=std::env::args().skip(1).collect();
     let usage="perft DEPTH [FEN] | chess DEPTH EXPANSIONS [FEN] | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go|go-bench SIZE KOMI2 DEPTH EXPANSIONS [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
+    fn cap(name:&str,default:usize)->Result<usize,String>{
+        match std::env::var(name){
+            Ok(v)=>v.parse().map_err(|_|format!("invalid {name}")),
+            Err(std::env::VarError::NotPresent)=>Ok(default),
+            Err(e)=>Err(e.to_string())
+        }
+    }
+    let defaults=Limits::default();
+    let limits=Limits{nodes:cap("DASHI_GAME_MAX_NODES",defaults.nodes)?,
+        edges:cap("DASHI_GAME_MAX_EDGES",defaults.edges)?};
     match cmd.as_str(){
         "perft"|"chess"=>{
             let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
@@ -18,8 +28,8 @@ fn main()->Result<(),String>{
                 let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
                 let state=if args.len()>offset{HistoryChess::from_fen(&args[offset..].join(" "))?}else{HistoryChess::start()};
                 println!("scope=finite-horizon material/checkmate; earlier history known={}",state.state_key().complete_history);
-                let mut f=Dag::new(state,depth);f.refine(budget);
-                println!("bounds={:?} meter={:?}",f.bounds(),f.meter());
+                let mut f=Dag::with_limits(state,depth,limits)?;f.refine(budget);
+                println!("bounds={:?} stop={:?} meter={:?}",f.bounds(),f.last_stop(),f.meter());
                 for (m,b) in f.alternatives(){println!("{:?} {} {}",m,b.lower(),b.upper());}
                 if let Some(m)=f.certified(){println!("certified_horizon_action={:?}",m);}
                 else{println!("certified_horizon_move=unresolved");}
@@ -45,8 +55,8 @@ fn main()->Result<(),String>{
                 println!("baseline bounds={:?} meter={:?} elapsed_us={}",base.bounds,base.meter,t.elapsed().as_micros());
                 let t=Instant::now();let mut f=Frontier::new(s.clone(),depth);f.refine(budget);
                 println!("tree bounds={:?} meter={:?} elapsed_us={}",f.bounds(),f.meter(),t.elapsed().as_micros());
-                let t=Instant::now();let mut d=Dag::new(s.clone(),depth);d.refine(budget);
-                println!("dag bounds={:?} meter={:?} nodes={} elapsed_us={}",d.bounds(),d.meter(),d.resident_nodes(),t.elapsed().as_micros());
+                let t=Instant::now();let mut d=Dag::with_limits(s.clone(),depth,limits)?;d.refine(budget);
+                println!("dag bounds={:?} stop={:?} meter={:?} nodes={} edges={} elapsed_us={}",d.bounds(),d.last_stop(),d.meter(),d.resident_nodes(),d.resident_edges(),t.elapsed().as_micros());
                 let mut memo=GoMemo::default();let t=Instant::now();let (v,m)=memo.analyze(&s,depth,budget);
                 println!("memo bounds={v:?} meter={m:?} entries={} elapsed_us={}",memo.len(),t.elapsed().as_micros());
                 let bounds=[base.bounds,f.bounds(),d.bounds(),v];
@@ -57,7 +67,7 @@ fn main()->Result<(),String>{
                 for c in [Color::Black,Color::White]{
                     let life=s.pass_alive(c);println!("pass_alive {c:?} stones={:?} regions={:?}",life.stones(),life.regions());
                 }
-                let mut d=Dag::new(s,depth);d.refine(budget);
+                let mut d=Dag::with_limits(s,depth,limits)?;d.refine(budget);
                 println!("bounds={:?} meter={:?} nodes={}",d.bounds(),d.meter(),d.resident_nodes());
                 for (m,b) in d.alternatives(){println!("{m:?} {} {}",b.lower(),b.upper());}
                 println!("certified_horizon_move={:?}",d.certified());
@@ -71,6 +81,7 @@ fn main()->Result<(),String>{
             let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
             let mut state=HistoryChess::start();
             for m in &args[3..]{state=state.try_uci(m)?;}
+            println!("budget_unit=baseline/frontier/memo visits; dag expand-or-attach steps; compare receipts and elapsed time, not equal work");
             let t=Instant::now();let baseline=analyze(&state,depth,budget);
             println!("baseline bounds={:?} meter={:?} elapsed_us={}",baseline.bounds,baseline.meter,t.elapsed().as_micros());
             let t=Instant::now();let mut frontier=Frontier::new(state.clone(),depth);frontier.refine(budget);
@@ -80,8 +91,8 @@ fn main()->Result<(),String>{
             println!("memo_cold bounds={:?} stats={:?} entries={} elapsed_us={}",cold,stats,memo.len(),t.elapsed().as_micros());
             let t=Instant::now();let (warm,stats)=memo.analyze(&state,depth,budget);
             println!("memo_warm bounds={:?} stats={:?} entries={} elapsed_us={}",warm,stats,memo.len(),t.elapsed().as_micros());
-            let t=Instant::now();let mut dag=Dag::new(state,depth);dag.refine(budget);
-            println!("dag bounds={:?} meter={:?} nodes={} elapsed_us={}",dag.bounds(),dag.meter(),dag.resident_nodes(),t.elapsed().as_micros());
+            let t=Instant::now();let mut dag=Dag::with_limits(state,depth,limits)?;dag.refine(budget);
+            println!("dag bounds={:?} stop={:?} meter={:?} nodes={} edges={} elapsed_us={}",dag.bounds(),dag.last_stop(),dag.meter(),dag.resident_nodes(),dag.resident_edges(),t.elapsed().as_micros());
             let bounds=[baseline.bounds,frontier.bounds(),cold,warm,dag.bounds()];
             if bounds.iter().map(|b|b.lower()).max()>bounds.iter().map(|b|b.upper()).min(){
                 return Err("nonintersecting bounds for same horizon".into());
@@ -93,16 +104,16 @@ fn main()->Result<(),String>{
             if depth>12{return Err("depth must be <=12".into());}
             let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
             // CLI-local stream, not exported to another producer.
-            let mut r=sl_game_kernel::runtime::Runtime::new(HistoryChess::start(),[0;16],depth)?;
+            let mut r=sl_game_kernel::runtime::Runtime::with_limits(HistoryChess::start(),[0;16],depth,limits)?;
             r.refine(budget);
-            println!("initial bounds={:?} nodes={}",r.dag().bounds(),r.dag().resident_nodes());
+            println!("initial bounds={:?} stop={:?} nodes={} edges={}",r.dag().bounds(),r.dag().last_stop(),r.dag().resident_nodes(),r.dag().resident_edges());
             for m in &args[3..]{
                 let t=if m=="undo"{r.undo()?}else{r.play_uci(m)?};
                 if !r.view().dense_matches(){return Err("incremental/dense mismatch".into());}
                 r.refine(budget);
-                println!("seq={} delta_bytes={} refresh={:?} reused={} nodes={} bounds={:?}",
+                println!("seq={} delta_bytes={} refresh={:?} reused={} nodes={} edges={} bounds={:?} stop={:?}",
                     t.frame.seq,t.delta.encoded_len(),t.refresh,t.search_reused,
-                    r.dag().resident_nodes(),r.dag().bounds());
+                    r.dag().resident_nodes(),r.dag().resident_edges(),r.dag().bounds(),r.dag().last_stop());
             }
         }
         "history"=>{
@@ -112,8 +123,8 @@ fn main()->Result<(),String>{
             let mut s=HistoryChess::start();
             for m in &args[3..]{s=s.try_uci(m)?;}
             println!("repetitions={} end={:?}",s.repetitions(),s.end());
-            let mut f=Dag::new(s,depth);f.refine(budget);
-            println!("bounds={:?} meter={:?} certified={:?}",f.bounds(),f.meter(),f.certified());
+            let mut f=Dag::with_limits(s,depth,limits)?;f.refine(budget);
+            println!("bounds={:?} stop={:?} meter={:?} certified={:?}",f.bounds(),f.last_stop(),f.meter(),f.certified());
         }
         "frames"|"delta-frames"=>{
             let id=args.get(1).ok_or(usage)?;
@@ -166,8 +177,8 @@ fn main()->Result<(),String>{
             let mut cells=[0;81];for (i,c) in chars.iter().enumerate(){cells[i]=*c-b'0';}
             let s=Sudoku::new(cells).ok_or("invalid givens")?;
             let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
-            let mut f=Dag::new(s,81);f.refine(budget);
-            println!("existential_bounds={:?} meter={:?}",f.bounds(),f.meter());
+            let mut f=Dag::with_limits(s,81,limits)?;f.refine(budget);
+            println!("existential_bounds={:?} stop={:?} meter={:?}",f.bounds(),f.last_stop(),f.meter());
             if f.bounds().lower()==1 {
                 if let Some(w)=f.certified_leaf(){
                     println!("solution={}",w.cells().iter().map(|v|char::from(b'0'+*v)).collect::<String>());
