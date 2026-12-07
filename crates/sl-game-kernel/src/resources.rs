@@ -18,6 +18,10 @@ impl Ledger{
     pub fn cap(&self)->usize{self.cap}
     pub fn usage(&self)->Usage{self.usage}
     pub fn shared_objects(&self)->usize{self.owners.len()}
+    pub fn same_live(&self,other:&Self)->bool{
+        self.cap==other.cap&&self.usage.local==other.usage.local&&self.usage.shared==other.usage.shared&&
+            self.usage.reserved==other.usage.reserved&&self.owners==other.owners
+    }
     // Inventories must be unique by address, and sizes immutable during
     // ownership. Canonicalize before admission; reject conflicting sizes.
     pub fn canonical(mut a:Vec<Allocation>)->Result<Vec<Allocation>,&'static str>{
