@@ -6,7 +6,7 @@ use crate::{Game,LIMIT,chess_adapter::Chess};
 use std::str::FromStr;
 
 pub const START_FEN:&str="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-#[derive(Clone,Debug,PartialEq,Eq,Hash)]
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord,Hash)]
 pub struct PositionKey(pub [u8;68]);
 pub fn position_key(b:&Board)->PositionKey{
     let mut k=[0u8;68];
@@ -42,6 +42,14 @@ pub struct StateKey{
     pub history:Vec<PositionKey>,pub halfmove:u32,pub fullmove:u32,
     pub complete_history:bool,pub claimed:bool,
 }
+/// Consumer-specific search quotient. Chronological order is retained in
+/// StateKey for replay; repetition counts suffice for this evaluator's future
+/// claim/automatic-draw transitions. Rule/evaluator identity is fixed by type.
+#[derive(Clone,Debug,PartialEq,Eq,Hash)]
+pub struct SearchKey{
+    current:PositionKey, counts:Vec<(PositionKey,u32)>, halfmove:u32,
+    complete_history:bool, claimed:bool,
+}
 #[derive(Clone)]
 pub struct HistoryChess{board:Board,key:StateKey}
 impl HistoryChess{
@@ -65,6 +73,12 @@ impl HistoryChess{
     pub fn board(&self)->&Board{&self.board}
     pub fn state_key(&self)->&StateKey{&self.key}
     pub fn current(&self)->&PositionKey{self.key.history.last().expect("nonempty history")}
+    pub fn search_key(&self)->SearchKey{
+        let mut counts=std::collections::BTreeMap::<PositionKey,u32>::new();
+        for p in &self.key.history{*counts.entry(p.clone()).or_default()+=1;}
+        SearchKey{current:self.current().clone(),counts:counts.into_iter().collect(),
+            halfmove:self.key.halfmove,complete_history:self.key.complete_history,claimed:self.key.claimed}
+    }
     pub fn repetitions(&self)->usize{self.key.history.iter().filter(|k|*k==self.current()).count()}
     pub fn end(&self)->Option<End>{
         // Mate takes precedence over automatic move-count adjudication.
@@ -87,7 +101,7 @@ impl HistoryChess{
         let board=self.board.make_move_new(m);
         let mut key=self.key.clone();
         key.halfmove=if reset{0}else{key.halfmove+1};
-        key.fullmove+=u32::from(self.board.side_to_move()==Color::Black);
+        if self.board.side_to_move()==Color::Black{key.fullmove+=1;}
         // Retain full observed sequence, not just a collision-prone hash.
         key.history.push(position_key(&board));
         Self{board,key}
