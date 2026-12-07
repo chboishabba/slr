@@ -4,6 +4,7 @@
 use chess::{Board,BoardStatus,ChessMove,Color,MoveGen,Piece,ALL_SQUARES};
 use crate::{Game,LIMIT,chess_adapter::Chess};
 use std::str::FromStr;
+use std::collections::BTreeMap;
 
 pub const START_FEN:&str="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 #[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord,Hash)]
@@ -51,7 +52,7 @@ pub struct SearchKey{
     complete_history:bool, claimed:bool,
 }
 #[derive(Clone)]
-pub struct HistoryChess{board:Board,key:StateKey}
+pub struct HistoryChess{board:Board,key:StateKey,counts:BTreeMap<PositionKey,u32>}
 impl HistoryChess{
     pub fn start()->Self{
         let mut s=Self::from_fen(START_FEN).expect("canonical initial position");
@@ -67,19 +68,19 @@ impl HistoryChess{
         if fullmove==0 || fullmove>1_000_000 || halfmove>150{
             return Err("FEN counters outside admitted analysis range".into());
         }
-        Ok(Self{board,key:StateKey{history:vec![position_key(&board)],halfmove,
-            fullmove,complete_history:false,claimed:false}})
+        let p=position_key(&board);
+        let counts=BTreeMap::from([(p.clone(),1)]);
+        Ok(Self{board,key:StateKey{history:vec![p],halfmove,
+            fullmove,complete_history:false,claimed:false},counts})
     }
     pub fn board(&self)->&Board{&self.board}
     pub fn state_key(&self)->&StateKey{&self.key}
     pub fn current(&self)->&PositionKey{self.key.history.last().expect("nonempty history")}
     pub fn search_key(&self)->SearchKey{
-        let mut counts=std::collections::BTreeMap::<PositionKey,u32>::new();
-        for p in &self.key.history{*counts.entry(p.clone()).or_default()+=1;}
-        SearchKey{current:self.current().clone(),counts:counts.into_iter().collect(),
+        SearchKey{current:self.current().clone(),counts:self.counts.iter().map(|(p,n)|(p.clone(),*n)).collect(),
             halfmove:self.key.halfmove,complete_history:self.key.complete_history,claimed:self.key.claimed}
     }
-    pub fn repetitions(&self)->usize{self.key.history.iter().filter(|k|*k==self.current()).count()}
+    pub fn repetitions(&self)->usize{self.counts.get(self.current()).copied().unwrap_or(0) as usize}
     pub fn end(&self)->Option<End>{
         // Mate takes precedence over automatic move-count adjudication.
         match self.board.status(){
@@ -95,35 +96,42 @@ impl HistoryChess{
     }
     fn claim_condition(&self)->bool{self.repetitions()>=3||self.key.halfmove>=100}
     pub fn can_claim(&self)->bool{self.end().is_none()&&self.claim_condition()}
-    fn after_legal_move(&self,m:ChessMove)->Self{
+    fn move_effect(&self,m:ChessMove)->(Board,PositionKey,u32){
         let reset=self.board.piece_on(m.get_source())==Some(Piece::Pawn) ||
             self.board.piece_on(m.get_dest()).is_some();
         let board=self.board.make_move_new(m);
-        let mut key=self.key.clone();
-        key.halfmove=if reset{0}else{key.halfmove+1};
-        if self.board.side_to_move()==Color::Black{key.fullmove+=1;}
-        // Retain full observed sequence, not just a collision-prone hash.
-        key.history.push(position_key(&board));
-        Self{board,key}
+        let p=position_key(&board);
+        let half=if reset{0}else{self.key.halfmove+1};
+        (board,p,half)
     }
-    pub fn try_action(&self,a:Action)->Result<Self,String>{
+    fn claim_by(&self,p:&PositionKey,half:u32)->bool{
+        half>=100 || self.counts.get(p).copied().unwrap_or(0)>=2
+    }
+    fn apply_in_place(&mut self,a:Action)->Result<(),String>{
         if self.end().is_some(){return Err("terminal game".into());}
         match a{
-            Action::ClaimNow if self.claim_condition()=>{
-                let mut s=self.clone();s.key.claimed=true;Ok(s)
-            }
+            Action::ClaimNow if self.claim_condition()=>{self.key.claimed=true;Ok(())}
             Action::Move(m)|Action::ClaimByMove(m)=>{
                 if !MoveGen::new_legal(&self.board).any(|legal|legal==m){
                     return Err("illegal move".into());
                 }
-                let next=self.after_legal_move(m);
-                if matches!(a,Action::Move(_)){return Ok(next);}
-                // Claim the intended move, without playing it on the board.
-                if !next.claim_condition(){return Err("intended move does not support claim".into());}
-                let mut s=self.clone();s.key.claimed=true;Ok(s)
+                let (board,p,half)=self.move_effect(m);
+                if matches!(a,Action::ClaimByMove(_)){
+                    if !self.claim_by(&p,half){return Err("intended move does not support claim".into());}
+                    self.key.claimed=true;return Ok(());
+                }
+                self.key.halfmove=half;
+                if self.board.side_to_move()==Color::Black{self.key.fullmove+=1;}
+                self.board=board;
+                *self.counts.entry(p.clone()).or_default()+=1;
+                self.key.history.push(p);
+                Ok(())
             }
             _=>Err("draw claim unavailable".into())
         }
+    }
+    pub fn try_action(&self,a:Action)->Result<Self,String>{
+        let mut s=self.clone();s.apply_in_place(a)?;Ok(s)
     }
     pub fn try_uci(&self,uci:&str)->Result<Self,String>{
         let m=MoveGen::new_legal(&self.board).find(|m|m.to_string()==uci)
@@ -157,7 +165,7 @@ impl Game for HistoryChess{
         for m in MoveGen::new_legal(&self.board){
             out.push(Action::Move(m));
             if !self.claim_condition() && (self.key.halfmove>=99 ||
-                self.key.history.len()>=4) && self.after_legal_move(m).claim_condition(){
+                self.key.history.len()>=4) && {let (_,p,half)=self.move_effect(m);self.claim_by(&p,half)}{
                 out.push(Action::ClaimByMove(m));
             }
         }
@@ -165,21 +173,36 @@ impl Game for HistoryChess{
     }
     fn successor(&self,m:&Action)->Self{self.try_action(*m).expect("generated legal action")}
 }
-/// Reversible transaction owner. Stores full previous states as a correctness
-/// baseline; compact deltas and allocation optimization are later gates.
-pub struct Session{states:Vec<HistoryChess>}
+/// Constant-size inverse receipt plus one appended history coordinate.
+struct Undo{board:Board,half:u32,full:u32,claimed:bool,len:usize}
+pub struct Session{state:HistoryChess,undo:Vec<Undo>}
 impl Session{
-    pub fn new(s:HistoryChess)->Self{Self{states:vec![s]}}
-    pub fn current(&self)->&HistoryChess{self.states.last().unwrap()}
+    pub fn new(s:HistoryChess)->Self{Self{state:s,undo:vec![]}}
+    pub fn current(&self)->&HistoryChess{&self.state}
     pub fn apply(&mut self,a:Action)->Result<(),String>{
-        let next=self.current().try_action(a)?;self.states.push(next);Ok(())
+        let old=Undo{board:self.state.board,half:self.state.key.halfmove,
+            full:self.state.key.fullmove,claimed:self.state.key.claimed,len:self.state.key.history.len()};
+        self.state.apply_in_place(a)?;
+        self.undo.push(old);Ok(())
     }
-    pub fn uci(&mut self,m:&str)->Result<(),String>{
-        let next=self.current().try_uci(m)?;self.states.push(next);Ok(())
+    pub fn uci(&mut self,uci:&str)->Result<(),String>{
+        let m=MoveGen::new_legal(&self.state.board).find(|m|m.to_string()==uci)
+            .ok_or("illegal UCI move")?;
+        self.apply(Action::Move(m))
     }
-    pub fn undo(&mut self)->bool{if self.states.len()==1{false}else{self.states.pop();true}}
+    pub fn undo(&mut self)->bool{
+        let Some(old)=self.undo.pop()else{return false;};
+        if self.state.key.history.len()>old.len{
+            assert_eq!(self.state.key.history.len(),old.len+1);
+            let p=self.state.key.history.pop().unwrap();
+            let n=self.state.counts.get_mut(&p).expect("count index");
+            *n-=1;if *n==0{self.state.counts.remove(&p);}
+        }
+        self.state.board=old.board;self.state.key.halfmove=old.half;
+        self.state.key.fullmove=old.full;self.state.key.claimed=old.claimed;
+        debug_assert_eq!(self.state.current(),&position_key(&old.board));true
+    }
 }
-
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -239,6 +262,18 @@ mod tests{
             assert!(s.undo());assert_eq!(s.current().state_key(),&old);
             assert_eq!(s.current().board(),&old_board);
         }
+    }
+    #[test]fn delta_counts_equal_dense_after_every_transition(){
+        let mut s=Session::new(HistoryChess::start());
+        fn check(s:&HistoryChess){
+            let mut expected=BTreeMap::new();
+            for p in &s.key.history{*expected.entry(p.clone()).or_insert(0u32)+=1;}
+            assert_eq!(s.counts,expected);
+        }
+        for _ in 0..3{for m in CYCLE{s.uci(m).unwrap();check(s.current());}}
+        s.apply(Action::ClaimNow).unwrap();check(s.current());
+        while s.undo(){check(s.current());}
+        assert_eq!(s.current().state_key(),HistoryChess::start().state_key());
     }
     #[test]fn unknown_history_and_failed_move(){
         let mut s=Session::new(HistoryChess::from_fen(START_FEN).unwrap());
