@@ -58,6 +58,15 @@ impl Counts{
         }}
         0
     }
+    pub(crate) fn allocations(&self,out:&mut Vec<crate::resources::Allocation>){
+        fn visit(t:&Link,out:&mut Vec<crate::resources::Allocation>){
+            if let Some(n)=t{
+                out.push(crate::resources::Allocation{address:Arc::as_ptr(n) as usize,bytes:std::mem::size_of::<Node>()});
+                visit(&n.left,out);visit(&n.right,out);
+            }
+        }
+        visit(&self.0,out);
+    }
     pub(crate) fn entries(&self)->impl Iterator<Item=(&PositionKey,u32)>{
         let mut stack=vec![];let mut t=self.0.as_deref();
         std::iter::from_fn(move||{
