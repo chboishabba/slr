@@ -259,28 +259,27 @@ impl Go {
         let board=Board::default();
         Ok(Self{n,board,turn:Color::Black,passes:0,komi2,history:Arc::new(History::initial(n,board)),groups:Arc::new(Groups::default().refresh(n,board,Bits::default())),regional:Arc::new(Mutex::new(RegionalCache::new(n)))})
     }
-    /// Count unique live Go heap payloads across a caller-owned set of
-    /// resident states. Arc control blocks/allocator overhead excluded.
+    /// Same inventory used by legacy diagnostics and resource admission.
+    pub(crate) fn allocations(&self)->Vec<crate::resources::Allocation>{
+        use crate::resources::Allocation;
+        use std::{mem::size_of,collections::HashSet};
+        fn trie(t:&Arc<Seen>,seen:&mut HashSet<usize>,out:&mut Vec<Allocation>){
+            let address=Arc::as_ptr(t) as usize;if !seen.insert(address){return;}
+            out.push(Allocation{address,bytes:size_of::<Seen>()});
+            if let Seen::Fork{zero,one,..}=t.as_ref(){trie(zero,seen,out);trie(one,seen,out);}
+        }
+        let mut seen=HashSet::new();let mut out=vec![];
+        out.push(Allocation{address:Arc::as_ptr(&self.history) as usize,bytes:size_of::<History>()});
+        for t in &self.history.orbit{trie(t,&mut seen,&mut out);}
+        out.push(Allocation{address:Arc::as_ptr(&self.groups) as usize,bytes:size_of::<Groups>()+
+            self.groups.items.capacity()*size_of::<Group>()+self.groups.index.capacity()*size_of::<Option<usize>>()});
+        let cache=self.regional.lock().expect("regional cache");
+        out.push(Allocation{address:Arc::as_ptr(&self.regional) as usize,bytes:size_of::<Mutex<RegionalCache>>()+
+            cache.slots.capacity()*size_of::<Option<RegionalMove>>()});
+        out
+    }
     pub(crate) fn shared_payload(&self,seen:&mut std::collections::HashSet<usize>)->usize{
-        use std::mem::size_of;
-        fn trie(t:&Arc<Seen>,seen:&mut std::collections::HashSet<usize>)->usize{
-            if !seen.insert(Arc::as_ptr(t) as usize){return 0;}
-            size_of::<Seen>()+match t.as_ref(){Seen::Leaf(_)=>0,Seen::Fork{zero,one,..}=>trie(zero,seen)+trie(one,seen)}
-        }
-        let mut bytes=0;
-        if seen.insert(Arc::as_ptr(&self.history) as usize){
-            bytes+=size_of::<History>();
-            for t in &self.history.orbit{bytes+=trie(t,seen);}
-        }
-        if seen.insert(Arc::as_ptr(&self.groups) as usize){
-            bytes+=size_of::<Groups>()+self.groups.items.capacity()*size_of::<Group>()+
-                self.groups.index.capacity()*size_of::<Option<usize>>();
-        }
-        if seen.insert(Arc::as_ptr(&self.regional) as usize){
-            let cache=self.regional.lock().expect("regional cache");
-            bytes+=size_of::<Mutex<RegionalCache>>()+cache.slots.capacity()*size_of::<Option<RegionalMove>>();
-        }
-        bytes
+        self.allocations().into_iter().filter(|a|seen.insert(a.address)).map(|a|a.bytes).sum()
     }
     pub fn size(&self)->usize{self.n}
     pub fn turn(&self)->Color{self.turn}
