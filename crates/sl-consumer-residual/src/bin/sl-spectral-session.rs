@@ -1,0 +1,96 @@
+//! Bounded native session. The certificate retains no coefficients.
+//! Caller owns current generation and supplies requested sector bytes.
+//! No fallback, no background acquisition; session dies on invalid packet.
+use std::io::{self,BufRead,Read,Write};
+use sensiblaw_consumer_residual::spectral::persistent::{Certificate,Generation};
+const LIMIT:u64=7_000_000;
+type R<T>=Result<T,String>;
+fn line(b:&mut impl BufRead)->R<String>{
+    let mut s=String::new();
+    let n=(&mut *b).take(LIMIT+1).read_line(&mut s).map_err(|e|e.to_string())?;
+    if n==0||n as u64>LIMIT||!s.ends_with('\n'){return Err("missing or oversized line".into())}
+    Ok(s)
+}
+fn field<'a>(s:&mut impl Iterator<Item=&'a str>)->R<&'a str>{
+    s.next().ok_or_else(||"missing field".into())
+}
+fn exact_end<'a>(s:&mut impl Iterator<Item=&'a str>)->R<()>{
+    if s.next().is_some(){Err("trailing field".into())}else{Ok(())}
+}
+fn hex32(s:&str)->R<[u8;32]>{
+    if s.len()!=64||!s.is_ascii(){return Err("invalid identity".into())}
+    let mut a=[0u8;32];
+    for i in 0..32{a[i]=u8::from_str_radix(&s[2*i..2*i+2],16).map_err(|_|"invalid identity")?;}
+    Ok(a)
+}
+fn generation<'a>(s:&mut impl Iterator<Item=&'a str>)->R<Generation>{
+    Ok(Generation{source:hex32(field(s)?)?,chart:hex32(field(s)?)?,
+        state:field(s)?.parse().map_err(|_|"state generation")?,
+        covector:field(s)?.parse().map_err(|_|"covector generation")?})
+}
+fn float(s:&str)->R<f64>{
+    if s.len()!=16{return Err("invalid binary64 width".into())}
+    Ok(f64::from_bits(u64::from_str_radix(s,16).map_err(|_|"invalid binary64")?))
+}
+fn vector(b:&mut impl BufRead,n:usize,tag:&str)->R<Vec<f64>>{
+    let raw=line(b)?;let mut s=raw.split_whitespace();
+    if field(&mut s)?!=tag{return Err("vector tag mismatch".into())}
+    let a=(0..n).map(|_|float(field(&mut s)?)).collect::<R<Vec<_>>>()?;
+    exact_end(&mut s)?;Ok(a)
+}
+fn output(b:&mut impl Write,s:&str)->R<()>{
+    writeln!(b,"{}",s).and_then(|_|b.flush()).map_err(|e|e.to_string())
+}
+fn run(input:&mut impl BufRead,out:&mut impl Write)->R<()>{
+    let raw=line(input)?;let mut s=raw.split_whitespace();
+    if field(&mut s)?!="ISSUE"{return Err("expected ISSUE".into())}
+    let g=generation(&mut s)?;
+    let n:usize=field(&mut s)?.parse().map_err(|_|"width")?;
+    exact_end(&mut s)?;
+    if n==0||n%8!=0||n>400000{return Err("invalid width".into())}
+    let cert={
+        let x=vector(input,n,"X")?;let w=vector(input,n,"W")?;
+        Certificate::issue(g,&x,&w).map_err(str::to_string)?
+    };
+    output(out,"READY SL-SPECTRAL-SESSION-V1")?;
+    // Bound repeated queries per issuance. Reissue from new generation.
+    for _ in 0..1024{
+        let raw=line(input)?;let mut s=raw.split_whitespace();
+        let op=field(&mut s)?;
+        if op=="CLOSE"{exact_end(&mut s)?;return output(out,"CLOSED")}
+        if op!="QUERY"{return Err("expected QUERY".into())}
+        let now=generation(&mut s)?;let tolerance=float(field(&mut s)?)?;
+        exact_end(&mut s)?;
+        let decision=cert.evaluate(&now,tolerance,|p|{
+            output(out,&format!("OPEN {p}")).map_err(|_|"opening write")?;
+            let x=vector(input,n/4,"X").map_err(|_|"opening x")?;
+            let w=vector(input,n/4,"W").map_err(|_|"opening w")?;
+            Ok((x,w))
+        }).map_err(str::to_string)?;
+        match decision{
+            None=>output(out,"REFUSE")?,
+            Some(d)=>output(out,&format!("PASS {:016x} {:016x} {:016x} {} {}",
+                d.score.to_bits(),d.error_upper.to_bits(),d.tail_upper.to_bits(),
+                d.coefficient_pairs_read,d.opened.len()))?,
+        }
+    }
+    Err("query budget exhausted".into())
+}
+fn main()->R<()>{run(&mut io::stdin().lock(),&mut io::stdout().lock())}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn bits(x:f64)->String{format!("{:016x}",x.to_bits())}
+    #[test] fn native_session_opens_only_needed_sector(){
+        let g=format!("{} {} 1 2","03".repeat(32),"09".repeat(32));
+        let row=|tag:&str,x:&[f64]|format!("{} {}\n",tag,x.iter().map(|&v|bits(v)).collect::<Vec<_>>().join(" "));
+        let input=format!("ISSUE {g} 8\n{}{}QUERY {g} {}\n{}{}CLOSE\n",
+            row("X",&[0.,0.,0.,0.,2.,3.,1.,1.]),row("W",&[3.,4.,1.,1.,5.,7.,0.,0.]),
+            bits(1e-9),row("X",&[2.,3.]),row("W",&[5.,7.]));
+        let mut out=vec![];run(&mut input.as_bytes(),&mut out).unwrap();
+        let s=String::from_utf8(out).unwrap();
+        assert!(s.contains("OPEN 2\n"));assert_eq!(s.matches("OPEN ").count(),1);
+        assert!(s.contains(&format!("PASS {}",bits(31.))));
+        assert!(s.ends_with("CLOSED\n"));
+    }
+}

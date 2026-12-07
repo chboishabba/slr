@@ -82,6 +82,7 @@ impl Certificate {
             let error=add_up(rounding,tail)?;
             if error<=tolerance{return Ok(Some(Decision{score,error_upper:error,tail_upper:tail,
                  coefficient_pairs_read:opened.len()*(self.width/8),opened}))}
+            if tail==0. {return Ok(None)}
             let Some(p)=(0..4).filter(|&p|pending[p]).max_by(|&a,&b|
                 self.sectors[a].error.total_cmp(&self.sectors[b].error).then_with(||b.cmp(&a)))
                 else{return Ok(None)};
