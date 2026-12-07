@@ -29,6 +29,8 @@ pub struct Metrics {
     pub joint_inclusions: u64,
     pub joint_removed: u64,
     pub joint_reopen_invalidations: u64,
+    pub joint_reopen_incidence_slots: u64,
+    pub joint_reopen_candidate_scans: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,12 +185,16 @@ impl<'a> State<'a> {
         true
     }
     fn reopen(&mut self, cp: Checkpoint) {
-        // A restored p-only edge may invalidate a cached q→p inclusion even
-        // when q has unchanged support. Until reverse dependencies are stored,
-        // invalidate the complete joint observer cache on nontrivial rollback.
-        if self.trail.len()>cp.trail && !self.dirty_fibres.is_empty() {
-            self.metrics.joint_reopen_invalidations+=self.dirty_fibres.len() as u64;
-            self.dirty_fibres.fill(true);
+        // Restoring p-only edges may reopen q→p even if q itself did not
+        // change. Collect restored destination fibres before reversing.
+        let mut destinations=Vec::new();
+        if !self.dirty_fibres.is_empty() {
+            for &id in &self.trail[cp.trail..] {
+                destinations.extend_from_slice(&self.topo.cols[id]);
+                self.metrics.joint_reopen_incidence_slots+=4;
+            }
+            destinations.sort_unstable();
+            destinations.dedup();
         }
         while self.selected.len() > cp.selected {
             let id = self.selected.pop().unwrap();
@@ -202,6 +208,21 @@ impl<'a> State<'a> {
             for q in self.topo.cols[id] {
                 self.count[q] += 1;
                 self.metrics.support_updates += 1;
+            }
+        }
+        // Every nonempty q with support(q)⊆support(p) is incident to some
+        // surviving candidate of p. Reopen just this incidence neighbourhood.
+        for p in destinations {
+            for &id in &self.topo.rows[p] {
+                self.metrics.joint_reopen_candidate_scans+=1;
+                if !self.live(id) { continue; }
+                for q in self.topo.cols[id] {
+                    self.metrics.joint_reopen_incidence_slots+=1;
+                    if !self.dirty_fibres[q] {
+                        self.dirty_fibres[q]=true;
+                        self.metrics.joint_reopen_invalidations+=1;
+                    }
+                }
             }
         }
     }
