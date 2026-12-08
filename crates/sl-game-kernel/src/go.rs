@@ -567,6 +567,7 @@ impl CaptureQuery{
 impl Game for CaptureQuery{
     type Move=Move;
     fn score_limit(&self)->i32{1}
+    fn score_range(&self)->crate::Interval{crate::Interval::BINARY}
     fn maximizing(&self)->bool{self.state.turn!=self.defender}
     fn terminal(&self)->Option<i32>{
         if self.state.at(self.target)!=Some(self.defender){Some(1)}
@@ -752,6 +753,7 @@ impl CaptureQuotient{
 impl Game for CaptureQuotient{
     type Move=Move;
     fn score_limit(&self)->i32{1}
+    fn score_range(&self)->crate::Interval{crate::Interval::BINARY}
     fn maximizing(&self)->bool{self.query.maximizing()}
     fn terminal(&self)->Option<i32>{self.cut}
     fn evaluate(&self)->i32{0}
@@ -767,6 +769,7 @@ impl Game for CaptureQuotient{
 }
 impl crate::dag::DagGame for CaptureQuotient{
     type Key=(GoKey,usize,Color,u16);
+    fn query_horizon(&self)->Option<u16>{Some(self.remaining)}
     fn action_key(&self)->Self::Key{
         let mut key=self.query.state.oriented_key();key.seen=self.relevant.clone();
         (key,self.query.target,self.query.defender,self.remaining)
@@ -1005,6 +1008,15 @@ mod tests{
         assert_eq!(x.successor(&Move::Pass).terminal(),Some(0));
         assert_eq!(x.successor(&Move::Place(8)).query.terminal(),None);
         // Equal bounded values need not imply equal physical transitions.
+    }
+    #[test] fn quotient_horizon_and_binary_range_are_admitted(){
+        use crate::dag::{Dag,Limits};
+        let q=CaptureQuery::new(fixture(3,&[0],&[8],Color::Black),8).unwrap();
+        let x=CaptureQuotient::new(q,3);
+        assert!(Dag::with_limits(x.clone(),2,Limits::default()).is_err());
+        let mut d=Dag::with_limits(x.clone(),3,Limits::default()).unwrap();
+        assert_eq!(d.bounds(),crate::Interval::BINARY);
+        assert!(d.reroot(x,4).is_err());assert_eq!(d.bounds(),crate::Interval::BINARY);
     }
     #[test] fn projected_history_is_incremental_and_reopens_by_horizon(){
         use crate::dag::DagGame;
