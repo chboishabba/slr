@@ -10,7 +10,7 @@ fn main()->Result<(),String>{
     #[cfg(feature="allocation-telemetry")]
     let _allocator_report=alloc_meter::Report(std::env::var("DASHI_GAME_ALLOC_TELEMETRY").as_deref()==Ok("1"));
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="uci | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-reference 81_DIGITS STEPS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
+    let usage="uci | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-reference 81_DIGITS STEPS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     fn cap(name:&str,default:usize)->Result<usize,String>{
         match std::env::var(name){
@@ -213,6 +213,20 @@ fn main()->Result<(),String>{
                 else{next.write(&mut w).map_err(|e|e.to_string())?;}
                 f=next;
             }
+        }
+        "tile-stream"=>{
+            use std::io::BufRead;
+            let mut reader=std::io::BufReader::new(std::io::stdin().lock());
+            let mut view=sl_game_kernel::view::BoardView::new();
+            let mut raster=sl_game_kernel::render_tiles::Raster::new();
+            let mut output=std::io::stdout().lock();let mut count=0;
+            while !reader.fill_buf().map_err(|e|e.to_string())?.is_empty(){
+                let f=read_next(&mut reader,view.current()).map_err(|e|e.to_string())?;
+                let receipt=view.accept(f)?;let dirty=raster.update(&view,&receipt)?;
+                if !raster.dense_matches(){return Err("native raster dense mismatch".into());}
+                raster.write_acceptance(&mut output,dirty).map_err(|e|e.to_string())?;count+=1;
+            }
+            if count==0{return Err("empty frame stream".into());}
         }
         "view-frames"=>{
             use std::io::BufRead;
