@@ -35,6 +35,16 @@ pub fn position_key(b:&Board)->PositionKey{
     }
     PositionKey(k)
 }
+/// Strictly increasing lexicographic progress for irreversible transitions.
+/// Rights use the library's four-valued castle-rights bit encoding.
+fn epoch_rank(p:&PositionKey)->(u32,u32,u32,u32){
+    let mut pieces=0;let mut pawns=0;let mut advance=0;
+    for (i,&x) in p.0[..64].iter().enumerate(){
+        if x!=0{pieces+=1;}
+        if x==1||x==7{pawns+=1;advance+=if x==1{(i/8)as u32}else{(7-i/8)as u32};}
+    }
+    (64-pieces,64-pawns,advance,4-p.0[65].count_ones()-p.0[66].count_ones())
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Action{Move(ChessMove),ClaimNow,ClaimByMove(ChessMove)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -120,6 +130,42 @@ impl HistoryChess{
         SearchKey{current:self.current().clone(),counts:self.counts.clone(),
             halfmove:self.halfmove,complete_history:self.complete_history,claimed:self.claimed,dead_certified:self.dead_certified}
     }
+    /// Independent dense chronology/count audit. Every earlier epoch is
+    /// separated by strict rank; compare active dictionary with a fresh
+    /// frequency map and test absence of pre-epoch occurrences.
+    pub fn audit_epoch(&self)->Result<usize,&'static str>{
+        use std::collections::BTreeMap;
+        let history=&self.state_key().history;
+        let mut start=0;
+        for (i,pair) in history.windows(2).enumerate(){
+            let a=epoch_rank(&pair[0]);let b=epoch_rank(&pair[1]);
+            if a>b{return Err("irreversible rank regressed");}
+            if b>a{start=i+1;}
+            for j in 65..67{
+                if pair[1].0[j]&!pair[0].0[j]!=0{return Err("castle rights increased");}
+            }
+        }
+        let mut counts=BTreeMap::new();
+        for p in &history[start..]{*counts.entry(p.clone()).or_insert(0u32)+=1;}
+        if self.counts.entries().map(|(k,v)|(k.clone(),v)).collect::<BTreeMap<_,_>>()!=counts{
+            return Err("active count dictionary mismatch");
+        }
+        if history[..start].iter().any(|p|counts.contains_key(p)){return Err("pre-epoch position recurred");}
+        if self.current()!=&position_key(&self.board){return Err("current board key mismatch");}
+        Ok(history.len())
+    }
+    /// Actual one-step congruence control, not a universal proof of the
+    /// library transition relation or of all reachable key pairs.
+    pub fn audit_key_pair(&self,other:&Self)->Result<usize,&'static str>{
+        if self.search_key()!=other.search_key(){return Err("different search keys");}
+        if self.end()!=other.end()||self.evaluate()!=other.evaluate()||self.maximizing()!=other.maximizing(){
+            return Err("query observation mismatch");
+        }
+        let a=self.moves();let b=other.moves();
+        if a.len()!=b.len()||a.iter().any(|m|b.iter().filter(|n|*n==m).count()!=1){return Err("legal action mismatch");}
+        for m in &a{if self.successor(m).search_key()!=other.successor(m).search_key(){return Err("successor key mismatch");}}
+        Ok(a.len())
+    }
     pub fn repetitions(&self)->usize{self.counts.get(self.current()) as usize}
     pub fn end(&self)->Option<End>{
         // Mate takes precedence over automatic move-count adjudication.
@@ -165,6 +211,8 @@ impl HistoryChess{
                 // in structural repetition identity. Earlier positions cannot
                 // occur again; retain them only in the replay chronology.
                 let irreversible=half==0||self.current().0[65..67]!=p.0[65..67];
+                debug_assert!(epoch_rank(self.current())<=epoch_rank(&p));
+                debug_assert_eq!(irreversible,epoch_rank(self.current())<epoch_rank(&p));
                 self.halfmove=half;
                 if self.board.side_to_move()==Color::Black{self.fullmove+=1;}
                 self.board=board;
@@ -338,6 +386,18 @@ mod tests{
         assert_eq!(a.state_key().history.len(),1);
         assert_eq!(c.state_key(),b.state_key());
     }
+    #[test]fn epoch_rank_and_count_audit_on_legal_paths(){
+        let mut seed=369u64;
+        for _ in 0..32{
+            let mut s=HistoryChess::start();
+            for _ in 0..128{
+                s.audit_epoch().unwrap();let moves=s.moves();if moves.is_empty(){break;}
+                seed=seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                s=s.successor(&moves[seed as usize%moves.len()]);
+            }
+            s.audit_epoch().unwrap();
+        }
+    }
     #[test]fn irreversible_epoch_reopens_transposition(){
         let walk=|moves:&[&str]|{
             let mut s=HistoryChess::start();for m in moves{s=s.try_uci(m).unwrap();}s
@@ -346,6 +406,7 @@ mod tests{
         let b=walk(&["b1c3","b8c6","g1f3","g8f6","e2e4","e7e5"]);
         assert_ne!(a.state_key(),b.state_key());
         assert_eq!(a.search_key(),b.search_key());
+        assert!(a.audit_key_pair(&b).unwrap()>0);a.audit_epoch().unwrap();b.audit_epoch().unwrap();
         assert_eq!(a.counts.entries().count(),1);
         let mut s=Session::new(a.clone());
         for m in ["f3g1","f6g8","g1f3","g8f6"]{s.uci(m).unwrap();}
