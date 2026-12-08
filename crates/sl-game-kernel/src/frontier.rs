@@ -8,7 +8,7 @@ struct Node<G:Game>{
 }
 impl<G:Game> Node<G>{
     fn new(state:G,depth:u16)->Self{
-        let bounds=Interval::unknown(state.score_limit());
+        let bounds=state.score_range();
         Self{state,depth,bounds,children:None}
     }
     fn step(&mut self,meter:&mut Meter)->bool{
