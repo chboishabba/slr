@@ -5,26 +5,24 @@
 //! the first two witnesses. Exponential frontier width remains possible.
 use super::*;
 use std::collections::BTreeMap;
-type Key=[u64;6];
-type Support=[u64;12];
+pub(super) type Key=[u64;6];
+pub(super) type Support=[u64;12];
 fn set(k:&mut Key,i:usize){k[i/64]|=1u64<<(i%64);}
-fn test(k:&Key,i:usize)->bool{k[i/64]&(1u64<<(i%64))!=0}
+pub(super) fn test(k:&Key,i:usize)->bool{k[i/64]&(1u64<<(i%64))!=0}
 fn mark(k:&mut Support,i:usize){k[i/64]|=1u64<<(i%64);}
-fn union(a:&mut Support,b:&Support){for j in 0..12{a[j]|=b[j];}}
+pub(super) fn union(a:&mut Support,b:&Support){for j in 0..12{a[j]|=b[j];}}
 #[derive(Debug,Clone,PartialEq,Eq)]
-struct Coeff{ws:Witnesses,support:Support}
-type Layer=BTreeMap<Key,Coeff>;
-type Relation=BTreeMap<u128,Coeff>;
+pub(super) struct Coeff{pub(super) ws:Witnesses,pub(super) support:Support}
+pub(super) type Layer=BTreeMap<Key,Coeff>;
+pub(super) type Relation=BTreeMap<u128,Coeff>;
 const STATE_CAP:usize=50_000;
-fn charge(left:&mut u64)->Option<()>{*left=left.checked_sub(1)?;Some(())}
+pub(super) fn charge(left:&mut u64)->Option<()>{*left=left.checked_sub(1)?;Some(())}
 
-fn local_relation(t:&Topology,s:&Residual,order:usize,b:usize,reverse:bool,left:&mut u64,w:&mut Work)
-    ->Option<Relation>{
-    let n=t.side;let h=n*n;
-    let mut cells:Vec<usize>=(b*order*n..(b+1)*order*n).filter(|&q|s.uncovered[q]).collect();
-    // Row-major is deliberately fixed, not a search for the best ordering.
-    // Independent replay uses the opposite order.
-    if reverse{cells.reverse();}
+// Shared contraction of an arbitrary fixed set of cells. Only explicitly
+// required internal rows expire. All other occupancies stay in the key.
+pub(super) fn region_layer(t:&Topology,s:&Residual,cells:&[usize],required:&[usize],
+                           left:&mut u64,w:&mut Work)->Option<Layer>{
+    let h=t.side*t.side;
     let mut last=vec![None;4*h];
     let mut factors=Vec::new();
     for (step,&q) in cells.iter().enumerate(){
@@ -40,9 +38,9 @@ fn local_relation(t:&Topology,s:&Residual,order:usize,b:usize,reverse:bool,left:
         factors.push(factor);
     }
     let mut expiry=vec![[0;6];cells.len()];
-    for q in h..4*h{
+    for &q in required{
         charge(left)?;w.transfer_factor_slots+=1;
-        if !s.uncovered[q]||super::band::region(t,q,order)!=Some(b){continue;}
+        if q<h||q>=4*h||!s.uncovered[q]{return None;}
         let Some(k)=last[q]else{return Some(BTreeMap::new());};
         set(&mut expiry[k],q);
     }
@@ -75,6 +73,15 @@ fn local_relation(t:&Topology,s:&Residual,order:usize,b:usize,reverse:bool,left:
         layer=next;
         if layer.is_empty(){break;}
     }
+    Some(layer)
+}
+fn local_relation(t:&Topology,s:&Residual,order:usize,b:usize,reverse:bool,left:&mut u64,w:&mut Work)
+    ->Option<Relation>{
+    let n=t.side;let h=n*n;
+    let mut cells:Vec<usize>=(b*order*n..(b+1)*order*n).filter(|&q|s.uncovered[q]).collect();
+    if reverse{cells.reverse();}
+    let required:Vec<usize>=(h..4*h).filter(|&q|s.uncovered[q]&&band::region(t,q,order)==Some(b)).collect();
+    let layer=region_layer(t,s,&cells,&required,left,w)?;
     let mut out=Relation::new();
     for (key,c) in layer{
         charge(left)?;w.transfer_factor_slots+=1;
@@ -100,15 +107,15 @@ fn compile(t:&Topology,s:&Residual,order:usize,reverse:bool,left:&mut u64,w:&mut
     }
     Some(out)
 }
-fn tables(rs:&[Relation])->Vec<band::Table>{
+pub(super) fn tables(rs:&[Relation])->Vec<band::Table>{
     rs.iter().map(|r|r.iter().map(|(&k,v)|(k,v.ws.clone())).collect()).collect()
 }
-fn evaluate(t:&Topology,s:&Residual,rs:&[Relation],ts:&[band::Table],left:&mut u64,w:&mut Work)
+pub(super) fn evaluate(t:&Topology,s:&Residual,rs:&[Relation],ts:&[band::Table],left:&mut u64,w:&mut Work)
     ->Option<(Witnesses,Support)>{
     let refs:Vec<&Relation>=rs.iter().collect();
     evaluate_refs(t,s,&refs,ts,left,w)
 }
-fn evaluate_refs(t:&Topology,s:&Residual,rs:&[&Relation],ts:&[band::Table],left:&mut u64,w:&mut Work)
+pub(super) fn evaluate_refs(t:&Topology,s:&Residual,rs:&[&Relation],ts:&[band::Table],left:&mut u64,w:&mut Work)
     ->Option<(Witnesses,Support)>{
     let mut ws=Vec::new();let mut support=[0;12];
     band::compatible(ts,band::boundary(t,s),left,w,|keys|{
@@ -155,7 +162,7 @@ pub struct TransferReport{
     pub status:Status,pub witnesses:Vec<Vec<usize>>,pub support:Vec<bool>,
     pub proof:Option<Proof>,pub work:Work,
 }
-fn unresolved(w:Work)->TransferReport{
+pub(super) fn unresolved(w:Work)->TransferReport{
     TransferReport{status:Status::BudgetExhausted,witnesses:vec![],support:vec![],proof:None,work:w}
 }
 // Exact local key: the authoritative live candidates and uncovered
