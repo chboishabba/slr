@@ -117,6 +117,12 @@ impl GoRuntime{
 /// Independently replayed renderer state; no caller-supplied dirty mask is
 /// trusted. Checkpoints explicitly initialize a receiver, not overwrite it.
 pub struct GoReceiver{state:Go,log:Vec<Move>,stream:[u8;16],seq:u64,komi2:i32}
+/// Opaque proposal produced only after predecessor and rule checks.
+pub(crate) struct GoReplay{event:GoEvent,state:Go,dirty:Vec<usize>}
+impl GoReplay{
+    pub(crate) fn state(&self)->&Go{&self.state}
+    pub(crate) fn dirty(&self)->&[usize]{&self.dirty}
+}
 impl GoReceiver{
     pub fn read_checkpoint<R:Read>(r:&mut R)->io::Result<Self>{
         if bytes::<4,_>(r)?!=*b"DGC1"{return Err(invalid("Go checkpoint version"));}
@@ -133,7 +139,7 @@ impl GoReceiver{
     }
     pub fn state(&self)->&Go{&self.state}
     pub fn seq(&self)->u64{self.seq}
-    pub fn accept(&mut self,e:GoEvent)->Result<Vec<usize>,String>{
+    pub(crate) fn preview(&self,e:GoEvent)->Result<GoReplay,String>{
         if e.stream!=self.stream||self.seq.checked_add(1)!=Some(e.seq){return Err("stale or foreign Go event".into());}
         let next=match e.action{
             GoAction::Play(m)=>{
@@ -144,8 +150,16 @@ impl GoReceiver{
                 replay(self.state.size(),self.komi2,&self.log[..end])?}
         };
         let dirty=(0..self.state.size()*self.state.size()).filter(|&p|self.state.at(p)!=next.at(p)).collect();
+        Ok(GoReplay{event:e,state:next,dirty})
+    }
+    pub(crate) fn commit(&mut self,p:GoReplay)->Result<Vec<usize>,String>{
+        let e=p.event;
+        if e.stream!=self.stream||self.seq.checked_add(1)!=Some(e.seq){return Err("stale Go replay proposal".into());}
         match e.action{GoAction::Play(m)=>self.log.push(m),GoAction::Undo=>{self.log.pop();}}
-        self.state=next;self.seq=e.seq;Ok(dirty)
+        self.state=p.state;self.seq=e.seq;Ok(p.dirty)
+    }
+    pub fn accept(&mut self,e:GoEvent)->Result<Vec<usize>,String>{
+        let p=self.preview(e)?;self.commit(p)
     }
 }
 #[cfg(test)]
