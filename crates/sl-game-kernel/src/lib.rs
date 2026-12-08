@@ -21,6 +21,7 @@ pub const LIMIT: i32 = 1_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interval { lo: i32, hi: i32 }
 impl Interval {
+    pub const BINARY: Self = Self {lo:0,hi:1};
     pub const UNKNOWN: Self = Self { lo: -LIMIT, hi: LIMIT };
     pub fn unknown(limit:i32)->Self {
         assert!((1..=LIMIT).contains(&limit)); Self{lo:-limit,hi:limit}
@@ -43,6 +44,8 @@ pub trait Game: Sized {
     type Move: Clone;
     // Uniform score bound over every descendant of this game instance.
     fn score_limit(&self)->i32 { LIMIT }
+    /// Uniform admissible value range over every descendant of the query.
+    fn score_range(&self)->Interval{Interval::unknown(self.score_limit())}
     fn maximizing(&self) -> bool;
     fn terminal(&self) -> Option<i32>;
     fn evaluate(&self) -> i32;
@@ -54,7 +57,7 @@ pub struct Meter { pub visited: u64, pub generated: u64, pub deferred: u64 }
 fn visit<G: Game>(s: &G, depth: u16, budget: u64, meter: &mut Meter) -> Interval {
     if meter.visited >= budget {
         meter.deferred += 1;
-        return Interval::unknown(s.score_limit());
+        return s.score_range();
     }
     meter.visited += 1;
     if let Some(v) = s.terminal() { assert!((-s.score_limit()..=s.score_limit()).contains(&v)); return Interval::exact(v); }
@@ -64,7 +67,7 @@ fn visit<G: Game>(s: &G, depth: u16, budget: u64, meter: &mut Meter) -> Interval
     let mut out = None::<Interval>;
     for m in moves {
         let b = if meter.visited >= budget {
-            meter.deferred += 1; Interval::unknown(s.score_limit())
+            meter.deferred += 1; s.score_range()
         } else { visit(&s.successor(&m), depth-1, budget, meter) };
         out = Some(match out { Some(a) => a.join(b,s.maximizing()), None => b });
     }
@@ -89,7 +92,7 @@ pub fn analyze<G: Game>(s: &G, depth: u16, budget: u64) -> Report<G::Move> {
     meter.generated = moves.len() as u64;
     for m in moves {
         let b = if meter.visited >= budget {
-            meter.deferred += 1; Interval::unknown(s.score_limit())
+            meter.deferred += 1; s.score_range()
         } else { visit(&s.successor(&m),depth-1,budget,&mut meter) };
         alternatives.push((m,b));
     }
