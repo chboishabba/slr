@@ -546,6 +546,110 @@ impl crate::dag::DagGame for CaptureQuery{
     }
 }
 
+/// Exact finite-horizon capture quotient. A class is either a known
+/// terminal/horizon binary outcome or an orbit of the full state stabilizer.
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
+enum CaptureClass{Final(i32),Orbit(usize)}
+#[derive(Clone,Debug)]
+pub struct CaptureQuotient{query:CaptureQuery,remaining:u16}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct CapturePartition{pub representative:Move,pub members:Vec<Move>}
+impl CaptureQuotient{
+    pub fn new(query:CaptureQuery,remaining:u16)->Self{Self{query,remaining}}
+    fn stabilizer(&self)->Vec<u8>{
+        let s=&self.query.state;
+        (0..8).filter(|&g|transform_point(s.n,self.query.target,g)==self.query.target &&
+            transform_board(s.n,s.board,g)==s.board &&
+            s.history.orbit[g as usize]==s.history.orbit[0]).collect()
+    }
+    fn class(&self,m:Move,stab:&[u8])->CaptureClass{
+        let s=&self.query.state;
+        match m{
+            Move::Pass=>if self.remaining==1||s.passes==1{CaptureClass::Final(0)}
+                else{CaptureClass::Orbit(s.n*s.n)},
+            Move::Place(p)=>{
+                let (_,captured)=s.candidate(m).expect("admitted action");
+                if captured.has(self.query.target){CaptureClass::Final(1)}
+                else if self.remaining==1{CaptureClass::Final(0)}
+                else{CaptureClass::Orbit(stab.iter().map(|&g|transform_point(s.n,p,g)).min().expect("identity"))}
+            }
+        }
+    }
+    pub fn partition(&self)->Vec<CapturePartition>{
+        if self.terminal().is_some(){return vec![];}
+        let stab=self.stabilizer();
+        let mut parts=std::collections::BTreeMap::<CaptureClass,Vec<Move>>::new();
+        for m in self.query.moves(){parts.entry(self.class(m,&stab)).or_default().push(m);}
+        parts.into_values().map(|members|CapturePartition{representative:members[0],members}).collect()
+    }
+    /// Receiver audits every full action against its representative. It
+    /// checks terminal outcomes by actual successor execution and orbit
+    /// identity by a simultaneous transformed successor/history comparison.
+    /// This is deliberately a slow proof receiver, not a search hot path.
+    fn audit_partition(&self,parts:&[CapturePartition])->bool{
+        let moves=self.query.moves();let mut covered=Vec::new();
+        let stab=self.stabilizer();
+        for part in parts{
+            if !moves.contains(&part.representative)||!part.members.contains(&part.representative){return false;}
+            let rep=self.successor(&part.representative);
+            for m in &part.members{
+                if !moves.contains(m)||covered.contains(m){return false;}covered.push(*m);
+                let child=self.successor(m);
+                if let (Some(a),Some(b))=(rep.terminal(),child.terminal()){
+                    if a==b{continue;}
+                }
+                let a=&rep.query.state;let b=&child.query.state;
+                let same=stab.iter().any(|&g|{
+                    let mapped=match part.representative{Move::Pass=>Move::Pass,Move::Place(p)=>Move::Place(transform_point(a.n,p,g))};
+                    mapped==*m&&a.turn==b.turn&&a.passes==b.passes&&a.komi2==b.komi2&&
+                        transform_board(a.n,a.board,g)==b.board&&a.history.orbit[g as usize]==b.history.orbit[0]
+                });
+                if !same{return false;}
+            }
+        }
+        covered.len()==moves.len()
+    }
+    /// Verify proof nodes against complete full-action partitions. Each
+    /// universal representative covers only independently audited members.
+    pub fn verify(&self,value:i32,proof:&crate::dag::BinaryProof<Move>,budget:usize)->bool{
+        use crate::dag::BinaryProof;
+        fn walk(q:&CaptureQuotient,v:i32,p:&BinaryProof<Move>,left:&mut usize)->bool{
+            let Some(n)=left.checked_sub(1)else{return false;};*left=n;
+            if let Some(x)=q.terminal(){return x==v&&matches!(p,BinaryProof::Leaf);}
+            let parts=q.partition();
+            if !q.audit_partition(&parts){return false;}
+            match p{
+                BinaryProof::Exists(m,child) if q.maximizing()==(v==1)=>
+                    parts.iter().any(|a|a.representative==*m)&&walk(&q.successor(m),v,child,left),
+                BinaryProof::All(es) if q.maximizing()!=(v==1)=>
+                    es.len()==parts.len()&&parts.iter().all(|a|{
+                        let mut found=es.iter().filter(|(m,_)|*m==a.representative);
+                        let Some((_,child))=found.next()else{return false;};
+                        found.next().is_none()&&walk(&q.successor(&a.representative),v,child,left)
+                    }),
+                _=>false
+            }
+        }
+        let mut left=budget;(0..=1).contains(&value)&&walk(self,value,proof,&mut left)
+    }
+}
+impl Game for CaptureQuotient{
+    type Move=Move;
+    fn score_limit(&self)->i32{1}
+    fn maximizing(&self)->bool{self.query.maximizing()}
+    fn terminal(&self)->Option<i32>{self.query.terminal().or_else(||(self.remaining==0).then_some(0))}
+    fn evaluate(&self)->i32{0}
+    fn moves(&self)->Vec<Move>{self.partition().into_iter().map(|p|p.representative).collect()}
+    fn successor(&self,m:&Move)->Self{assert!(self.remaining>0);
+        Self{query:self.query.successor(m),remaining:self.remaining-1}}
+}
+impl crate::dag::DagGame for CaptureQuotient{
+    type Key=(GoKey,usize,Color,u16);
+    fn action_key(&self)->Self::Key{(self.query.state.oriented_key(),self.query.target,self.query.defender,self.remaining)}
+    fn allocations(&self)->Vec<crate::resources::Allocation>{self.query.state.allocations()}
+    fn acquisition_priorities(&self,moves:&[Move])->Vec<i32>{crate::dag::DagGame::acquisition_priorities(&self.query,moves)}
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -745,6 +849,35 @@ mod tests{
         assert!(es.iter().any(|(m,_)|*m==Move::Pass));es.pop();
         assert!(!q.verify(1,v,&BinaryProof::All(es),100));
         assert!(d.binary_proof(0).is_none());
+    }
+    #[test] fn capture_quotient_covers_every_full_action(){
+        use crate::dag::{Dag,BinaryProof};
+        let q=CaptureQuery::new(fixture(5,&[12],&[],Color::White),12).unwrap();
+        let x=CaptureQuotient::new(q.clone(),1);
+        let parts=x.partition();assert_eq!(parts.len(),1);
+        assert_eq!(parts[0].members.len(),q.moves().len());assert!(x.audit_partition(&parts));
+        let mut broken=parts.clone();broken[0].members.pop();assert!(!x.audit_partition(&broken));
+        let mut d=Dag::new(x.clone(),1);d.refine(10000);
+        let (v,p)=d.binary_proof(100).unwrap();assert_eq!(v,0);assert!(x.verify(v,&p,100));
+        assert!(!x.verify(v,&BinaryProof::All(vec![]),100));
+        let y=CaptureQuotient::new(q,2);let parts=y.partition();
+        assert!(parts.len()<y.query.moves().len());assert!(y.audit_partition(&parts));
+        assert!(parts.iter().any(|p|p.members==vec![Move::Pass]));
+    }
+    #[test] fn capture_quotient_matches_full_reachable_small(){
+        fn walk(s:&Go,d:u8){
+            for p in 0..s.n*s.n{
+                if let Some(q)=CaptureQuery::new(s.clone(),p){
+                    for h in 1..=2{let x=CaptureQuotient::new(q.clone(),h);
+                        let want=crate::analyze(&q,h,10000).bounds;
+                        let got=crate::analyze(&x,h,10000).bounds;
+                        assert_eq!(want,got);if x.terminal().is_none(){assert!(x.audit_partition(&x.partition()));}
+                    }
+                }
+            }
+            if d>0{for m in s.moves(){walk(&s.successor(&m),d-1);}}
+        }
+        walk(&Go::new(2,0).unwrap(),4);
     }
     #[test] fn retained_frontier_weld(){
         let s=Go::new(2,1).unwrap();let exact=crate::analyze(&s,3,10000);
