@@ -4,11 +4,13 @@
 use crate::{Game,Interval,history::{HistoryChess,SearchKey},sudoku::Sudoku,go::{Go,GoKey}};
 use std::{collections::{HashMap,VecDeque},hash::Hash,mem::size_of};
 use crate::resources::{Allocation,Ledger,Usage};
+use crate::resource_graph::{GraphLedger,ResourceNode};
 pub trait DagGame:Game{
     type Key:Eq+Hash;
     fn action_key(&self)->Self::Key;
     /// Explicit stable inventory, empty only for inline-only state/key/moves.
     fn allocations(&self)->Vec<Allocation>;
+    fn resource_roots(&self)->Vec<&dyn ResourceNode>;
     fn local_payload(&self)->usize{0}
     /// Scheduling only: one integer per legal action, larger is preferred.
     fn acquisition_priorities(&self,moves:&[Self::Move])->Vec<i32>{vec![0;moves.len()]}
@@ -17,17 +19,20 @@ impl DagGame for HistoryChess{
     type Key=SearchKey;
     fn action_key(&self)->Self::Key{self.search_key()}
     fn allocations(&self)->Vec<Allocation>{HistoryChess::allocations(self)}
+    fn resource_roots(&self)->Vec<&dyn ResourceNode>{HistoryChess::resource_roots(self)}
     fn local_payload(&self)->usize{self.replay_payload()}
 }
 impl DagGame for Sudoku{
     type Key=[u8;81];
     fn action_key(&self)->Self::Key{*self.cells()}
     fn allocations(&self)->Vec<Allocation>{vec![]}
+    fn resource_roots(&self)->Vec<&dyn ResourceNode>{vec![]}
 }
 impl DagGame for Go{
     type Key=GoKey;
     fn action_key(&self)->Self::Key{self.oriented_key()}
     fn allocations(&self)->Vec<Allocation>{Go::allocations(self)}
+    fn resource_roots(&self)->Vec<&dyn ResourceNode>{Go::resource_roots(self)}
     fn acquisition_priorities(&self,moves:&[Self::Move])->Vec<i32>{self.geometry_priorities(moves)}
 }
 type Id=usize;
@@ -36,7 +41,7 @@ type Id=usize;
 struct Edge<M>{action:M,child:Option<Id>,retained:Interval,priority:i32}
 struct Node<G:DagGame>{
     state:G,depth:u16,bounds:Interval,parents:Vec<Id>,children:Option<Vec<Edge<G::Move>>>,
-    inventory:Vec<Allocation>,local_charge:usize,
+    roots:Vec<usize>,local_charge:usize,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Limits{pub nodes:usize,pub edges:usize}
@@ -52,10 +57,11 @@ pub struct DagMeter{
     pub selection_edges:u64,pub propagation_edges:u64,pub recomputed:u64,
     pub steps:u64,pub materialized:u64,pub evicted:u64,pub gc_scanned:u64,
     pub refusals:u64,pub resets:u64,pub priority_batches:u64,pub priority_actions:u64,
+    pub resource_acquire_visits:u64,pub resource_retire_visits:u64,pub resource_plan_visits:u64,pub scratch_refusals:u64,
 }
 pub struct Dag<G:DagGame>{
     nodes:Vec<Option<Node<G>>>,free:Vec<Id>,index:HashMap<(G::Key,u16),Id>,
-    root:Id,meter:DagMeter,limits:Limits,edges:usize,last_stop:Stop,geometry_order:bool,ledger:Ledger,
+    root:Id,meter:DagMeter,limits:Limits,edges:usize,last_stop:Stop,geometry_order:bool,ledger:GraphLedger,scratch_per_step:usize,
 }
 enum Demand{Expand(Id),Attach(Id,usize)}
 impl<G:DagGame> Dag<G>{
@@ -65,49 +71,56 @@ impl<G:DagGame> Dag<G>{
     }
     pub fn with_resources(state:G,depth:u16,limits:Limits,resources:ResourceConfig)->Result<Self,&'static str>{
         if limits.nodes==0{return Err("node limit must be positive");}
-        let ledger=Ledger::new(resources.payload_cap,resources.external_reserved)?;
-        let mut d=Self{nodes:vec![],free:vec![],index:HashMap::new(),root:0,meter:DagMeter::default(),limits,edges:0,last_stop:Stop::Budget,geometry_order:false,ledger};
-        let (local,inventory)=Self::inventory(&state)?;
-        d.root=d.insert(state,depth,local,inventory)?;Ok(d)
+        let ledger=GraphLedger::new(resources.payload_cap,resources.external_reserved)?;
+        let mut d=Self{nodes:vec![],free:vec![],index:HashMap::new(),root:0,meter:DagMeter::default(),limits,edges:0,last_stop:Stop::Budget,geometry_order:false,ledger,scratch_per_step:0};
+        let local=Self::local_charge(&state);
+        d.root=d.insert(state,depth,local)?;Ok(d)
     }
     pub fn payload(&self)->Usage{self.ledger.usage()}
     pub fn payload_cap(&self)->usize{self.ledger.cap()}
-    pub fn shared_objects(&self)->usize{self.ledger.shared_objects()}
+    pub fn shared_objects(&self)->usize{self.ledger.objects()}
+    pub fn configure_scratch(&mut self,bytes:usize){self.scratch_per_step=bytes;}
+    pub fn scratch_reserved(&self)->usize{self.ledger.scratch()}
     /// Expensive diagnostic: rebuild ownership from actual live state payloads.
     /// No call in the hot acquisition path.
     pub fn audit_payload(&self)->Result<(),&'static str>{
-        let mut audit=Ledger::new(self.ledger.cap(),self.payload().reserved)?;
-        let mut edges=0usize;
+        let mut audit=GraphLedger::new(self.ledger.cap(),self.payload().reserved)?;
+        let mut union=std::collections::BTreeMap::new();let mut edges=0usize;
         for n in self.nodes.iter().flatten(){
-            let actual=Ledger::canonical(n.state.allocations())?;
-            if actual!=n.inventory{return Err("changed allocation inventory");}
-            audit.add(n.local_charge,&actual)?;
+            let roots=n.state.resource_roots();
+            if roots.iter().map(|r|r.allocation().address).collect::<Vec<_>>()!=n.roots{return Err("changed resource roots");}
+            audit.add(n.local_charge,&roots)?;
+            for a in Ledger::canonical(n.state.allocations())?{
+                if let Some(old)=union.insert(a.address,a.bytes){if old!=a.bytes{return Err("conflicting payload size");}}
+            }
             edges+=n.children.as_ref().map_or(0,Vec::len);
         }
         if edges!=self.edges{return Err("edge count mismatch");}
         audit.add(Self::edge_charge(edges),&[])?;
-        if !audit.same_live(&self.ledger){return Err("payload ledger mismatch");}Ok(())
+        if !audit.same_live(&self.ledger)||union.len()!=self.shared_objects()||
+            union.values().sum::<usize>()!=self.payload().shared{return Err("payload ledger mismatch");}Ok(())
     }
     pub fn reserve_external(&mut self,bytes:usize)->Result<(),&'static str>{self.ledger.set_reserved(bytes)}
-    fn inventory(state:&G)->Result<(usize,Vec<Allocation>),&'static str>{
-        let a=Ledger::canonical(state.allocations())?;
-        let local=size_of::<Option<Node<G>>>().saturating_add(size_of::<((G::Key,u16),Id)>())
+    fn local_charge(state:&G)->usize{
+        size_of::<Option<Node<G>>>().saturating_add(size_of::<((G::Key,u16),Id)>())
             .saturating_add(size_of::<Id>()).saturating_add(state.local_payload())
-            .saturating_add(a.capacity().saturating_mul(size_of::<Allocation>()));
-        Ok((local,a))
+            .saturating_add(state.resource_roots().len().saturating_mul(size_of::<usize>()))
     }
     fn edge_charge(n:usize)->usize{n.saturating_mul(size_of::<Edge<G::Move>>()+size_of::<Id>())}
     fn retire_charge(&mut self,n:&Node<G>){
-        self.ledger.remove(n.local_charge,&n.inventory);
+        self.meter.resource_retire_visits+=self.ledger.remove(n.local_charge,&n.roots) as u64;
         self.ledger.remove(Self::edge_charge(n.children.as_ref().map_or(0,Vec::len)),&[]);
     }
     fn n(&self,id:Id)->&Node<G>{self.nodes[id].as_ref().expect("live node")}
     fn nmut(&mut self,id:Id)->&mut Node<G>{self.nodes[id].as_mut().expect("live node")}
-    fn insert(&mut self,state:G,depth:u16,local_charge:usize,inventory:Vec<Allocation>)->Result<Id,&'static str>{
-        self.ledger.add(local_charge,&inventory)?;
+    fn insert(&mut self,state:G,depth:u16,local_charge:usize)->Result<Id,&'static str>{
+        let resource_roots=state.resource_roots();
+        let roots=resource_roots.iter().map(|r|r.allocation().address).collect();
+        self.meter.resource_acquire_visits+=self.ledger.add(local_charge,&resource_roots)? as u64;
+        drop(resource_roots);
         let key=(state.action_key(),depth);
         let bounds=Interval::unknown(state.score_limit());
-        let node=Node{state,depth,bounds,parents:vec![],children:None,inventory,local_charge};
+        let node=Node{state,depth,bounds,parents:vec![],children:None,roots,local_charge};
         let id=if let Some(id)=self.free.pop(){self.nodes[id]=Some(node);id}
         else{let id=self.nodes.len();self.nodes.push(Some(node));id};
         assert!(self.index.insert(key,id).is_none());Ok(id)
@@ -164,9 +177,12 @@ impl<G:DagGame> Dag<G>{
         let e=es.iter().find(|e|{
             let b=self.edge_bounds(e);b.is_exact()&&b.lower()==expected
         })?;
-        let state=n.state.successor(&e.action);let depth=n.depth-1;
-        self.meter.steps+=1;self.meter.materialized+=1;
-        if self.reroot(state,depth).is_err(){self.last_stop=Stop::Payload;return None;}
+        let depth=n.depth-1;let action=e.action.clone();
+        self.meter.steps+=1;
+        if self.ledger.begin_scratch(self.scratch_per_step).is_err(){self.meter.scratch_refusals+=1;self.last_stop=Stop::Payload;return None;}
+        let state=self.n(self.root).state.successor(&action);self.meter.materialized+=1;
+        let result=self.reroot(state,depth);self.ledger.end_scratch();
+        if result.is_err(){self.last_stop=Stop::Payload;return None;}
         assert!(self.bounds().lower()<=expected&&expected<=self.bounds().upper());
         Some(expected)
     }
@@ -234,9 +250,14 @@ impl<G:DagGame> Dag<G>{
         }
         self.index.remove(&(n.state.action_key(),n.depth));self.free.push(id);self.meter.evicted+=1;
     }
-    fn room(&mut self,nodes:usize,edges:usize,local:usize,inventory:&[Allocation])->bool{
+    fn room(&mut self,nodes:usize,edges:usize,local:usize,roots:&[&dyn ResourceNode])->bool{
         let logical=|d:&Self|nodes<=d.limits.nodes-d.resident_nodes()&&edges<=d.limits.edges-d.edges;
-        let fits=|d:&Self|logical(d)&&d.ledger.can_add(local,inventory);
+        let fits=|d:&mut Self|{
+            if !logical(d){return false;}
+            let Ok(p)=d.ledger.plan(roots)else{return false;};
+            d.meter.resource_plan_visits+=p.visited as u64;
+            d.ledger.can_commit(local,&p)
+        };
         if fits(self){return true;}
         self.collect();
         while !fits(self){
@@ -251,15 +272,21 @@ impl<G:DagGame> Dag<G>{
     }
     pub fn reroot(&mut self,state:G,depth:u16)->Result<(),&'static str>{
         if let Some(id)=self.lookup(&state,depth){self.root=id;self.last_stop=Stop::Budget;return Ok(());}
-        let (local,inventory)=Self::inventory(&state)?;
-        let empty=Ledger::new(self.ledger.cap(),self.ledger.usage().reserved)?;
-        if !empty.can_add(local,&inventory){return Err("new root exceeds payload cap");}
-        if self.resident_nodes()==self.limits.nodes||!self.ledger.can_add(local,&inventory){
+        let local=Self::local_charge(&state);let roots=state.resource_roots();
+        let p=self.ledger.plan(&roots)?;
+        self.meter.resource_plan_visits+=p.visited as u64;
+        if self.resident_nodes()==self.limits.nodes||!self.ledger.can_commit(local,&p){
+            // Full standalone traversal only when pressure requires reset.
+            let mut empty=GraphLedger::new(self.ledger.cap(),self.ledger.usage().reserved)?;
+            empty.begin_scratch(self.ledger.scratch())?;
+            let p=empty.plan(&roots)?;self.meter.resource_plan_visits+=p.visited as u64;
+            if !empty.can_commit(local,&p){return Err("new root exceeds payload cap");}
             self.meter.evicted+=self.resident_nodes() as u64;self.meter.resets+=1;
             for id in 0..self.nodes.len(){if let Some(n)=self.nodes[id].take(){self.retire_charge(&n);}}
             self.nodes=Vec::new();self.free=Vec::new();self.index=HashMap::new();self.edges=0;
         }
-        self.root=self.insert(state,depth,local,inventory)?;
+        drop(roots);
+        self.root=self.insert(state,depth,local)?;
         self.last_stop=Stop::Budget;Ok(())
     }
     fn expand(&mut self,id:Id)->bool{
@@ -291,9 +318,9 @@ impl<G:DagGame> Dag<G>{
         assert_eq!(state.score_limit(),n.state.score_limit());self.meter.materialized+=1;
         let c=if let Some(c)=self.lookup(&state,depth){c}
             else{
-                let Ok((local,inventory))=Self::inventory(&state)else{self.last_stop=Stop::Payload;return false;};
-                if !self.room(1,0,local,&inventory){return false;}
-                self.insert(state,depth,local,inventory).expect("admitted node payload")
+                let local=Self::local_charge(&state);let roots=state.resource_roots();
+                if !self.room(1,0,local,&roots){return false;}
+                drop(roots);self.insert(state,depth,local).expect("admitted node payload")
             };
         if !self.n(c).parents.contains(&id){self.nmut(c).parents.push(id);}
         self.nmut(id).children.as_mut().unwrap()[i].child=Some(c);
@@ -304,7 +331,11 @@ impl<G:DagGame> Dag<G>{
         for _ in 0..additional_steps{
             let Some(d)=self.select()else{self.last_stop=Stop::Exact;return self.last_stop;};
             self.meter.steps+=1;
+            if self.ledger.begin_scratch(self.scratch_per_step).is_err(){
+                self.meter.scratch_refusals+=1;self.meter.refusals+=1;self.last_stop=Stop::Payload;return self.last_stop;
+            }
             let ok=match d{Demand::Expand(id)=>self.expand(id),Demand::Attach(id,i)=>self.attach(id,i)};
+            self.ledger.end_scratch();
             if !ok{self.meter.refusals+=1;return self.last_stop;}
         }
         if self.bounds().is_exact(){self.last_stop=Stop::Exact;}self.last_stop
@@ -387,7 +418,7 @@ impl Dag<Go>{
             self.free.capacity()*size_of::<Id>();
         let mut shared_go=0;
         for n in self.nodes.iter().flatten(){
-            arena+=n.parents.capacity()*size_of::<Id>()+n.inventory.capacity()*size_of::<Allocation>();
+            arena+=n.parents.capacity()*size_of::<Id>()+n.roots.capacity()*size_of::<usize>();
             if let Some(es)=&n.children{arena+=es.capacity()*size_of::<Edge<crate::go::Move>>();}
             shared_go+=n.state.shared_payload(&mut seen);
         }
@@ -411,6 +442,7 @@ mod tests{
         type Key=(u8,i32,i32);
         fn action_key(&self)->Self::Key{(self.0,self.1,self.2)}
         fn allocations(&self)->Vec<Allocation>{vec![]}
+    fn resource_roots(&self)->Vec<&dyn ResourceNode>{vec![]}
     }
     #[test]fn shared_diamond_propagates_and_reuses(){
         for a in -3..=3{for b in -3..=3{
