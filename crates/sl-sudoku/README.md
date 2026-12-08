@@ -1,5 +1,10 @@
 # DASHI Sudoku native reference engine
 
+## Non-backtracking coefficient terminal
+
+`solve_transfer` uses deterministic singleton contraction and fixed-layer squarefree coefficient propagation, never speculative fallback. Count, distinct witnesses and full support are carried together, with reverse-order replay. `verify_transfer_support` reconstructs original clues from DSCP tag 6 and rejects speculative branch/legacy band support claims. `TransferSession` retains two verified exact relations per band across revisions; changed local keys recompile. `character_count` is the rank-compressed exact Walsh coefficient/marginal consumer; requires fixed full occupancy degree, rank <=20 and checked i128 arithmetic. Refusal yields no result. It does not produce a multiple-witness wire. Runner includes both and cold/warm session costs. Independent JS controls: 512 exact transfer count/support comparisons, 126/128 paid exact direct-character comparisons, hard 9x9 unique/81 support via transfer; hard direct rank 97 refuses. All native tests and cache measurements source-written only. See [new controlling P0](https://github.com/chboishabba/dashi_agda/blob/agent/dashi-sudoku-exact-cover-20261208/Docs/roadmaps/SudokuNonBacktrackingTransferP0.md). No speed or uniform polynomial result.
+
+
 ## Whole-system controlling P0
 
 See [dashi_agda #1583 whole geometry roadmap](https://github.com/chboishabba/dashi_agda/blob/agent/dashi-sudoku-exact-cover-20261208/Docs/roadmaps/SudokuWholeGeometryP0.md).
