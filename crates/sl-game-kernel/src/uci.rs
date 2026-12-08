@@ -45,7 +45,7 @@ fn position(words:&[&str])->Result<HistoryChess,String>{
     Ok(s)
 }
 fn line(s:&str){let mut out=io::stdout().lock();let _=writeln!(out,"{s}");let _=out.flush();}
-fn search(state:HistoryChess,g:Go,cancel:Arc<AtomicBool>,limits:Limits,resources:ResourceConfig,scratch:usize){
+fn search(state:HistoryChess,g:Go,cancel:Arc<AtomicBool>,limits:Limits,resources:ResourceConfig,scratch:usize,proof_scans:usize){
     let max=state.maximizing();let source=GeometryChess::new(state);
     // Fallback is legal, never advertised as a certified minimax decision.
     let mut best=source.moves().into_iter().find_map(|m|if let Action::Move(m)=m{Some(m)}else{None});
@@ -53,7 +53,7 @@ fn search(state:HistoryChess,g:Go,cancel:Arc<AtomicBool>,limits:Limits,resources
     let mut d=match Dag::with_resources(source.clone(),1,limits,resources){
         Ok(d)=>d,Err(e)=>{line(&format!("info string resource refusal: {e}"));line(&format!("bestmove {}",best.unwrap()));return;}
     };
-    d.configure_scratch(scratch);let start=Instant::now();
+    d.configure_scratch(scratch);d.configure_proof_order(proof_scans);let start=Instant::now();
     let done=|d:&Dag<GeometryChess>|cancel.load(Ordering::Acquire)||d.meter().steps>=g.steps||
         g.time.is_some_and(|t|start.elapsed()>=t);
     for depth in 1..=g.depth{
@@ -92,7 +92,7 @@ struct Worker{cancel:Arc<AtomicBool>,join:JoinHandle<()>}
 fn stop(worker:&mut Option<Worker>){
     if let Some(w)=worker.take(){w.cancel.store(true,Ordering::Release);if w.join.join().is_err(){line("info string search worker failed");}}
 }
-pub fn run(limits:Limits,mut resources:ResourceConfig,scratch:usize)->Result<(),String>{
+pub fn run(limits:Limits,mut resources:ResourceConfig,scratch:usize,proof_scans:usize)->Result<(),String>{
     let mut state=HistoryChess::start();let mut worker=None;
     for input in io::stdin().lock().lines(){
         let input=input.map_err(|e|e.to_string())?;let words:Vec<_>=input.split_whitespace().collect();
@@ -113,7 +113,7 @@ pub fn run(limits:Limits,mut resources:ResourceConfig,scratch:usize)->Result<(),
             }}
             Some("go")=>{stop(&mut worker);match parse_go(&words[1..],state.maximizing()){
                 Ok(g)=>{let cancel=Arc::new(AtomicBool::new(false));let c=cancel.clone();let s=state.clone();
-                    worker=Some(Worker{cancel,join:thread::spawn(move||search(s,g,c,limits,resources,scratch))});}
+                    worker=Some(Worker{cancel,join:thread::spawn(move||search(s,g,c,limits,resources,scratch,proof_scans))});}
                 Err(e)=>line(&format!("info string go refused: {e}")),
             }}
             Some("stop")=>stop(&mut worker),
