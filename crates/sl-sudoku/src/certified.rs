@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 pub mod band;
 pub mod transfer;
 pub mod character;
+pub mod regional;
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub enum Node {
@@ -15,6 +16,7 @@ pub enum Node {
     Contract { certificate:super::conditional::LiteralCertificate, child:usize },
     Band(band::BandProof),
     Transfer(band::BandProof),
+    Regional(band::BandProof),
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct Proof { pub nodes:Vec<Node>, pub root:usize }
@@ -27,6 +29,7 @@ pub struct Work {
     pub transfer_factor_slots:u64,pub transfer_layers:u64,pub transfer_transitions:u64,
     pub transfer_accepted:u64,pub transfer_merges:u64,pub transfer_peak_states:u64,pub transfer_keys:u64,pub transfer_replay_keys:u64,
     pub transfer_cache_slots:u64,pub transfer_cache_hits:u64,pub transfer_cache_misses:u64,pub transfer_cache_evictions:u64,
+    pub regional_box_keys:u64,pub regional_line_checks:u64,pub regional_filter_slots:u64,pub regional_removed:u64,pub regional_passes:u64,pub regional_products:u64,
     pub conditional:super::conditional::ConditionalWork,
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
@@ -340,6 +343,7 @@ impl Receiver<'_>{
             },
             Node::Band(p)=>band::replay(self.t,&s,self.order,&p,&mut self.left,&mut self.work)?,
             Node::Transfer(p)=>transfer::replay(self.t,&s,self.order,&p,&mut self.left,&mut self.work)?.0,
+            Node::Regional(p)=>regional::replay(self.t,&s,self.order,&p,&mut self.left,&mut self.work)?.0,
             Node::Contract{certificate,child}=>{
                 if child>=id||!super::conditional::replay(self.t,&s.live,&s.uncovered,&certificate,&mut self.work.conditional){return None;}
                 if certificate.assumed{
@@ -406,8 +410,8 @@ impl Proof{
                     out.push(3);put(&mut out,parts.len())?;
                     for (qs,c) in parts{put(&mut out,qs.len())?;for &q in qs{put(&mut out,q)?;}put(&mut out,*c)?;}
                 }
-                Node::Band(p)|Node::Transfer(p)=>{
-                    out.push(if matches!(node,Node::Transfer(_)){6}else{5});put(&mut out,p.tables.len())?;
+                Node::Band(p)|Node::Transfer(p)|Node::Regional(p)=>{
+                    out.push(match node{Node::Regional(_)=>7,Node::Transfer(_)=>6,_=>5});put(&mut out,p.tables.len())?;
                     for table in &p.tables{
                         put(&mut out,table.len())?;
                         for (&key,ws) in table{
@@ -454,7 +458,7 @@ impl Proof{
                     }
                     Node::Split{parts}
                 }
-                tag @ (5|6)=>{
+                tag @ (5|6|7)=>{
                     let n=r.len(3,4)?;let mut tables=Vec::with_capacity(n);
                     for _ in 0..n{
                         let k=r.len(100_000,20)?;let mut table=band::Table::new();
@@ -470,7 +474,7 @@ impl Proof{
                         }
                         tables.push(table);
                     }
-                    if tag==6{Node::Transfer(band::BandProof{tables})}else{Node::Band(band::BandProof{tables})}
+                    match tag{7=>Node::Regional(band::BandProof{tables}),6=>Node::Transfer(band::BandProof{tables}),_=>Node::Band(band::BandProof{tables})}
                 }
                 4=>{
                     let child=r.u()?;if child>=id{return None;}
