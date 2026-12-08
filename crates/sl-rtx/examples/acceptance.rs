@@ -11,6 +11,7 @@ fn report(label:&str,c:Camera,s:&Scene,f:&Frame,v:&ResidentView,w:Work,elapsed:D
     println!("{label}: sparse+view_us={} dense_us={} primitive_tests={}/{} support_tests={} scene_records={} nodes={} writes={} patch_pixels={} transported={} reused={} reacquired={}",
         elapsed.as_micros(),dense_elapsed.as_micros(),w.ray_tests,dw.ray_tests,w.support_tests,
         w.scene_records,w.nodes,w.pixel_writes,patched,w.transported_pixels,w.winner_reuses,w.winner_reacquisitions);
+    println!("  index_tests={} indexed_tiles={} index_fallbacks={} coarse_tests={} coarse_tiles={} coarse_pixels={}",w.index_tests,w.indexed_tiles,w.index_fallbacks,w.coarse_tests,w.coarse_tiles,w.coarse_pixels);
 }
 fn main(){
     let mut c=Camera{origin:[0;3],focal:320,cx:160,cy:100,width:320,height:200};
