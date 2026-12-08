@@ -207,11 +207,12 @@ impl Game for HistoryChess{
     fn moves(&self)->Vec<Action>{
         if self.end().is_some(){return vec![];}
         let mut out=Vec::new();
-        if self.claim_condition(){out.push(Action::ClaimNow);}
+        let claim_now=self.claim_condition();
+        if claim_now{out.push(Action::ClaimNow);}
+        let intended_possible=!claim_now&&(self.halfmove>=99||self.counts.has_repeat());
         for m in MoveGen::new_legal(&self.board){
             out.push(Action::Move(m));
-            if !self.claim_condition() && (self.halfmove>=99 ||
-                self.history.len>=4) && {let (_,p,half)=self.move_effect(m);self.claim_by(&p,half)}{
+            if intended_possible && {let (_,p,half)=self.move_effect(m);self.claim_by(&p,half)}{
                 out.push(Action::ClaimByMove(m));
             }
         }
