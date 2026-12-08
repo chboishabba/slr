@@ -5,16 +5,18 @@ use crate::history::PositionKey;
 use std::{cmp::Ordering,hash::{Hash,Hasher},sync::Arc};
 type Link=Option<Arc<Node>>;
 #[derive(Debug)]
-struct Node{key:PositionKey,count:u32,left:Link,right:Link,height:u16,len:usize,digest:u64}
+struct Node{key:PositionKey,count:u32,left:Link,right:Link,height:u16,len:usize,digest:u64,max_count:u32}
 fn h(t:&Link)->u16{t.as_ref().map_or(0,|n|n.height)}
 fn len(t:&Link)->usize{t.as_ref().map_or(0,|n|n.len)}
 fn digest(t:&Link)->u64{t.as_ref().map_or(0,|n|n.digest)}
 fn entry_digest(key:&PositionKey,count:u32)->u64{
     let mut h=std::collections::hash_map::DefaultHasher::new();key.hash(&mut h);count.hash(&mut h);h.finish()
 }
+fn max_count(t:&Link)->u32{t.as_ref().map_or(0,|n|n.max_count)}
 fn make(key:PositionKey,count:u32,left:Link,right:Link)->Arc<Node>{
+    let max_count=count.max(max_count(&left)).max(max_count(&right));
     let digest=entry_digest(&key,count)^digest(&left)^digest(&right);
-    Arc::new(Node{key,count,digest,height:1+h(&left).max(h(&right)),
+    Arc::new(Node{key,count,digest,max_count,height:1+h(&left).max(h(&right)),
         len:1+len(&left)+len(&right),left,right})
 }
 fn balanced(key:PositionKey,count:u32,left:Link,right:Link)->Arc<Node>{
@@ -64,6 +66,7 @@ impl crate::resource_graph::ResourceNode for Node{
 }
 impl Counts{
     pub(crate) fn increment(&self,key:&PositionKey)->Self{Self(Some(increment(&self.0,key)))}
+    pub(crate) fn has_repeat(&self)->bool{max_count(&self.0)>=2}
     pub(crate) fn get(&self,key:&PositionKey)->u32{
         let mut t=self.0.as_deref();
         while let Some(n)=t{match key.cmp(&n.key){
@@ -116,6 +119,7 @@ mod tests{
             assert_eq!(n.height,1+h(&n.left).max(h(&n.right)));
             assert_eq!(n.len,1+len(&n.left)+len(&n.right));
             assert_eq!(n.digest,entry_digest(&n.key,n.count)^digest(&n.left)^digest(&n.right));
+            assert_eq!(n.max_count,n.count.max(max_count(&n.left)).max(max_count(&n.right)));
             check(&n.left,min,Some(&n.key));check(&n.right,Some(&n.key),max);
         }
     }
