@@ -83,7 +83,9 @@ impl DenseGo{
     fn cut(&self,t:usize,k:u8,h:u16,work:&mut Work)->Option<Option<i32>>{
         if let Some(v)=self.terminal(t,k,h){return Some(Some(v));}
         work.charge(self.cells.len())?;
-        let (_,free)=self.group_at(t)?;let attacks=turns(self.turn,h,other(k));
+        let (stones,free)=self.group_at(t)?;
+        if free.iter().filter(|&&p|adj(self.n,p).all(|q|stones.contains(&q))).take(2).count()==2{return Some(Some(0));}
+        let attacks=turns(self.turn,h,other(k));
         if free.len()>attacks||attacks==0{return Some(Some(0));}
         if self.turn!=k{
             if free.len()==1{
