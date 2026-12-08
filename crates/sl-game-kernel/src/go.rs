@@ -123,6 +123,27 @@ impl Seen{
             }
         }
     }
+    /// Filter a canonical Patricia tree, retaining unchanged allocations.
+    fn filter(root:&Arc<Self>,keep:&impl Fn(Board)->bool)->Option<Arc<Self>>{
+        match root.as_ref(){
+            Self::Leaf(b)=>keep(*b).then(||root.clone()),
+            Self::Fork{bit,zero,one}=>match(Self::filter(zero,keep),Self::filter(one,keep)){
+                (None,None)=>None,(Some(z),None)=>Some(z),(None,Some(o))=>Some(o),
+                (Some(z),Some(o))=>if Arc::ptr_eq(&z,zero)&&Arc::ptr_eq(&o,one){Some(root.clone())}
+                    else{Some(Arc::new(Self::Fork{bit:*bit,zero:z,one:o}))}
+            }
+        }
+    }
+    fn each(&self,f:&mut impl FnMut(Board)){match self{
+        Self::Leaf(b)=>f(*b),Self::Fork{zero,one,..}=>{zero.each(f);one.each(f);}
+    }}
+    fn size(&self)->usize{match self{Self::Leaf(_)=>1,Self::Fork{zero,one,..}=>zero.size()+one.size()}}
+    fn transformed(&self,n:usize,g:u8)->Arc<Self>{
+        let mut out:Option<Arc<Self>>=None;
+        self.each(&mut |b|{let b=transform_board(n,b,g);out=Some(match out.take(){
+            Some(root)=>Self::insert(&root,b),None=>Arc::new(Self::Leaf(b))
+        });});out.expect("nonempty history")
+    }
     #[cfg(test)]
     fn collect(&self,out:&mut Vec<Board>){match self{
         Self::Leaf(b)=>out.push(*b),Self::Fork{zero,one,..}=>{zero.collect(out);one.collect(out);}
@@ -578,16 +599,30 @@ impl crate::dag::DagGame for CaptureQuery{
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 enum CaptureClass{Final(i32),Orbit(usize)}
 #[derive(Clone,Debug)]
-pub struct CaptureQuotient{query:CaptureQuery,remaining:u16}
+pub struct CaptureQuotient{query:CaptureQuery,remaining:u16,relevant:Arc<Seen>}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct CapturePartition{pub representative:Move,pub members:Vec<Move>}
 impl CaptureQuotient{
-    pub fn new(query:CaptureQuery,remaining:u16)->Self{Self{query,remaining}}
+    fn turns(turn:Color,h:u16,c:Color)->i32{
+        i32::from(h/2)+i32::from(h%2==1&&turn==c)
+    }
+    fn project(root:&Arc<Seen>,s:&Go,h:u16)->Arc<Seen>{
+        let black=Self::turns(s.turn,h,Color::Black);let white=Self::turns(s.turn,h,Color::White);
+        Seen::filter(root,&|b|b.black.minus(s.board.black).count()<=black &&
+            b.white.minus(s.board.white).count()<=white).expect("current board retained")
+    }
+    pub fn new(query:CaptureQuery,remaining:u16)->Self{
+        let relevant=Self::project(&query.state.history.orbit[0],&query.state,remaining);
+        Self{query,remaining,relevant}
+    }
+    pub fn history_counts(&self)->(usize,usize){
+        (self.query.state.history.orbit[0].size(),self.relevant.size())
+    }
     fn stabilizer(&self)->Vec<u8>{
         let s=&self.query.state;
         (0..8).filter(|&g|transform_point(s.n,self.query.target,g)==self.query.target &&
             transform_board(s.n,s.board,g)==s.board &&
-            s.history.orbit[g as usize]==s.history.orbit[0]).collect()
+            (g==0||self.relevant.transformed(s.n,g)==self.relevant)).collect()
     }
     fn class(&self,m:Move,captured:Bits,stab:&[u8])->CaptureClass{
         let s=&self.query.state;
@@ -631,7 +666,7 @@ impl CaptureQuotient{
                 let same=stab.iter().any(|&g|{
                     let mapped=match part.representative{Move::Pass=>Move::Pass,Move::Place(p)=>Move::Place(transform_point(a.n,p,g))};
                     mapped==*m&&a.turn==b.turn&&a.passes==b.passes&&a.komi2==b.komi2&&
-                        transform_board(a.n,a.board,g)==b.board&&a.history.orbit[g as usize]==b.history.orbit[0]
+                        transform_board(a.n,a.board,g)==b.board&&rep.relevant.transformed(a.n,g)==child.relevant
                 });
                 if !same{return false;}
             }
@@ -670,13 +705,28 @@ impl Game for CaptureQuotient{
     fn evaluate(&self)->i32{0}
     fn moves(&self)->Vec<Move>{self.partition().into_iter().map(|p|p.representative).collect()}
     fn successor(&self,m:&Move)->Self{assert!(self.remaining>0);
-        Self{query:self.query.successor(m),remaining:self.remaining-1}}
+        let query=self.query.successor(m);let remaining=self.remaining-1;
+        let root=match m{Move::Pass=>self.relevant.clone(),Move::Place(_)=>Seen::insert(&self.relevant,query.state.board)};
+        let relevant=Self::project(&root,&query.state,remaining);
+        Self{query,remaining,relevant}}
 }
 impl crate::dag::DagGame for CaptureQuotient{
     type Key=(GoKey,usize,Color,u16);
-    fn action_key(&self)->Self::Key{(self.query.state.oriented_key(),self.query.target,self.query.defender,self.remaining)}
-    fn allocations(&self)->Vec<crate::resources::Allocation>{self.query.state.allocations()}
-    fn resource_roots(&self)->Vec<&dyn ResourceNode>{self.query.state.resource_roots()}
+    fn action_key(&self)->Self::Key{
+        let mut key=self.query.state.oriented_key();key.seen=self.relevant.clone();
+        (key,self.query.target,self.query.defender,self.remaining)
+    }
+    fn allocations(&self)->Vec<crate::resources::Allocation>{
+        let mut out=self.query.state.allocations();let mut seen:std::collections::HashSet<_>=out.iter().map(|a|a.address).collect();
+        fn add(t:&Seen,out:&mut Vec<Allocation>,seen:&mut std::collections::HashSet<usize>){
+            let a=t.allocation();if !seen.insert(a.address){return;}out.push(a);
+            if let Seen::Fork{zero,one,..}=t{add(zero,out,seen);add(one,out,seen);}
+        }
+        add(&self.relevant,&mut out,&mut seen);out
+    }
+    fn resource_roots(&self)->Vec<&dyn ResourceNode>{
+        let mut out=self.query.state.resource_roots();out.push(self.relevant.as_ref());out
+    }
     fn acquisition_priorities(&self,moves:&[Move])->Vec<i32>{crate::dag::DagGame::acquisition_priorities(&self.query,moves)}
 }
 
@@ -903,6 +953,24 @@ mod tests{
         assert_eq!(x.successor(&Move::Place(8)).terminal(),None);
         let parts=x.partition();
         assert!(!parts.iter().any(|p|p.members.contains(&Move::Pass)&&p.members.contains(&Move::Place(8))));
+    }
+    #[test] fn projected_history_is_incremental_and_reopens_by_horizon(){
+        use crate::dag::DagGame;
+        fn walk(s:&Go,d:u8){
+            for p in 0..s.n*s.n{if let Some(q)=CaptureQuery::new(s.clone(),p){
+                for h in 0..=3{
+                    let x=CaptureQuotient::new(q.clone(),h);
+                    let (full,retained)=x.history_counts();assert!(retained<=full);
+                    if h==0||x.terminal().is_some(){continue;}
+                    for m in x.query.moves(){
+                        let y=x.successor(&m);let fresh=CaptureQuotient::new(y.query.clone(),h-1);
+                        assert_eq!(y.action_key(),fresh.action_key());
+                    }
+                }
+            }}
+            if d>0{for m in s.moves(){walk(&s.successor(&m),d-1);}}
+        }
+        walk(&Go::new(2,0).unwrap(),4);
     }
     #[test] fn capture_quotient_matches_full_reachable_small(){
         fn walk(s:&Go,d:u8){
