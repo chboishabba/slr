@@ -73,6 +73,11 @@ impl GoProof{
             ProofMode::Quotient=>CaptureQuotient::new(q,self.depth).verify(self.value,&self.tree,MAX_NODES)
         }
     }
+    pub fn verify_independent(&self,work_limit:usize)->crate::go_oracle::Audit{
+        if !self.valid_header(){return crate::go_oracle::Audit::Rejected;}
+        crate::go_oracle::verify(self.size,self.komi2,&self.log,self.target,self.depth,self.value,
+            &self.tree,self.mode==ProofMode::Quotient,work_limit)
+    }
     pub fn write<W:Write>(&self,w:&mut W)->io::Result<()>{
         if !self.valid_header(){return Err(invalid("proof header"));}
         w.write_all(b"DGP1")?;w.write_all(&[match self.mode{ProofMode::Full=>0,ProofMode::Quotient=>1},self.size as u8])?;
@@ -121,7 +126,9 @@ mod tests{
             Limits::default(),ResourceConfig::default(),0).unwrap();
         assert_eq!(p.value,0);let mut bytes=vec![];p.write(&mut bytes).unwrap();
         let mut r=bytes.as_slice();let mut x=GoProof::read(&mut r).unwrap();assert!(r.is_empty());assert!(x.verify());
-        x.value=1;assert!(!x.verify());
+        assert_eq!(x.verify_independent(100000),crate::go_oracle::Audit::Accepted);
+        assert_eq!(x.verify_independent(0),crate::go_oracle::Audit::WorkLimit);
+        x.value=1;assert!(!x.verify());assert_eq!(x.verify_independent(100000),crate::go_oracle::Audit::Rejected);
         assert!(GoProof::read(&mut &bytes[..bytes.len()-1]).is_err());
         bytes[4]=5;assert!(GoProof::read(&mut bytes.as_slice()).is_err());
     }
