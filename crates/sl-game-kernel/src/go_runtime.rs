@@ -1,7 +1,7 @@
 //! Resident Go session, exact move-log wire transport and ticketed renderer
 //! staging. DGC1 checkpoints reconstruct from the empty board; DGG1 events
 //! are checked by native rules at the receiver. No parallel rules engine.
-use crate::{Game,dag::{Dag,Limits,ResourceConfig,Stop},go::{Go,Move},go_spectral::StrategicGo,render_stage::{Staging,Ticket}};
+use crate::{Game,dag::{Dag,Limits,ResourceConfig,Stop},go::{Go,GoKey,Move},go_spectral::StrategicGo,render_stage::{Staging,Ticket}};
 use std::io::{self,Read,Write};
 const MAX_MOVES:usize=16384;
 const CHECKPOINT_HEADER:usize=37;
@@ -55,6 +55,8 @@ impl GoRuntime{
     pub fn new(n:usize,k:i32,stream:[u8;16],depth:u16,limits:Limits,
         mut resources:ResourceConfig,max_moves:usize)->Result<Self,String>{
         if !(1..=MAX_MOVES).contains(&max_moves)||depth==0{return Err("invalid Go session limits".into());}
+        let minimum=max_moves.checked_mul(std::mem::size_of::<Move>()).and_then(|n|n.checked_add(resources.external_reserved)).ok_or("log reservation overflow")?;
+        if minimum>resources.payload_cap{return Err("log reservation exceeds payload cap".into());}
         let mut log=Vec::new();log.try_reserve_exact(max_moves).map_err(|e|e.to_string())?;
         resources.external_reserved=resources.external_reserved.checked_add(log.capacity()*std::mem::size_of::<Move>()).ok_or("log reservation overflow")?;
         let state=Go::new(n,k).map_err(|e|format!("{e:?}"))?;
@@ -68,21 +70,22 @@ impl GoRuntime{
     pub fn seq(&self)->u64{self.seq}
     pub fn refine(&mut self,steps:u64)->Stop{self.dag.refine(steps)}
     pub fn configure_scratch(&mut self,bytes:usize){self.dag.configure_scratch(bytes);}
+    pub(crate) fn set_payload_cap(&mut self,cap:usize)->Result<(),String>{self.dag.set_payload_cap(cap).map_err(str::to_owned)}
     pub fn apply(&mut self,action:GoAction)->Result<GoEvent,String>{
         let seq=self.seq.checked_add(1).ok_or("Go sequence overflow")?;
-        let next=match action{
+        let log=&self.log;let k=self.komi2;let cap=self.max_moves;
+        // Admission precedes construction and publication; undo replay
+        // and proposed successor are both under the declared scratch.
+        self.dag.reroot_from(self.depth,|root|match action{
             GoAction::Play(m)=>{
-                if self.log.len()==self.max_moves{return Err("move log capacity".into());}
-                self.dag.root_state().try_play(m).map_err(|e|format!("{e:?}"))?
+                if log.len()==cap{return Err("move log capacity".into());}
+                root.try_play(m).map_err(|e|format!("{e:?}"))
             }
             GoAction::Undo=>{
-                let end=self.log.len().checked_sub(1).ok_or("cannot undo initial board")?;
-                self.dag.root_state().rebase(replay(self.state().size(),self.komi2,&self.log[..end])?)
+                let end=log.len().checked_sub(1).ok_or("cannot undo initial board")?;
+                Ok(root.rebase(replay(root.state().size(),k,&log[..end])?))
             }
-        };
-        // The authoritative state is the resident DAG root; no publication
-        // or log mutation before resource admission succeeds.
-        self.dag.reroot(next,self.depth)?;
+        })?;
         match action{GoAction::Play(m)=>self.log.push(m),GoAction::Undo=>{self.log.pop();}}
         self.seq=seq;let e=GoEvent{stream:self.stream,seq,action};self.last=Some(e);Ok(e)
     }
@@ -118,7 +121,7 @@ impl GoRuntime{
 /// trusted. Checkpoints explicitly initialize a receiver, not overwrite it.
 pub struct GoReceiver{state:Go,log:Vec<Move>,stream:[u8;16],seq:u64,komi2:i32}
 /// Opaque proposal produced only after predecessor and rule checks.
-pub(crate) struct GoReplay{event:GoEvent,state:Go,dirty:Vec<usize>}
+pub(crate) struct GoReplay{event:GoEvent,predecessor:GoKey,state:Go,dirty:Vec<usize>}
 impl GoReplay{
     pub(crate) fn state(&self)->&Go{&self.state}
     pub(crate) fn dirty(&self)->&[usize]{&self.dirty}
@@ -150,12 +153,12 @@ impl GoReceiver{
                 replay(self.state.size(),self.komi2,&self.log[..end])?}
         };
         let dirty=(0..self.state.size()*self.state.size()).filter(|&p|self.state.at(p)!=next.at(p)).collect();
-        Ok(GoReplay{event:e,state:next,dirty})
+        Ok(GoReplay{event:e,predecessor:self.state.oriented_key(),state:next,dirty})
     }
     pub(crate) fn commit(&mut self,p:GoReplay)->Result<Vec<usize>,String>{
         let e=p.event;
-        if e.stream!=self.stream||self.seq.checked_add(1)!=Some(e.seq){return Err("stale Go replay proposal".into());}
-        match e.action{GoAction::Play(m)=>self.log.push(m),GoAction::Undo=>{self.log.pop();}}
+        if e.stream!=self.stream||self.seq.checked_add(1)!=Some(e.seq)||p.predecessor!=self.state.oriented_key(){return Err("stale Go replay proposal".into());}
+        match e.action{GoAction::Play(m)=>{self.log.try_reserve(1).map_err(|e|e.to_string())?;self.log.push(m);},GoAction::Undo=>{self.log.pop();}}
         self.state=p.state;self.seq=e.seq;Ok(p.dirty)
     }
     pub fn accept(&mut self,e:GoEvent)->Result<Vec<usize>,String>{
@@ -179,6 +182,15 @@ mod tests{
         assert_eq!(r.state().at(4),None);
         let e=r.apply(GoAction::Undo).unwrap();assert_eq!(recv.accept(e).unwrap(),vec![4,7]);
         assert_eq!(recv.state().oriented_key(),r.state().oriented_key());assert!(r.dag().audit_payload().is_ok());
+    }
+    #[test]fn transition_scratch_refusal_preserves_root_and_log(){
+        let mut r=GoRuntime::new(3,0,[1;16],1,Limits::default(),ResourceConfig::default(),32).unwrap();
+        let before=r.state().oriented_key();let cap=r.dag().payload_cap();r.configure_scratch(cap);
+        assert!(r.apply(GoAction::Play(Move::Place(0))).is_err());
+        assert_eq!(r.state().oriented_key(),before);assert_eq!(r.seq(),0);assert!(r.log().is_empty());
+        assert_eq!(r.dag().scratch_reserved(),0);
+        r.configure_scratch(1024);r.apply(GoAction::Play(Move::Place(0))).unwrap();
+        assert_eq!(r.dag().scratch_reserved(),0);r.dag().audit_payload().unwrap();
     }
     #[test]fn illegal_and_capacity_refusals_are_atomic(){
         let mut r=GoRuntime::new(2,0,[1;16],1,Limits::default(),ResourceConfig::default(),1).unwrap();
