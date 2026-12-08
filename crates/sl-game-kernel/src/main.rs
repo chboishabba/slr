@@ -66,8 +66,11 @@ fn main()->Result<(),String>{
                     use std::time::Instant;
                     let full=CaptureQuery::new(s.cold_cache_clone(),target).ok_or("capture target must be occupied")?;
                     let quotient=CaptureQuotient::new(CaptureQuery::new(s.cold_cache_clone(),target).ok_or("capture target must be occupied")?,depth);
-                    let parts=quotient.partition();
-                    println!("root_full_actions={} root_classes={} root_covered={}",full.moves().len(),parts.len(),parts.iter().map(|p|p.members.len()).sum::<usize>());
+                    let diagnostic=CaptureQuery::new(s.cold_cache_clone(),target).expect("validated target");
+                    let parts=CaptureQuotient::new(diagnostic.clone(),depth).partition();
+                    let full_count=if depth==0{0}else{diagnostic.moves().len()};
+                    println!("root_full_actions={} root_classes={} root_covered={}",full_count,parts.len(),parts.iter().map(|p|p.members.len()).sum::<usize>());
+                    drop(parts);drop(diagnostic);
                     let t=Instant::now();
                     let baseline={
                         let mut d=Dag::with_resources(full,depth,limits,resources)?;
