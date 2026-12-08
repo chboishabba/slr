@@ -3,7 +3,7 @@
 //! proof encoding, decoding and replay are reported separately.
 use sl_sudoku::{solve,solve_hall,solve_joint,solve_separator,solve_spectral,
     solve_projected,solve_conditioned,solve_certified,solve_certified_banded,
-    verify,verify_proof,solve_transfer,verify_transfer_support,TransferSession,Status,certified::Proof};
+    verify,verify_proof,solve_transfer,verify_transfer_support,TransferSession,character_count,Status,certified::Proof};
 use std::{env,fs,time::Instant};
 
 fn main()->Result<(),Box<dyn std::error::Error>>{
@@ -47,8 +47,13 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
         }
         if order<=3{
             let start=Instant::now();
+            let character=character_count(order,&clues,band_budget,20).map_err(|e|format!("input: {e:?}"))?;
+            compare(character.status,&[]);
+            println!("puzzle={} mode=character status={:?} rank={} count={:?} total_us={} work={:?}",idx+1,character.status,character.rank,character.count,start.elapsed().as_micros(),character.work);
+            let start=Instant::now();
             let r=solve_transfer(order,&clues,band_budget).map_err(|e|format!("input: {e:?}"))?;
             compare(r.status,&r.witnesses);
+            if character.count.is_some()&&r.status!=Status::BudgetExhausted{assert_eq!(r.support,character.support);}
             let solve_us=start.elapsed().as_micros();
             if let Some(p)=r.proof{
                 let start=Instant::now();let wire=p.encode().ok_or("transfer proof wire cap")?;
