@@ -16,11 +16,55 @@ fn masks(t:&Topology,s:&Residual,order:usize,b:usize,reverse:bool)->(Vec<usize>,
     let req=(3*h+b*n..3*h+(b+1)*n).filter(|&q|s.uncovered[q]).collect();
     (cells,req)
 }
+// Each uncovered digit in this box has exactly one row marker and
+// exactly one column marker. Their intersection is the sole candidate.
+// Therefore a FULL joint box key has coefficient zero or one.
+fn decode_key(t:&Topology,s:&Residual,order:usize,b:usize,row:u128,col:u128)->Option<Vec<usize>>{
+    let n=t.side;let h=n*n;let (br,bc)=(b/order,b%order);
+    let (cells,required)=masks(t,s,order,b,false);
+    let mut used=vec![false;h];let mut ws=Vec::new();
+    let (mut rr,mut cc)=(0u128,0u128);
+    for q in required{
+        let d=(q-3*h)%n;
+        let mut rs=(br*order..(br+1)*order).filter(|&r|row&(1u128<<(r*n+d))!=0);
+        let mut cs=(bc*order..(bc+1)*order).filter(|&c|col&(1u128<<(c*n+d))!=0);
+        let r=rs.next()?;let c=cs.next()?;
+        if rs.next().is_some()||cs.next().is_some(){return None;}
+        let cell=r*n+c;let i=cell*n+d;
+        if used[cell]||!s.uncovered[cell]||!s.live[i]||!t.cols[i].contains(&q){return None;}
+        used[cell]=true;rr|=1u128<<(r*n+d);cc|=1u128<<(c*n+d);ws.push(i);
+    }
+    if rr!=row||cc!=col||ws.len()!=cells.len()||cells.iter().any(|&q|!used[q]){return None;}
+    ws.sort_unstable();Some(ws)
+}
+/// Selected exact full box coefficient after the deterministic singleton
+/// prefix. Masks use original row-digit/column-digit addresses (0..side²).
+/// Some(witness) means coefficient 1; None means 0 (or inconsistent clues).
+pub fn selected_box_coefficient(order:usize,clues:&[usize],b:usize,row:u128,col:u128)
+    ->Result<Option<Vec<usize>>,InputError>{
+    let n=side_for(order)?;validate(n,clues)?;
+    if order>3||b>=order*order{return Err(InputError::UnsupportedOrder);}
+    let t=Topology::new(order)?;let mut w=Work::default();
+    let Some((mut s,_))=clues_root(&t,clues,&mut w)else{return Ok(None);};
+    loop{
+        match s.best(&t,&mut w){
+            Some((_,v)) if v.is_empty()=>return Ok(None),
+            Some((_,v)) if v.len()==1=>s=s.choose(&t,v[0],&mut w).expect("singleton"),
+            _=>break,
+        }
+    }
+    Ok(decode_key(&t,&s,order,b,row,col))
+}
 fn box_relation(t:&Topology,s:&Residual,order:usize,b:usize,reverse:bool,left:&mut u64,w:&mut Work)
     ->Option<BoxRelation>{
     let h=t.side*t.side;
-    let (cells,req)=masks(t,s,order,b,reverse);
-    let layer=transfer::region_layer(t,s,&cells,&req,left,w)?;
+    let (cells,req)=masks(t,s,order,b,false);
+    // Independent incidence orientation: produce by cells, replay by
+    // uncovered box-digit fibres, retiring cells rather than digits.
+    let layer=if reverse{
+        let mut digits=req;digits.reverse();
+        transfer::region_layer(t,s,&digits,&cells,left,w)?
+    }else{transfer::region_layer(t,s,&cells,&req,left,w)?};
     let mut result=BoxRelation::new();
     for (key,v) in layer{
         transfer::charge(left)?;w.regional_box_keys+=1;
@@ -31,6 +75,13 @@ fn box_relation(t:&Topology,s:&Residual,order:usize,b:usize,reverse:bool,left:&m
             else if (2*h..3*h).contains(&q){c|=1u128<<(q-2*h);}
             else{return None;}
         }
+        let witness=decode_key(t,s,order,b,r,c)?;
+        *left=left.checked_sub((h+witness.len()) as u64)?;
+        w.regional_inverse_slots+=(h+witness.len()) as u64;
+        if v.ws!=vec![witness.clone()]{return None;}
+        let mut bits=[0u64;12];
+        for i in witness{bits[i/64]|=1u64<<(i%64);}
+        if v.support!=bits{return None;}
         if result.insert((r,c),v).is_some(){return None;}
     }
     Some(result)
@@ -248,6 +299,18 @@ pub fn solve_regional(order:usize,clues:&[usize],budget:u64)->Result<TransferRep
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn selected_box_coefficient_direct_inverse(){
+        // In the empty 4x4 top-left box, select digits 1,2 on row0
+        // and 3,4 on row1; digits 1,3 on col0 and 2,4 on col1.
+        let r=(1u128<<0)|(1u128<<1)|(1u128<<6)|(1u128<<7);
+        let c=(1u128<<0)|(1u128<<2)|(1u128<<5)|(1u128<<7);
+        assert_eq!(selected_box_coefficient(2,&[0;16],0,r,c).unwrap(),Some(vec![0,5,18,23]));
+        assert_eq!(selected_box_coefficient(2,&[0;16],0,r,c^1).unwrap(),None);
+        // If both digits 1 and 2 are assigned to the same row and
+        // column, the inverse collides at a cell.
+        assert_eq!(selected_box_coefficient(2,&[0;16],0,r,r).unwrap(),None);
+    }
     #[test]
     fn hard_bidirectional_box_filter(){
         let clues:Vec<usize>=b"100007090030020008009600500005300900010080002600004000300000010040000007007000300".iter().map(|&d|(d-b'0')as usize).collect();
