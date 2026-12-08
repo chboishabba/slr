@@ -148,7 +148,7 @@ mod tests{
         assert!(d.bounds().is_exact());let steps=d.meter().steps;let reuse=d.meter().reused;
         let d=search(state,g,Arc::new(AtomicBool::new(false)),Limits::default(),ResourceConfig::default(),0,0,Some(d)).unwrap();
         assert_eq!(d.meter().steps,steps);assert!(d.meter().reused>reuse);
-        d.audit_graph(1000).unwrap();
+        d.audit_graph(1000,1000).unwrap();
     }
     #[test]fn bounded_go_parser(){
         let g=parse_go(&["depth","3","nodes","7"],true).unwrap();assert_eq!(g.depth,3);assert_eq!(g.steps,7);
