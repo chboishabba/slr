@@ -72,7 +72,7 @@ impl DenseGo{
     }
     pub(crate) fn matches_native(&self,s:&Go)->bool{
         self.n==s.size()&&self.komi2==s.komi2()&&self.turn==colour(s.turn())&&self.passes==s.consecutive_passes()&&
-        self.area()==s.area_score2()&&(0..self.cells.len()).all(|p|{
+        self.area()==s.area_score2()&&s.audit_dense(self)&&(0..self.cells.len()).all(|p|{
             self.cells[p]==s.at(p).map(colour).unwrap_or(0)&&
             self.group_at(p).map(|(_,l)|l.len() as i32)==s.group_liberties(p)
         })
@@ -140,7 +140,7 @@ fn point(n:usize,p:usize,g:u8)->usize{
         4=>(n-1-x,y),5=>(n-1-y,n-1-x),6=>(x,n-1-y),_=>(y,x)
     };y*n+x
 }
-fn transformed(n:usize,b:&[u8],g:u8)->Vec<u8>{
+pub(crate) fn transformed(n:usize,b:&[u8],g:u8)->Vec<u8>{
     let mut v=vec![0;b.len()];for (i,&c) in b.iter().enumerate(){v[point(n,i,g)]=c;}v
 }
 #[derive(PartialEq,Eq,PartialOrd,Ord)]
