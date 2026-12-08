@@ -41,6 +41,10 @@ SELECT (:'gwb_scope_role'='' AND :'gwb_consumer_role'='') OR
        WHERE r.rolname IN (:'gwb_scope_role',:'gwb_consumer_role')
          AND NOT(r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
          AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid))=2) AS scoped_gwb \gset
+\if :scoped_gwb
+\else
+  DO $$BEGIN RAISE EXCEPTION 'invalid or non-isolated GWB scope roles'; END$$;
+\endif
 DO $$
 BEGIN
   IF NOT EXISTS(
@@ -53,6 +57,16 @@ BEGIN
     RAISE EXCEPTION 'existing issuer role is not isolated';
   END IF;
 END$$;
+-- Reject pre-existing role membership outside the administrator's exact
+-- current scope, including ADMIN OPTION on otherwise allowed roles.
+SELECT NOT EXISTS(SELECT 1 FROM pg_auth_members m
+  JOIN pg_roles r ON r.oid=m.member JOIN pg_roles p ON p.oid=m.roleid
+  WHERE r.rolname='slr_jmd_issuer'
+    AND (m.admin_option OR p.rolname NOT IN (:'gwb_scope_role',:'gwb_consumer_role'))) AS memberships_isolated \gset
+\if :memberships_isolated
+\else
+  DO $$BEGIN RAISE EXCEPTION 'issuer has unexpected existing role membership'; END$$;
+\endif
 -- Exact read dependencies of the present indexed JMD issuer.
 GRANT USAGE ON SCHEMA ingest,execution,formal_bridge,legal_controversy,algebra,corpus,formal TO slr_jmd_issuer;
 SELECT format('GRANT SELECT ON %s TO slr_jmd_issuer',q.rel)
