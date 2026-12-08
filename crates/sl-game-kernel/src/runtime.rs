@@ -3,7 +3,7 @@
 //! Search nodes retain the original material/checkmate evaluator; attack
 //! overlays do not silently alter its semantics. Graph payload admission is separate from physical process allocation.
 use crate::{dag::{Dag,Limits,Stop,ResourceConfig},frame::{Frame,Delta,Snapshot},history::{Action,HistoryChess,Session},
-    view::{BoardView,Refresh}};
+    view::{BoardView,Refresh},render_stage::{Staging,Ticket}};
 use chess::MoveGen;
 pub struct Transition{
     pub frame:Frame,pub delta:Delta,pub refresh:Refresh,
@@ -11,7 +11,7 @@ pub struct Transition{
 }
 pub struct Runtime{
     session:Session,actions:Vec<Action>,dag:Dag<HistoryChess>,view:BoardView,
-    frame:Frame,depth:u16,
+    frame:Frame,depth:u16,staging:Staging,
 }
 impl Runtime{
     pub fn new(state:HistoryChess,stream:[u8;16],depth:u16)->Result<Self,String>{
@@ -24,13 +24,22 @@ impl Runtime{
         let frame=Frame::initial(stream,Snapshot::chess(&state));
         let mut view=BoardView::new();view.accept(frame.clone())?;
         let dag=Dag::with_resources(state.clone(),depth,limits,resources)?;
-        Ok(Self{session:Session::new(state),actions:vec![],dag,view,frame,depth})
+        Ok(Self{session:Session::new(state),actions:vec![],dag,view,frame,depth,staging:Staging::new(resources.external_reserved)})
     }
     pub fn state(&self)->&HistoryChess{self.session.current()}
     pub fn frame(&self)->&Frame{&self.frame}
     pub fn view(&self)->&BoardView{&self.view}
     pub fn dag(&self)->&Dag<HistoryChess>{&self.dag}
     pub fn refine(&mut self,budget:u64)->Stop{self.dag.refine(budget)}
+    pub fn configure_scratch(&mut self,bytes:usize){self.dag.configure_scratch(bytes);}
+    pub fn stage_checkpoint(&mut self)->Result<Ticket,String>{self.staging.checkpoint(&mut self.dag,&self.frame)}
+    pub fn stage_transition(&mut self,t:&Transition)->Result<Ticket,String>{
+        if t.frame!=self.frame{return Err("transition is not current".into());}
+        self.staging.delta(&mut self.dag,&t.delta)
+    }
+    pub fn staged_bytes(&self,t:Ticket)->Option<&[u8]>{self.staging.bytes(t)}
+    pub fn staged_payload(&self)->usize{self.staging.pending_bytes()}
+    pub fn complete_staging(&mut self,t:Ticket)->Result<(),String>{self.staging.complete(&mut self.dag,t)}
     pub fn set_horizon(&mut self,depth:u16)->Result<(),String>{
         self.dag.reroot(self.session.current().clone(),depth)?;self.depth=depth;Ok(())
     }
@@ -100,6 +109,19 @@ mod tests{
         assert_eq!(r.state().state_key(),&before);assert_eq!(r.frame(),&frame);
         assert_eq!(r.view().current(),Some(&frame));assert!(r.view().dense_matches());
         assert_eq!(r.dag().resident_nodes(),1);
+    }
+    #[test]fn native_staging_survives_moves_until_ack(){
+        let mut r=Runtime::new(HistoryChess::start(),[8;16],1).unwrap();
+        let a=r.stage_checkpoint().unwrap();
+        let t=r.play_uci("e2e4").unwrap();
+        let b=r.stage_transition(&t).unwrap();
+        assert_eq!(r.staged_bytes(a).unwrap().len(),197);
+        assert_eq!(r.staged_bytes(b).unwrap().len(),129);
+        assert_eq!(r.dag().payload().reserved,r.staged_payload());
+        r.complete_staging(b).unwrap();
+        assert!(r.staged_bytes(a).is_some());assert!(r.staged_bytes(b).is_none());
+        assert!(r.complete_staging(b).is_err());
+        r.complete_staging(a).unwrap();assert_eq!(r.dag().payload().reserved,0);
     }
     #[test]fn claim_only_reopens_metadata(){
         let state=HistoryChess::from_fen("4k3/8/8/8/8/8/8/R3K3 w - - 100 51").unwrap();
