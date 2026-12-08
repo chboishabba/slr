@@ -3,7 +3,7 @@
 //! proof encoding, decoding and replay are reported separately.
 use sl_sudoku::{solve,solve_hall,solve_joint,solve_separator,solve_spectral,
     solve_projected,solve_conditioned,solve_certified,solve_certified_banded,
-    verify,verify_proof,Status,certified::Proof};
+    verify,verify_proof,solve_transfer,verify_transfer_support,TransferSession,character_count,Status,certified::Proof};
 use std::{env,fs,time::Instant};
 
 fn main()->Result<(),Box<dyn std::error::Error>>{
@@ -44,6 +44,36 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
             }.map_err(|e|format!("input: {e:?}"))?;
             compare(r.status,&r.witnesses);
             println!("puzzle={} mode={} status={:?} total_us={} metrics={:?}",idx+1,mode,r.status,start.elapsed().as_micros(),r.metrics);
+        }
+        if order<=3{
+            let start=Instant::now();
+            let character=character_count(order,&clues,band_budget,20).map_err(|e|format!("input: {e:?}"))?;
+            compare(character.status,&[]);
+            println!("puzzle={} mode=character status={:?} rank={} count={:?} total_us={} work={:?}",idx+1,character.status,character.rank,character.count,start.elapsed().as_micros(),character.work);
+            let start=Instant::now();
+            let r=solve_transfer(order,&clues,band_budget).map_err(|e|format!("input: {e:?}"))?;
+            compare(r.status,&r.witnesses);
+            if character.count.is_some()&&r.status!=Status::BudgetExhausted{assert_eq!(r.support,character.support);}
+            let solve_us=start.elapsed().as_micros();
+            if let Some(p)=r.proof{
+                let start=Instant::now();let wire=p.encode().ok_or("transfer proof wire cap")?;
+                let encode_us=start.elapsed().as_micros();
+                let start=Instant::now();let decoded=Proof::decode(&wire).ok_or("transfer proof decode")?;
+                let decode_us=start.elapsed().as_micros();
+                let start=Instant::now();
+                let got=verify_transfer_support(order,&clues,&decoded,10_000_000).ok_or("transfer support replay refusal")?;
+                assert_eq!(got,(r.status,r.witnesses,r.support));
+                println!("puzzle={} mode=transfer status={:?} solve_us={} wire_bytes={} encode_us={} decode_us={} replay_us={} work={:?}",
+                    idx+1,r.status,solve_us,wire.len(),encode_us,decode_us,start.elapsed().as_micros(),r.work);
+            }else{assert_eq!(r.status,Status::BudgetExhausted);
+                println!("puzzle={} mode=transfer status=BudgetExhausted solve_us={} work={:?}",idx+1,solve_us,r.work);}
+            let mut session=TransferSession::new(order).map_err(|e|format!("input: {e:?}"))?;
+            for pass in 0..2{
+                let start=Instant::now();
+                let cached=session.solve(&clues,band_budget).map_err(|e|format!("input: {e:?}"))?;
+                compare(cached.status,&cached.witnesses);
+                println!("puzzle={} mode=transfer-session pass={} status={:?} solve_us={} work={:?}",idx+1,pass,cached.status,start.elapsed().as_micros(),cached.work);
+            }
         }
         for banded in [false,true]{
             let start=Instant::now();

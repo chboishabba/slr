@@ -3,6 +3,8 @@
 use super::{Topology, InputError, Status, validate, side_for, verify};
 use std::collections::BTreeMap;
 pub mod band;
+pub mod transfer;
+pub mod character;
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub enum Node {
@@ -12,6 +14,7 @@ pub enum Node {
     Split { parts:Vec<(Vec<usize>,usize)> },
     Contract { certificate:super::conditional::LiteralCertificate, child:usize },
     Band(band::BandProof),
+    Transfer(band::BandProof),
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct Proof { pub nodes:Vec<Node>, pub root:usize }
@@ -21,6 +24,9 @@ pub struct Work {
     pub component_slots:u64,pub memo_hits:u64,pub proof_nodes:u64,
     pub band_visits:u64,pub band_keys:u64,pub band_witnesses:u64,pub band_join_checks:u64,
     pub band_productive_keys:u64,pub band_reopen_visits:u64,pub band_reopen_signature_checks:u64,pub band_support_slots:u64,
+    pub transfer_factor_slots:u64,pub transfer_layers:u64,pub transfer_transitions:u64,
+    pub transfer_accepted:u64,pub transfer_merges:u64,pub transfer_peak_states:u64,pub transfer_keys:u64,pub transfer_replay_keys:u64,
+    pub transfer_cache_slots:u64,pub transfer_cache_hits:u64,pub transfer_cache_misses:u64,pub transfer_cache_evictions:u64,
     pub conditional:super::conditional::ConditionalWork,
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
@@ -333,6 +339,7 @@ impl Receiver<'_>{
                 out
             },
             Node::Band(p)=>band::replay(self.t,&s,self.order,&p,&mut self.left,&mut self.work)?,
+            Node::Transfer(p)=>transfer::replay(self.t,&s,self.order,&p,&mut self.left,&mut self.work)?.0,
             Node::Contract{certificate,child}=>{
                 if child>=id||!super::conditional::replay(self.t,&s.live,&s.uncovered,&certificate,&mut self.work.conditional){return None;}
                 if certificate.assumed{
@@ -399,8 +406,8 @@ impl Proof{
                     out.push(3);put(&mut out,parts.len())?;
                     for (qs,c) in parts{put(&mut out,qs.len())?;for &q in qs{put(&mut out,q)?;}put(&mut out,*c)?;}
                 }
-                Node::Band(p)=>{
-                    out.push(5);put(&mut out,p.tables.len())?;
+                Node::Band(p)|Node::Transfer(p)=>{
+                    out.push(if matches!(node,Node::Transfer(_)){6}else{5});put(&mut out,p.tables.len())?;
                     for table in &p.tables{
                         put(&mut out,table.len())?;
                         for (&key,ws) in table{
@@ -447,7 +454,7 @@ impl Proof{
                     }
                     Node::Split{parts}
                 }
-                5=>{
+                tag @ (5|6)=>{
                     let n=r.len(3,4)?;let mut tables=Vec::with_capacity(n);
                     for _ in 0..n{
                         let k=r.len(100_000,20)?;let mut table=band::Table::new();
@@ -463,7 +470,7 @@ impl Proof{
                         }
                         tables.push(table);
                     }
-                    Node::Band(band::BandProof{tables})
+                    if tag==6{Node::Transfer(band::BandProof{tables})}else{Node::Band(band::BandProof{tables})}
                 }
                 4=>{
                     let child=r.u()?;if child>=id{return None;}
