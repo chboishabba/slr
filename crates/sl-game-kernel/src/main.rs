@@ -10,7 +10,7 @@ fn main()->Result<(),String>{
     #[cfg(feature="allocation-telemetry")]
     let _allocator_report=alloc_meter::Report(std::env::var("DASHI_GAME_ALLOC_TELEMETRY").as_deref()==Ok("1"));
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="go-proof MODE SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...] | verify-go-proof | gtp DEPTH STEPS | uci | mate-reach BUDGET FEN | dead-board BUDGET FEN | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | go-tile-stream SIZE KOMI2 [POINT|pass|undo ...] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-certified 81_DIGITS VISITS [CONDITIONAL BAND] | verify-sudoku 81_DIGITS VISITS | sudoku-reference 81_DIGITS STEPS | chess-proof DEPTH STEPS PROOF_NODES [FEN] | export-chess-proof DEPTH STEPS [startpos|fen ... moves ...] | verify-chess-proof DEPTH PROOF_NODES [startpos|fen ... moves ...] | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient|go-capture-envelope SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
+    let usage="go-proof MODE SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...] | verify-go-proof | gtp DEPTH STEPS | uci | mate-reach BUDGET FEN | dead-board BUDGET FEN | export-dead-proof STEPS FEN | verify-dead-proof WORK FEN | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | go-tile-stream SIZE KOMI2 [POINT|pass|undo ...] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-certified 81_DIGITS VISITS [CONDITIONAL BAND] | verify-sudoku 81_DIGITS VISITS | sudoku-reference 81_DIGITS STEPS | chess-proof DEPTH STEPS PROOF_NODES [FEN] | export-chess-proof DEPTH STEPS [startpos|fen ... moves ...] | verify-chess-proof DEPTH PROOF_NODES [startpos|fen ... moves ...] | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient|go-capture-envelope SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     fn cap(name:&str,default:usize)->Result<usize,String>{
         match std::env::var(name){
@@ -214,6 +214,20 @@ fn main()->Result<(),String>{
                 return Err("nonintersecting bounds for same horizon".into());
             }
             println!("all_exact={}",bounds.iter().all(|b|b.is_exact()));
+        }
+        "export-dead-proof"|"verify-dead-proof"=>{
+            use sl_game_kernel::dead_board::{self,Verified};
+            let budget:u64=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
+            let s=HistoryChess::from_fen(&args.get(2..).ok_or(usage)?.join(" "))?;
+            if cmd=="verify-dead-proof"{
+                let v=dead_board::receive_certificate(&mut std::io::stdin().lock(),s.board(),
+                    usize::try_from(budget).unwrap_or(usize::MAX)).map_err(|e|e.to_string())?;
+                println!("verified_board_geometry={}",match v{Verified::Dead(_)=>"dead",Verified::MatePossible=>"mate_possible"});
+            }else{
+                let (o,w)=dead_board::decide(*s.board(),budget,limits.nodes.min(dead_board::MAX_CERT_STATES));
+                dead_board::write_certificate(&mut std::io::stdout().lock(),s.board(),&o).map_err(|e|e.to_string())?;
+                eprintln!("board_proof_work={w:?}");
+            }
         }
         "dead-board"=>{
             use sl_game_kernel::dead_board::{decide,verify_dead,verify_mate,Outcome};
