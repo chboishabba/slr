@@ -8,6 +8,8 @@ use crate::resource_graph::{GraphLedger,ResourceNode};
 pub trait DagGame:Game{
     type Key:Eq+Hash;
     fn action_key(&self)->Self::Key;
+    /// Fixed-horizon state adapters cannot be silently queried at another depth.
+    fn query_horizon(&self)->Option<u16>{None}
     /// Explicit stable inventory, empty only for inline-only state/key/moves.
     fn allocations(&self)->Vec<Allocation>;
     fn resource_roots(&self)->Vec<&dyn ResourceNode>;
@@ -71,6 +73,7 @@ impl<G:DagGame> Dag<G>{
     }
     pub fn with_resources(state:G,depth:u16,limits:Limits,resources:ResourceConfig)->Result<Self,&'static str>{
         if limits.nodes==0{return Err("node limit must be positive");}
+        if state.query_horizon().is_some_and(|h|h!=depth){return Err("query horizon mismatch");}
         let ledger=GraphLedger::new(resources.payload_cap,resources.external_reserved)?;
         let mut d=Self{nodes:vec![],free:vec![],index:HashMap::new(),root:0,meter:DagMeter::default(),limits,edges:0,last_stop:Stop::Budget,geometry_order:false,ledger,scratch_per_step:0};
         let local=Self::local_charge(&state);
@@ -114,12 +117,13 @@ impl<G:DagGame> Dag<G>{
     fn n(&self,id:Id)->&Node<G>{self.nodes[id].as_ref().expect("live node")}
     fn nmut(&mut self,id:Id)->&mut Node<G>{self.nodes[id].as_mut().expect("live node")}
     fn insert(&mut self,state:G,depth:u16,local_charge:usize)->Result<Id,&'static str>{
+        if state.query_horizon().is_some_and(|h|h!=depth){return Err("query horizon mismatch");}
         let resource_roots=state.resource_roots();
         let roots=resource_roots.iter().map(|r|r.allocation().address).collect();
         self.meter.resource_acquire_visits+=self.ledger.add(local_charge,&resource_roots)? as u64;
         drop(resource_roots);
         let key=(state.action_key(),depth);
-        let bounds=Interval::unknown(state.score_limit());
+        let bounds=state.score_range();
         let node=Node{state,depth,bounds,parents:vec![],children:None,roots,local_charge};
         let id=if let Some(id)=self.free.pop(){self.nodes[id]=Some(node);id}
         else{let id=self.nodes.len();self.nodes.push(Some(node));id};
@@ -280,6 +284,7 @@ impl<G:DagGame> Dag<G>{
         true
     }
     pub fn reroot(&mut self,state:G,depth:u16)->Result<(),&'static str>{
+        if state.query_horizon().is_some_and(|h|h!=depth){return Err("query horizon mismatch");}
         if let Some(id)=self.lookup(&state,depth){self.root=id;self.last_stop=Stop::Budget;return Ok(());}
         let local=Self::local_charge(&state);let roots=state.resource_roots();
         let p=self.ledger.plan(&roots)?;
@@ -305,7 +310,7 @@ impl<G:DagGame> Dag<G>{
             self.meter.expansions+=1;self.nmut(id).bounds=Interval::exact(v);self.propagate(id);return true;
         }
         let moves=n.state.moves();assert!(!moves.is_empty());
-        let bound=Interval::unknown(n.state.score_limit());
+        let bound=n.state.score_range();
         self.meter.generated+=moves.len() as u64;
         let priorities=if self.geometry_order{
             let result=self.n(id).state.acquisition_priorities(&moves);
@@ -324,7 +329,8 @@ impl<G:DagGame> Dag<G>{
         // attempt is counted; temporary state is outside resident-node cap.
         let n=self.n(id);let depth=n.depth-1;
         let state=n.state.successor(&n.children.as_ref().unwrap()[i].action);
-        assert_eq!(state.score_limit(),n.state.score_limit());self.meter.materialized+=1;
+        assert_eq!(state.score_range(),n.state.score_range());
+        assert!(!state.query_horizon().is_some_and(|h|h!=depth));self.meter.materialized+=1;
         let c=if let Some(c)=self.lookup(&state,depth){c}
             else{
                 let local=Self::local_charge(&state);let roots=state.resource_roots();
