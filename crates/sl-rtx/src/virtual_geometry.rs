@@ -3,6 +3,7 @@
 //! observer; fine leaf identity is not an output. No GPU or lighting claim.
 use super::{Camera,Frame,Hit,Pixel,Rect,MAX};
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Node{Empty,Solid([u8;3]),Branch([u32;27])}
@@ -71,7 +72,7 @@ pub struct Meter{pub node_tests:u64,pub culled:u64,pub solid_accepts:u64,pub til
 struct Budget{left:u64,m:Meter}
 impl Budget{fn pay(&mut self)->bool{if self.left==0{return false;}self.left-=1;self.m.node_tests+=1;true}}
 #[derive(Clone,Debug)]
-pub struct Geometry{nodes:Vec<Node>,root:u32,bounds:Bounds,depth:u8,id:u32}
+pub struct Geometry{nodes:Vec<Node>,occupied:Vec<u32>,root:u32,bounds:Bounds,depth:u8,id:u32}
 impl Geometry{
     /// Backward-only DAG. Canonicalize homogeneous empty or solid siblings.
     pub fn new(mut nodes:Vec<Node>,root:u32,bounds:Bounds,depth:u8,id:u32)->Result<Self,&'static str>{
@@ -93,7 +94,14 @@ impl Geometry{
             };heights.push(h);
         }
         if heights[root as usize]>depth{return Err("placement depth insufficient");}
-        Ok(Self{nodes,root,bounds,depth,id})
+        // Exact packed support over the 27 ternary child slots; no assumption
+        // that a nonempty child is visible or a SWAR codec proves visibility.
+        let occupied=nodes.iter().map(|n|match n{
+            Node::Branch(cs)=>cs.iter().enumerate().fold(0u32,|m,(i,&id)|
+                if nodes[id as usize]==Node::Empty{m}else{m|(1u32<<i)}),
+            _=>0,
+        }).collect();
+        Ok(Self{nodes,occupied,root,bounds,depth,id})
     }
     pub fn menger(bounds:Bounds,depth:u8,id:u32,rgb:[u8;3])->Result<Self,&'static str>{
         if depth>12{return Err("depth");}
@@ -116,55 +124,72 @@ impl Geometry{
             Node::Solid(rgb)=>front_cover(c,r,b).map(|t|{w.m.solid_accepts+=1;Some(VHit{t,rgb})}),
             Node::Branch(cs)=>{
                 let mut best=None;
-                for (i,child) in cs.into_iter().enumerate(){best=nearer(best,self.tile(c,r,child,b.child(i),w)?);}
+                let mut mask=self.occupied[n as usize];
+                while mask!=0{let i=mask.trailing_zeros() as usize;mask&=mask-1;
+                    best=nearer(best,self.tile(c,r,cs[i],b.child(i),w)?);}
                 Some(best)
             }
         }
     }
     // Depth-first increasing radix address; later prefix loses equal-depth tie.
-    fn ray(&self,c:Camera,x:usize,y:usize,n:u32,b:Bounds,best:&mut Option<VHit>,w:&mut Budget)->Option<()>{
-        if !w.pay(){return None;}
-        let node=self.nodes[n as usize];
-        if node==Node::Empty{w.m.culled+=1;return Some(());}
-        let Some(t)=entry(c,x,y,b)else{w.m.culled+=1;return Some(());};
-        if best.is_some_and(|v|!t.cmp(v.t).is_lt()){w.m.culled+=1;return Some(());}
-        match node{
-            Node::Empty=>{},
-            Node::Solid(rgb)=>{*best=Some(VHit{t,rgb});w.m.solid_accepts+=1;},
-            Node::Branch(cs)=>for(i,child)in cs.into_iter().enumerate(){self.ray(c,x,y,child,b.child(i),best,w)?;},
-        }Some(())
+    // Suspended terminal rays retain the actual pending prefixes and winner.
+    fn ray_resume(&self,c:Camera,x:usize,y:usize,task:&mut RayTask,w:&mut Budget)->bool{
+        while !task.stack.is_empty(){
+            if !w.pay(){return false;}
+            let (n,b)=task.stack.pop().expect("pending prefix");
+            let node=self.nodes[n as usize];
+            if node==Node::Empty{w.m.culled+=1;continue;}
+            let Some(t)=entry(c,x,y,b)else{w.m.culled+=1;continue;};
+            if task.best.is_some_and(|v|!t.cmp(v.t).is_lt()){w.m.culled+=1;continue;}
+            match node{
+                Node::Empty=>{},
+                Node::Solid(rgb)=>{task.best=Some(VHit{t,rgb});w.m.solid_accepts+=1;},
+                Node::Branch(cs)=>{
+                    let mut mask=self.occupied[n as usize];
+                    // Push in reverse, pop in ascending address order.
+                    while mask!=0{let i=(31-mask.leading_zeros()) as usize;mask&=!(1u32<<i);
+                        task.stack.push((cs[i],b.child(i)));}
+                }
+            }
+        }true
     }
     fn pixel(&self,c:Camera,v:Option<VHit>)->Pixel{v.map(|h|Hit{id:self.id,axial_depth:h.t.depth(c),rgb:h.rgb})}
-    fn region(&self,c:Camera,r:Rect,w:&mut Budget,out:&mut Vec<Patch>){
+    fn region(&self,c:Camera,r:Rect,w:&mut Budget,out:&mut Vec<Patch>,pending:&mut BTreeMap<(usize,usize),RayTask>){
         if w.left==0{out.push(Patch{rect:r,sample:Sample::Unresolved});return;}
         if r.x1-r.x0==1&&r.y1-r.y0==1{
-            w.m.ray_queries+=1;let mut best=None;
-            let sample=if self.ray(c,r.x0,r.y0,self.root,self.bounds,&mut best,w).is_some(){Sample::Known(self.pixel(c,best))}else{Sample::Unresolved};
+            w.m.ray_queries+=1;
+            let key=(r.x0,r.y0);
+            let task=pending.entry(key).or_insert_with(||RayTask{stack:vec![(self.root,self.bounds)],best:None});
+            let sample=if self.ray_resume(c,r.x0,r.y0,task,w){
+                let best=pending.remove(&key).expect("completed ray").best;
+                Sample::Known(self.pixel(c,best))
+            }else{Sample::Unresolved};
             out.push(Patch{rect:r,sample});return;
         }
         if let Some(v)=self.tile(c,r,self.root,self.bounds,w){
             w.m.tile_accepts+=1;out.push(Patch{rect:r,sample:Sample::Known(self.pixel(c,v))});return;
         }
-        for child in r.children(){self.region(c,child,w,out);}
+        for child in r.children(){self.region(c,child,w,out,pending);}
     }
     pub fn frontier(&self,camera:Camera)->Result<Frontier<'_>,&'static str>{
         if !camera.valid()||self.bounds.contains(camera.origin){return Err("invalid or inside camera");}
-        Ok(Frontier{g:self,camera,patches:vec![Patch{rect:Rect::full(camera),sample:Sample::Unresolved}]})
+        Ok(Frontier{g:self,camera,patches:vec![Patch{rect:Rect::full(camera),sample:Sample::Unresolved}],pending:BTreeMap::new()})
     }
 }
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub enum Sample{Known(Pixel),Unresolved}
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub struct Patch{pub rect:Rect,pub sample:Sample}
-pub struct Frontier<'a>{g:&'a Geometry,camera:Camera,patches:Vec<Patch>}
+struct RayTask{stack:Vec<(u32,Bounds)>,best:Option<VHit>}
+pub struct Frontier<'a>{g:&'a Geometry,camera:Camera,patches:Vec<Patch>,pending:BTreeMap<(usize,usize),RayTask>}
 impl Frontier<'_>{
     pub fn patches(&self)->&[Patch]{&self.patches}
-    /// Known patches retained; unresolved singleton attempts may restart.
+    /// Known patches retained; terminal ray stacks resume without restarting.
     /// Budget is node tests, not wall-time or physical memory.
     pub fn refine(&mut self,budget:u64)->Meter{
         let mut w=Budget{left:budget,m:Meter::default()};let mut next=Vec::new();
         for p in self.patches.drain(..){
-            if p.sample==Sample::Unresolved&&w.left>0{self.g.region(self.camera,p.rect,&mut w,&mut next);}
+            if p.sample==Sample::Unresolved&&w.left>0{self.g.region(self.camera,p.rect,&mut w,&mut next,&mut self.pending);}
             else{next.push(p);}
         }
         w.m.unresolved_pixels=next.iter().filter(|p|p.sample==Sample::Unresolved)
@@ -217,6 +242,16 @@ mod tests{
             assert_eq!(out[y*c.width+x],Sample::Known(g.pixel(c,best)));
         }}
         assert_eq!(f.refine(100).node_tests,0);
+    }
+    #[test]fn one_node_budget_resumes_instead_of_restarting(){
+        let mut c=camera();c.width=1;c.height=1;c.cx=0;c.cy=0;
+        let g=Geometry::menger(bounds(),2,99,[2,3,4]).unwrap();
+        let mut f=g.frontier(c).unwrap();let mut total=0;
+        for _ in 0..10_000{let m=f.refine(1);total+=m.node_tests;
+            if m.unresolved_pixels==0{break;}}
+        let mut dense_budget=g.frontier(c).unwrap();let m=dense_budget.refine(10_000);
+        assert_eq!(m.unresolved_pixels,0);assert_eq!(total,m.node_tests);
+        assert_eq!(f.patches(),dense_budget.patches());
     }
     #[test]fn grammar_refuses_cycles_and_inside_camera(){
         assert!(Geometry::new(vec![Node::Branch([0;27])],0,bounds(),3,1).is_err());
