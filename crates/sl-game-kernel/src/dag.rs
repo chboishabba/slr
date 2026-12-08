@@ -166,6 +166,7 @@ impl<G:DagGame> Dag<G>{
         }}
         Ok(detached)
     }
+    pub(crate) fn set_payload_cap(&mut self,cap:usize)->Result<(),&'static str>{self.ledger.set_cap(cap)}
     pub fn reserve_external(&mut self,bytes:usize)->Result<(),&'static str>{self.ledger.set_reserved(bytes)}
     fn local_charge(state:&G)->usize{
         size_of::<Option<Node<G>>>().saturating_add(size_of::<((G::Key,u16),Id)>())
@@ -375,6 +376,15 @@ impl<G:DagGame> Dag<G>{
             self.evict_exact(id);
         }
         true
+    }
+    /// Reserve the configured transition scratch before constructing a
+    /// successor/replay; release on every ordinary success/refusal path.
+    /// The reservation is a declared payload allowance, not RSS.
+    pub(crate) fn reroot_from(&mut self,depth:u16,
+        produce:impl FnOnce(&G)->Result<G,String>)->Result<(),String>{
+        self.ledger.begin_scratch(self.scratch_per_step)?;
+        let result=produce(self.root_state()).and_then(|state|self.reroot(state,depth).map_err(str::to_owned));
+        self.ledger.end_scratch();result
     }
     pub fn reroot(&mut self,state:G,depth:u16)->Result<(),&'static str>{
         if state.query_horizon().is_some_and(|h|h!=depth){return Err("query horizon mismatch");}
