@@ -135,6 +135,7 @@ impl<G:DagGame> Dag<G>{
         if found.is_some(){self.meter.reused+=1;}found
     }
     fn edge_bounds(&self,e:&Edge<G::Move>)->Interval{e.child.map(|id|self.n(id).bounds).unwrap_or(e.retained)}
+    pub fn root_state(&self)->&G{&self.n(self.root).state}
     pub fn bounds(&self)->Interval{self.n(self.root).bounds}
     pub fn meter(&self)->&DagMeter{&self.meter}
     pub fn resident_nodes(&self)->usize{self.index.len()}
