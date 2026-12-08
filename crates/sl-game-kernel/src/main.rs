@@ -10,7 +10,7 @@ fn main()->Result<(),String>{
     #[cfg(feature="allocation-telemetry")]
     let _allocator_report=alloc_meter::Report(std::env::var("DASHI_GAME_ALLOC_TELEMETRY").as_deref()==Ok("1"));
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
+    let usage="perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-reference 81_DIGITS STEPS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     fn cap(name:&str,default:usize)->Result<usize,String>{
         match std::env::var(name){
@@ -241,6 +241,22 @@ fn main()->Result<(),String>{
             println!("validated_frames={}",count);
         }
         "sudoku"=>{
+            let digits=args.get(1).ok_or(usage)?.as_bytes();
+            if digits.len()!=81||!digits.iter().all(u8::is_ascii_digit){return Err("expected 81 ASCII digits".into());}
+            let clues:Vec<usize>=digits.iter().map(|d|usize::from(*d-b'0')).collect();
+            let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid node budget")?;
+            let read_budget=|i:usize|->Result<u64,String>{args.get(i).map_or(Ok(0),|v|v.parse().map_err(|_|"invalid acquisition budget".into()))};
+            let r=sl_sudoku::solve_conditioned(3,&clues,budget,read_budget(3)?,read_budget(4)?,read_budget(5)?)
+                .map_err(|e|format!("{e:?}"))?;
+            for w in &r.witnesses{
+                if !sl_sudoku::verify(3,&clues,w){return Err("independent witness rejection".into());}
+                println!("solution={}",w.iter().map(|v|char::from(b'0'+*v as u8)).collect::<String>());
+            }
+            println!("sudoku_status={:?} witnesses={} metrics={:?}",r.status,r.witnesses.len(),r.metrics);
+            // Owner has separate node/field/projection/conditional budgets;
+            // graph quota is not advertised as an exact-cover memory bound.
+        }
+        "sudoku-reference"=>{
             let chars=args.get(1).ok_or(usage)?.as_bytes();
             if chars.len()!=81 || !chars.iter().all(u8::is_ascii_digit){return Err("expected 81 ASCII digits".into());}
             let mut cells=[0;81];for (i,c) in chars.iter().enumerate(){cells[i]=*c-b'0';}
