@@ -266,6 +266,13 @@ mod tests{
         assert!(analyze_support(2,&[0;16],0).unwrap().is_none());
     }
     #[test]
+    fn actual_cap_two_boundary_collision(){
+        let clues:Vec<usize>=b"1003200000000000".iter().map(|&v|(v-b'0') as usize).collect();
+        let got=analyze_support(2,&clues,10_000_000).unwrap().unwrap();
+        assert_eq!(got.support.iter().filter(|&&v|v).count(),30);
+        assert!(got.support[59]); // missing from the independent cap-two-only control
+    }
+    #[test]
     fn hard_band_geometry(){
         let t=Topology::new(3).unwrap();let mut w=Work::default();
         let clues:Vec<usize>=b"100007090030020008009600500005300900010080002600004000300000010040000007007000300".iter().map(|&d|(d-b'0') as usize).collect();
