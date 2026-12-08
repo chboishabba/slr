@@ -80,7 +80,37 @@ impl DenseGo{
     fn terminal(&self,t:usize,k:u8,h:u16)->Option<i32>{
         if self.cells[t]!=k{Some(1)}else if h==0||self.passes==2{Some(0)}else{None}
     }
-    fn cut(&self,t:usize,k:u8,h:u16,work:&mut Work)->Option<Option<i32>>{
+    /// Independent dense closed-incidence elimination. Unlike the native
+    /// producer, retain sets of chain indices and recompute region validity
+    /// directly each round; no native group or certificate calls.
+    fn pass_alive(&self,t:usize,k:u8,work:&mut Work)->Option<bool>{
+        let n=self.n;let b=&self.cells;let mut covered=BTreeSet::new();
+        let mut chains=Vec::new();
+        for p in 0..b.len(){if b[p]==k&&!covered.contains(&p){
+            work.charge(b.len())?;let g=group(n,b,p);covered.extend(g.iter().copied());
+            let free=liberties(n,b,&g);chains.push((g,free));
+        }}
+        let target=chains.iter().position(|(g,_)|g.contains(&t))?;
+        let mut regions=Vec::new();covered.clear();
+        for p in 0..b.len(){if b[p]==0&&!covered.contains(&p){
+            work.charge(b.len())?;let r=group(n,b,p);covered.extend(r.iter().copied());
+            let rim:BTreeSet<_>=r.iter().flat_map(|&q|adj(n,q)).filter(|q|!r.contains(q)).collect();
+            if rim.is_empty()||rim.iter().any(|&q|b[q]!=k){continue;}
+            regions.push((r,rim));
+        }}
+        let mut active:BTreeSet<_>=(0..chains.len()).collect();
+        loop{
+            work.charge(b.len().saturating_mul(chains.len()+regions.len()+1))?;
+            let support:BTreeSet<_>=active.iter().flat_map(|&i|chains[i].0.iter().copied()).collect();
+            let next:BTreeSet<_>=active.iter().copied().filter(|&i|{
+                regions.iter().filter(|(r,rim)|rim.is_subset(&support)&&r.is_subset(&chains[i].1)).take(2).count()==2
+            }).collect();
+            if !next.contains(&target){return Some(false);}
+            if next==active{return Some(true);}
+            active=next;
+        }
+    }
+    fn cut(&self,t:usize,k:u8,h:u16,multi_life:bool,work:&mut Work)->Option<Option<i32>>{
         if let Some(v)=self.terminal(t,k,h){return Some(Some(v));}
         work.charge(self.cells.len())?;
         let (stones,free)=self.group_at(t)?;
@@ -93,7 +123,9 @@ impl DenseGo{
                 if self.play(Move::Place(free[0])).is_ok_and(|(s,_)|s.cells[t]!=k){return Some(Some(1));}
             }
             if attacks==1{return Some(Some(0));}
-        }Some(None)
+        }
+        if multi_life&&self.pass_alive(t,k,work)?{return Some(Some(0));}
+        Some(None)
     }
     fn transition_charge(&self)->usize{
         // Deliberate work proxy: charge board scans and all retained
@@ -122,13 +154,13 @@ impl DenseGo{
             if seen.iter().map(|b|transformed(self.n,b,g)).collect::<BTreeSet<_>>()==seen{out.push(g);}
         }Some(out)
     }
-    fn partition(&self,t:usize,k:u8,h:u16,work:&mut Work)->Option<Vec<Move>>{
+    fn partition(&self,t:usize,k:u8,h:u16,multi_life:bool,work:&mut Work)->Option<Vec<Move>>{
         let stab=self.stabilizer(t,h,work)?;
         let actions=self.actions(work)?;let mut classes=BTreeMap::new();
         for m in actions{
             work.charge(self.transition_charge())?;
             let (s,_)=self.play(m).ok()?;
-            let key=if let Some(v)=s.cut(t,k,h-1,work)?{Class::Value(v)}else{
+            let key=if let Some(v)=s.cut(t,k,h-1,multi_life,work)?{Class::Value(v)}else{
                 Class::Orbit(match m{Move::Pass=>self.cells.len(),Move::Place(p)=>stab.iter().map(|&g|point(self.n,p,g)).min()?})
             };
             classes.entry(key).or_insert(m);
@@ -155,10 +187,10 @@ pub enum Audit{Accepted,Rejected,WorkLimit}
 /// native key, DAG or native quotient producer. WorkLimit is not rejection
 /// of the mathematical claim and never counts as accepted evidence.
 pub fn verify(size:usize,komi2:i32,log:&[Move],target:usize,h:u16,v:i32,
-    tree:&BinaryProof<Move>,quotient:bool,work_limit:usize)->Audit{
-    fn walk(s:&DenseGo,t:usize,k:u8,h:u16,v:i32,p:&BinaryProof<Move>,q:bool,w:&mut Work)->Option<bool>{
+    tree:&BinaryProof<Move>,quotient:bool,multi_life:bool,work_limit:usize)->Audit{
+    fn walk(s:&DenseGo,t:usize,k:u8,h:u16,v:i32,p:&BinaryProof<Move>,q:bool,multi_life:bool,w:&mut Work)->Option<bool>{
         w.charge(1)?;
-        let end=if q{s.cut(t,k,h,w)?}else{s.terminal(t,k,h)};
+        let end=if q{s.cut(t,k,h,multi_life,w)?}else{s.terminal(t,k,h)};
         if let Some(x)=end{return Some(x==v&&matches!(p,BinaryProof::Leaf));}
         let existential=(s.turn!=k)==(v==1);
         match p{
@@ -167,10 +199,10 @@ pub fn verify(size:usize,komi2:i32,log:&[Move],target:usize,h:u16,v:i32,
                 // universal side is where complete coverage is essential.
                 w.charge(s.transition_charge())?;
                 let Ok((next,_))=s.play(*m)else{return Some(false);};
-                walk(&next,t,k,h-1,v,child,q,w)
+                walk(&next,t,k,h-1,v,child,q,multi_life,w)
             }
             BinaryProof::All(es) if !existential=>{
-                let ms=if q{s.partition(t,k,h,w)?}else{s.actions(w)?};
+                let ms=if q{s.partition(t,k,h,multi_life,w)?}else{s.actions(w)?};
                 if ms.len()!=es.len(){return Some(false);}
                 for m in ms{
                     let mut matches=es.iter().filter(|(a,_)|*a==m);
@@ -178,7 +210,7 @@ pub fn verify(size:usize,komi2:i32,log:&[Move],target:usize,h:u16,v:i32,
                     if matches.next().is_some(){return Some(false);}
                     w.charge(s.transition_charge())?;
                     let Ok((next,_))=s.play(m)else{return Some(false);};
-                    if !walk(&next,t,k,h-1,v,child,q,w)?{return Some(false);}
+                    if !walk(&next,t,k,h-1,v,child,q,multi_life,w)?{return Some(false);}
                 }Some(true)
             }
             _=>Some(false)
@@ -193,7 +225,7 @@ pub fn verify(size:usize,komi2:i32,log:&[Move],target:usize,h:u16,v:i32,
     }
     let Some(&k)=s.cells.get(target)else{return Audit::Rejected;};
     if k==0{return Audit::Rejected;}
-    match walk(&s,target,k,h,v,tree,quotient,&mut work){
+    match walk(&s,target,k,h,v,tree,quotient,multi_life,&mut work){
         Some(true)=>Audit::Accepted,Some(false)=>Audit::Rejected,None=>Audit::WorkLimit
     }
 }
