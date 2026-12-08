@@ -67,6 +67,7 @@ impl GoRuntime{
     pub fn komi2(&self)->i32{self.komi2}
     pub fn seq(&self)->u64{self.seq}
     pub fn refine(&mut self,steps:u64)->Stop{self.dag.refine(steps)}
+    pub fn configure_scratch(&mut self,bytes:usize){self.dag.configure_scratch(bytes);}
     pub fn apply(&mut self,action:GoAction)->Result<GoEvent,String>{
         let seq=self.seq.checked_add(1).ok_or("Go sequence overflow")?;
         let next=match action{
