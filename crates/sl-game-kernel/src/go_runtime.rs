@@ -1,7 +1,7 @@
 //! Resident Go session, exact move-log wire transport and ticketed renderer
 //! staging. DGC1 checkpoints reconstruct from the empty board; DGG1 events
 //! are checked by native rules at the receiver. No parallel rules engine.
-use crate::{Game,dag::{Dag,Limits,ResourceConfig,Stop},go::{Go,Move},render_stage::{Staging,Ticket}};
+use crate::{Game,dag::{Dag,Limits,ResourceConfig,Stop},go::{Go,Move},go_spectral::StrategicGo,render_stage::{Staging,Ticket}};
 use std::io::{self,Read,Write};
 const MAX_MOVES:usize=16384;
 const CHECKPOINT_HEADER:usize=37;
@@ -48,7 +48,7 @@ fn checkpoint<W:Write+?Sized>(w:&mut W,stream:[u8;16],seq:u64,n:usize,k:i32,log:
     for &m in log{w.write_all(&encode_action(GoAction::Play(m))?.to_le_bytes())?;}Ok(())
 }
 pub struct GoRuntime{
-    dag:Dag<Go>,log:Vec<Move>,max_moves:usize,stream:[u8;16],seq:u64,
+    dag:Dag<StrategicGo>,log:Vec<Move>,max_moves:usize,stream:[u8;16],seq:u64,
     last:Option<GoEvent>,komi2:i32,depth:u16,staging:Staging,
 }
 impl GoRuntime{
@@ -58,11 +58,11 @@ impl GoRuntime{
         let mut log=Vec::new();log.try_reserve_exact(max_moves).map_err(|e|e.to_string())?;
         resources.external_reserved=resources.external_reserved.checked_add(log.capacity()*std::mem::size_of::<Move>()).ok_or("log reservation overflow")?;
         let state=Go::new(n,k).map_err(|e|format!("{e:?}"))?;
-        let mut dag=Dag::with_resources(state,depth,limits,resources)?;dag.enable_geometry_order();
+        let mut dag=Dag::with_resources(StrategicGo::new(state),depth,limits,resources)?;dag.enable_geometry_order();
         Ok(Self{dag,log,max_moves,stream,seq:0,last:None,komi2:k,depth,staging:Staging::new(resources.external_reserved)})
     }
-    pub fn state(&self)->&Go{self.dag.root_state()}
-    pub fn dag(&self)->&Dag<Go>{&self.dag}
+    pub fn state(&self)->&Go{self.dag.root_state().state()}
+    pub fn dag(&self)->&Dag<StrategicGo>{&self.dag}
     pub fn log(&self)->&[Move]{&self.log}
     pub fn komi2(&self)->i32{self.komi2}
     pub fn seq(&self)->u64{self.seq}
@@ -73,11 +73,11 @@ impl GoRuntime{
         let next=match action{
             GoAction::Play(m)=>{
                 if self.log.len()==self.max_moves{return Err("move log capacity".into());}
-                let mut s=self.state().clone();s.play(m).map_err(|e|format!("{e:?}"))?;s
+                self.dag.root_state().try_play(m).map_err(|e|format!("{e:?}"))?
             }
             GoAction::Undo=>{
                 let end=self.log.len().checked_sub(1).ok_or("cannot undo initial board")?;
-                replay(self.state().size(),self.komi2,&self.log[..end])?
+                self.dag.root_state().rebase(replay(self.state().size(),self.komi2,&self.log[..end])?)
             }
         };
         // The authoritative state is the resident DAG root; no publication
