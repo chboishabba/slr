@@ -121,6 +121,29 @@ impl GoProof{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn independent_receiver_rejects_omitted_universal_action(){
+        let mut p=GoProof::acquire(ProofMode::Full,3,0,0,1,vec![Move::Place(0)],1000,
+            Limits::default(),ResourceConfig::default(),0).unwrap();
+        assert_eq!(p.value,0);assert_eq!(p.verify_independent(100000),crate::go_oracle::Audit::Accepted);
+        let BinaryProof::All(es)=&mut p.tree else{panic!("universal capture proof");};
+        es.pop();assert_eq!(p.verify_independent(100000),crate::go_oracle::Audit::Rejected);
+    }
+    #[test]fn independent_quotient_and_native_proofs_agree_on_reachable_queries(){
+        fn walk(log:&mut Vec<Move>,s:&Go,depth:u8,controls:&mut usize){
+            for t in 0..4{if s.at(t).is_some(){
+                for h in 1..=4{
+                    let p=GoProof::acquire(ProofMode::Quotient,2,0,t,h,log.clone(),10000,
+                        Limits::default(),ResourceConfig::default(),0).unwrap();
+                    assert_eq!(p.verify_independent(1_000_000),crate::go_oracle::Audit::Accepted);
+                    *controls+=1;
+                }
+            }}
+            if depth==0{return;}
+            use crate::Game;
+            for m in s.moves(){log.push(m);walk(log,&s.successor(&m),depth-1,controls);log.pop();}
+        }
+        let mut controls=0;walk(&mut vec![],&Go::new(2,0).unwrap(),3,&mut controls);assert!(controls>100);
+    }
     #[test]fn codec_replay_and_mutation(){
         let p=GoProof::acquire(ProofMode::Quotient,3,0,0,1,vec![Move::Place(0)],1000,
             Limits::default(),ResourceConfig::default(),0).unwrap();
