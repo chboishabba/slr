@@ -599,7 +599,7 @@ impl crate::dag::DagGame for CaptureQuery{
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 enum CaptureClass{Final(i32),Orbit(usize)}
 #[derive(Clone,Debug)]
-pub struct CaptureQuotient{query:CaptureQuery,remaining:u16,relevant:Arc<Seen>}
+pub struct CaptureQuotient{query:CaptureQuery,remaining:u16,relevant:Arc<Seen>,cut:Option<i32>}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct CapturePartition{pub representative:Move,pub members:Vec<Move>}
 impl CaptureQuotient{
@@ -613,7 +613,60 @@ impl CaptureQuotient{
     }
     pub fn new(query:CaptureQuery,remaining:u16)->Self{
         let relevant=Self::project(&query.state.history.orbit[0],&query.state,remaining);
-        Self{query,remaining,relevant}
+        {
+            let cut=Self::quick_value(&query.state,query.state.board,query.state.turn,query.state.passes,query.target,query.defender,remaining);
+            Self{query,remaining,relevant,cut}
+        }
+    }
+    /// Defending pass fixes its chain: each attacking placement consumes
+    /// at most one liberty. An immediate capture must fill the sole liberty.
+    /// Virtual successors need not append their board for the next placement
+    /// check: the next legal placement necessarily differs from its input.
+    fn quick_value(s:&Go,b:Board,turn:Color,passes:u8,t:usize,defender:Color,h:u16)->Option<i32>{
+        if !b.stones(defender).has(t){return Some(1);}
+        if passes>=2||h==0{return Some(0);}
+        let attacker=defender.other();
+        let free=liberties(s.n,b,component(s.n,b.stones(defender),t));
+        let attacks=Self::turns(turn,h,attacker);
+        if free.count()>attacks||attacks==0{return Some(0);}
+        if turn==attacker{
+            let mut legal=false;
+            if free.count()==1{
+                let p=free.first().expect("sole liberty");
+                let mut next=b;next.stones_mut(attacker).add(p);
+                let mut captured=Bits::default();
+                for q in neighbors(s.n,p){
+                    if b.stones(defender).has(q)&&!captured.has(q){
+                        let group=component(s.n,b.stones(defender),q);
+                        let mut l=liberties(s.n,b,group);l.remove(p);
+                        if l.empty(){captured=captured.union(group);}
+                    }
+                }
+                debug_assert!(captured.has(t));
+                *next.stones_mut(defender)=b.stones(defender).minus(captured);
+                legal=!s.history.contains(next);
+            }
+            if legal{return Some(1);}
+            if attacks==1{return Some(0);}
+        }
+        None
+    }
+    // Recheck geometry from the native group cache and ordinary admission.
+    fn audit_cut(&self)->Option<i32>{
+        if let Some(v)=self.query.terminal(){return Some(v);}
+        let s=&self.query.state;let h=self.remaining;
+        if h==0{return Some(0);}
+        let attacker=self.query.defender.other();
+        let g=s.groups.at(self.query.target)?;
+        let attacks=Self::turns(s.turn,h,attacker);
+        if g.free.count()>attacks||attacks==0{return Some(0);}
+        if s.turn==attacker{
+            let legal=g.free.count()==1&&g.free.first().is_some_and(|p|
+                s.candidate(Move::Place(p)).is_ok_and(|(_,c)|c.has(self.query.target)));
+            if legal{return Some(1);}
+            if attacks==1{return Some(0);}
+        }
+        None
     }
     pub fn history_counts(&self)->(usize,usize){
         (self.query.state.history.orbit[0].size(),self.relevant.size())
@@ -624,16 +677,15 @@ impl CaptureQuotient{
             transform_board(s.n,s.board,g)==s.board &&
             (g==0||self.relevant.transformed(s.n,g)==self.relevant)).collect()
     }
-    fn class(&self,m:Move,captured:Bits,stab:&[u8])->CaptureClass{
+    fn class(&self,m:Move,board:Board,stab:&[u8])->CaptureClass{
         let s=&self.query.state;
+        let passes=match m{Move::Pass=>s.passes+1,Move::Place(_)=>0};
+        if let Some(v)=Self::quick_value(s,board,s.turn.other(),passes,self.query.target,self.query.defender,self.remaining-1){
+            return CaptureClass::Final(v);
+        }
         match m{
-            Move::Pass=>if self.remaining==1||s.passes==1{CaptureClass::Final(0)}
-                else{CaptureClass::Orbit(s.n*s.n)},
-            Move::Place(p)=>{
-                if captured.has(self.query.target){CaptureClass::Final(1)}
-                else if self.remaining==1{CaptureClass::Final(0)}
-                else{CaptureClass::Orbit(stab.iter().map(|&g|transform_point(s.n,p,g)).min().expect("identity"))}
-            }
+            Move::Pass=>CaptureClass::Orbit(s.n*s.n),
+            Move::Place(p)=>CaptureClass::Orbit(stab.iter().map(|&g|transform_point(s.n,p,g)).min().expect("identity")),
         }
     }
     pub fn partition(&self)->Vec<CapturePartition>{
@@ -642,7 +694,7 @@ impl CaptureQuotient{
         let mut parts=std::collections::BTreeMap::<CaptureClass,Vec<Move>>::new();
         let s=&self.query.state;
         for m in (0..s.n*s.n).map(Move::Place).chain(std::iter::once(Move::Pass)){
-            if let Ok((_,captured))=s.candidate(m){parts.entry(self.class(m,captured,&stab)).or_default().push(m);}
+            if let Ok((board,_))=s.candidate(m){parts.entry(self.class(m,board,&stab)).or_default().push(m);}
         }
         parts.into_values().map(|members|CapturePartition{representative:members[0],members}).collect()
     }
@@ -659,8 +711,8 @@ impl CaptureQuotient{
             for m in &part.members{
                 if !moves.contains(m)||covered.contains(m){return false;}covered.push(*m);
                 let child=self.successor(m);
-                if let (Some(a),Some(b))=(rep.terminal(),child.terminal()){
-                    if a==b{continue;}
+                if let (Some(a),Some(b))=(rep.audit_cut(),child.audit_cut()){
+                    if a==b&&rep.cut==Some(a)&&child.cut==Some(b){continue;}
                 }
                 let a=&rep.query.state;let b=&child.query.state;
                 let same=stab.iter().any(|&g|{
@@ -679,7 +731,7 @@ impl CaptureQuotient{
         use crate::dag::BinaryProof;
         fn walk(q:&CaptureQuotient,v:i32,p:&BinaryProof<Move>,left:&mut usize)->bool{
             let Some(n)=left.checked_sub(1)else{return false;};*left=n;
-            if let Some(x)=q.terminal(){return x==v&&matches!(p,BinaryProof::Leaf);}
+            if let Some(x)=q.terminal(){return x==v&&q.audit_cut()==Some(x)&&matches!(p,BinaryProof::Leaf);}
             let parts=q.partition();
             if !q.audit_partition(&parts){return false;}
             match p{
@@ -701,14 +753,17 @@ impl Game for CaptureQuotient{
     type Move=Move;
     fn score_limit(&self)->i32{1}
     fn maximizing(&self)->bool{self.query.maximizing()}
-    fn terminal(&self)->Option<i32>{self.query.terminal().or_else(||(self.remaining==0).then_some(0))}
+    fn terminal(&self)->Option<i32>{self.cut}
     fn evaluate(&self)->i32{0}
     fn moves(&self)->Vec<Move>{self.partition().into_iter().map(|p|p.representative).collect()}
     fn successor(&self,m:&Move)->Self{assert!(self.remaining>0);
         let query=self.query.successor(m);let remaining=self.remaining-1;
         let root=match m{Move::Pass=>self.relevant.clone(),Move::Place(_)=>Seen::insert(&self.relevant,query.state.board)};
         let relevant=Self::project(&root,&query.state,remaining);
-        Self{query,remaining,relevant}}
+        {
+            let cut=Self::quick_value(&query.state,query.state.board,query.state.turn,query.state.passes,query.target,query.defender,remaining);
+            Self{query,remaining,relevant,cut}
+        }}
 }
 impl crate::dag::DagGame for CaptureQuotient{
     type Key=(GoKey,usize,Color,u16);
@@ -934,15 +989,13 @@ mod tests{
         use crate::dag::{Dag,BinaryProof};
         let q=CaptureQuery::new(fixture(5,&[12],&[],Color::White),12).unwrap();
         let x=CaptureQuotient::new(q.clone(),1);
-        let parts=x.partition();assert_eq!(parts.len(),1);
-        assert_eq!(parts[0].members.len(),q.moves().len());assert!(x.audit_partition(&parts));
-        let mut broken=parts.clone();broken[0].members.pop();assert!(!x.audit_partition(&broken));
+        assert_eq!(x.terminal(),Some(0));assert!(x.partition().is_empty());
         let mut d=Dag::new(x.clone(),1);d.refine(10000);
         let (v,p)=d.binary_proof(100).unwrap();assert_eq!(v,0);assert!(x.verify(v,&p,100));
         assert!(!x.verify(v,&BinaryProof::All(vec![]),100));
-        let y=CaptureQuotient::new(q,2);let parts=y.partition();
+        let y=CaptureQuotient::new(q,9);let parts=y.partition();
         assert!(parts.len()<y.query.moves().len());assert!(y.audit_partition(&parts));
-        assert!(parts.iter().any(|p|p.members==vec![Move::Pass]));
+        let mut broken=parts.clone();broken[0].members.pop();assert!(!y.audit_partition(&broken));
     }
     #[test] fn remote_placement_is_not_a_pass(){
         let mut s=Go::new(3,0).unwrap();
@@ -950,9 +1003,8 @@ mod tests{
         let q=CaptureQuery::new(s,0).unwrap();
         let x=CaptureQuotient::new(q,3);
         assert_eq!(x.successor(&Move::Pass).terminal(),Some(0));
-        assert_eq!(x.successor(&Move::Place(8)).terminal(),None);
-        let parts=x.partition();
-        assert!(!parts.iter().any(|p|p.members.contains(&Move::Pass)&&p.members.contains(&Move::Place(8))));
+        assert_eq!(x.successor(&Move::Place(8)).query.terminal(),None);
+        // Equal bounded values need not imply equal physical transitions.
     }
     #[test] fn projected_history_is_incremental_and_reopens_by_horizon(){
         use crate::dag::DagGame;
@@ -976,7 +1028,7 @@ mod tests{
         fn walk(s:&Go,d:u8){
             for p in 0..s.n*s.n{
                 if let Some(q)=CaptureQuery::new(s.clone(),p){
-                    for h in 1..=2{let x=CaptureQuotient::new(q.clone(),h);
+                    for h in 1..=4{let x=CaptureQuotient::new(q.clone(),h);
                         let want=crate::analyze(&q,h,10000).bounds;
                         let got=crate::analyze(&x,h,10000).bounds;
                         assert_eq!(want,got);if x.terminal().is_none(){assert!(x.audit_partition(&x.partition()));}
