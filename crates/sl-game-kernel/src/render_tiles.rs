@@ -142,11 +142,12 @@ impl GoRaster{
         Self{receiver,field,tiles,pixels,dirty}
     }
     pub fn accept(&mut self,e:crate::go_runtime::GoEvent)->Result<(),String>{
-        // Only the replay receiver can advance the board. Recompute the
-        // exact field from its state (reference oracle); audit locality
-        // before any raster publication.
-        let changed=self.receiver.accept(e)?;let n=self.receiver.state().size();
-        let field=self.field.rebase(self.receiver.state().clone());
+        // Only the replay receiver can advance the board. Preview the
+        // rule successor, transport the signed heat delta, audit locality,
+        // then commit atomically with raster publication.
+        let proposal=self.receiver.preview(e)?;let n=proposal.state().size();
+        let changed=proposal.dirty();
+        let field=self.field.transport_to(proposal.state().clone(),changed)?;
         let mut dirty=[0u32;12];
         for i in 0..n*n{
             if changed.iter().any(|&p|(p%n).abs_diff(i%n)+(p/n).abs_diff(i/n)<=4){
@@ -159,6 +160,9 @@ impl GoRaster{
                 return Err("Go descriptor exceeds admitted heat support".into());
             }
         }
+        // No fallible raster validation remains; commit the predecessor-
+        // bound rule state before publishing the descriptor/pixel update.
+        self.receiver.commit(proposal)?;
         for (i,&t) in next.iter().enumerate(){if dirty[i/32]&(1<<(i%32))!=0{
             go_render(&mut self.pixels,n,i,t);
         }}
@@ -183,6 +187,18 @@ impl GoRaster{
 mod go_tests{
     use super::*;
     use crate::{go::Move,go_runtime::{GoRuntime,GoReceiver,GoAction},dag::{Limits,ResourceConfig}};
+    #[test]fn wrong_delta_and_stale_event_do_not_publish(){
+        let mut r=GoRuntime::new(3,1,[7;16],1,Limits::default(),ResourceConfig::default(),64).unwrap();
+        let t=r.stage_checkpoint().unwrap();
+        let recv=GoReceiver::read_checkpoint(&mut r.staged_bytes(t).unwrap()).unwrap();r.complete_staging(t).unwrap();
+        let mut raster=GoRaster::new(recv);
+        let e=r.apply(GoAction::Play(Move::Place(0))).unwrap();
+        let before=raster.receiver.seq();let pixels=raster.pixels.clone();
+        assert!(raster.field.transport_to(r.state().clone(),&[]).is_err());
+        assert_eq!(before,raster.receiver.seq());assert_eq!(pixels,raster.pixels);
+        raster.accept(e).unwrap();let after=raster.pixels.clone();
+        assert!(raster.accept(e).is_err());assert_eq!(raster.receiver.seq(),1);assert_eq!(after,raster.pixels);
+    }
     #[test]fn variable_board_capture_pass_and_undo_raster(){
         for n in [3,9,19]{
             let mut r=GoRuntime::new(n,1,[7;16],1,Limits::default(),ResourceConfig::default(),64).unwrap();
