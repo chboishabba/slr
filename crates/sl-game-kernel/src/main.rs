@@ -53,7 +53,7 @@ fn main()->Result<(),String>{
         }
         "go-proof"=>{
             use sl_game_kernel::{go::Move,go_proof::{GoProof,ProofMode}};
-            let mode=match args.get(1).map(String::as_str){Some("full")=>ProofMode::Full,Some("quotient")=>ProofMode::Quotient,_=>return Err(usage.into())};
+            let mode=match args.get(1).map(String::as_str){Some("full")=>ProofMode::Full,Some("quotient")=>ProofMode::Quotient,Some("life-quotient")=>ProofMode::LifeQuotient,_=>return Err(usage.into())};
             let n=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid size")?;
             let k=args.get(3).ok_or(usage)?.parse().map_err(|_|"invalid komi")?;
             let h=args.get(4).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
