@@ -4,7 +4,7 @@
 //! Producers must expose a finite acyclic graph of stable live allocations.
 //! Address identity is not persisted or used as semantic game identity.
 use crate::resources::{Allocation,Usage};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 pub trait ResourceNode {
     fn allocation(&self)->Allocation;
     fn children<'a>(&'a self,out:&mut Vec<&'a dyn ResourceNode>);
@@ -14,11 +14,11 @@ struct Entry{bytes:usize,refs:usize,children:Vec<usize>}
 #[derive(Default)]
 pub struct Plan{new:BTreeMap<usize,Entry>,inc:BTreeMap<usize,usize>,bytes:usize,pub visited:usize}
 impl Plan{pub fn marginal(&self)->usize{self.bytes}}
-pub struct GraphLedger{cap:usize,usage:Usage,entries:BTreeMap<usize,Entry>,scratch:usize}
+pub struct GraphLedger{cap:usize,usage:Usage,entries:BTreeMap<usize,Entry>,scratch:usize,scratch_active:bool}
 impl GraphLedger{
     pub fn new(cap:usize,reserved:usize)->Result<Self,&'static str>{
         if reserved>cap{return Err("reservation exceeds cap");}
-        Ok(Self{cap,usage:Usage{reserved,peak:reserved,..Usage::default()},entries:BTreeMap::new(),scratch:0})
+        Ok(Self{cap,usage:Usage{reserved,peak:reserved,..Usage::default()},entries:BTreeMap::new(),scratch:0,scratch_active:false})
     }
     pub fn cap(&self)->usize{self.cap}
     pub(crate) fn set_cap(&mut self,cap:usize)->Result<(),&'static str>{
@@ -41,16 +41,20 @@ impl GraphLedger{
         self.usage.reserved=n;self.peak();Ok(())
     }
     pub fn begin_scratch(&mut self,n:usize)->Result<(),&'static str>{
-        if self.scratch!=0||!self.fits(n,0){return Err("scratch admission refused");}
-        self.scratch=n;self.peak();Ok(())
+        if self.scratch_active||!self.fits(n,0){return Err("scratch admission refused");}
+        self.scratch=n;self.scratch_active=true;self.peak();Ok(())
     }
-    pub fn end_scratch(&mut self){self.scratch=0;}
+    pub fn end_scratch(&mut self){self.scratch=0;self.scratch_active=false;}
     /// A dry run visits outgoing edges only on first reach. A plan is valid
     /// only against the unchanged ledger from which it was produced.
     pub fn plan(&self,roots:&[&dyn ResourceNode])->Result<Plan,&'static str>{
-        let mut p=Plan::default();let mut pending=roots.to_vec();
-        while let Some(node)=pending.pop(){
+        enum Event<'a>{Enter(&'a dyn ResourceNode),Exit(usize)}
+        let mut p=Plan::default();let mut pending:Vec<_>=roots.iter().map(|r|Event::Enter(*r)).collect();
+        let mut active=BTreeSet::new();
+        while let Some(event)=pending.pop(){
+            let node=match event{Event::Enter(n)=>n,Event::Exit(a)=>{active.remove(&a);continue;}};
             p.visited+=1;let a=node.allocation();
+            if active.contains(&a.address){return Err("cyclic allocation incidence");}
             if let Some(e)=self.entries.get(&a.address){
                 if e.bytes!=a.bytes{return Err("allocation size changed");}
                 let n=p.inc.entry(a.address).or_default();
@@ -64,7 +68,8 @@ impl GraphLedger{
                 let ids=children.iter().map(|c|c.allocation().address).collect();
                 p.bytes=p.bytes.checked_add(a.bytes).ok_or("payload overflow")?;
                 p.new.insert(a.address,Entry{bytes:a.bytes,refs:1,children:ids});
-                pending.extend(children);
+                active.insert(a.address);pending.push(Event::Exit(a.address));
+                pending.extend(children.into_iter().map(Event::Enter));
             }
         }
         Ok(p)
@@ -90,6 +95,35 @@ impl GraphLedger{
         }
         visited
     }
+    /// Independent root + edge incidence accounting. No call to plan/add;
+    /// reject cycles, missing children, unreachable entries and wrong refs.
+    pub fn audit_roots(&self,roots:impl IntoIterator<Item=usize>)->Result<(),&'static str>{
+        let mut counts:BTreeMap<usize,usize>=self.entries.keys().map(|&a|(a,0)).collect();
+        let mut indegree=counts.clone();let mut reachable=BTreeSet::new();let mut pending=vec![];
+        for a in roots{
+            *counts.get_mut(&a).ok_or("unregistered root")?+=1;pending.push(a);
+        }
+        let mut sum=0usize;
+        for e in self.entries.values(){
+            sum=sum.checked_add(e.bytes).ok_or("audit overflow")?;
+            for &a in &e.children{
+                *counts.get_mut(&a).ok_or("unregistered child")?+=1;
+                *indegree.get_mut(&a).ok_or("unregistered child")?+=1;
+            }
+        }
+        while let Some(a)=pending.pop(){if reachable.insert(a){pending.extend(self.entries[&a].children.iter().copied());}}
+        if reachable.len()!=self.entries.len(){return Err("unreachable allocation");}
+        if sum!=self.usage.shared||self.entries.iter().any(|(a,e)|counts[a]!=e.refs||e.refs==0){return Err("incidence count mismatch");}
+        let mut ready:Vec<_>=indegree.iter().filter_map(|(&a,&n)|(n==0).then_some(a)).collect();
+        let mut retired=0usize;
+        while let Some(a)=ready.pop(){
+            retired+=1;
+            for child in &self.entries[&a].children{
+                let n=indegree.get_mut(child).unwrap();*n-=1;if *n==0{ready.push(*child);}
+            }
+        }
+        if retired!=self.entries.len(){return Err("cyclic allocation incidence");}Ok(())
+    }
     pub fn same_live(&self,b:&Self)->bool{
         self.cap==b.cap&&self.usage.local==b.usage.local&&self.usage.shared==b.usage.shared&&
         self.usage.reserved==b.usage.reserved&&self.entries==b.entries
@@ -113,8 +147,21 @@ mod tests{
         assert_eq!(l.plan(&[&b]).unwrap().marginal(),10);
         assert_eq!(l.add(2,&[&b]).unwrap(),3);
         assert_eq!(l.usage().shared,40);
-        l.remove(2,&[a.allocation().address]);assert_eq!(l.usage().shared,40);
+        l.audit_roots([a.allocation().address,b.allocation().address]).unwrap();
+        assert!(l.audit_roots([a.allocation().address]).is_err());
+        l.remove(2,&[a.allocation().address]);assert_eq!(l.usage().shared,40);l.audit_roots([b.allocation().address]).unwrap();
         l.remove(2,&[b.allocation().address]);assert_eq!(l.usage().shared,0);assert_eq!(l.objects(),0);
+    }
+    #[test]fn cyclic_producer_refused_without_admission(){
+        struct Cycle;
+        impl ResourceNode for Cycle{
+            fn allocation(&self)->Allocation{Allocation{address:1,bytes:8}}
+            fn children<'a>(&'a self,out:&mut Vec<&'a dyn ResourceNode>){out.push(self);}
+        }
+        let mut l=GraphLedger::new(100,0).unwrap();
+        assert!(l.add(0,&[&Cycle]).is_err());assert_eq!(l.objects(),0);
+        l.begin_scratch(0).unwrap();assert!(l.begin_scratch(0).is_err());l.end_scratch();
+        l.audit_roots([]).unwrap();
     }
     #[test]fn scratch_refusal_and_release(){
         let a=N{bytes:40,children:vec![]};let mut l=GraphLedger::new(100,10).unwrap();
