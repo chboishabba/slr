@@ -53,6 +53,14 @@ pub struct SearchKey{
     complete_history:bool, claimed:bool,
 }
 struct HistoryNode{position:PositionKey,len:usize,previous:Option<Arc<HistoryNode>>}
+impl crate::resource_graph::ResourceNode for HistoryNode{
+    fn allocation(&self)->crate::resources::Allocation{
+        crate::resources::Allocation{address:self as *const Self as usize,bytes:std::mem::size_of::<Self>()}
+    }
+    fn children<'a>(&'a self,out:&mut Vec<&'a dyn crate::resource_graph::ResourceNode>){
+        if let Some(n)=&self.previous{out.push(n.as_ref());}
+    }
+}
 pub struct HistoryChess{board:Board,history:Arc<HistoryNode>,counts:Counts,
     halfmove:u32,fullmove:u32,complete_history:bool,claimed:bool,replay:OnceLock<StateKey>}
 impl Clone for HistoryChess{
@@ -79,6 +87,10 @@ impl HistoryChess{
         let counts=Counts::default().increment(&p);
         Ok(Self{board,history:Arc::new(HistoryNode{position:p,len:1,previous:None}),counts,
             halfmove,fullmove,complete_history:false,claimed:false,replay:OnceLock::new()})
+    }
+    pub(crate) fn resource_roots(&self)->Vec<&dyn crate::resource_graph::ResourceNode>{
+        let mut roots:Vec<&dyn crate::resource_graph::ResourceNode>=vec![self.history.as_ref()];
+        self.counts.resource_roots(&mut roots);roots
     }
     pub(crate) fn allocations(&self)->Vec<crate::resources::Allocation>{
         let mut out=vec![];let mut h=Some(&self.history);
