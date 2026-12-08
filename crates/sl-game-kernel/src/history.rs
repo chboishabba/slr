@@ -45,7 +45,7 @@ pub struct StateKey{
     pub complete_history:bool,pub claimed:bool,
 }
 /// Consumer-specific search quotient. Chronological order is retained in
-/// StateKey for replay; repetition counts suffice for this evaluator's future
+/// StateKey for replay; active irreversible-epoch repetition counts suffice for this evaluator's future
 /// claim/automatic-draw transitions. Rule/evaluator identity is fixed by type.
 #[derive(Clone,Debug,PartialEq,Eq,Hash)]
 pub struct SearchKey{
@@ -160,9 +160,14 @@ impl HistoryChess{
                     if !self.claim_by(&p,half){return Err("intended move does not support claim".into());}
                     self.claimed=true;self.replay.take();return Ok(());
                 }
+                // Pawn moves, captures and lost castling rights are irreversible
+                // in structural repetition identity. Earlier positions cannot
+                // occur again; retain them only in the replay chronology.
+                let irreversible=half==0||self.current().0[65..67]!=p.0[65..67];
                 self.halfmove=half;
                 if self.board.side_to_move()==Color::Black{self.fullmove+=1;}
                 self.board=board;
+                if irreversible{self.counts=Counts::default();}
                 self.counts=self.counts.increment(&p);
                 self.history=Arc::new(HistoryNode{position:p,len:self.history.len+1,previous:Some(self.history.clone())});
                 self.replay.take();
@@ -320,6 +325,27 @@ mod tests{
         assert!(Arc::ptr_eq(&c.history,&b.history));assert_eq!(b.search_key(),c.search_key());
         assert_eq!(a.state_key().history.len(),1);
         assert_eq!(c.state_key(),b.state_key());
+    }
+    #[test]fn irreversible_epoch_reopens_transposition(){
+        let walk=|moves:&[&str]|{
+            let mut s=HistoryChess::start();for m in moves{s=s.try_uci(m).unwrap();}s
+        };
+        let a=walk(&["g1f3","g8f6","b1c3","b8c6","e2e4","e7e5"]);
+        let b=walk(&["b1c3","b8c6","g1f3","g8f6","e2e4","e7e5"]);
+        assert_ne!(a.state_key(),b.state_key());
+        assert_eq!(a.search_key(),b.search_key());
+        assert_eq!(a.counts.entries().count(),1);
+        let mut s=Session::new(a.clone());
+        for m in ["f3g1","f6g8","g1f3","g8f6"]{s.uci(m).unwrap();}
+        assert_eq!(s.current().repetitions(),2);
+        let dense=s.current().state_key().history.iter().filter(|p|*p==s.current().current()).count();
+        assert_eq!(s.current().repetitions(),dense);
+        for _ in 0..4{assert!(s.undo());}
+        assert_eq!(s.current().search_key(),a.search_key());
+        let c=HistoryChess::from_fen("4k3/8/8/8/8/8/8/4K2R w K - 0 1").unwrap();
+        let d=c.try_uci("h1h2").unwrap();
+        assert_eq!(d.counts.entries().count(),1);
+        assert_eq!(d.state_key().history.len(),2);
     }
     #[test]fn unknown_history_and_failed_move(){
         let mut s=Session::new(HistoryChess::from_fen(START_FEN).unwrap());
