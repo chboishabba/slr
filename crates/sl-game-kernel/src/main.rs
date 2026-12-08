@@ -10,7 +10,7 @@ fn main()->Result<(),String>{
     #[cfg(feature="allocation-telemetry")]
     let _allocator_report=alloc_meter::Report(std::env::var("DASHI_GAME_ALLOC_TELEMETRY").as_deref()==Ok("1"));
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="gtp DEPTH STEPS | uci | mate-reach BUDGET FEN | dead-board BUDGET FEN | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-reference 81_DIGITS STEPS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient|go-capture-envelope SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
+    let usage="go-proof MODE SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...] | verify-go-proof | gtp DEPTH STEPS | uci | mate-reach BUDGET FEN | dead-board BUDGET FEN | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-reference 81_DIGITS STEPS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient|go-capture-envelope SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     fn cap(name:&str,default:usize)->Result<usize,String>{
         match std::env::var(name){
@@ -27,6 +27,27 @@ fn main()->Result<(),String>{
     let scratch=cap("DASHI_GAME_STEP_SCRATCH_BYTES",0)?;
     let proof_scans=cap("DASHI_GAME_PROOF_SCAN_EDGES",0)?;
     match cmd.as_str(){
+        "go-proof"=>{
+            use sl_game_kernel::{go::Move,go_proof::{GoProof,ProofMode}};
+            let mode=match args.get(1).map(String::as_str){Some("full")=>ProofMode::Full,Some("quotient")=>ProofMode::Quotient,_=>return Err(usage.into())};
+            let n=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid size")?;
+            let k=args.get(3).ok_or(usage)?.parse().map_err(|_|"invalid komi")?;
+            let h=args.get(4).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
+            let steps=args.get(5).ok_or(usage)?.parse().map_err(|_|"invalid steps")?;
+            let target=args.get(6).ok_or(usage)?.parse().map_err(|_|"invalid target")?;
+            let mut log=Vec::new();
+            for t in &args[7..]{log.push(if t=="pass"{Move::Pass}else{Move::Place(t.parse().map_err(|_|"invalid point")?)});}
+            let p=GoProof::acquire(mode,n,k,target,h,log,steps,limits,resources,scratch)?;
+            p.write(&mut std::io::stdout().lock()).map_err(|e|e.to_string())?;
+        }
+        "verify-go-proof"=>{
+            use std::io::Read;
+            let mut input=std::io::stdin().lock();
+            let p=sl_game_kernel::go_proof::GoProof::read(&mut input).map_err(|e|e.to_string())?;
+            let mut trailing=[0;1];if input.read(&mut trailing).map_err(|e|e.to_string())?!=0{return Err("trailing proof bytes".into());}
+            if !p.verify(){return Err("capture proof rejected".into());}
+            println!("verified_capture={} horizon={} target={} mode={:?}",p.value,p.depth,p.target,p.mode);
+        }
         "gtp"=>{
             let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
             let steps:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid steps")?;
