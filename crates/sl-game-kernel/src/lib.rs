@@ -2,6 +2,7 @@
 //! All intervals refer to the declared evaluator and horizon, not true game value.
 pub mod chess_adapter;
 pub mod chess_geometry;
+pub mod mate_reach;
 pub mod uci;
 pub mod sudoku;
 pub mod frontier;
