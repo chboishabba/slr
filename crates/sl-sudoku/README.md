@@ -194,3 +194,7 @@ Independent Python control: 2048 literal tests over 128 4x4 masks;
 9x9 after singleton closure: exact 11/12 fractional witness at r8c6
 digit2; conditional positive-literal dual after 803 rounds, gap 6.
 See dashi_agda #1583 for the proof and independent controls.
+
+## Regional two-interface terminal
+
+`solve_regional` compiles exact box relations with joint row-digit and column-digit masks, filters via alternating exact line complement joins, then performs the existing whole-board count/support join. Cell-first production is replayed by digit-first transfer; `selected_box_coefficient` directly reconstructs a requested joint key (coefficient zero or one), relative to the deterministic singleton prefix. DSCP tag 7 carries the regional terminal and `verify_transfer_support` recomputes it. `RegionalSession` keeps two exact unfiltered box relations per box for revision/rollback, with fresh global filtering. Changed boxes rebuild. The runner includes regional cold/warm and proof replay timings. Independent BigInt controls: 512/512 count and support; 8,676 small-board and 1,555 hard-fixture joint keys decoded exactly. Hard fixture 19,688 forward box transitions, 841 excluded keys, 3,849 line checks, 3,307 horizontal products, 25,296 final join checks; no native speed claim. Native and kernel acceptance remain unpaid; see controlling Agda roadmap.
