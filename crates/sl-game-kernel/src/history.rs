@@ -38,11 +38,11 @@ pub fn position_key(b:&Board)->PositionKey{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Action{Move(ChessMove),ClaimNow,ClaimByMove(ChessMove)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum End{WhiteMate,BlackMate,Stalemate,DeadMaterial,Fivefold,SeventyFiveMove,Claimed}
+pub enum End{WhiteMate,BlackMate,Stalemate,DeadMaterial,DeadPosition,Fivefold,SeventyFiveMove,Claimed}
 #[derive(Clone,Debug,PartialEq,Eq,Hash)]
 pub struct StateKey{
     pub history:Vec<PositionKey>,pub halfmove:u32,pub fullmove:u32,
-    pub complete_history:bool,pub claimed:bool,
+    pub complete_history:bool,pub claimed:bool,pub dead_certified:bool,
 }
 /// Consumer-specific search quotient. Chronological order is retained in
 /// StateKey for replay; active irreversible-epoch repetition counts suffice for this evaluator's future
@@ -50,7 +50,7 @@ pub struct StateKey{
 #[derive(Clone,Debug,PartialEq,Eq,Hash)]
 pub struct SearchKey{
     current:PositionKey, counts:Counts, halfmove:u32,
-    complete_history:bool, claimed:bool,
+    complete_history:bool, claimed:bool, dead_certified:bool,
 }
 struct HistoryNode{position:PositionKey,len:usize,previous:Option<Arc<HistoryNode>>}
 impl crate::resource_graph::ResourceNode for HistoryNode{
@@ -62,11 +62,11 @@ impl crate::resource_graph::ResourceNode for HistoryNode{
     }
 }
 pub struct HistoryChess{board:Board,history:Arc<HistoryNode>,counts:Counts,
-    halfmove:u32,fullmove:u32,complete_history:bool,claimed:bool,replay:OnceLock<StateKey>}
+    halfmove:u32,fullmove:u32,complete_history:bool,claimed:bool,dead_certified:bool,replay:OnceLock<StateKey>}
 impl Clone for HistoryChess{
     fn clone(&self)->Self{Self{board:self.board,history:self.history.clone(),counts:self.counts.clone(),
         halfmove:self.halfmove,fullmove:self.fullmove,complete_history:self.complete_history,
-        claimed:self.claimed,replay:OnceLock::new()}}
+        claimed:self.claimed,dead_certified:self.dead_certified,replay:OnceLock::new()}}
 }
 impl HistoryChess{
     pub fn start()->Self{
@@ -86,7 +86,7 @@ impl HistoryChess{
         let p=position_key(&board);
         let counts=Counts::default().increment(&p);
         Ok(Self{board,history:Arc::new(HistoryNode{position:p,len:1,previous:None}),counts,
-            halfmove,fullmove,complete_history:false,claimed:false,replay:OnceLock::new()})
+            halfmove,fullmove,complete_history:false,claimed:false,dead_certified:false,replay:OnceLock::new()})
     }
     pub(crate) fn resource_roots(&self)->Vec<&dyn crate::resource_graph::ResourceNode>{
         let mut roots:Vec<&dyn crate::resource_graph::ResourceNode>=vec![self.history.as_ref()];
@@ -112,13 +112,13 @@ impl HistoryChess{
             while let Some(n)=p{history.push(n.position.clone());p=n.previous.as_deref();}
             history.reverse();
             StateKey{history,halfmove:self.halfmove,fullmove:self.fullmove,
-                complete_history:self.complete_history,claimed:self.claimed}
+                complete_history:self.complete_history,claimed:self.claimed,dead_certified:self.dead_certified}
         })
     }
     pub fn current(&self)->&PositionKey{&self.history.position}
     pub fn search_key(&self)->SearchKey{
         SearchKey{current:self.current().clone(),counts:self.counts.clone(),
-            halfmove:self.halfmove,complete_history:self.complete_history,claimed:self.claimed}
+            halfmove:self.halfmove,complete_history:self.complete_history,claimed:self.claimed,dead_certified:self.dead_certified}
     }
     pub fn repetitions(&self)->usize{self.counts.get(self.current()) as usize}
     pub fn end(&self)->Option<End>{
@@ -130,6 +130,7 @@ impl HistoryChess{
         }
         if self.claimed{return Some(End::Claimed);}
         if dead_material(&self.board){return Some(End::DeadMaterial);}
+        if self.dead_certified{return Some(End::DeadPosition);}
         if self.repetitions()>=5{return Some(End::Fivefold);}
         if self.halfmove>=150{return Some(End::SeventyFiveMove);}
         None
@@ -221,14 +222,24 @@ impl Game for HistoryChess{
     fn successor(&self,m:&Action)->Self{self.try_action(*m).expect("generated legal action")}
 }
 /// Constant-size inverse receipt: retain previous history/count roots.
-struct Undo{board:Board,half:u32,full:u32,claimed:bool,history:Arc<HistoryNode>,counts:Counts}
+struct Undo{board:Board,half:u32,full:u32,claimed:bool,dead_certified:bool,history:Arc<HistoryNode>,counts:Counts}
 pub struct Session{state:HistoryChess,undo:Vec<Undo>}
 impl Session{
     pub fn new(s:HistoryChess)->Self{Self{state:s,undo:vec![]}}
     pub fn current(&self)->&HistoryChess{&self.state}
+    fn checkpoint(&self)->Undo{
+        Undo{board:self.state.board,half:self.state.halfmove,
+            full:self.state.fullmove,claimed:self.state.claimed,dead_certified:self.state.dead_certified,history:self.state.history.clone(),counts:self.state.counts.clone()}
+    }
+    /// External adjudication is not a legal chess move. Only a verified,
+    /// exact-board receipt can change this metadata; unresolved search cannot.
+    pub fn admit_dead(&mut self,receipt:&crate::dead_board::DeadReceipt)->Result<(),String>{
+        if self.state.end().is_some(){return Err("terminal game".into());}
+        if !receipt.admits(&self.state.board){return Err("dead certificate board mismatch".into());}
+        let old=self.checkpoint();self.state.dead_certified=true;self.state.replay.take();self.undo.push(old);Ok(())
+    }
     pub fn apply(&mut self,a:Action)->Result<(),String>{
-        let old=Undo{board:self.state.board,half:self.state.halfmove,
-            full:self.state.fullmove,claimed:self.state.claimed,history:self.state.history.clone(),counts:self.state.counts.clone()};
+        let old=self.checkpoint();
         self.state.apply_in_place(a)?;
         self.undo.push(old);Ok(())
     }
@@ -241,7 +252,7 @@ impl Session{
         let Some(old)=self.undo.pop()else{return false;};
         self.state.history=old.history;self.state.counts=old.counts;
         self.state.board=old.board;self.state.halfmove=old.half;
-        self.state.fullmove=old.full;self.state.claimed=old.claimed;self.state.replay.take();
+        self.state.fullmove=old.full;self.state.claimed=old.claimed;self.state.dead_certified=old.dead_certified;self.state.replay.take();
         debug_assert_eq!(self.state.current(),&position_key(&old.board));true
     }
 }
