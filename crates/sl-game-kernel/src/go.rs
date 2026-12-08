@@ -193,12 +193,33 @@ pub struct PassAlive {
 impl PassAlive {
     pub fn stones(&self)->Vec<usize>{self.stones.points().collect()}
     pub fn regions(&self)->Vec<Vec<usize>>{self.regions.iter().map(|r|r.points().collect()).collect()}
-    /// Recompute the fixed point, not just a stale dirty-mask test.
+    pub fn contains(&self,p:usize)->bool{p<self.n*self.n&&self.stones.has(p)}
+    /// Direct certificate receiver: no dependence on fixed-point deletion
+    /// order or the producer's group cache. Every retained region is
+    /// a connected, initially empty component enclosed by retained chains.
+    /// Every complete retained chain has two distinct vital regions.
     pub fn recheck(&self,s:&Go)->bool{
-        if self.n!=s.n{return false;}
-        let fresh=s.pass_alive(self.color);
-        self.stones.minus(fresh.stones).empty() &&
-            self.regions.iter().all(|r|fresh.regions.contains(r))
+        if self.n!=s.n||!self.stones.minus(s.board.stones(self.color)).empty(){return false;}
+        let mut remaining=self.stones;let mut chains=Vec::new();
+        while let Some(p)=remaining.first(){
+            let g=component(s.n,s.board.stones(self.color),p);
+            if !g.minus(self.stones).empty(){return false;}
+            remaining=remaining.minus(g);chains.push(g);
+        }
+        let mut covered=Bits::default();
+        for &r in &self.regions{
+            let Some(p)=r.first()else{return false;};
+            if r.intersects(s.board.occupied())||r.intersects(covered){return false;}
+            let rim=boundary(s.n,r);
+            if rim.empty()||!rim.minus(self.stones).empty(){return false;}
+            if component(s.n,r,p)!=r{return false;}
+            if !chains.iter().any(|&g|r.minus(liberties(s.n,s.board,g)).empty()){return false;}
+            covered=covered.union(r);
+        }
+        chains.iter().all(|&g|{
+            let free=liberties(s.n,s.board,g);
+            self.regions.iter().filter(|r|r.minus(free).empty()).count()>=2
+        })
     }
 }
 /// One-placement geometric observation. Does NOT certify global legality:
@@ -401,7 +422,8 @@ impl Go {
         // Report only regions vital to at least one surviving group.
         let regions=regions.into_iter().filter(|(_,_,v)|v.iter().any(|&i|active[i]))
             .map(|(r,_,_)|r).collect();
-        PassAlive{n:self.n,color,stones,regions}
+        let certificate=PassAlive{n:self.n,color,stones,regions};
+        debug_assert!(certificate.recheck(self));certificate
     }
     pub fn canonical_key(&self)->GoKey{
         (0..8).map(|sym|{
@@ -649,7 +671,11 @@ impl CaptureQuotient{
         if !b.stones(defender).has(t){return Some(1);}
         if passes>=2||h==0{return Some(0);}
         let attacker=defender.other();
-        let free=liberties(s.n,b,component(s.n,b.stones(defender),t));
+        let group=component(s.n,b.stones(defender),t);
+        let free=liberties(s.n,b,group);
+        // Two sealed singleton eyes are permanent against attack-only
+        // play. The owner can pass; a first fill of either eye is suicide.
+        if free.points().filter(|&p|neighbors(s.n,p).all(|q|group.has(q))).take(2).count()==2{return Some(0);}
         let attacks=Self::turns(turn,h,attacker);
         if free.count()>attacks||attacks==0{return Some(0);}
         if turn==attacker{
@@ -681,6 +707,7 @@ impl CaptureQuotient{
         if h==0{return Some(0);}
         let attacker=self.query.defender.other();
         let g=s.groups.at(self.query.target)?;
+        if s.two_eye_certificate(self.query.target).is_some_and(|c|c.recheck(s)){return Some(0);}
         let attacks=Self::turns(s.turn,h,attacker);
         if g.free.count()>attacks||attacks==0{return Some(0);}
         if s.turn==attacker{
@@ -1185,6 +1212,19 @@ mod tests{
         let q=CaptureQuery::new(fixture(3,&[0],&[8],Color::Black),8).unwrap();
         let report=q.envelope(1,10000,crate::dag::Limits::default(),crate::dag::ResourceConfig::default(),0,10000).unwrap();
         assert_eq!(report.bounds,crate::Interval::exact(0));assert!(report.verified);
+    }
+    #[test] fn direct_pass_alive_certificate_refuses_missing_vital_region(){
+        let s=fixture(5,&[0,1,2,3,4,5,7,9,10,11,12,13,14],&[],Color::White);
+        let cert=s.pass_alive(Color::Black);
+        assert!(cert.contains(7));assert!(cert.recheck(&s));
+        let mut bad=cert.clone();bad.regions.pop();
+        // Remove ALL but one region (large outside region is not vital).
+        bad.regions.truncate(1);assert!(!bad.recheck(&s));
+        let mut bad=cert.clone();bad.stones.remove(7);assert!(!bad.recheck(&s));
+        let q=CaptureQuery::new(s,7).unwrap();
+        let quotient=CaptureQuotient::new(q,12);
+        assert_eq!(quotient.terminal(),Some(0));
+        assert!(quotient.verify(0,&crate::dag::BinaryProof::Leaf,1));
     }
     #[test] fn retained_frontier_weld(){
         let s=Go::new(2,1).unwrap();let exact=crate::analyze(&s,3,10000);
