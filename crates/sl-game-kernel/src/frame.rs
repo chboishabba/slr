@@ -19,7 +19,7 @@ impl Snapshot{
             half:k.halfmove,full:k.fullmove,complete:k.complete_history,
             claimed:k.claimed,history:k.history.clone(),outcome:match s.end(){
                 None=>0,Some(End::WhiteMate)=>1,Some(End::BlackMate)=>2,
-                Some(End::Stalemate)=>3,Some(End::DeadMaterial)=>4,
+                Some(End::Stalemate)=>3,Some(End::DeadMaterial|End::DeadPosition)=>4,
                 Some(End::Fivefold)=>5,Some(End::SeventyFiveMove)=>6,Some(End::Claimed)=>7}}
     }
     fn metadata_eq(&self,b:&Self)->bool{
