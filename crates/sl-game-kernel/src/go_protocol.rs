@@ -98,11 +98,12 @@ impl SgfLine{
         Ok(Self{size,komi2,moves})
     }
 }
-struct Session{runtime:GoRuntime,limits:Limits,resources:ResourceConfig,depth:u16,steps:u64,next_stream:u128}
+struct Session{runtime:GoRuntime,limits:Limits,resources:ResourceConfig,depth:u16,steps:u64,next_stream:u128,scratch:usize}
 impl Session{
     fn reset(&mut self,n:usize,k:i32,moves:&[Move])->Result<(),String>{
         let stream=self.next_stream;let next=stream.checked_add(1).ok_or("stream exhausted")?;
         let mut runtime=GoRuntime::new(n,k,stream.to_le_bytes(),self.depth,self.limits,self.resources,MAX_LOG)?;
+        runtime.configure_scratch(self.scratch);
         for &m in moves{runtime.apply(GoAction::Play(m))?;}
         self.runtime=runtime;self.next_stream=next;Ok(())
     }
@@ -140,8 +141,12 @@ impl Session{
     }
 }
 pub fn run<R:BufRead,W:Write>(input:R,mut out:W,depth:u16,steps:u64,limits:Limits,resources:ResourceConfig)->Result<(),String>{
-    let runtime=GoRuntime::new(19,15,[0;16],depth,limits,resources,MAX_LOG)?;
-    let mut session=Session{runtime,depth,steps,limits,resources,next_stream:1};
+    run_with_scratch(input,out,depth,steps,limits,resources,0)
+}
+pub fn run_with_scratch<R:BufRead,W:Write>(input:R,mut out:W,depth:u16,steps:u64,limits:Limits,resources:ResourceConfig,scratch:usize)->Result<(),String>{
+    let mut runtime=GoRuntime::new(19,15,[0;16],depth,limits,resources,MAX_LOG)?;
+    runtime.configure_scratch(scratch);
+    let mut session=Session{runtime,depth,steps,limits,resources,next_stream:1,scratch};
     for line in input.lines(){
         let line=line.map_err(|e|e.to_string())?;let line=line.split('#').next().unwrap_or("");
         let tokens:Vec<_>=line.split_ascii_whitespace().collect();if tokens.is_empty(){continue;}
@@ -150,7 +155,7 @@ pub fn run<R:BufRead,W:Write>(input:R,mut out:W,depth:u16,steps:u64,limits:Limit
         let quit=args.first()==Some(&"quit")&&result.is_ok();
         match result{
             Ok(v)=>if v.is_empty(){writeln!(out,"={id}\n")}else{writeln!(out,"={id} {v}\n")},
-            Err(e)=>writeln!(out,"?{id} {}\n",e.replace(['\r','\n']," ")),
+            Err(e)=>writeln!(out,"?{id} {}\n",e.replace('\r'," ").replace('\n'," ")),
         }.map_err(|e|e.to_string())?;
         out.flush().map_err(|e|e.to_string())?;if quit{break;}
     }Ok(())
