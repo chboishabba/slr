@@ -43,4 +43,19 @@ assert len(raster)==5*record and all(raster[i:i+4]==b"DGR1" for i in range(0,len
 out=root/"target/game-raster-acceptance.dgr"
 out.write_bytes(raster)
 run("independent-model",[sys.executable,root/"tests/check_whole_game_cut.py"])
-print(json.dumps({"status":"PASS_GAME_HOST","gpu_executed":False,"raster_fixture":str(out)}))
+gtp=run("go-gtp", [bin,"gtp","1","2000"],b"1 protocol_version\n2 boardsize 3\n3 komi 0.5\n4 play b A3\n5 play b B3\n6 play w pass\n7 undo\n8 dashi_sgf\n9 quit\n")
+assert b"=1 2\n\n" in gtp and b"?5 out of turn" in gtp and b";B[aa])" in gtp
+proof=run("go-proof-export",[bin,"go-proof","quotient","3","0","1","2000","0","0"])
+assert proof[:4]==b"DGP1"
+assert b"verified_capture=0" in run("go-proof-replay",[bin,"verify-go-proof"],proof)
+assert b"regional_envelope=" in run("go-envelope",[bin,"go-capture-envelope","3","0","1","2000","0","0"])
+go_out=[]
+for n in (3,9,19):
+    seq=["1",str(n+1),str(n),"pass",str(n+2),"pass",str(2*n+1)]+["undo"]*7
+    raw=run("go-native-raster-"+str(n),[bin,"go-tile-stream",str(n),"1"]+seq)
+    record=64+16*n*n+1024*n*n
+    assert len(raw)==15*record and all(raw[i:i+4]==b"DGR2" for i in range(0,len(raw),record))
+    p=root/("target/go-raster-"+str(n)+".dgr");p.write_bytes(raw);go_out.append(str(p))
+run("go-geometry-model",[sys.executable,root/"tests/check_go_p0_geometry_model.py"])
+run("go-heat-model",[sys.executable,root/"tests/check_go_heat_model.py"])
+print(json.dumps({"status":"PASS_GAME_HOST","gpu_executed":False,"raster_fixture":str(out),"go_raster_fixtures":go_out}))
