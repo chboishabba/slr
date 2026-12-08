@@ -102,10 +102,17 @@ struct Session{runtime:GoRuntime,limits:Limits,resources:ResourceConfig,depth:u1
 impl Session{
     fn reset(&mut self,n:usize,k:i32,moves:&[Move])->Result<(),String>{
         let stream=self.next_stream;let next=stream.checked_add(1).ok_or("stream exhausted")?;
-        let mut runtime=GoRuntime::new(n,k,stream.to_le_bytes(),self.depth,self.limits,self.resources,MAX_LOG)?;
+        // Old and replacement runtimes coexist until reset admission.
+        // Conservatively charge both complete accounted payloads (even
+        // common external allowance); no uncharged second resident DAG.
+        let old=self.runtime.dag().payload().total();
+        let remaining=self.resources.payload_cap.checked_sub(old).ok_or("reset overlap cap")?;
+        let mut temporary=self.resources;temporary.payload_cap=remaining;
+        let mut runtime=GoRuntime::new(n,k,stream.to_le_bytes(),self.depth,self.limits,temporary,MAX_LOG)?;
         runtime.configure_scratch(self.scratch);
         for &m in moves{runtime.apply(GoAction::Play(m))?;}
-        self.runtime=runtime;self.next_stream=next;Ok(())
+        self.runtime=runtime;self.runtime.set_payload_cap(self.resources.payload_cap).expect("cap increase");
+        self.next_stream=next;Ok(())
     }
     fn command(&mut self,args:&[&str])->Result<String,String>{
         let cmd=args[0];let params=&args[1..];let n=self.runtime.state().size();let k=self.runtime.komi2();
