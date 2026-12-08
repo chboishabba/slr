@@ -72,7 +72,22 @@ pub struct Meter{pub node_tests:u64,pub culled:u64,pub solid_accepts:u64,pub til
 struct Budget{left:u64,m:Meter}
 impl Budget{fn pay(&mut self)->bool{if self.left==0{return false;}self.left-=1;self.m.node_tests+=1;true}}
 #[derive(Clone,Debug)]
-pub struct Geometry{nodes:Vec<Node>,occupied:Vec<u32>,root:u32,bounds:Bounds,depth:u8,id:u32}
+pub struct Geometry{nodes:Vec<Node>,occupied:Vec<u32>,palettes:Vec<Option<Palette>>,root:u32,bounds:Bounds,depth:u8,id:u32}
+#[derive(Clone,Copy,Debug)]
+struct Palette{lo:[u8;3],hi:[u8;3]}
+impl Palette{
+    fn point(rgb:[u8;3])->Self{Self{lo:rgb,hi:rgb}}
+    fn union(self,b:Self)->Self{Self{lo:std::array::from_fn(|i|self.lo[i].min(b.lo[i])),
+        hi:std::array::from_fn(|i|self.hi[i].max(b.hi[i]))}}
+    fn sample(self)->([u8;3],u8){
+        let rgb=std::array::from_fn(|i|((self.lo[i] as u16+self.hi[i] as u16)/2) as u8);
+        let error=(0..3).map(|i|self.hi[i]-rgb[i]).max().unwrap();
+        (rgb,error)
+    }
+}
+fn union_palette(a:Option<Palette>,b:Option<Palette>)->Option<Palette>{
+    match(a,b){(None,b)=>b,(a,None)=>a,(Some(a),Some(b))=>Some(a.union(b))}
+}
 impl Geometry{
     /// Backward-only DAG. Canonicalize homogeneous empty or solid siblings.
     pub fn new(mut nodes:Vec<Node>,root:u32,bounds:Bounds,depth:u8,id:u32)->Result<Self,&'static str>{
@@ -101,7 +116,14 @@ impl Geometry{
                 if nodes[id as usize]==Node::Empty{m}else{m|(1u32<<i)}),
             _=>0,
         }).collect();
-        Ok(Self{nodes,occupied,root,bounds,depth,id})
+        let mut palettes:Vec<Option<Palette>>=Vec::with_capacity(nodes.len());
+        for n in &nodes{
+            palettes.push(match n{
+                Node::Empty=>None,Node::Solid(rgb)=>Some(Palette::point(*rgb)),
+                Node::Branch(cs)=>cs.iter().fold(None,|p,&id|union_palette(p,palettes[id as usize])),
+            });
+        }
+        Ok(Self{nodes,occupied,palettes,root,bounds,depth,id})
     }
     pub fn menger(bounds:Bounds,depth:u8,id:u32,rgb:[u8;3])->Result<Self,&'static str>{
         if depth>12{return Err("depth");}
@@ -171,6 +193,61 @@ impl Geometry{
         }
         for child in r.children(){self.region(c,child,w,out,pending);}
     }
+    // A conservative envelope for the RGB-only observer. Every possible
+    // winning colour is in the union of supported child palettes; include
+    // background unless an actual solid covers the entire tile.
+    // If the budget cuts the scan, return the full root palette + background.
+    fn colour_envelope(&self,c:Camera,r:Rect,bg:[u8;3],w:&mut Budget)->Option<Palette>{
+        if !w.pay(){return None;}
+        let background=Palette::point(bg);let n=self.root as usize;
+        if !support(c,r,self.bounds){w.m.culled+=1;return Some(background);}
+        let whole=union_palette(self.palettes[n],Some(background)).unwrap();
+        match self.nodes[n]{
+            Node::Empty=>Some(background),
+            Node::Solid(rgb)=>if front_cover(c,r,self.bounds).is_some(){
+                Some(Palette::point(rgb))
+            }else{Some(whole)},
+            Node::Branch(cs)=>{
+                let mut palette=None;let mut covered=false;let mut mask=self.occupied[n];
+                while mask!=0{
+                    if !w.pay(){return Some(whole);}
+                    let i=mask.trailing_zeros() as usize;mask&=mask-1;
+                    let b=self.bounds.child(i);let child=cs[i] as usize;
+                    if !support(c,r,b){w.m.culled+=1;continue;}
+                    palette=union_palette(palette,self.palettes[child]);
+                    if matches!(self.nodes[child],Node::Solid(_))&&front_cover(c,r,b).is_some(){covered=true;}
+                }
+                if !covered{palette=union_palette(palette,Some(background));}
+                Some(palette.unwrap_or(background))
+            }
+        }
+    }
+    fn colour_region(&self,c:Camera,r:Rect,bg:[u8;3],epsilon:u8,w:&mut Budget,
+        out:&mut Vec<ColourPatch>,pending:&mut BTreeMap<(usize,usize),RayTask>){
+        if w.left==0{out.push(ColourPatch{rect:r,sample:ColourSample::Unresolved});return;}
+        if r.x1-r.x0==1&&r.y1-r.y0==1{
+            w.m.ray_queries+=1;let key=(r.x0,r.y0);
+            let task=pending.entry(key).or_insert_with(||RayTask{stack:vec![(self.root,self.bounds)],best:None});
+            let sample=if self.ray_resume(c,r.x0,r.y0,task,w){
+                let best=pending.remove(&key).expect("completed ray").best;
+                ColourSample::Admitted{rgb:best.map_or(bg,|v|v.rgb),max_error:0}
+            }else{ColourSample::Unresolved};
+            out.push(ColourPatch{rect:r,sample});return;
+        }
+        if let Some(p)=self.colour_envelope(c,r,bg,w){
+            let (rgb,max_error)=p.sample();
+            if max_error<=epsilon{w.m.tile_accepts+=1;out.push(ColourPatch{rect:r,sample:ColourSample::Admitted{rgb,max_error}});return;}
+        }
+        for child in r.children(){self.colour_region(c,child,bg,epsilon,w,out,pending);}
+    }
+    /// RGB-only observer: L-infinity error per channel in the declared
+    /// constant-colour scene with fixed background. No depth/identity claim,
+    /// no compositing into an exact visibility buffer.
+    pub fn colour_frontier(&self,camera:Camera,background:[u8;3],epsilon:u8)->Result<ColourFrontier<'_>,&'static str>{
+        if !camera.valid()||self.bounds.contains(camera.origin){return Err("invalid or inside camera");}
+        Ok(ColourFrontier{g:self,camera,background,epsilon,patches:vec![ColourPatch{
+            rect:Rect::full(camera),sample:ColourSample::Unresolved}],pending:BTreeMap::new()})
+    }
     pub fn frontier(&self,camera:Camera)->Result<Frontier<'_>,&'static str>{
         if !camera.valid()||self.bounds.contains(camera.origin){return Err("invalid or inside camera");}
         Ok(Frontier{g:self,camera,patches:vec![Patch{rect:Rect::full(camera),sample:Sample::Unresolved}],pending:BTreeMap::new()})
@@ -215,6 +292,27 @@ impl Frontier<'_>{
         Ok(out)
     }
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ColourSample{Admitted{rgb:[u8;3],max_error:u8},Unresolved}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct ColourPatch{pub rect:Rect,pub sample:ColourSample}
+pub struct ColourFrontier<'a>{g:&'a Geometry,camera:Camera,background:[u8;3],epsilon:u8,
+    patches:Vec<ColourPatch>,pending:BTreeMap<(usize,usize),RayTask>}
+impl ColourFrontier<'_>{
+    pub fn patches(&self)->&[ColourPatch]{&self.patches}
+    pub fn refine(&mut self,budget:u64)->Meter{
+        let mut w=Budget{left:budget,m:Meter::default()};let mut next=Vec::new();
+        for p in self.patches.drain(..){
+            if p.sample==ColourSample::Unresolved&&w.left>0{
+                self.g.colour_region(self.camera,p.rect,self.background,self.epsilon,&mut w,&mut next,&mut self.pending);
+            }else{next.push(p);}
+        }
+        w.m.unresolved_pixels=next.iter().filter(|p|p.sample==ColourSample::Unresolved)
+            .map(|p|((p.rect.x1-p.rect.x0)*(p.rect.y1-p.rect.y0)) as u64).sum();
+        self.patches=next;w.m
+    }
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -252,6 +350,29 @@ mod tests{
         let mut dense_budget=g.frontier(c).unwrap();let m=dense_budget.refine(10_000);
         assert_eq!(m.unresolved_pixels,0);assert_eq!(total,m.node_tests);
         assert_eq!(f.patches(),dense_budget.patches());
+    }
+    #[test]fn colour_only_coarse_admission_has_pointwise_bound(){
+        let c=camera();let bg=[90,100,110];let g=Geometry::menger(bounds(),3,99,[100,110,120]).unwrap();
+        let mut f=g.colour_frontier(c,bg,5).unwrap();let m=f.refine(1);
+        assert_eq!(m.unresolved_pixels,0);assert_eq!(m.ray_queries,0);assert_eq!(f.patches().len(),1);
+        let mut exact=g.frontier(c).unwrap();assert_eq!(exact.refine(30_000_000).unresolved_pixels,0);
+        let out=exact.composite(None).unwrap();
+        for p in f.patches(){
+            let ColourSample::Admitted{rgb,max_error}=p.sample else{panic!("unresolved");};
+            for y in p.rect.y0..p.rect.y1{for x in p.rect.x0..p.rect.x1{
+                let Sample::Known(hit)=out[y*c.width+x] else{panic!("reference unresolved");};
+                let truth=hit.map_or(bg,|v|v.rgb);
+                assert!((0..3).all(|i|rgb[i].abs_diff(truth[i])<=max_error));
+            }}
+        }
+        let mut zero=g.colour_frontier(c,bg,0).unwrap();assert_eq!(zero.refine(30_000_000).unresolved_pixels,0);
+        for p in zero.patches(){
+            let ColourSample::Admitted{rgb,max_error}=p.sample else{panic!("unresolved");};assert_eq!(max_error,0);
+            for y in p.rect.y0..p.rect.y1{for x in p.rect.x0..p.rect.x1{
+                let Sample::Known(hit)=out[y*c.width+x] else{panic!("reference unresolved");};
+                assert_eq!(rgb,hit.map_or(bg,|v|v.rgb));
+            }}
+        }
     }
     #[test]fn grammar_refuses_cycles_and_inside_camera(){
         assert!(Geometry::new(vec![Node::Branch([0;27])],0,bounds(),3,1).is_err());
