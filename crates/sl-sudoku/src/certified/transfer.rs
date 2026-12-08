@@ -190,6 +190,49 @@ pub fn solve_transfer(order:usize,clues:&[usize],mut budget:u64)->Result<Transfe
     Ok(TransferReport{status:status(&witnesses),witnesses,support:bits,proof:Some(Proof{nodes,root}),work:w})
 }
 
+/// Replay the full support consumer from the serialized terminal proof.
+/// Only a forced singleton prefix and one transfer terminal are allowed.
+/// This deliberately rejects speculative branch, split and legacy band
+/// nodes, whose capped witnesses are not a full-support certificate.
+pub fn verify_transfer_support(order:usize,clues:&[usize],p:&Proof,mut budget:u64)
+    ->Option<(Status,Vec<Vec<usize>>,Vec<bool>)>{
+    let n=side_for(order).ok()?;validate(n,clues).ok()?;
+    if order>3{return None;}
+    let t=Topology::new(order).ok()?;
+    if !reverse_incidence(&t,order){return None;}
+    let mut w=Work::default();
+    let Some((mut s,mut fixed))=receiver_root(&t,clues)else{
+        return (p.nodes.is_empty()&&p.root==0).then(||(Status::Unsatisfiable,vec![],vec![false;t.cols.len()]));
+    };
+    if p.nodes.is_empty()||p.root!=p.nodes.len()-1||p.nodes.len()>n*n+1{return None;}
+    let mut id=p.root;
+    let (ws,support)=loop{
+        charge(&mut budget)?;
+        match p.nodes.get(id)?{
+            Node::Branch{fibre,edges}=>{
+                if edges.len()!=1||!s.uncovered.get(*fibre).copied().unwrap_or(false){return None;}
+                let (i,child)=edges[0];
+                if child.checked_add(1)?!=id||receiver_choices(&t,&s,*fibre,&mut w)!=vec![i]{return None;}
+                s=receiver_select(&t,&s,i,&mut w)?;fixed.push(i);id=child;
+            }
+            Node::Done if id==0=>{
+                if s.uncovered.iter().any(|&v|v)||s.live.iter().any(|&v|v){return None;}
+                break (vec![vec![]],[0;12]);
+            }
+            Node::Dead(q) if id==0=>{
+                if !s.uncovered.get(*q).copied().unwrap_or(false)||!receiver_choices(&t,&s,*q,&mut w).is_empty(){return None;}
+                break (vec![],[0;12]);
+            }
+            Node::Transfer(tab) if id==0=>break replay(&t,&s,order,tab,&mut budget,&mut w)?,
+            _=>return None,
+        }
+    };
+    let witnesses=boards(order,clues,&fixed,ws)?;
+    let mut bits:Vec<bool>=(0..t.cols.len()).map(|i|support[i/64]&(1u64<<(i%64))!=0).collect();
+    if !witnesses.is_empty(){for i in fixed{bits[i]=true;}}
+    Some((status(&witnesses),witnesses,bits))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -203,7 +246,9 @@ mod tests{
         let p=r.proof.unwrap();
         assert!(p.nodes.iter().any(|n|matches!(n,Node::Transfer(_))));
         let wire=p.encode().unwrap();
-        assert_eq!(verify_proof(3,&clues,&Proof::decode(&wire).unwrap(),10_000_000),Some((r.status,r.witnesses)));
+        let decoded=Proof::decode(&wire).unwrap();
+        assert_eq!(verify_proof(3,&clues,&decoded,10_000_000),Some((r.status,r.witnesses.clone())));
+        assert_eq!(verify_transfer_support(3,&clues,&decoded,10_000_000),Some((r.status,r.witnesses,r.support)));
     }
     #[test]
     fn support_and_budget(){
