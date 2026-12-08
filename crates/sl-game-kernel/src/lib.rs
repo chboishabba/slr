@@ -5,6 +5,7 @@ pub mod sudoku;
 pub mod frontier;
 pub mod dag;
 pub mod resources;
+pub mod resource_graph;
 pub mod history;
 mod counts;
 pub mod frame;
