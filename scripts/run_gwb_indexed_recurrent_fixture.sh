@@ -54,9 +54,10 @@ state="$OUT/gwb-recurrent-cursor.json"
 attempted="$(jq -er '.attempted|select(type=="number" and floor==.)' "$RUN/scope-before.json")"
 binding="$(jq -nc --arg h "$SLR_EXPECTED_HEAD" --arg gh "$SLR_GOLDEN_LEAN_HEAD" \
  --arg c "$C" --arg g "$G" --arg bc "$SLR_GWB_BOOK_CONSUMER" --arg r "$rev" --arg p "$parser" --arg sha "$source_sha" \
+ --arg family "${GWB_FAMILY_REF:-}" \
  --arg driver "$(jq -er .driver_sha256 "$SLR_P0_BUILD_RECEIPT")" --arg cli "$(jq -er .cli_sha256 "$SLR_P0_BUILD_RECEIPT")" \
  --argjson n "$attempted" --argjson acquire "$([[ ${#acq[@]} == 1 ]] && echo true || echo false)" \
- '{head:$h,golden_head:$gh,consumer:$c,campaign:$g,book_consumer:$bc,book_revision:$r,book_parser:$p,book_sha:$sha,driver_sha:$driver,cli_sha:$cli,attempted:$n,acquire:$acquire}')"
+ '{head:$h,golden_head:$gh,consumer:$c,campaign:$g,book_consumer:$bc,book_revision:$r,book_parser:$p,book_sha:$sha,family_ref:$family,driver_sha:$driver,cli_sha:$cli,attempted:$n,acquire:$acquire}')"
 article="";book_cursor="";article_done=false;book_done=false;article_mode=full
 joint_round_changed=false;joint_round=0;inflight=false
 numeric_output_delta_observed=false;authority_registration_observed=false
@@ -66,6 +67,7 @@ if [[ -f "$state" ]];then
    ([.article,.book]|all(has("cursor") and (.done|type=="boolean") and
       (if .done then .cursor==null else (.cursor=="" or (.cursor|type=="object")) end))) and
    ((.joint_round_changed//false)|type=="boolean") and ((.inflight//false)|type=="boolean") and
+   ((.numeric_output_delta_observed//false)|type=="boolean") and ((.authority_registration_observed//false)|type=="boolean") and
    ((.joint_round//0)|type=="number" and floor==. and .>=0)' "$state" >/dev/null
  article="$(jq -c '.article.cursor' "$state")";[[ "$article" != '""' ]] || article=""
  book_cursor="$(jq -c '.book.cursor' "$state")";[[ "$book_cursor" != '""' ]] || book_cursor=""
@@ -325,7 +327,7 @@ if [[ -n "${SLR_GWB_PARITY_PUBLICATION:-}" ]];then
  and .writes_database==false and .semantic_payment_created==false' "$RUN/source-parity.json" >/dev/null;then holds+=(source-parity);fi
 else holds+=(missing-original-reference-publication);fi
 if [[ -n "${GWB_FAMILY_REF:-}" ]];then
- if [[ "${SLR_GWB_CHECK_AUTHORITY:-0}" == 1 ]];then
+ if [[ "${SLR_GWB_CHECK_AUTHORITY:-0}" == 1 || "${SLR_GWB_ADVANCE_AUTHORITY:-0}" == 1 ]];then
    if SLR_NATIVE_EXECUTABLE="$BIN" GWB_QUERY_OUT="$RUN/typed-queries" GWB_TIMEOUT_SECONDS="$LIMIT" bash scripts/run_gwb_query_consumers.sh >"$RUN/typed-queries.log" 2>&1;then
      authority_queries_checked=true
    else authority_holds+=(typed-query-authentication);fi
