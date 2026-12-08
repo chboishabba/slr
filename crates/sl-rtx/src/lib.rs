@@ -2,6 +2,7 @@
 //! Integer predicates, floating output depth. No shadows, indirect transport,
 //! camera rotation or physical GPU admission. Dense comparator is not runtime input.
 use std::collections::{BTreeMap,BTreeSet};
+pub mod virtual_geometry;
 
 const MAX: i64 = 1_000_000;
 const TILE: usize = 8;
