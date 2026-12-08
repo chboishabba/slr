@@ -240,6 +240,14 @@ mod tests{
                 match (got,d.play(m)){
                     (Ok(r),Ok((b,dirty)))=>{
                         assert_eq!(r.changed_points(),dirty);assert!(b.matches_native(&a));
+                        if let Move::Place(p)=m{
+                            for &q in dirty.iter().filter(|&&q|q!=p){
+                                let (chain,liberties)=d.group_at(q).unwrap();
+                                assert_eq!(liberties,vec![p]);
+                                assert!(chain.iter().all(|i|dirty.contains(i)&&b.cells[*i]==0));
+                                assert_eq!(b.cells[p],d.turn);
+                            }
+                        }
                         if h>0{walk(&a,&b,h-1);}
                         a.reopen(r).unwrap();assert_eq!(a.oriented_key(),s.oriented_key());
                     }
