@@ -58,4 +58,5 @@ for n in (3,9,19):
     p=root/("target/go-raster-"+str(n)+".dgr");p.write_bytes(raw);go_out.append(str(p))
 run("go-geometry-model",[sys.executable,root/"tests/check_go_p0_geometry_model.py"])
 run("go-heat-model",[sys.executable,root/"tests/check_go_heat_model.py"])
+run("go-raster-model",[sys.executable,root/"tests/check_go_raster_model.py"])
 print(json.dumps({"status":"PASS_GAME_HOST","gpu_executed":False,"raster_fixture":str(out),"go_raster_fixtures":go_out}))
