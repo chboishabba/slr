@@ -252,6 +252,29 @@ pub struct Receipt {
     after_history:Arc<History>, after_board:Board, after_turn:Color,
     after_passes:u8,n:usize,komi2:i32,old_groups:Arc<Groups>,
 }
+use crate::{resource_graph::ResourceNode,resources::Allocation};
+impl ResourceNode for Seen{
+    fn allocation(&self)->Allocation{Allocation{address:self as *const Self as usize,bytes:std::mem::size_of::<Self>()}}
+    fn children<'a>(&'a self,out:&mut Vec<&'a dyn ResourceNode>){
+        if let Self::Fork{zero,one,..}=self{out.push(zero.as_ref());out.push(one.as_ref());}
+    }
+}
+impl ResourceNode for History{
+    fn allocation(&self)->Allocation{Allocation{address:self as *const Self as usize,bytes:std::mem::size_of::<Self>()}}
+    fn children<'a>(&'a self,out:&mut Vec<&'a dyn ResourceNode>){
+        out.extend(self.orbit.iter().map(|x|x.as_ref() as &dyn ResourceNode));
+    }
+}
+impl ResourceNode for Groups{
+    fn allocation(&self)->Allocation{use std::mem::size_of;Allocation{address:self as *const Self as usize,
+        bytes:size_of::<Self>()+self.items.capacity()*size_of::<Group>()+self.index.capacity()*size_of::<Option<usize>>()}}
+    fn children<'a>(&'a self,_:&mut Vec<&'a dyn ResourceNode>){}
+}
+impl ResourceNode for Mutex<RegionalCache>{
+    fn allocation(&self)->Allocation{use std::mem::size_of;let cache=self.lock().expect("regional cache");
+        Allocation{address:self as *const Self as usize,bytes:size_of::<Self>()+cache.slots.capacity()*size_of::<Option<RegionalMove>>()}}
+    fn children<'a>(&'a self,_:&mut Vec<&'a dyn ResourceNode>){}
+}
 impl Go {
     pub fn new(n:usize,komi2:i32)->Result<Self,Error>{
         if !(2..=19).contains(&n){return Err(Error::Size);}
@@ -260,6 +283,9 @@ impl Go {
         Ok(Self{n,board,turn:Color::Black,passes:0,komi2,history:Arc::new(History::initial(n,board)),groups:Arc::new(Groups::default().refresh(n,board,Bits::default())),regional:Arc::new(Mutex::new(RegionalCache::new(n)))})
     }
     /// Same inventory used by legacy diagnostics and resource admission.
+    pub(crate) fn resource_roots(&self)->Vec<&dyn ResourceNode>{
+        vec![self.history.as_ref(),self.groups.as_ref(),self.regional.as_ref()]
+    }
     pub(crate) fn allocations(&self)->Vec<crate::resources::Allocation>{
         use crate::resources::Allocation;
         use std::{mem::size_of,collections::HashSet};
@@ -533,6 +559,7 @@ impl crate::dag::DagGame for CaptureQuery{
     type Key=(GoKey,usize,Color);
     fn action_key(&self)->Self::Key{(self.state.oriented_key(),self.target,self.defender)}
     fn allocations(&self)->Vec<crate::resources::Allocation>{self.state.allocations()}
+    fn resource_roots(&self)->Vec<&dyn ResourceNode>{self.state.resource_roots()}
     fn acquisition_priorities(&self,moves:&[Move])->Vec<i32>{
         let mut priorities=self.state.geometry_priorities(moves);
         if let Some(g)=self.state.groups.at(self.target){
