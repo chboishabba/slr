@@ -216,6 +216,41 @@ pub fn persist_acquisition_queue(
     Ok(result)
 }
 
+/// Append one immutable blocked candidate under the original obligation lock.
+/// The caller owns a serializable family replay transaction. Never replace
+/// other routes, reopen a terminal demand, or infer an access grant.
+pub(crate) fn append_blocked_candidate_on_tx(
+    tx:&mut postgres::Transaction<'_>, obligation:&AcquisitionObligation,
+    route:&AcquisitionRouteCandidate,
+)->Result<DurableAcquisitionQueue,InvestigationStoreError>{
+    if route.obligation_ref!=obligation.obligation_ref ||
+        route.access_disposition!=crate::AccessDisposition::RequiresAuthorization ||
+        route.authority_receipt_ref.is_some() || !route.candidate_only ||
+        route.creates_acquisition_authority {
+        return Err(InvestigationStoreError::WrongOwner);
+    }
+    // The obligation must already exist: this path cannot seed a new demand.
+    if insert_and_lock_obligation(tx,obligation)? {
+        return Err(InvestigationStoreError::WrongOwner);
+    }
+    let old=load_acquisition_queue_rows(tx,&obligation.obligation_ref)?
+        .ok_or(InvestigationStoreError::WrongOwner)?;
+    if old.obligation!=*obligation ||
+        load_acquisition_lifecycle_on_client(tx,&old)?.terminal_update.is_some(){
+        return Err(InvestigationStoreError::ChangedReplay);
+    }
+    let mut routes=old.routes.clone();
+    if let Some(prior)=routes.iter().find(|r|r.route_ref==route.route_ref){
+        if prior!=route{return Err(InvestigationStoreError::ChangedReplay);}
+    }else{routes.push(route.clone());}
+    let result=write_routes_and_priority(tx,obligation,&routes)?;
+    if !old.routes.iter().all(|r|result.routes.contains(r)) ||
+        result.priority.executable_frontier_route_refs.contains(&route.route_ref){
+        return Err(InvestigationStoreError::ChangedReplay);
+    }
+    Ok(result)
+}
+
 /// The obligation is immutable initial demand; lifecycle is derived from
 /// its actual terminal update, not from a stale copy of initial availability.
 #[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
@@ -335,16 +370,25 @@ pub fn persist_acquisition_update(
     let mut connection=Client::connect(config.database_url(),NoTls)?;
     let mut client=connection.transaction()?;
     client.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; SET LOCAL statement_timeout='90000ms'; SET LOCAL lock_timeout='5000ms'")?;
+    let result=persist_acquisition_update_on_tx(&mut client,update,dependency_graph_ref,dependency_edges,dependency_universe_refs)?;
+    client.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn persist_acquisition_update_on_tx(
+    client:&mut postgres::Transaction<'_>,update:&AcquisitionUpdate,
+    dependency_graph_ref:&str,dependency_edges:&[(String,String)],dependency_universe_refs:&[String],
+)->Result<Option<SelectiveReopeningReceipt>,InvestigationStoreError>{
     client.batch_execute(INVESTIGATION_ACQUISITION_SQL)?;
-    let queue=load_acquisition_queue_rows(&mut client,&update.obligation_ref)?
+    let queue=load_acquisition_queue_rows(client,&update.obligation_ref)?
         .ok_or(InvestigationStoreError::WrongOwner)?;
-    insert_and_lock_obligation(&mut client,&queue.obligation)?;
-    let mut digests=RelationalSourceDigests::new(&mut client)?;
-    let parent=load_relational_comparison_on_client(&mut client,&mut digests,&queue.obligation.comparison_ref)?
+    insert_and_lock_obligation(client,&queue.obligation)?;
+    let mut digests=RelationalSourceDigests::new(client)?;
+    let parent=load_relational_comparison_on_client(client,&mut digests,&queue.obligation.comparison_ref)?
         .ok_or(InvestigationStoreError::WrongOwner)?;
     validate_owner(&queue.obligation,&parent)?;
     apply_acquisition_update(&queue.obligation,update)?;
-    let prior=load_acquisition_lifecycle_on_client(&mut client,&queue)?;
+    let prior=load_acquisition_lifecycle_on_client(client,&queue)?;
     if prior.terminal_update.as_ref().is_some_and(|u|u!=update){
         return Err(InvestigationStoreError::ChangedReplay);
     }
@@ -352,7 +396,7 @@ pub fn persist_acquisition_update(
     if update.after==RecordAvailability::Present{
         let revision=update.acquired_source_revision_ref.as_ref()
             .ok_or(InvestigationStoreError::ChangedReplay)?;
-        if !source_revision_exists(&mut client,revision)?{
+        if !source_revision_exists(client,revision)?{
             return Err(InvestigationStoreError::WrongOwner);
         }
     }
@@ -377,11 +421,10 @@ pub fn persist_acquisition_update(
     }
 
     if update.after==RecordAvailability::KnownAbsent{
-        let effective=load_acquisition_lifecycle_on_client(&mut client,&queue)?;
+        let effective=load_acquisition_lifecycle_on_client(client,&queue)?;
         if effective.terminal_update.as_ref()!=Some(update)||effective.reopening.is_some(){
             return Err(InvestigationStoreError::ChangedReplay);
         }
-        client.commit()?;
         return Ok(None);
     }
     let revision=update.acquired_source_revision_ref.as_ref().unwrap();
@@ -403,11 +446,10 @@ pub fn persist_acquisition_update(
         &[&update.obligation_ref,&update.acquisition_receipt_ref])?;
     if row.get::<_,String>(0)!=digest(&reopening_json)||row.get::<_,String>(1)!=reopening_json
         ||row.get::<_,bool>(2){return Err(InvestigationStoreError::ChangedReplay);}
-    let effective=load_acquisition_lifecycle_on_client(&mut client,&queue)?;
+    let effective=load_acquisition_lifecycle_on_client(client,&queue)?;
     if effective.terminal_update.as_ref()!=Some(update)||effective.reopening.as_ref()!=Some(&reopening){
         return Err(InvestigationStoreError::ChangedReplay);
     }
-    client.commit()?;
     Ok(Some(reopening))
 }
 

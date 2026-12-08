@@ -396,6 +396,7 @@ pub fn persist_original_numeric_parser_plan(
     plan:&NativeNumericParserPlan,
     source_manifest:&NativeManifest,
 )->Result<NumericParserStoreReceipt,NumericParserStoreError>{
+    let progress=sensiblaw_core::progress::Progress::new("numeric-parser-slice-validation","sentences",Some(plan.sentences.len()));
     source_manifest.verify_source_bytes(canonical_bytes)
         .map_err(|_|NumericParserStoreError::ForeignSource)?;
     if plan.original_source_sha256!=source_manifest.canonical_content_sha256
@@ -617,7 +618,9 @@ pub fn persist_original_numeric_parser_plan(
     }
 
 
-    for sentence in &by_scope{
+    progress.phase("numeric-parser-slice-staging","staged_sentences",Some(by_scope.len()),0,"transaction not committed");
+    for (i,sentence) in by_scope.iter().enumerate(){
+        progress.update(i,"staged rows only; transaction not committed");
         let sequence=sentence.source_sentence_index;
         let st=sentence.start_char as usize;
         let en=sentence.end_char as usize;
@@ -849,6 +852,8 @@ pub fn persist_original_numeric_parser_plan(
             &[&plan.numeric_run_ref,&plan.source_document_ref,&sentence.sentence_ref,&erefs,&estarts,&eends,&edigests,&ekinds,&partition_ref])?.get(0);
         if entity_mismatches!=0{return Err(NumericParserStoreError::ExistingConflict);}
     }
+    progress.update(by_scope.len(),"staged rows only; transaction not committed");
+    progress.phase("numeric-parser-receipt-validation-and-commit","transactions",Some(1),0,"staged sentences awaiting exact receipt validation");
     // Persist a per-sentence immutable receipt only after all original
     // parser row and head checks succeed in this transaction.
     let receipt_refs=plan.sentences.iter().map(|s|s.sentence_ref.clone()).collect::<Vec<_>>();
@@ -963,6 +968,8 @@ pub fn persist_original_numeric_parser_plan(
         &[&plan.numeric_run_ref,&plan.source_document_ref,&expected,
           &registered,&if complete{"complete"}else{"open"}])?;
     tx.commit()?;
+    progress.update(1,"transaction committed");
+    progress.finish("complete",&format!("committed_slice_sentences={} tokens={total_numeric_tokens} entities={total_numeric_entities} full_coverage={complete}",plan.sentences.len()));
     Ok(NumericParserStoreReceipt{
         source_sha256:plan.original_source_sha256.clone(),
         numeric_run_ref:plan.numeric_run_ref.clone(),

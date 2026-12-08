@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# DEPRECATED DIAGNOSTIC PATH — NOT THE PRODUCTION PRODUCER.
+#
+# New or accepted book processing MUST use the native SLR/Rust producer and
+# its persisted parser/candidate owners. Do not add Python parser semantics or
+# use this wrapper for production acceptance. It remains only to reproduce
+# historical diagnostic receipts; the Python entrypoint is fail-closed unless
+# SLR_ALLOW_DEPRECATED_PYTHON_DIAGNOSTIC=1 is explicitly set.
 set -euo pipefail
 
 : "${DATABASE_URL:?DATABASE_URL must point to the migrated SensibLaw PostgreSQL database}"

@@ -1,0 +1,10 @@
+{
+  "schema": "slr.native-source-report-capsule.v1",
+  "original_input_sha256": "sha256:0356bb5c3b012505041d8eb74c8029b11edcdc4cb143b247477646e22599442d",
+  "original_input_json_bytes": 43201272,
+  "factored_body_json_bytes": 37735566,
+  "role_atom_reference_count": 8636,
+  "candidate_only": true,
+  "world_truth_paid": false,
+  "current_database_revision_verified": false
+}

@@ -630,9 +630,11 @@ fn drain_local_worker(
     let mut parser_process_ns = 0u128;
     let mut parser_persist_ns = 0u128;
     let mut parser_job_ns = Vec::new();
+    let progress=sensiblaw_core::progress::Progress::new("parser-worker-connect","regions",None);
     let mut parser_writer = DbNativeParserWriter::connect(config)?;
-
+    let mut batches=0usize;
     loop {
+        progress.phase("parser-worker-claim","regions",None,0,&format!("batch={} worker={worker_ref} local_succeeded={succeeded} local_residual={residual} deferred_retry={deferred_retry}",batches+1));
         let jobs = claim_parser_jobs(
             config,
             parser_run_ref,
@@ -642,6 +644,9 @@ fn drain_local_worker(
         if jobs.is_empty() {
             break;
         }
+        batches+=1;
+        let batch_count=jobs.len();
+        progress.phase("parser-worker-load-input","regions",Some(batch_count),0,&format!("batch={batches} worker={worker_ref}"));
 
         // Parser jobs in a run share an identity/configuration, but retain the
         // per-region lease and persistence boundary.  Feed each homogeneous
@@ -651,7 +656,8 @@ fn drain_local_worker(
             (String, String, String, String),
             Vec<(String, String)>,
         > = BTreeMap::new();
-        for job in &jobs {
+        for (i,job) in jobs.iter().enumerate() {
+            progress.update(i,"loading claimed original region");
             if job.parser_family == "spacy" {
                 let region_text = load_claimed_job_text(config, job)?;
                 requests_by_identity
@@ -666,6 +672,9 @@ fn drain_local_worker(
             }
         }
 
+        progress.update(batch_count,"claimed regions inspected");
+        progress.phase("parser-worker-model-execution","model_batches",Some(requests_by_identity.len()),0,"model process and identity check");
+        let mut processed_groups=0usize;
         let mut batched_outputs: BTreeMap<String, Result<Vec<u8>, String>> = BTreeMap::new();
         for ((parser_family, parser_version, model_ref, config_json), requests) in requests_by_identity {
             let description = parser_description(parser_script, &model_ref);
@@ -689,6 +698,8 @@ fn drain_local_worker(
                 for (request_ref, _) in requests {
                     batched_outputs.insert(request_ref, Err(error.clone()));
                 }
+                processed_groups+=1;
+                progress.update(processed_groups,"model identity held; jobs require disposition");
                 continue;
             }
 
@@ -713,9 +724,13 @@ fn drain_local_worker(
                     }
                 }
             }
+            processed_groups+=1;
+            progress.update(processed_groups,&format!("model_process_seconds={:.2} returned_or_held_regions={}",parser_process_ns as f64/1e9,batched_outputs.len()));
         }
 
-        for job in jobs {
+        progress.phase("parser-worker-persistence","dispositioned_regions",Some(batch_count),0,"success, residual, or deferred retry (not all successful)");
+        for (i,job) in jobs.into_iter().enumerate() {
+            progress.update(i,&format!("local_succeeded={succeeded} local_residual={residual} deferred_retry={deferred_retry} tokens={token_count} entities={entity_count}"));
             let job_started = Instant::now();
             if job.parser_family != "spacy" {
                 persist_parser_residual(
@@ -864,8 +879,16 @@ fn drain_local_worker(
             succeeded += 1;
             parser_job_ns.push(job_started.elapsed().as_nanos());
         }
+        progress.update(batch_count,&format!("batch={batches} local_succeeded={succeeded} local_residual={residual} deferred_retry={deferred_retry}"));
+        // Only read the global queue once per batch. Other workers can move it;
+        // local worker throughput does not imply a global ETA.
+        if let Ok(state)=parser_run_state(config,parser_run_ref){
+            eprintln!("[slr-progress] phase=parser-worker-global-snapshot batch={batches} worker={worker_ref} succeeded={} residual={} queued={} leased={} complete={}",
+                state.succeeded,state.residual,state.queued,state.leased,state.complete);
+        }
     }
 
+    progress.finish("worker_drained",&format!("batches={batches} local_succeeded={succeeded} local_residual={residual} deferred_retry={deferred_retry}; global completion not inferred"));
     Ok(LocalWorkerReceipt {
         succeeded,
         residual,
@@ -905,6 +928,10 @@ fn worker(args: &[String]) -> Result<(), Box<dyn Error>> {
         parser_script,
     )?;
     let state = parser_run_state(&config, parser_run_ref)?;
+    stage_metrics("parser-worker",&json!({"parser_run_ref":parser_run_ref,
+        "parser_process_ns":worker.parser_process_ns,"parser_persist_ns":worker.parser_persist_ns,
+        "new_succeeded":worker.succeeded,"residual":worker.residual,
+        "token_count":worker.token_count,"queued":state.queued,"leased":state.leased}));
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
@@ -1426,6 +1453,23 @@ fn finalize(args: &[String]) -> Result<(), Box<dyn Error>> {
         &args[2],
         candidate_commit_batch_size,
     )?;
+    stage_metrics("finalizer",&json!({"parser_run_ref":receipt.parser_run_ref,
+        "source_revision_ref":receipt.source.source_revision_ref,
+        "load_and_validate_ns":receipt.timings.load_and_validate_ns,
+        "m12_compile_ns":receipt.timings.m12_compile_ns,
+        "candidate_persist_ns":receipt.timings.candidate_persist_ns,
+        "candidate_precommit_write_ns":receipt.timings.candidate_precommit_write_ns,
+        "candidate_commit_wait_ns":receipt.timings.candidate_commit_wait_ns,
+        "candidate_postcommit_reopen_ns":receipt.timings.candidate_postcommit_reopen_ns,
+        "l2_reconciliation_ns":receipt.timings.reconciliation_ns,
+        "review_projection_ns":receipt.timings.review_projection_ns,
+        "auto_event_ns":receipt.timings.auto_event_ns,
+        "finalize_total_ns":receipt.timings.finalize_total_ns,
+        "new_candidate_factors":receipt.candidate_product_factor_rows_inserted_this_run,
+        "candidate_reuse_hits":receipt.candidate_product_reuse_hits_this_run,
+        "l2_factor_rows_scanned":receipt.reconciliation.work.factor_rows_scanned,
+        "candidate_commits":receipt.candidate_commit_count,
+        "candidate_reopen_queries":receipt.candidate_postcommit_reopen_query_count}));
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
@@ -1446,6 +1490,9 @@ fn finalize(args: &[String]) -> Result<(), Box<dyn Error>> {
             "persisted_candidate_factor_count": receipt.persisted_candidate_factor_count,
             "candidate_pnf_reopen_complete": receipt.candidate_pnf_reopen_complete,
             "candidate_persistence_reused": receipt.candidate_persistence_reused,
+            "candidate_partition_recovered_without_m12": receipt.candidate_persistence_reused && receipt.timings.m12_compile_ns==0,
+            "l2_product_summary_reuse_hits_this_run": receipt.reconciliation.work.product_summary_reuse_hits,
+            "l2_product_summaries_created_this_run": receipt.reconciliation.work.product_summaries_created,
             "candidate_product_reuse_hits_this_run": receipt.candidate_product_reuse_hits_this_run,
             "candidate_product_new_this_run": receipt.candidate_product_new_this_run,
             "candidate_product_factor_rows_inserted_this_run": receipt.candidate_product_factor_rows_inserted_this_run,
@@ -1734,6 +1781,18 @@ fn usage() {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let operation=std::env::args().nth(1).unwrap_or_default();
+    let mut timer=sensiblaw_core::runtime_metrics::OperationTimer::new(&operation);
+    let allocation=if matches!(operation.as_str(),"worker"|"finalize"|"compile-source"|"compile-source-stdin"|"prepare-stdin"|"prepare-stdin-family"|"prepare-spacy"|"prepare-gwb"){
+        let config=load_database_config(None).ok();
+        Some(sensiblaw_pg_source_store::PgAllocationObserver::begin(config.as_ref()))
+    }else{None};
+    let result=run_command();
+    if let Some(observer)=allocation{observer.finish(&operation,result.is_ok());}
+    timer.finish(result.is_ok());
+    result
+}
+fn run_command() -> Result<(), Box<dyn Error>> {
     let args = std::env::args().collect::<Vec<_>>();
     let Some(command) = args.get(1).map(String::as_str) else {
         usage();
@@ -1753,6 +1812,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         "status" => status(&args),
         "worker" => worker(&args),
         "finalize" => finalize(&args),
+        "reopen-warm" => {
+            if args.len()!=3{return Err("reopen-warm <parser-run-ref>".into());}
+            let config=load_database_config(None)?;
+            let r=sensiblaw_pg_source_store::reopen_db_native_long_document_read_only(&config,&args[2])?;
+            println!("{}",serde_json::to_string_pretty(&r)?);
+            Ok(())
+        },
         "review" => apply_review(&args),
         "materialize-event" => materialize_event(&args),
         "materialize-proposition" => materialize_proposition(&args),
@@ -1761,4 +1827,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             Err(format!("unknown command: {command}").into())
         }
     }
+}
+
+fn stage_metrics(operation:&str,observation:&Value){
+    if std::env::var("SLR_METRICS").as_deref()==Ok("0"){return;}
+    let _=writeln!(std::io::stderr().lock(),"[slr-stage-metrics] {}",
+        json!({"operation":operation,"runtime_head_claim":std::env::var("SENSIBLAW_RUNTIME_HEAD").ok(),
+            "observation":observation,"same_run_economy_acceptance":false}));
 }

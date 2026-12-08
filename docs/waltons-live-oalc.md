@@ -247,3 +247,8 @@ retained_receipts_validated
 The later-authority acquisition report records the same fresh-vs-reused split.
 A failed later source remains an acquisition residual and does not become
 negative legal evidence.
+
+
+## Formal max-cut owner (PR #36 reconciliation)
+
+Retain the [original #36 crosswalk](https://github.com/chboishabba/slr/blob/d6a7cd534381477559e140aa0e923c696993865b/docs/waltons-live-oalc.md#formal-max-cut-owner). Golden: `DASHI.Law.AustralianContractsReviewedHopCompilerExact`. Require reviewed identity before alias, reviewed evidence before proposition support, reviewed citation use before treatment; unresolved, contested and context-only evidence remain residuals. Preserve distinct provenance of corroborating units; paid work must not recur as fresh work. Empty frontier is operational closure only, not consumer adequacy or current-law truth; actual theorem witness required for FactorsThrough. QID context remains nonpromoting. Lean parity does not replace Agda.

@@ -1,0 +1,24 @@
+{
+  "schema": "slr.source-report-manifest-index.v1",
+  "index_sha256": "sha256:9dd0a53429927551db7882ce6843675a7b96b14e8ab748a31eebca24c739f184",
+  "manifest_sha256": "sha256:d22f7c9445eb15baa565b76962ce17833e5a2ac51a2614a26d0e0ed93bdd40df",
+  "window_count": 106,
+  "recorded_relation_count": 16021,
+  "recorded_name_alternative_count": 32827,
+  "global_mp": {
+    "status": "candidate_only_uncalibrated_iid_baseline",
+    "n": 6678,
+    "p": 32,
+    "feature_cap": 32,
+    "integer_binary_moments": null,
+    "above_edge_modes": [
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31
+    ]
+  }
+}

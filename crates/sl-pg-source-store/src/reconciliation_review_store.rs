@@ -177,7 +177,7 @@ fn upstream_review_projection_ref(
 }
 
 fn load_fast_reusable_projection_receipt(
-    client: &mut Client,
+    client: &mut impl postgres::GenericClient,
     source_revision_ref: &str,
     parser_run_ref: &str,
     consumer_scope_ref: &str,
@@ -975,4 +975,10 @@ mod tests {
     fn review_actions_do_not_include_follow_authority_for_candidate_clusters() {
         assert!(!common_actions().contains(&ReviewAction::FollowAuthority));
     }
+}
+
+/// Exact original empty consumer-scope projection, without installation or repair.
+pub(crate) fn reopen_default_review_projection(client:&mut impl postgres::GenericClient,
+    revision:&str,parser:&str)->Result<Option<ReconciliationReviewReceipt>,ReconciliationReviewError>{
+    load_fast_reusable_projection_receipt(client,revision,parser,&canonical_scope_ref(&[]))
 }

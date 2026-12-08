@@ -5,6 +5,10 @@
 //! the consumer residual compiler retains gap/payment semantics, and this crate
 //! performs only the reviewed projections between those established surfaces.
 
+pub mod recursive_article_campaign;
+pub mod recursive_jmd_replay;
+pub mod jmd_demand_source;
+pub mod recursive_mention_bridge;
 pub mod gwb_ambiguity_campaign;
 pub mod gwb_review;
 pub mod gwb_supervised_type_closure;
@@ -102,7 +106,7 @@ pub fn parse_mabo_wikidata_source_revision_ref(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MaboIdentityDiagnosisRow {
+pub struct ContextIdentityDiagnosisRow {
     pub representation_ref: String,
     pub relation_type_refs: Vec<String>,
     pub source_revision_refs: Vec<String>,
@@ -119,10 +123,10 @@ pub struct MaboIdentityDiagnosisRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MaboConsumerDiagnosis {
+pub struct ContextIdentityDiagnosis {
     pub consumer_spec: ConsumerSpec,
     pub residuals: Vec<ProofResidual>,
-    pub rows: Vec<MaboIdentityDiagnosisRow>,
+    pub rows: Vec<ContextIdentityDiagnosisRow>,
     pub reviewed_context_edges_considered: usize,
     pub known_identity_representations: usize,
     pub duplicate_target_edges: usize,
@@ -131,6 +135,10 @@ pub struct MaboConsumerDiagnosis {
     pub applicability_promoted: bool,
     pub claim_truth_promoted: bool,
 }
+
+// Preserve the old names for existing consumers and historical receipts.
+pub use ContextIdentityDiagnosis as MaboConsumerDiagnosis;
+pub use ContextIdentityDiagnosisRow as MaboIdentityDiagnosisRow;
 
 #[derive(Debug, Default)]
 struct PendingIdentityDiagnosis {
@@ -149,15 +157,19 @@ fn reviewed_wikidata_revision(provenance_refs: &[String]) -> Option<String> {
 /// Compile the persisted latent-world surface into an explicit consumer-indexed
 /// identity-review frontier.
 ///
-/// Only reviewed Wikidata context edges are admissible to this first consumer.
+/// Only reviewed Wikidata context edges are admissible to this source chart.
 /// A reviewed relation may *propose* a SameObject requirement for its target;
 /// it never pays that requirement. Targets already represented in the durable
 /// identity baseline are quotiented before requirements are emitted.
 #[must_use]
-pub fn diagnose_mabo_context_world_identity(
+pub fn diagnose_reviewed_wikidata_context_identity(
     world: &LatentWorldRows,
     baseline: &DiscoveryIdentityBaseline,
-) -> MaboConsumerDiagnosis {
+    consumer_ref: &str,
+    surface_ref: &str,
+    proposition_namespace: &str,
+    jurisdiction_ref: Option<&str>,
+) -> ContextIdentityDiagnosis {
     let mut pending: BTreeMap<String, PendingIdentityDiagnosis> = BTreeMap::new();
     let mut reviewed_context_edges_considered = 0usize;
     let mut known_identity_representations = 0usize;
@@ -202,7 +214,7 @@ pub fn diagnose_mabo_context_world_identity(
 
     for (representation_ref, pending) in pending {
         let requirement_id = format!("world-identity:{representation_ref}");
-        let residual_ref = format!("residual:mabo:world-identity:{representation_ref}");
+        let residual_ref = format!("residual:{proposition_namespace}:world-identity:{representation_ref}");
         let source_revision_refs = pending.source_revision_refs.into_iter().collect::<Vec<_>>();
         let scope = source_revision_refs
             .first()
@@ -217,15 +229,15 @@ pub fn diagnose_mabo_context_world_identity(
         });
         residuals.push(ProofResidual {
             residual_ref: residual_ref.clone(),
-            proposition_ref: format!("mabo:world-identity:{representation_ref}"),
+            proposition_ref: format!("{proposition_namespace}:world-identity:{representation_ref}"),
             producer_class_ref: "producer:world-expansion".into(),
-            jurisdiction_ref: Some("AU".into()),
+            jurisdiction_ref: jurisdiction_ref.map(str::to_owned),
             authority_requirement_ref: None,
             salience: 100,
             dependency_refs: vec![],
             status: ResidualStatus::Open,
         });
-        rows.push(MaboIdentityDiagnosisRow {
+        rows.push(ContextIdentityDiagnosisRow {
             representation_ref,
             relation_type_refs: pending.relation_type_refs.into_iter().collect(),
             source_revision_refs,
@@ -240,10 +252,10 @@ pub fn diagnose_mabo_context_world_identity(
         });
     }
 
-    MaboConsumerDiagnosis {
+    ContextIdentityDiagnosis {
         consumer_spec: ConsumerSpec {
-            consumer_id: MABO_CONTEXT_IDENTITY_CONSUMER.into(),
-            surface_id: "surface:mabo:reviewed-context-world".into(),
+            consumer_id: consumer_ref.into(),
+            surface_id: surface_ref.into(),
             requirements,
         },
         residuals,
@@ -258,12 +270,22 @@ pub fn diagnose_mabo_context_world_identity(
     }
 }
 
+/// Historical Mabo receipt compatibility; no separate execution policy.
+#[must_use]
+pub fn diagnose_mabo_context_world_identity(
+    world: &LatentWorldRows,
+    baseline: &DiscoveryIdentityBaseline,
+) -> MaboConsumerDiagnosis {
+    diagnose_reviewed_wikidata_context_identity(world, baseline,
+        MABO_CONTEXT_IDENTITY_CONSUMER, "surface:mabo:reviewed-context-world", "mabo", Some("AU"))
+}
+
 /// Project a diagnosis into the canonical proof-search frontier ABI. This does
 /// not add or satisfy residuals; it simply gives the existing Pareto/scheduler
 /// machinery the explicit consumer-indexed residuals diagnosed above.
 #[must_use]
-pub fn mabo_consumer_diagnosis_frontier(
-    diagnosis: &MaboConsumerDiagnosis,
+pub fn context_identity_diagnosis_frontier(
+    diagnosis: &ContextIdentityDiagnosis,
     frontier_ref: impl Into<String>,
 ) -> ProofFrontier {
     ProofFrontier {
@@ -276,6 +298,9 @@ pub fn mabo_consumer_diagnosis_frontier(
         authority: "experimental_candidate_only",
     }
 }
+
+// Retain the old public name as an alias to the same function.
+pub use context_identity_diagnosis_frontier as mabo_consumer_diagnosis_frontier;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MaboIdentityReviewAssignment {

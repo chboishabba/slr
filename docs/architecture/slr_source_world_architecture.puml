@@ -1,0 +1,32 @@
+@startuml
+title SLR — one indexed world graph, typed original owners
+skinparam componentStyle rectangle
+skinparam shadowing false
+actor Operator
+component "ITIR / CLI\nthin requests" as Glue
+cloud "Original providers" as Provider
+component "SLR source / parser / PNF\nchecked local outward delta" as Producer
+database "Sole PostgreSQL spine\nindexed PNF/world graph\noriginal source + occurrence inverse\nforward/reverse incidence + typed dependencies\nconsumer scope, work, receipts" as Graph
+component "Missing-coordinate acquisition\nindexed routes / retrieval / depth" as Acquire
+component "Derived MP / report / numeric views\nonly requested scope or explicit export" as Views
+component "Demand-bound verification\ncurrentness / licence / withdrawal" as Verify
+rectangle "Independent Agda / Lean\noriginal proof authority" as Golden
+Operator --> Glue
+Glue --> Graph : scope / question / budget
+Provider --> Producer : pinned original evidence
+Producer --> Graph : checked source-local delta
+Graph --> Acquire : missing coordinates / breadth
+Acquire --> Provider : authorised acquisition
+Graph --> Views : indexed incidence / actual demand
+Views --> Graph : derived support / receipts
+Graph --> Verify : registered demand / policy
+Verify --> Golden : exact original proof inputs
+Golden --> Verify : independently checked evidence
+Verify --> Graph : guarded result / held / withdrawal
+note bottom of Graph
+Target architecture, not implemented acceptance.
+Original typed owners remain authoritative.
+Graph adjacency is not registered dependency.
+No canonical JSON ledger or per-source whole-world rebuild.
+end note
+@enduml

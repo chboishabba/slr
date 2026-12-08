@@ -1,7 +1,7 @@
 use sensiblaw_proof_search_scheduler::{dominates, CandidateMove, ProofGap};
 use std::collections::BTreeSet;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum ResidualStatus {
     Open,
     SatisfiedCandidate,
@@ -10,7 +10,7 @@ pub enum ResidualStatus {
     Underidentified,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct ProofResidual {
     pub residual_ref: String,
     pub proposition_ref: String,

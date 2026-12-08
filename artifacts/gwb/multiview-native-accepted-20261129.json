@@ -1,0 +1,22 @@
+{
+  "schema": "slr.gwb-multiview-native-acceptance.v1",
+  "producer_head": "371a65d",
+  "focused_tests": "5 passed",
+  "cli_build": "passed",
+  "numeric_stage": {
+    "en": ["packet_reopened", "packet_reopened"],
+    "simple": ["packet_reopened", "packet_reopened"],
+    "es": ["packet_reopened", "packet_reopened"],
+    "candidate_only": true,
+    "semantic_alignment_paid": false,
+    "world_truth_paid": false
+  },
+  "native_preflight": {
+    "en": ["kernel_receipt_reopened", "checked_inverse_and_plan", "office_attachment_candidate_ready", "negative_checked_inverse_and_plan"],
+    "simple": ["kernel_receipt_reopened", "checked_inverse_and_plan", "office_attachment_candidate_ready", "negative_checked_inverse_and_plan"],
+    "es": ["kernel_receipt_reopened", "checked_inverse_and_plan", "office_attachment_candidate_ready", "negative_checked_inverse_and_plan"]
+  },
+  "semantic_alignment_paid": false,
+  "world_truth_paid": false,
+  "next_required": "explicit GWB_VIEW_CONSUMER_REF, GWB_VIEW_QUERY_REF and GWB_VIEW_ACCESS_REF for native commit stage"
+}
