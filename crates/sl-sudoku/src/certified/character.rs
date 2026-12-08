@@ -146,7 +146,7 @@ mod tests{
         let r=character_count(2,&clues,1_000_000,20).unwrap();
         assert_eq!(r.rank,10);assert_eq!(r.count,Some(6));assert_eq!(r.work.frequencies,1024);
         assert_eq!(r.support.iter().filter(|&&v|v).count(),30);assert!(r.support[59]);
-        let old=super::transfer::solve_transfer(2,&clues,1_000_000).unwrap();
+        let old=crate::solve_transfer(2,&clues,1_000_000).unwrap();
         assert_eq!(r.status,old.status);assert_eq!(r.support,old.support);
         assert_eq!(character_count(2,&clues,1_000_000,9).unwrap().status,Status::BudgetExhausted);
     }
