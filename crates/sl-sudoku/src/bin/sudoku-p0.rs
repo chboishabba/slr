@@ -1,0 +1,72 @@
+//! Local P0 acceptance / comparison runner. No CI and no unverified speed
+//! promotion. Times include allocation, clue admission and witness checks;
+//! proof encoding, decoding and replay are reported separately.
+use sl_sudoku::{solve,solve_hall,solve_joint,solve_separator,solve_spectral,
+    solve_projected,solve_conditioned,solve_certified,solve_certified_banded,
+    verify,verify_proof,Status,certified::Proof};
+use std::{env,fs,time::Instant};
+
+fn main()->Result<(),Box<dyn std::error::Error>>{
+    let args:Vec<String>=env::args().collect();
+    let order:usize=args.get(1).map(String::as_str).unwrap_or("3").parse()?;
+    if !(1..=4).contains(&order){return Err("order must be 1..=4".into());}
+    let n=order*order;
+    let fixture=if order==3{
+        "530070000600195000098000060800060003400803001700020006060000280000419005000080079\n100007090030020008009600500005300900010080002600004000300000010040000007007000300".to_string()
+    }else if order==2{"0000000000000000\n1003200000000000\n1100000000000000".to_string()}
+    else{(0..n*n).map(|i|char::from_digit(((i/n)*order+(i/n)/order+i%n) as u32+1,36).unwrap()).collect()};
+    let source=if let Some(path)=args.get(2){fs::read_to_string(path)?}else{fixture};
+    let visits:u64=args.get(3).map(String::as_str).unwrap_or("100000").parse()?;
+    let band_budget:u64=args.get(4).map(String::as_str).unwrap_or("1000000").parse()?;
+    for (idx,line) in source.lines().enumerate(){
+        let clues:Vec<usize>=line.chars().filter(|c|!c.is_whitespace()).map(|c|
+            if c=='.'{Ok(0)}else{c.to_digit(36).map(|v|v as usize).ok_or("bad digit")}).collect::<Result<_,_>>()?;
+        if clues.is_empty(){continue;}
+        if clues.len()!=n*n||clues.iter().any(|&d|d>n){return Err(format!("bad puzzle {}",idx+1).into());}
+        let mut terminal=None;
+        let mut compare=|status:Status,witnesses:&[Vec<usize>]|{
+            assert!(witnesses.iter().all(|b|verify(order,&clues,b)));
+            if status!=Status::BudgetExhausted{
+                if let Some(old)=terminal{assert_eq!(old,status,"terminal mismatch puzzle {}",idx+1);}
+                terminal=Some(status);
+            }
+        };
+        for mode in ["baseline","hall","joint","separator","spectral","projected","conditioned"]{
+            let start=Instant::now();
+            let r=match mode{
+                "baseline"=>solve(order,&clues,visits),
+                "hall"=>solve_hall(order,&clues,visits),
+                "joint"=>solve_joint(order,&clues,visits),
+                "separator"=>solve_separator(order,&clues,visits),
+                "spectral"=>solve_spectral(order,&clues,visits,2_000_000),
+                "projected"=>solve_projected(order,&clues,visits,2_000_000,256),
+                _=>solve_conditioned(order,&clues,visits,2_000_000,256,4096),
+            }.map_err(|e|format!("input: {e:?}"))?;
+            compare(r.status,&r.witnesses);
+            println!("puzzle={} mode={} status={:?} total_us={} metrics={:?}",idx+1,mode,r.status,start.elapsed().as_micros(),r.metrics);
+        }
+        for banded in [false,true]{
+            let start=Instant::now();
+            let r=if banded{solve_certified_banded(order,&clues,visits,0,band_budget)}else{solve_certified(order,&clues,visits,0)}
+                .map_err(|e|format!("input: {e:?}"))?;
+            compare(r.status,&r.witnesses);
+            let solve_us=start.elapsed().as_micros();
+            if let Some(proof)=r.proof{
+                let start=Instant::now();let wire=proof.encode().ok_or("proof wire cap")?;
+                let encode_us=start.elapsed().as_micros();
+                let start=Instant::now();let p=Proof::decode(&wire).ok_or("proof decode")?;
+                let decode_us=start.elapsed().as_micros();
+                let start=Instant::now();
+                let got=verify_proof(order,&clues,&p,10_000_000).ok_or("proof replay refusal")?;
+                assert_eq!(got,(r.status,r.witnesses));
+                let replay_us=start.elapsed().as_micros();
+                println!("puzzle={} mode={} status={:?} solve_us={} wire_bytes={} encode_us={} decode_us={} replay_us={} work={:?}",
+                    idx+1,if banded{"banded"}else{"certified"},r.status,solve_us,wire.len(),encode_us,decode_us,replay_us,r.work);
+            }else{
+                assert_eq!(r.status,Status::BudgetExhausted);
+                println!("puzzle={} mode={} status=BudgetExhausted solve_us={} work={:?}",idx+1,if banded{"banded"}else{"certified"},solve_us,r.work);
+            }
+        }
+    }
+    Ok(())
+}
