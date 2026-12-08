@@ -59,6 +59,7 @@ binding="$(jq -nc --arg h "$SLR_EXPECTED_HEAD" --arg gh "$SLR_GOLDEN_LEAN_HEAD" 
  '{head:$h,golden_head:$gh,consumer:$c,campaign:$g,book_consumer:$bc,book_revision:$r,book_parser:$p,book_sha:$sha,driver_sha:$driver,cli_sha:$cli,attempted:$n,acquire:$acquire}')"
 article="";book_cursor="";article_done=false;book_done=false;article_mode=full
 joint_round_changed=false;joint_round=0;inflight=false
+numeric_output_delta_observed=false;authority_registration_observed=false
 if [[ -f "$state" ]];then
  jq -e --argjson binding "$binding" '
    .schema=="slr.gwb-recurrent-cursor.v1" and .binding==$binding and
@@ -72,6 +73,8 @@ if [[ -f "$state" ]];then
  article_mode="$(jq -er '(.article_mode//"full")|select(.=="full" or .=="affected")' "$state")"
  joint_round="$(jq -r '.joint_round//0' "$state")"
  joint_round_changed="$(jq -r '(.joint_round_changed//false) or (.inflight//false)' "$state")"
+ numeric_output_delta_observed="$(jq -er '(.numeric_output_delta_observed//false)|tostring|select(.=="true" or .=="false")' "$state")"
+ authority_registration_observed="$(jq -er '(.authority_registration_observed//false)|tostring|select(.=="true" or .=="false")' "$state")"
  # A crash after a DB commit but before receipt checkpoint can lose the
  # observed progress bit. Conservatively require another full joint round.
 fi
@@ -81,7 +84,8 @@ checkpoint(){
  jq -n --argjson binding "$binding" --argjson a "$a" --argjson b "$b" \
     --argjson ad "$article_done" --argjson bd "$book_done" --arg mode "$article_mode" \
     --argjson changed "$joint_round_changed" --argjson round "$joint_round" --argjson inflight "$inflight" \
-    '{schema:"slr.gwb-recurrent-cursor.v1",binding:$binding,article_mode:$mode,joint_round:$round,joint_round_changed:$changed,inflight:$inflight,article:{cursor:$a,done:$ad},book:{cursor:$b,done:$bd}}' >"$RUN/cursor.tmp"
+    --argjson numeric_observed "$numeric_output_delta_observed" --argjson registered "$authority_registration_observed" \
+    '{schema:"slr.gwb-recurrent-cursor.v1",binding:$binding,article_mode:$mode,joint_round:$round,joint_round_changed:$changed,inflight:$inflight,numeric_output_delta_observed:$numeric_observed,authority_registration_observed:$registered,article:{cursor:$a,done:$ad},book:{cursor:$b,done:$bd}}' >"$RUN/cursor.tmp"
  mv -f -- "$RUN/cursor.tmp" "$state"
 }
 # A completed traversal is not a fixed point. An explicitly requested
@@ -100,6 +104,13 @@ esac
 observe_progress(){
  # Native receipts determine progress; shell only retains traversal state.
  if jq -e '.numeric_progress==true' "$1" >/dev/null;then joint_round_changed=true;fi
+ # The legacy numeric_progress bit is also used by nonnumeric phases.
+ # Only an actual changed numeric output row pays this historical milestone.
+ if jq -e '.phase=="numeric" and
+   ((.result.signed_projection.delta.changed_numeric_output_rows //
+     .result.signed_projection.changed_numeric_output_rows // 0)>0)' "$1" >/dev/null;then
+   numeric_output_delta_observed=true
+ fi
  inflight=false
 }
 restart_joint_if_changed(){
@@ -110,6 +121,63 @@ restart_joint_if_changed(){
    joint_round_changed=false;joint_round=$((joint_round+1))
  fi
 }
+# Explicit consumer-side authority handoff. The separate trusted issuer
+# must issue the six original receipts; this process cannot mint them.
+# Registration and payment are original native serializable owners.
+handoff_holds=()
+authority_receipts_observed=false;authority_pair_payment_observed=false
+case "${SLR_GWB_ADVANCE_AUTHORITY:-0}" in
+ 0) ;;
+ 1)
+  : "${GWB_FAMILY_REF:?explicit original positive family for authority handoff}"
+  inflight=true;checkpoint
+  if stage pair-registration "$BIN" relational-family register-gwb-office-pair-demands "$GWB_FAMILY_REF" "$SLR_GOLDEN_LEAN_HEAD" --commit &&
+     jq -e --arg f "$GWB_FAMILY_REF" --arg h "$SLR_GOLDEN_LEAN_HEAD" '
+       .schema=="slr.gwb-office-direct-pair-registration.v1" and .family_ref==$f and .golden_head==$h
+       and (.registered|length)==6 and ([.registered[].demand_ref]|unique|length)==6
+       and .same_serializable_transaction and (.independent_receipt_issued==false)
+       and (.proof_payment_created==false)' "$RUN/pair-registration.json" >/dev/null;then
+    # A first observed registration is reason to recheck the registry,
+    # not an assertion of new numerical output or independent issuance.
+    if [[ "$authority_registration_observed" != true ]];then
+      authority_registration_observed=true;joint_round_changed=true
+    fi
+    if stage pair-plan "$BIN" relational-family inspect-gwb-office-pair-payment-plan "$GWB_FAMILY_REF" "$SLR_GOLDEN_LEAN_HEAD" &&
+       jq -e --arg f "$GWB_FAMILY_REF" --arg h "$SLR_GOLDEN_LEAN_HEAD" '
+         .plan.schema=="slr.gwb-office-pair-payment-plan.v1" and .plan.family_ref==$f and .plan.golden_head==$h
+         and .plan.registered_count==6 and .plan.all_six_independent_receipts_present
+         and .plan.held_missing_count==0 and .plan.writes_database==false
+         and (.plan_sha256|type=="string" and length>0)' "$RUN/pair-plan.json" >/dev/null;then
+      authority_receipts_observed=true
+      expected="$(jq -er .plan_sha256 "$RUN/pair-plan.json")"
+      if stage pair-payment "$BIN" relational-family pay-gwb-office-pair-cohort "$GWB_FAMILY_REF" "$SLR_GOLDEN_LEAN_HEAD" "$expected" --commit &&
+         jq -e --arg f "$GWB_FAMILY_REF" '
+           .schema=="slr.gwb-office-guarded-pair-cohort-payment.v1" and .family_ref==$f
+           and .all_six_formal_premises_paid and .world_truth_paid==false
+           and ((.status=="current_direct_pair_cohort_paid" and .same_serializable_transaction
+                 and .both_affected_queries_reentered and .new_payment_count>0)
+                or (.status=="already_paid_current_cohort" and .writes_database==false and .new_payment_count==0))' "$RUN/pair-payment.json" >/dev/null;then
+        if jq -e '.new_payment_count>0' "$RUN/pair-payment.json" >/dev/null;then joint_round_changed=true;fi
+        if stage pair-plan-after "$BIN" relational-family inspect-gwb-office-pair-payment-plan "$GWB_FAMILY_REF" "$SLR_GOLDEN_LEAN_HEAD" &&
+           jq -e --arg f "$GWB_FAMILY_REF" --arg h "$SLR_GOLDEN_LEAN_HEAD" '
+             .plan.family_ref==$f and .plan.golden_head==$h and .plan.registered_count==6
+             and .plan.authenticated_paid_count==6 and .plan.pending_count==0 and .plan.held_missing_count==0
+             and .plan.all_six_independent_receipts_present and .plan.writes_database==false' "$RUN/pair-plan-after.json" >/dev/null;then
+          authority_pair_payment_observed=true
+        else handoff_holds+=(pair-payment-current-readback);fi
+      else
+        # A timeout can follow a committed transaction. Recheck on the
+        # next bounded pass, and conservatively reopen the joint registry.
+        joint_round_changed=true;handoff_holds+=(guarded-pair-cohort-payment)
+      fi
+    else handoff_holds+=(independent-pair-cohort-not-ready);fi
+  else
+    joint_round_changed=true;handoff_holds+=(original-pair-registration)
+  fi
+  inflight=false;checkpoint
+  ;;
+ *) echo "invalid authority handoff authorization" >&2;exit 2;;
+esac
 restart_joint_if_changed
 checkpoint
 for ((i=1;i<=STEPS;i++));do
@@ -139,7 +207,7 @@ for ((i=1;i<=STEPS;i++));do
 done
 stage scope-after "$DRIVER" "$RUN/scratch" inspect-indexed "$C" "$G"
 jq -e --slurpfile b "$RUN/scope-before.json" '.attempted==$b[0].attempted' "$RUN/scope-after.json" >/dev/null
-holds=();authority_holds=()
+holds=();authority_holds=("${handoff_holds[@]}")
 registered_cut=false;numeric_empty_at_cut=false
 local_pair_checked=false;source_mp_checked=false;authority_queries_checked=false
 # Full reference and MP inverse scans are acceptance observations, not
@@ -297,6 +365,7 @@ authority_json="$(jq -n --args '$ARGS.positional' "${authority_holds[@]}")"
 jq -n --arg head "$SLR_EXPECTED_HEAD" --argjson a "${article:-null}" --argjson b "${book_cursor:-null}" \
  --argjson ad "$article_done" --argjson bd "$book_done" --arg mode "$article_mode" --argjson observed "$reference_observed" --argjson holds "$holds_json" \
  --argjson round "$joint_round" --argjson changed "$joint_round_changed" \
+ --argjson numeric_observed "$numeric_output_delta_observed" --argjson receipts "$authority_receipts_observed" --argjson pair_paid "$authority_pair_payment_observed" \
  --argjson cut "$registered_cut" --argjson empty "$numeric_empty_at_cut" \
  --argjson local "$local_pair_checked" --argjson source_mp "$source_mp_checked" --argjson authority "$authority_queries_checked" --argjson authority_holds "$authority_json" \
  '{schema:"slr.gwb-indexed-recurrent-fixture.v1",runtime_head:$head,article_mode:$mode,article_next_cursor:$a,book_next_cursor:$b,
@@ -306,6 +375,7 @@ jq -n --arg head "$SLR_EXPECTED_HEAD" --argjson a "${article:-null}" --argjson b
  recorded_reference_checks_and_sweeps_observed:($observed and $authority and ($authority_holds|length==0)),
  computational_reference_checks_and_sweeps_observed:$observed,local_pair_computation_observed:$local,original_scope_mp_inverse_observed:$source_mp,
  authenticated_queries_observed:$authority,authority_holds:$authority_holds,holds:$holds,
+ numeric_output_delta_observed:$numeric_observed,independent_pair_receipts_observed:$receipts,guarded_pair_cohort_payment_observed:$pair_paid,
  global_frontier_complete:false,full_workload_acceptance_paid:false}' >"$RUN/fixture.json"
 cat "$RUN/fixture.json"
 printf 'HOLD: bounded GWB fixture only; original integrated GWB + Vesper acceptance remains separate from authority.\n' >&2
