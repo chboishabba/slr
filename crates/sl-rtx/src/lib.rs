@@ -33,13 +33,45 @@ impl Sphere {
         (1..=MAX).contains(&self.radius) && self.center.iter().all(|v|(-MAX..=MAX).contains(v))
     }
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Triangle{pub id:u32,pub vertices:[[i64;3];3],pub rgb:[u8;3]}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Primitive{Sphere(Sphere),Triangle(Triangle)}
+impl Primitive{
+    pub fn id(self)->u32{match self{Self::Sphere(s)=>s.id,Self::Triangle(t)=>t.id}}
+    fn rgb(self)->[u8;3]{match self{Self::Sphere(s)=>s.rgb,Self::Triangle(t)=>t.rgb}}
+    fn same_geometry(self,b:Self)->bool{match (self,b){
+        (Self::Sphere(a),Self::Sphere(b))=>a.center==b.center&&a.radius==b.radius,
+        (Self::Triangle(a),Self::Triangle(b))=>a.vertices==b.vertices,
+        _=>false,
+    }}
+    fn valid(self)->bool{match self{
+        Self::Sphere(s)=>s.valid(),
+        Self::Triangle(t)=>{
+            if !t.vertices.iter().flatten().all(|v|(-MAX..=MAX).contains(v)){return false;}
+            let p=t.vertices.map(|v|v.map(|x|x as i128));
+            cross(sub(p[1],p[0]),sub(p[2],p[0]))!=[0;3]
+        }
+    }}
+    fn bounds(self,c:Camera)->([i128;3],[i128;3]){match self{
+        Self::Sphere(s)=>{let p=s.relative(c);let r=s.radius as i128;(p.map(|x|x-r),p.map(|x|x+r))}
+        Self::Triangle(t)=>{
+            let p=t.vertices.map(|v|std::array::from_fn::<_,3,_>(|i|v[i] as i128-c.origin[i] as i128));
+            (std::array::from_fn(|i|p[0][i].min(p[1][i]).min(p[2][i])),
+             std::array::from_fn(|i|p[0][i].max(p[1][i]).max(p[2][i])))
+        }
+    }}
+}
 #[derive(Clone, Debug, Default)]
-pub struct Scene(BTreeMap<u32,Sphere>);
+pub struct Scene(BTreeMap<u32,Primitive>);
 impl Scene {
     pub fn new(spheres: impl IntoIterator<Item=Sphere>)->Result<Self,&'static str>{
+        Self::mixed(spheres.into_iter().map(Primitive::Sphere))
+    }
+    pub fn mixed(primitives:impl IntoIterator<Item=Primitive>)->Result<Self,&'static str>{
         let mut out=BTreeMap::new();
-        for s in spheres {
-            if !s.valid() || out.insert(s.id,s).is_some() || out.len()>4096 {return Err("invalid sphere or scene");}
+        for s in primitives {
+            if !s.valid() || out.insert(s.id(),s).is_some() || out.len()>4096 {return Err("invalid primitive or scene");}
         }
         Ok(Self(out))
     }
@@ -48,7 +80,7 @@ impl Scene {
 pub struct Hit {pub id:u32, pub axial_depth:f64, pub rgb:[u8;3]}
 pub type Pixel=Option<Hit>;
 fn dot(a:[i128;3],b:[i128;3])->i128 { (0..3).map(|i|a[i]*b[i]).sum() }
-fn intersect(c:Camera,x:usize,y:usize,s:Sphere)->Pixel {
+fn intersect_sphere(c:Camera,x:usize,y:usize,s:Sphere)->Pixel {
     let d=c.ray(x,y);let p=s.relative(c);
     let a=dot(d,d);let b=dot(d,p);let k=dot(p,p)-(s.radius as i128).pow(2);
     let disc=b*b-a*k;
@@ -62,6 +94,28 @@ fn intersect(c:Camera,x:usize,y:usize,s:Sphere)->Pixel {
         else {q/a as f64};
     Some(Hit{id:s.id,axial_depth:t*c.focal as f64,rgb:s.rgb})
 }
+fn sub(a:[i128;3],b:[i128;3])->[i128;3]{std::array::from_fn(|i|a[i]-b[i])}
+fn cross(a:[i128;3],b:[i128;3])->[i128;3]{
+    [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+}
+/// Two-sided Moller-Trumbore in exact signed integer predicates. Boundaries
+/// included; degenerate triangles refused at input; coplanar rays are misses.
+/// Only the reported depth is rounded. Deterministic tie is smaller ID.
+fn intersect_triangle(c:Camera,x:usize,y:usize,s:Triangle)->Pixel{
+    let p=s.vertices.map(|v|std::array::from_fn::<_,3,_>(|i|v[i] as i128-c.origin[i] as i128));
+    let e1=sub(p[1],p[0]);let e2=sub(p[2],p[0]);let d=c.ray(x,y);
+    let h=cross(d,e2);let mut det=dot(e1,h);
+    if det==0{return None;}
+    let a=p[0].map(|v|-v);let q=cross(a,e1);
+    let mut u=dot(a,h);let mut v=dot(d,q);let mut t=dot(e2,q);
+    if det<0{det=-det;u=-u;v=-v;t=-t;}
+    if u<0||v<0||u+v>det||t<=0{return None;}
+    Some(Hit{id:s.id,axial_depth:(t as f64/det as f64)*c.focal as f64,rgb:s.rgb})
+}
+fn intersect(c:Camera,x:usize,y:usize,s:Primitive)->Pixel{match s{
+    Primitive::Sphere(s)=>intersect_sphere(c,x,y,s),
+    Primitive::Triangle(t)=>intersect_triangle(c,x,y,t),
+}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Rect{pub x0:usize,pub x1:usize,pub y0:usize,pub y1:usize}
 impl Rect {
@@ -74,18 +128,18 @@ impl Rect {
          .filter(|&(a,b,c,d)|a<b&&c<d).map(|(x0,x1,y0,y1)|Self{x0,x1,y0,y1})
     }
 }
-/// Exact necessary condition for a positive ray/sphere intersection in rect.
-/// A sphere is contained in its AABB; positive z allows division-free
+/// Exact necessary condition for a positive ray/primitive intersection in rect.
+/// Each primitive is contained in its AABB; positive z allows division-free
 /// cone-plane tests. Near-plane crossing conservatively reopens all directions.
-fn support(c:Camera,r:Rect,s:Sphere)->bool {
-    let p=s.relative(c);let rad=s.radius as i128;
-    let zl=p[2]-rad;let zh=p[2]+rad;
+fn support(c:Camera,r:Rect,s:Primitive)->bool {
+    let (pmin,pmax)=s.bounds(c);
+    let zl=pmin[2];let zh=pmax[2];
     if zh<=0{return false;} if zl<=0{return true;}
     let f=c.focal as i128;
     let overlaps=|axis:usize,lo:i128,hi:i128|{
         let min_l=(lo*zl).min(lo*zh);
         let max_h=(hi*zl).max(hi*zh);
-        f*(p[axis]+rad)>=min_l && f*(p[axis]-rad)<=max_h
+        f*pmax[axis]>=min_l && f*pmin[axis]<=max_h
     };
     overlaps(0,r.x0 as i128-c.cx as i128,r.x1 as i128-1-c.cx as i128)
     && overlaps(1,r.y0 as i128-c.cy as i128,r.y1 as i128-1-c.cy as i128)
@@ -97,10 +151,10 @@ pub struct Work {
     pub winner_reuses:u64,pub winner_reacquisitions:u64,
     pub transported_pixels:u64,
 }
-fn nearest(c:Camera,x:usize,y:usize,ss:&[&Sphere],w:&mut Work)->Pixel{
+fn nearest(c:Camera,x:usize,y:usize,ss:&[&Primitive],w:&mut Work)->Pixel{
     extend_nearest(c,x,y,ss,None,w)
 }
-fn extend_nearest(c:Camera,x:usize,y:usize,ss:&[&Sphere],mut best:Pixel,w:&mut Work)->Pixel{
+fn extend_nearest(c:Camera,x:usize,y:usize,ss:&[&Primitive],mut best:Pixel,w:&mut Work)->Pixel{
     for &s in ss {
         w.ray_tests+=1;
         if let Some(h)=intersect(c,x,y,*s) {
@@ -110,11 +164,11 @@ fn extend_nearest(c:Camera,x:usize,y:usize,ss:&[&Sphere],mut best:Pixel,w:&mut W
     }
     best
 }
-fn filtered<'a>(c:Camera,r:Rect,ss:&[&'a Sphere],w:&mut Work)->Vec<&'a Sphere>{
+fn filtered<'a>(c:Camera,r:Rect,ss:&[&'a Primitive],w:&mut Work)->Vec<&'a Primitive>{
     ss.iter().copied().filter(|s|{w.support_tests+=1;support(c,r,**s)}).collect()
 }
 struct Changes<'a>{scene:&'a Scene,geometry:BTreeSet<u32>}
-fn render(c:Camera,r:Rect,all:&[&Sphere],dirty:&[&Sphere],change:Option<&Changes<'_>>,pixels:&mut[Pixel],w:&mut Work,patches:&mut Vec<Rect>){
+fn render(c:Camera,r:Rect,all:&[&Primitive],dirty:&[&Primitive],change:Option<&Changes<'_>>,pixels:&mut[Pixel],w:&mut Work,patches:&mut Vec<Rect>){
     w.nodes+=1;
     let changed=if change.is_none(){Vec::new()}else{filtered(c,r,dirty,w)};
     if change.is_some() && changed.is_empty(){return;}
@@ -123,7 +177,7 @@ fn render(c:Camera,r:Rect,all:&[&Sphere],dirty:&[&Sphere],change:Option<&Changes
         w.dirty_leaves+=1;
         patches.push(r);
         let new_geometry:Vec<_>=change.map_or_else(Vec::new,|d|candidates.iter().copied()
-            .filter(|s|d.geometry.contains(&s.id)).collect());
+            .filter(|s|d.geometry.contains(&s.id())).collect());
         for y in r.y0..r.y1 {for x in r.x0..r.x1 {
             let i=y*c.width+x;
             let value=match change{
@@ -133,7 +187,7 @@ fn render(c:Camera,r:Rect,all:&[&Sphere],dirty:&[&Sphere],change:Option<&Changes
                     // Only newly inserted/moved geometry can beat it.
                     // Material changes cannot affect the primary winner.
                     let seed=pixels[i].map(|mut h|{
-                        h.rgb=d.scene.0[&h.id].rgb;h
+                        h.rgb=d.scene.0[&h.id].rgb();h
                     });
                     w.winner_reuses+=1;
                     extend_nearest(c,x,y,&new_geometry,seed,w)
@@ -264,8 +318,8 @@ impl Frame{
         }
         let mut dirty=Vec::new();
         let mut geometry=BTreeSet::new();
-        let same_geometry=|a:&Sphere,b:Option<&Sphere>|
-            b.is_some_and(|b|a.center==b.center && a.radius==b.radius);
+        let same_geometry=|a:&Primitive,b:Option<&Primitive>|
+            b.is_some_and(|b|a.same_geometry(*b));
         if !full {
             for (id,s) in &self.scene.0 {
                 if scene.0.get(id)!=Some(s){dirty.push(s);}
@@ -307,9 +361,9 @@ mod tests{
             for rad in [1,3,10] {
                 let s=sphere(0,x,y,z,rad);
                 for j in 0..c.height {for i in 0..c.width {
-                    if intersect(c,i,j,s).is_some(){
-                        assert!(support(c,r,s));
-                        assert!(support(c,Rect{x0:i,x1:i+1,y0:j,y1:j+1},s));
+                    if intersect_sphere(c,i,j,s).is_some(){
+                        assert!(support(c,r,Primitive::Sphere(s)));
+                        assert!(support(c,Rect{x0:i,x1:i+1,y0:j,y1:j+1},Primitive::Sphere(s)));
                     }
                 }}
             }
@@ -373,10 +427,27 @@ mod tests{
         f.update(c,s.clone()).unwrap();f.update(c,s.clone()).unwrap();assert!(v.apply(&f).is_err());
         v=ResidentView::checkpoint(&f).unwrap();assert_eq!(v.pixels(),f.pixels());
     }
+    #[test]fn mixed_mesh_and_sphere_exact_hit_predicates(){
+        let c=cam();let back=Primitive::Sphere(sphere(1,0,0,80,24));
+        let mut t=Triangle{id:2,vertices:[[-3,-3,10],[3,-3,10],[0,3,10]],rgb:[99,22,11]};
+        assert_eq!(intersect_triangle(c,36,25,t).unwrap().axial_depth,10.0);
+        t.vertices.swap(1,2);assert_eq!(intersect_triangle(c,36,25,t).unwrap().axial_depth,10.0);
+        let s=Scene::mixed([back,Primitive::Triangle(t)]).unwrap();
+        let(mut f,_)=Frame::new(c,s.clone()).unwrap();assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
+        for shift in 0..10{
+            for v in &mut t.vertices{v[0]+=1;}
+            if shift==6{t.vertices[0][2]=-4;} // near-plane crossing
+            let s=Scene::mixed([back,Primitive::Triangle(t)]).unwrap();
+            f.update(c,s.clone()).unwrap();assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
+        }
+        let s=Scene::mixed([back]).unwrap();f.update(c,s.clone()).unwrap();
+        assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
+        assert!(Scene::mixed([Primitive::Triangle(Triangle{id:9,vertices:[[1,1,1];3],rgb:[0;3]})]).is_err());
+    }
     #[test]fn finite_root_and_axial_depth(){
         let c=cam();let s=sphere(3,0,0,10,2);
-        assert_eq!(intersect(c,36,25,s).unwrap().axial_depth,8.0);
-        let inside=sphere(3,0,0,-1,2);assert_eq!(intersect(c,36,25,inside).unwrap().axial_depth,1.0);
-        assert!(intersect(c,36,25,sphere(3,0,0,-10,2)).is_none());
+        assert_eq!(intersect_sphere(c,36,25,s).unwrap().axial_depth,8.0);
+        let inside=sphere(3,0,0,-1,2);assert_eq!(intersect_sphere(c,36,25,inside).unwrap().axial_depth,1.0);
+        assert!(intersect_sphere(c,36,25,sphere(3,0,0,-10,2)).is_none());
     }
 }
