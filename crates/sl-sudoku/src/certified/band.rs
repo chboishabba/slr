@@ -26,16 +26,18 @@ fn sub(t:&Topology,s:&Residual,order:usize,b:usize)->Residual{
 fn pay(left:&mut u64,w:&mut Work)->Option<()>{
     if *left==0{return None;}*left-=1;w.band_visits+=1;Some(())
 }
-fn insert(tab:&mut Table,mask:u128,chosen:&[usize],w:&mut Work){
+fn insert(tab:&mut Table,mask:u128,chosen:&[usize],w:&mut Work)->Option<()>{
+    if w.band_witnesses>=100_000{return None;}
     let v=tab.entry(mask).or_default();
     if v.len()<2{let mut a=chosen.to_vec();a.sort_unstable();v.push(a);w.band_witnesses+=1;}
+    Some(())
 }
 // Producer: minimum-support local exact-cover enumeration. Column-digit
 // coordinates are secondary (at most once), included in boundary mask.
 fn enumerate(t:&Topology,s:&Residual,mask:u128,chosen:&mut Vec<usize>,
              tab:&mut Table,left:&mut u64,w:&mut Work)->Option<()>{
     pay(left,w)?;
-    let Some((q,choices))=s.best(t,w)else{insert(tab,mask,chosen,w);return Some(());};
+    let Some((q,choices))=s.best(t,w)else{insert(tab,mask,chosen,w)?;return Some(());};
     for i in choices{
         let mut next=s.clone();w.mask_slots+=(s.live.len()+s.uncovered.len()) as u64;
         for k in t.cols[i]{
@@ -99,7 +101,7 @@ fn cell_enum(t:&Topology,s:&Residual,cells:&[usize],at:usize,used:&mut [bool],
     pay(left,w)?;
     if at==cells.len(){
         if s.uncovered.iter().enumerate().all(|(q,&v)|!v||used[q]){
-            insert(tab,mask,chosen,w);
+            insert(tab,mask,chosen,w)?;
         }
         return Some(());
     }
