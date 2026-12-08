@@ -9,8 +9,10 @@ pub struct Transition{
     pub frame:Frame,pub delta:Delta,pub refresh:Refresh,
     pub search_reused:bool,pub resident_nodes:usize,
 }
+#[derive(Clone)]
+enum Applied{Rule(Action),Dead(crate::dead_board::DeadReceipt)}
 pub struct Runtime{
-    session:Session,actions:Vec<Action>,dag:Dag<HistoryChess>,view:BoardView,
+    session:Session,actions:Vec<Applied>,dag:Dag<HistoryChess>,view:BoardView,
     frame:Frame,depth:u16,staging:Staging,
 }
 impl Runtime{
@@ -62,7 +64,14 @@ impl Runtime{
     pub fn apply(&mut self,action:Action)->Result<Transition,String>{
         self.session.apply(action)?;
         match self.publish(){
-            Ok(t)=>{self.actions.push(action);Ok(t)}
+            Ok(t)=>{self.actions.push(Applied::Rule(action));Ok(t)}
+            Err(e)=>{assert!(self.session.undo());Err(e)}
+        }
+    }
+    pub fn admit_dead(&mut self,receipt:crate::dead_board::DeadReceipt)->Result<Transition,String>{
+        self.session.admit_dead(&receipt)?;
+        match self.publish(){
+            Ok(t)=>{self.actions.push(Applied::Dead(receipt));Ok(t)}
             Err(e)=>{assert!(self.session.undo());Err(e)}
         }
     }
@@ -72,11 +81,11 @@ impl Runtime{
         self.apply(Action::Move(m))
     }
     pub fn undo(&mut self)->Result<Transition,String>{
-        let action=*self.actions.last().ok_or("cannot undo initial state")?;
+        let action=self.actions.last().ok_or("cannot undo initial state")?.clone();
         assert!(self.session.undo());
         match self.publish(){
             Ok(t)=>{self.actions.pop();Ok(t)}
-            Err(e)=>{self.session.apply(action).expect("restore previous admitted action");Err(e)}
+            Err(e)=>{match action{Applied::Rule(a)=>self.session.apply(a),Applied::Dead(r)=>self.session.admit_dead(&r)}.expect("restore previous admitted action");Err(e)}
         }
     }
 }
@@ -122,6 +131,22 @@ mod tests{
         assert!(r.staged_bytes(a).is_some());assert!(r.staged_bytes(b).is_none());
         assert!(r.complete_staging(b).is_err());
         r.complete_staging(a).unwrap();assert_eq!(r.dag().payload().reserved,0);
+    }
+    #[test]fn verified_dead_position_is_reversible_metadata(){
+        use crate::{dead_board::{decide,receive_dead,Outcome},history::End};
+        let state=HistoryChess::from_fen("4k3/8/8/p1p1p1p1/PpPpPpPp/1P1P1P1P/8/4K3 w - - 0 1").unwrap();
+        let mut r=Runtime::new(state,[7;16],1).unwrap();
+        assert_eq!(r.state().end(),None);
+        let before=r.state().state_key().clone();
+        let Outcome::Dead(c)=decide(*r.state().board(),2000,2000).0 else{panic!("closure missing");};
+        let receipt=receive_dead(r.state().board(),&c).unwrap();
+        let t=r.admit_dead(receipt.clone()).unwrap();
+        assert_eq!(r.state().end(),Some(End::DeadPosition));assert_eq!(t.frame.snapshot.outcome,4);
+        assert_eq!(t.refresh.cells_updated,0);assert_eq!(t.delta.encoded_len(),59);
+        r.refine(1);assert_eq!(r.dag().bounds(),crate::Interval::exact(0));
+        assert!(r.play_uci("e1e2").is_err());
+        r.undo().unwrap();assert_eq!(r.state().state_key(),&before);assert_eq!(r.state().end(),None);
+        r.play_uci("e1e2").unwrap();assert!(r.admit_dead(receipt).is_err());
     }
     #[test]fn claim_only_reopens_metadata(){
         let state=HistoryChess::from_fen("4k3/8/8/8/8/8/8/R3K3 w - - 100 51").unwrap();
