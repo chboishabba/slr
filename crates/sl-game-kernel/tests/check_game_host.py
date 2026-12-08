@@ -6,7 +6,7 @@ import os, sys, signal, subprocess, pathlib, json
 root=pathlib.Path(__file__).resolve().parents[1]
 manifest=root/"Cargo.toml"
 donor=root.parent/"sl-sudoku"/"Cargo.toml"
-def run(name,args,data=None):
+def run(name,args,data=None,expect_failure=False):
     p=subprocess.Popen([str(a) for a in args],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,start_new_session=True,cwd=root)
     try:out,err=p.communicate(data,timeout=90)
@@ -14,6 +14,9 @@ def run(name,args,data=None):
         os.killpg(p.pid,signal.SIGKILL);p.communicate()
         raise RuntimeError(name+" timeout")
     print(json.dumps({"case":name,"exit":p.returncode}),file=sys.stderr,flush=True)
+    if expect_failure:
+        if p.returncode<=0:raise RuntimeError(name+" did not reject normally")
+        return out
     if p.returncode!=0:raise RuntimeError(name+"\n"+out.decode(errors="replace")+"\n"+err.decode(errors="replace"))
     return out
 run("sudoku-owner-tests",["cargo","test","--offline","--manifest-path",donor])
@@ -27,6 +30,14 @@ sol="".join(str((i//9*3+i//27+i%9)%9+1) for i in range(81))
 assert b"sudoku_status=Unique" in run("sudoku-unique",[bin,"sudoku",sol,"10000"])
 multi="".join("0" if c in "12" else c for c in sol)
 assert b"sudoku_status=Multiple" in run("sudoku-two-witness",[bin,"sudoku",multi,"10000"])
+for name,clues,expected in [("unique",sol,b"Unique"),("multiple",multi,b"Multiple"),("unsat","11"+sol[2:],b"Unsatisfiable")]:
+    proof=run("sudoku-proof-"+name,[bin,"sudoku-certified",clues,"10000"])
+    assert proof and b"verified_sudoku="+expected in run("sudoku-replay-"+name,[bin,"verify-sudoku",clues,"100000"],proof)
+    run("sudoku-truncated-"+name,[bin,"verify-sudoku",clues,"100000"],proof[:-1],expect_failure=True)
+assert b"verified_chess_value=" in run("signed-chess-proof",[bin,"chess-proof","1","10000","10000"])
+locked="4k3/8/8/p1p1p1p1/PpPpPpPp/1P1P1P1P/8/4K3 w - - 0 1"
+assert b"closure=768" in run("locked-pawn-closure",[bin,"dead-board","2000",locked])
+run("terminal-receiver-model",[sys.executable,root/"tests/check_terminal_receivers_model.py"])
 fen="4k3/8/8/8/8/8/8/4K3 w - - 0 1"
 assert b"board_geometry=dead" in run("board-closure",[bin,"dead-board","20000",fen])
 assert b"cooperative_mate" in run("mate-rank",[bin,"mate-reach","1",fen])
