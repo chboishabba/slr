@@ -49,6 +49,11 @@ impl Staging{
             Err(e)=>{dag.reserve_external(previous).expect("restore previous reservation");Err(e)}
         }
     }
+    /// Shared wire staging for additional versioned game encodings.
+    pub fn wire<G:DagGame>(&mut self,dag:&mut Dag<G>,len:usize,
+        encode:impl FnOnce(&mut dyn Write)->io::Result<()>)->Result<Ticket,String>{
+        self.stage(dag,len,|w|encode(w))
+    }
     pub fn checkpoint<G:DagGame>(&mut self,dag:&mut Dag<G>,f:&Frame)->Result<Ticket,String>{
         let len=f.snapshot.history.len().checked_mul(68).and_then(|n|n.checked_add(129)).ok_or("frame length overflow")?;
         self.stage(dag,len,|w|f.write(w))
