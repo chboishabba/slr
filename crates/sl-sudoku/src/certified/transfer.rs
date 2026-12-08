@@ -1,0 +1,218 @@
+//! Non-backtracking squarefree frontier coefficient propagation.
+//! Each cell factor is multiplied once per layer. Expired internal rows
+//! are checked and forgotten; equal remaining keys merge immediately.
+//! Positive support is accumulated before saturation, not recovered from
+//! the first two witnesses. Exponential frontier width remains possible.
+use super::*;
+use std::collections::BTreeMap;
+type Key=[u64;6];
+type Support=[u64;12];
+fn set(k:&mut Key,i:usize){k[i/64]|=1u64<<(i%64);}
+fn test(k:&Key,i:usize)->bool{k[i/64]&(1u64<<(i%64))!=0}
+fn mark(k:&mut Support,i:usize){k[i/64]|=1u64<<(i%64);}
+fn union(a:&mut Support,b:&Support){for j in 0..12{a[j]|=b[j];}}
+#[derive(Debug,Clone,PartialEq,Eq)]
+struct Coeff{ws:Witnesses,support:Support}
+type Layer=BTreeMap<Key,Coeff>;
+type Relation=BTreeMap<u128,Coeff>;
+const STATE_CAP:usize=50_000;
+fn charge(left:&mut u64)->Option<()>{*left=left.checked_sub(1)?;Some(())}
+
+fn local(t:&Topology,s:&Residual,order:usize,b:usize,reverse:bool,left:&mut u64,w:&mut Work)
+    ->Option<Relation>{
+    let n=t.side;let h=n*n;
+    let mut cells:Vec<usize>=(b*order*n..(b+1)*order*n).filter(|&q|s.uncovered[q]).collect();
+    // Row-major is deliberately fixed, not a search for the best ordering.
+    // Independent replay uses the opposite order.
+    if reverse{cells.reverse();}
+    let mut last=vec![None;4*h];
+    let mut factors=Vec::new();
+    for (step,&q) in cells.iter().enumerate(){
+        let mut factor=Vec::new();
+        for &i in &t.rows[q]{
+            charge(left)?;w.transfer_factor_slots+=1;
+            if !s.live[i]{continue;}
+            let mut key=[0;6];
+            for p in t.cols[i].iter().copied().skip(1){set(&mut key,p);last[p]=Some(step);}
+            factor.push((i,key));
+        }
+        if factor.is_empty(){return Some(BTreeMap::new());}
+        factors.push(factor);
+    }
+    let mut expiry=vec![[0;6];cells.len()];
+    for q in h..4*h{
+        charge(left)?;w.transfer_factor_slots+=1;
+        if !s.uncovered[q]||super::band::region(t,q,order)!=Some(b){continue;}
+        let Some(k)=last[q]else{return Some(BTreeMap::new());};
+        set(&mut expiry[k],q);
+    }
+    let mut layer=Layer::new();
+    layer.insert([0;6],Coeff{ws:vec![vec![]],support:[0;12]});
+    for (step,factor) in factors.iter().enumerate(){
+        let mut next=Layer::new();
+        w.transfer_layers+=1;
+        for (key,coeff) in &layer{
+            for &(i,mask) in factor{
+                charge(left)?;w.transfer_transitions+=1;
+                if (0..6).any(|j|key[j]&mask[j]!=0){continue;}
+                let mut k=[0;6];
+                for j in 0..6{k[j]=key[j]|mask[j];}
+                if (0..6).any(|j|k[j]&expiry[step][j]!=expiry[step][j]){continue;}
+                for j in 0..6{k[j]&=!expiry[step][j];}
+                w.transfer_accepted+=1;
+                if let Some(old)=next.get_mut(&k){
+                    w.transfer_merges+=1;
+                    union(&mut old.support,&coeff.support);mark(&mut old.support,i);
+                    if old.ws.len()<2{plus(&mut old.ws,prepend(coeff.ws.clone(),i));}
+                }else{
+                    if next.len()>=STATE_CAP{return None;}
+                    let mut support=coeff.support;mark(&mut support,i);
+                    next.insert(k,Coeff{ws:prepend(coeff.ws.clone(),i),support});
+                }
+                w.transfer_peak_states=w.transfer_peak_states.max((layer.len()+next.len()) as u64);
+            }
+        }
+        layer=next;
+        if layer.is_empty(){break;}
+    }
+    let mut out=Relation::new();
+    for (key,c) in layer{
+        charge(left)?;w.transfer_factor_slots+=1;
+        let mut mask=0u128;
+        for q in 0..4*h{
+            if test(&key,q){
+                if !(2*h..3*h).contains(&q){return None;}
+                mask|=1u128<<(q-2*h);
+            }
+        }
+        if out.insert(mask,c).is_some(){return None;}
+    }
+    Some(out)
+}
+fn compile(t:&Topology,s:&Residual,order:usize,reverse:bool,left:&mut u64,w:&mut Work)
+    ->Option<Vec<Relation>>{
+    if !(1..=3).contains(&order){return None;}
+    let mut out=Vec::new();
+    for b in 0..order{
+        let relation=local(t,s,order,b,reverse,left,w)?;
+        w.transfer_keys+=relation.len() as u64;
+        out.push(relation);
+    }
+    Some(out)
+}
+fn tables(rs:&[Relation])->Vec<band::Table>{
+    rs.iter().map(|r|r.iter().map(|(&k,v)|(k,v.ws.clone())).collect()).collect()
+}
+fn evaluate(t:&Topology,s:&Residual,rs:&[Relation],ts:&[band::Table],left:&mut u64,w:&mut Work)
+    ->Option<(Witnesses,Support)>{
+    let mut ws=Vec::new();let mut support=[0;12];
+    band::compatible(ts,band::boundary(t,s),left,w,|keys|{
+        let mut local=vec![vec![]];
+        for &(b,k) in keys{
+            union(&mut support,&rs[b][&k].support);
+            if ws.len()<2{local=times(&local,&ts[b][&k]);}
+        }
+        plus(&mut ws,local);
+        true // support consumer requires ALL productive keys
+    })?;
+    Some((ws,support))
+}
+pub(super) fn produce(t:&Topology,s:&Residual,order:usize,left:&mut u64,w:&mut Work)
+    ->Option<(band::BandProof,Witnesses,Support)>{
+    let rs=compile(t,s,order,false,left,w)?;
+    let ts=tables(&rs);
+    let (ws,support)=evaluate(t,s,&rs,&ts,left,w)?;
+    Some((band::BandProof{tables:ts},ws,support))
+}
+pub(super) fn replay(t:&Topology,s:&Residual,order:usize,p:&band::BandProof,left:&mut u64,w:&mut Work)
+    ->Option<(Witnesses,Support)>{
+    let rs=compile(t,s,order,true,left,w)?;
+    if rs.len()!=p.tables.len(){return None;}
+    for (b,(r,tab)) in rs.iter().zip(&p.tables).enumerate(){
+        if r.len()!=tab.len(){return None;}
+        let local=band::sub(t,s,order,b);
+        for (&key,ws) in tab{
+            charge(left)?;w.transfer_replay_keys+=1;
+            if !(1..=2).contains(&ws.len())||r.get(&key)?.ws.len()!=ws.len(){return None;}
+            let mut seen=Vec::new();
+            for v in ws{
+                if !band::local_witness(t,&local,key,v){return None;}
+                let mut v=v.clone();v.sort_unstable();
+                if seen.contains(&v){return None;}seen.push(v);
+            }
+        }
+    }
+    evaluate(t,s,&rs,&p.tables,left,w)
+}
+
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct TransferReport{
+    pub status:Status,pub witnesses:Vec<Vec<usize>>,pub support:Vec<bool>,
+    pub proof:Option<Proof>,pub work:Work,
+}
+fn unresolved(w:Work)->TransferReport{
+    TransferReport{status:Status::BudgetExhausted,witnesses:vec![],support:vec![],proof:None,work:w}
+}
+/// No speculative search or fallback: deterministic singleton prefix,
+/// forward coefficient contraction, reverse-order replay, all-support join.
+/// A bounded refusal returns no support conclusions.
+pub fn solve_transfer(order:usize,clues:&[usize],mut budget:u64)->Result<TransferReport,InputError>{
+    let n=side_for(order)?;validate(n,clues)?;
+    if order>3{return Err(InputError::UnsupportedOrder);}
+    let t=Topology::new(order)?;let mut w=Work::default();
+    let Some((mut s,mut fixed))=clues_root(&t,clues,&mut w)else{
+        return Ok(TransferReport{status:Status::Unsatisfiable,witnesses:vec![],support:vec![false;t.cols.len()],proof:Some(Proof{nodes:vec![],root:0}),work:w});
+    };
+    let mut prefix=Vec::new();
+    let (terminal,ws,support)=loop{
+        if charge(&mut budget).is_none(){return Ok(unresolved(w));}
+        match s.best(&t,&mut w){
+            None=>break (Node::Done,vec![vec![]],[0;12]),
+            Some((q,v)) if v.is_empty()=>break (Node::Dead(q),vec![],[0;12]),
+            Some((q,v)) if v.len()==1=>{
+                let i=v[0];prefix.push((q,i));fixed.push(i);
+                s=s.choose(&t,i,&mut w).expect("singleton");
+            }
+            Some(_)=>{
+                let Some((p,ws,bits))=produce(&t,&s,order,&mut budget,&mut w)else{return Ok(unresolved(w));};
+                let Some((checked,checked_bits))=replay(&t,&s,order,&p,&mut budget,&mut w)else{return Ok(unresolved(w));};
+                assert_eq!(checked,ws);assert_eq!(checked_bits,bits);
+                break (Node::Transfer(p),ws,bits);
+            }
+        }
+    };
+    let witnesses=boards(order,clues,&fixed,ws).expect("transfer witness");
+    let mut bits:Vec<bool>=(0..t.cols.len()).map(|i|support[i/64]&(1u64<<(i%64))!=0).collect();
+    if !witnesses.is_empty(){for i in fixed{bits[i]=true;}}
+    let mut nodes=vec![terminal];
+    for (q,i) in prefix.into_iter().rev(){let child=nodes.len()-1;nodes.push(Node::Branch{fibre:q,edges:vec![(i,child)]});}
+    let root=nodes.len()-1;
+    Ok(TransferReport{status:status(&witnesses),witnesses,support:bits,proof:Some(Proof{nodes,root}),work:w})
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn hard_no_speculative_search(){
+        let clues:Vec<usize>=b"100007090030020008009600500005300900010080002600004000300000010040000007007000300".iter().map(|&d|(d-b'0')as usize).collect();
+        let r=solve_transfer(3,&clues,10_000_000).unwrap();
+        assert_eq!(r.status,Status::Unique);
+        assert_eq!(r.support.iter().filter(|&&v|v).count(),81);
+        assert!(r.work.transfer_merges>0);
+        let p=r.proof.unwrap();
+        assert!(p.nodes.iter().any(|n|matches!(n,Node::Transfer(_))));
+        let wire=p.encode().unwrap();
+        assert_eq!(verify_proof(3,&clues,&Proof::decode(&wire).unwrap(),10_000_000),Some((r.status,r.witnesses)));
+    }
+    #[test]
+    fn support_and_budget(){
+        let r=solve_transfer(2,&[0;16],1_000_000).unwrap();
+        assert_eq!(r.status,Status::Multiple);assert!(r.support.iter().all(|&v|v));
+        let r=solve_transfer(2,&[0;16],0).unwrap();
+        assert_eq!(r.status,Status::BudgetExhausted);assert!(r.proof.is_none()&&r.support.is_empty());
+        let clues:Vec<usize>=b"1003200000000000".iter().map(|&d|(d-b'0')as usize).collect();
+        let r=solve_transfer(2,&clues,1_000_000).unwrap();
+        assert_eq!(r.support.iter().filter(|&&v|v).count(),30);assert!(r.support[59]);
+    }
+}
