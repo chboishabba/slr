@@ -231,7 +231,21 @@ impl TransferSession {
 pub fn solve_transfer(order:usize,clues:&[usize],budget:u64)->Result<TransferReport,InputError>{
     solve_with(order,clues,budget,None)
 }
-fn solve_with(order:usize,clues:&[usize],mut budget:u64,mut session:Option<&mut TransferSession>)->Result<TransferReport,InputError>{
+fn solve_with(order:usize,clues:&[usize],budget:u64,mut session:Option<&mut TransferSession>)->Result<TransferReport,InputError>{
+    solve_terminal(order,clues,budget,|t,s,left,w|{
+        let (p,ws,bits)=if let Some(cache)=session.as_deref_mut(){
+            cache.acquire(t,s,left,w)?
+        }else{
+            let (p,ws,bits)=produce(t,s,order,left,w)?;
+            let (checked,checked_bits)=replay(t,s,order,&p,left,w)?;
+            if checked!=ws||checked_bits!=bits{return None;}
+            (p,ws,bits)
+        };
+        Some((Node::Transfer(p),ws,bits))
+    })
+}
+pub(super) fn solve_terminal<F>(order:usize,clues:&[usize],mut budget:u64,mut acquire:F)->Result<TransferReport,InputError>
+where F:FnMut(&Topology,&Residual,&mut u64,&mut Work)->Option<(Node,Witnesses,Support)>{
     let n=side_for(order)?;validate(n,clues)?;
     if order>3{return Err(InputError::UnsupportedOrder);}
     let t=Topology::new(order)?;let mut w=Work::default();
@@ -249,16 +263,8 @@ fn solve_with(order:usize,clues:&[usize],mut budget:u64,mut session:Option<&mut 
                 s=s.choose(&t,i,&mut w).expect("singleton");
             }
             Some(_)=>{
-                let (p,ws,bits)=if let Some(cache)=session.as_deref_mut(){
-                    let Some(result)=cache.acquire(&t,&s,&mut budget,&mut w)else{return Ok(unresolved(w));};
-                    result
-                }else{
-                    let Some((p,ws,bits))=produce(&t,&s,order,&mut budget,&mut w)else{return Ok(unresolved(w));};
-                    let Some((checked,checked_bits))=replay(&t,&s,order,&p,&mut budget,&mut w)else{return Ok(unresolved(w));};
-                    assert_eq!(checked,ws);assert_eq!(checked_bits,bits);
-                    (p,ws,bits)
-                };
-                break (Node::Transfer(p),ws,bits);
+                let Some(result)=acquire(&t,&s,&mut budget,&mut w)else{return Ok(unresolved(w));};
+                break result;
             }
         }
     };
@@ -305,6 +311,7 @@ pub fn verify_transfer_support(order:usize,clues:&[usize],p:&Proof,mut budget:u6
                 break (vec![],[0;12]);
             }
             Node::Transfer(tab) if id==0=>break replay(&t,&s,order,tab,&mut budget,&mut w)?,
+            Node::Regional(tab) if id==0=>break super::regional::replay(&t,&s,order,tab,&mut budget,&mut w)?,
             _=>return None,
         }
     };
