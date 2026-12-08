@@ -676,6 +676,7 @@ impl crate::dag::DagGame for CaptureQuotient{
     type Key=(GoKey,usize,Color,u16);
     fn action_key(&self)->Self::Key{(self.query.state.oriented_key(),self.query.target,self.query.defender,self.remaining)}
     fn allocations(&self)->Vec<crate::resources::Allocation>{self.query.state.allocations()}
+    fn resource_roots(&self)->Vec<&dyn ResourceNode>{self.query.state.resource_roots()}
     fn acquisition_priorities(&self,moves:&[Move])->Vec<i32>{crate::dag::DagGame::acquisition_priorities(&self.query,moves)}
 }
 
