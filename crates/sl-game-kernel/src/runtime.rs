@@ -68,6 +68,13 @@ impl Runtime{
             Err(e)=>{assert!(self.session.undo());Err(e)}
         }
     }
+    pub fn admit_dead_wire<R:std::io::Read>(&mut self,wire:&mut R,work:usize)->Result<Transition,String>{
+        use crate::dead_board::{receive_certificate,Verified};
+        match receive_certificate(wire,self.state().board(),work).map_err(|e|e.to_string())?{
+            Verified::Dead(receipt)=>self.admit_dead(receipt),
+            Verified::MatePossible=>Err("positive mating line is not dead adjudication".into()),
+        }
+    }
     pub fn admit_dead(&mut self,receipt:crate::dead_board::DeadReceipt)->Result<Transition,String>{
         self.session.admit_dead(&receipt)?;
         match self.publish(){
@@ -138,9 +145,12 @@ mod tests{
         let mut r=Runtime::new(state,[7;16],1).unwrap();
         assert_eq!(r.state().end(),None);
         let before=r.state().state_key().clone();
-        let Outcome::Dead(c)=decide(*r.state().board(),2000,2000).0 else{panic!("closure missing");};
+        let outcome=decide(*r.state().board(),2000,2000).0;
+        let mut wire=vec![];crate::dead_board::write_certificate(&mut wire,r.state().board(),&outcome).unwrap();
+        let Outcome::Dead(c)=outcome else{panic!("closure missing");};
         let receipt=receive_dead(r.state().board(),&c).unwrap();
-        let t=r.admit_dead(receipt.clone()).unwrap();
+        let frame=r.frame().clone();assert!(r.admit_dead_wire(&mut wire.as_slice(),1).is_err());assert_eq!(r.frame(),&frame);
+        let t=r.admit_dead_wire(&mut wire.as_slice(),10000).unwrap();
         assert_eq!(r.state().end(),Some(End::DeadPosition));assert_eq!(t.frame.snapshot.outcome,4);
         assert_eq!(t.refresh.cells_updated,0);assert_eq!(t.delta.encoded_len(),59);
         r.refine(1);assert_eq!(r.dag().bounds(),crate::Interval::exact(0));
