@@ -95,6 +95,7 @@ pub struct Work {
     pub scene_records:u64,pub nodes:u64,pub support_tests:u64,
     pub ray_tests:u64,pub pixel_writes:u64,pub dirty_leaves:u64,
     pub winner_reuses:u64,pub winner_reacquisitions:u64,
+    pub transported_pixels:u64,
 }
 fn nearest(c:Camera,x:usize,y:usize,ss:&[&Sphere],w:&mut Work)->Pixel{
     extend_nearest(c,x,y,ss,None,w)
@@ -160,12 +161,50 @@ impl Frame{
         Ok((Self{camera,scene,pixels},w))
     }
     pub fn pixels(&self)->&[Pixel]{&self.pixels}
+    /// Exact integer principal-point shift with identical scene, origin and focal
+    /// length. Overlap pixels have IDENTICAL rays; no interpolated reprojection.
+    /// Return false if no overlap; caller performs normal full acquisition.
+    fn shift_principal(&mut self,c:Camera,scene:&Scene,w:&mut Work)->bool{
+        let dx=c.cx-self.camera.cx;let dy=c.cy-self.camera.cy;
+        let width=c.width as i64;let height=c.height as i64;
+        if dx.abs()>=width || dy.abs()>=height{return false;}
+        let x0=dx.max(0) as usize;let x1=(width+dx).min(width) as usize;
+        let y0=dy.max(0) as usize;let y1=(height+dy).min(height) as usize;
+        let sx0=(x0 as i64-dx) as usize;
+        let n=x1-x0;
+        // Destination rows may overlap source rows. Traverse in memmove order.
+        for j in 0..(y1-y0){
+            let y=if dy>0{y1-1-j}else{y0+j};
+            let sy=(y as i64-dy) as usize;
+            let src=sy*c.width+sx0;
+            self.pixels.copy_within(src..src+n,y*c.width+x0);
+        }
+        w.transported_pixels=(n*(y1-y0)) as u64;
+        w.pixel_writes+=w.transported_pixels;
+        let all:Vec<_>=scene.0.values().collect();
+        // Disjoint complement of the reused rectangle.
+        for rect in [
+            Rect{x0:0,x1:c.width,y0:0,y1:y0},
+            Rect{x0:0,x1:c.width,y0:y1,y1:c.height},
+            Rect{x0:0,x1:x0,y0,y1},
+            Rect{x0:x1,x1:c.width,y0,y1},
+        ]{
+            if rect.x0<rect.x1 && rect.y0<rect.y1{
+                render(c,rect,&all,&[],None,&mut self.pixels,w);
+            }
+        }
+        true
+    }
     pub fn update(&mut self,camera:Camera,scene:Scene)->Result<Work,&'static str>{
         if !camera.valid() || camera.width!=self.camera.width || camera.height!=self.camera.height{
             return Err("invalid camera or extent change; create new frame");
         }
         let mut w=Work{scene_records:(self.scene.0.len()+scene.0.len()) as u64,..Work::default()};
         let full=self.camera!=camera;
+        if full && self.camera.origin==camera.origin && self.camera.focal==camera.focal
+            && self.scene.0==scene.0 && self.shift_principal(camera,&scene,&mut w){
+            self.camera=camera;self.scene=scene;return Ok(w);
+        }
         let mut dirty=Vec::new();
         let mut geometry=BTreeSet::new();
         let same_geometry=|a:&Sphere,b:Option<&Sphere>|
@@ -247,6 +286,19 @@ mod tests{
         assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
         let s=Scene::new([back]).unwrap();let w=f.update(c,s.clone()).unwrap();
         assert!(w.winner_reacquisitions>0);assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
+    }
+    #[test]fn principal_point_integer_shift_exact_ray_identity(){
+        let mut c=cam();let s=Scene::new([sphere(1,0,0,80,24),sphere(2,4,3,25,4)]).unwrap();
+        let(mut f,_)=Frame::new(c,s.clone()).unwrap();
+        for (dx,dy) in [(1,2),(-3,-1),(3,0),(0,-2),(7,-4),(-8,5)]{
+            c.cx+=dx;c.cy+=dy;
+            let w=f.update(c,s.clone()).unwrap();
+            assert_eq!(w.transported_pixels,((c.width as i64-dx.abs())*(c.height as i64-dy.abs())) as u64);
+            assert_eq!(w.pixel_writes,(c.width*c.height) as u64);
+            assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
+        }
+        c.cx=500;let w=f.update(c,s.clone()).unwrap();
+        assert_eq!(w.transported_pixels,0);assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
     }
     #[test]fn finite_root_and_axial_depth(){
         let c=cam();let s=sphere(3,0,0,10,2);
