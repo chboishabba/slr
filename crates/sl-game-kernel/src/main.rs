@@ -49,7 +49,7 @@ fn main()->Result<(),String>{
                 // Synchronous host replay only. Device fixture runs separately.
                 r.complete_staging(t)?;
             }
-            r.dag().audit_payload()?;
+            r.dag().audit_payload()?;r.dag().audit_graph(limits.nodes,limits.edges)?;
         }
         "go-proof"=>{
             use sl_game_kernel::{go::Move,go_proof::{GoProof,ProofMode}};
