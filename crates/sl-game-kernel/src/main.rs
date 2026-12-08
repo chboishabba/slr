@@ -173,6 +173,7 @@ fn main()->Result<(),String>{
             let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
             // CLI-local stream, not exported to another producer.
             let mut r=sl_game_kernel::runtime::Runtime::with_resources(HistoryChess::start(),[0;16],depth,limits,resources)?;
+            r.configure_scratch(scratch);
             r.refine(budget);
             println!("initial bounds={:?} stop={:?} nodes={} edges={} ledger={:?}",r.dag().bounds(),r.dag().last_stop(),r.dag().resident_nodes(),r.dag().resident_edges(),r.dag().payload());
             for m in &args[3..]{
