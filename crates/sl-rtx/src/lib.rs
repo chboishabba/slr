@@ -3,6 +3,7 @@
 //! camera rotation or physical GPU admission. Dense comparator is not runtime input.
 use std::collections::{BTreeMap,BTreeSet};
 pub mod virtual_geometry;
+mod tile_index;
 
 const MAX: i64 = 1_000_000;
 const TILE: usize = 8;
@@ -158,6 +159,7 @@ pub struct Work {
     pub ray_tests:u64,pub pixel_writes:u64,pub dirty_leaves:u64,
     pub winner_reuses:u64,pub winner_reacquisitions:u64,
     pub transported_pixels:u64,
+    pub index_tests:u64,pub indexed_tiles:u64,pub index_fallbacks:u64,
 }
 fn nearest(c:Camera,x:usize,y:usize,ss:&[&Primitive],w:&mut Work)->Pixel{
     extend_nearest(c,x,y,ss,None,w)
@@ -211,7 +213,7 @@ fn render(c:Camera,r:Rect,all:&[&Primitive],dirty:&[&Primitive],change:Option<&C
 }
 /// Scene ownership is local. Update compares complete old/new records rather
 /// than trusting an externally supplied dirty mask. Pixel output is resident.
-pub struct Frame{camera:Camera,scene:Scene,pixels:Vec<Pixel>,delta:FrameDelta}
+pub struct Frame{camera:Camera,scene:Scene,pixels:Vec<Pixel>,delta:FrameDelta,index:Option<tile_index::Index>}
 /// Local, producer-owned delta. Not a network authentication mechanism.
 /// A shift is applied first, followed by replacement rectangles from the new
 /// frame. Rectangles partition the actually recomputed regions.
@@ -284,10 +286,12 @@ impl Frame{
         let mut delta=FrameDelta{owner,seq:0,parent:None,shift:None,patches:Vec::new()};
         let all:Vec<_>=scene.0.values().collect();
         render(camera,Rect::full(camera),&all,&[],None,&mut pixels,&mut w,&mut delta.patches);
-        Ok((Self{camera,scene,pixels,delta},w))
+        let index=tile_index::Index::build(camera,&scene,&mut w);
+        Ok((Self{camera,scene,pixels,delta,index},w))
     }
     pub fn pixels(&self)->&[Pixel]{&self.pixels}
     pub fn delta(&self)->&FrameDelta{&self.delta}
+    pub fn indexed_links(&self)->Option<usize>{self.index.as_ref().map(|i|i.links())}
     /// Exact integer principal-point shift with identical scene, origin and focal
     /// length. Overlap pixels have IDENTICAL rays; no interpolated reprojection.
     /// Return false if no overlap; caller performs normal full acquisition.
@@ -313,7 +317,7 @@ impl Frame{
     }
     /// Apply an authoritative local scene transaction under the unchanged
     /// camera. Validate every edit before touching the frame. No scan of old
-    /// and new snapshots; the current root candidate pass still scans the scene.
+    /// and new snapshots; an admitted index eliminates the root scene scan.
     /// Allocation failure/panic is not a transactional recovery guarantee.
     pub fn edit(&mut self,edits:&[Edit])->Result<Work,&'static str>{
         if edits.len()>8192{return Err("too many edits");}
@@ -345,16 +349,42 @@ impl Frame{
         self.delta.shift=None;self.delta.patches.clear();
         let mut w=Work{scene_records:edits.len() as u64,..Work::default()};
         if !dirty.is_empty(){
-            let all:Vec<_>=self.scene.0.values().collect();
-            let dirty:Vec<_>=dirty.iter().collect();
-            let change=Changes{scene:&self.scene,geometry};
-            render(self.camera,Rect::full(self.camera),&all,&dirty,Some(&change),&mut self.pixels,&mut w,&mut self.delta.patches);
+            let ids:BTreeSet<_>=dirty.iter().map(|p|p.id()).collect();
+            let tiles=self.index.as_mut().and_then(|index|index.changed(self.camera,&self.scene,&ids,&geometry,&mut w));
+            if let Some(tiles)=tiles{
+                let index=self.index.as_ref().expect("admitted index");
+                let change=Changes{scene:&self.scene,geometry};
+                for t in tiles{
+                    w.indexed_tiles+=1;
+                    let candidates=index.candidates(t,&self.scene);
+                    let r=index.rect(self.camera,t);
+                    // Old/new support already witnessed the dirty tile. Reuse
+                    // the existing terminal winner reducer, with the local
+                    // complete candidate set, not a scene-wide list.
+                    let local_dirty:Vec<_>=dirty.iter().filter(|p|support(self.camera,r,**p)).collect();
+                    w.support_tests+=dirty.len() as u64;
+                    render(self.camera,r,&candidates,&local_dirty,Some(&change),&mut self.pixels,&mut w,&mut self.delta.patches);
+                }
+            }else{
+                self.index=None;w.index_fallbacks+=1;
+                let all:Vec<_>=self.scene.0.values().collect();
+                let dirty:Vec<_>=dirty.iter().collect();
+                let change=Changes{scene:&self.scene,geometry};
+                render(self.camera,Rect::full(self.camera),&all,&dirty,Some(&change),&mut self.pixels,&mut w,&mut self.delta.patches);
+            }
         }
         Ok(w)
     }
     pub fn update(&mut self,camera:Camera,scene:Scene)->Result<Work,&'static str>{
         if !camera.valid() || camera.width!=self.camera.width || camera.height!=self.camera.height{
             return Err("invalid camera or extent change; create new frame");
+        }
+        if self.camera==camera{
+            let compared=(self.scene.len()+scene.len()) as u64;
+            let mut edits=Vec::new();
+            for id in self.scene.0.keys(){if scene.get(*id).is_none(){edits.push(Edit::Remove(*id));}}
+            for (id,p) in &scene.0{if self.scene.get(*id)!=Some(*p){edits.push(Edit::Upsert(*p));}}
+            let mut w=self.edit(&edits)?;w.scene_records+=compared;return Ok(w);
         }
         let next=self.delta.seq.checked_add(1).ok_or("frame sequence exhausted")?;
         self.delta.parent=Some(self.delta.seq);self.delta.seq=next;
@@ -363,6 +393,7 @@ impl Frame{
         let full=self.camera!=camera;
         if full && self.camera.origin==camera.origin && self.camera.focal==camera.focal
             && self.scene.0==scene.0 && self.shift_principal(camera,&scene,&mut w){
+            self.index=tile_index::Index::build(camera,&scene,&mut w);
             self.camera=camera;self.scene=scene;return Ok(w);
         }
         let mut dirty=Vec::new();
@@ -384,6 +415,7 @@ impl Frame{
             let change=Changes{scene:&scene,geometry};
             render(camera,Rect::full(camera),&all,&dirty,(!full).then_some(&change),&mut self.pixels,&mut w,&mut self.delta.patches);
         }
+        self.index=tile_index::Index::build(camera,&scene,&mut w);
         self.camera=camera;self.scene=scene;Ok(w)
     }
 }
