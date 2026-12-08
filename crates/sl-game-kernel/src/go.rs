@@ -605,7 +605,7 @@ pub struct CaptureQuotient{query:CaptureQuery,remaining:u16,relevant:Arc<Seen>,c
 pub struct CapturePartition{pub representative:Move,pub members:Vec<Move>}
 impl CaptureQuotient{
     fn turns(turn:Color,h:u16,c:Color)->i32{
-        i32::from(h/2)+i32::from(h%2==1&&turn==c)
+        i32::from(h/2)+if h%2==1&&turn==c{1}else{0}
     }
     fn project(root:&Arc<Seen>,s:&Go,h:u16)->Arc<Seen>{
         let black=Self::turns(s.turn,h,Color::Black);let white=Self::turns(s.turn,h,Color::White);
