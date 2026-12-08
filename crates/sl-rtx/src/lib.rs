@@ -119,7 +119,11 @@ fn intersect_triangle(c:Camera,x:usize,y:usize,s:Triangle)->Pixel{
     let mut u=dot(a,h);let mut v=dot(d,q);let mut t=dot(e2,q);
     if det<0{det=-det;u=-u;v=-v;t=-t;}
     if u<0||v<0||u+v>det||t<=0{return None;}
-    Some(Hit{id:s.id,axial_depth:(t as f64/det as f64)*c.focal as f64,rgb:s.rgb})
+    // Parallel-to-image-plane triangles have exact integer axial depth.
+    // Use the same canonical output as a whole-tile coverage certificate.
+    let axial_depth=if p[0][2]==p[1][2]&&p[1][2]==p[2][2]{p[0][2] as f64}
+        else{(t as f64/det as f64)*c.focal as f64};
+    Some(Hit{id:s.id,axial_depth,rgb:s.rgb})
 }
 fn intersect(c:Camera,x:usize,y:usize,s:Primitive)->Pixel{match s{
     Primitive::Sphere(s)=>intersect_sphere(c,x,y,s),
@@ -153,6 +157,25 @@ fn support(c:Camera,r:Rect,s:Primitive)->bool {
     overlaps(0,r.x0 as i128-c.cx as i128,r.x1 as i128-1-c.cx as i128)
     && overlaps(1,r.y0 as i128-c.cy as i128,r.y1 as i128-1-c.cy as i128)
 }
+/// Exact coarse tile admission for a single candidate constant-depth
+/// triangle. A projected triangle is convex: all four integer-pixel
+/// rectangle corners inside its closed halfplanes imply every pixel inside.
+/// No approximate mesh proxy and no claim when another candidate competes.
+fn uniform_tile_hit(c:Camera,r:Rect,p:Primitive)->Pixel{
+    let Primitive::Triangle(t)=p else{return None;};
+    let z=(t.vertices[0][2]-c.origin[2]) as i128;
+    if z<=0||t.vertices.iter().any(|v|(v[2]-c.origin[2]) as i128!=z){return None;}
+    let f=c.focal as i128;
+    let v=t.vertices.map(|v|[(v[0]-c.origin[0]) as i128*f,(v[1]-c.origin[1]) as i128*f]);
+    let edge=|a:[i128;2],b:[i128;2],p:[i128;2]|(b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0]);
+    let orient=edge(v[0],v[1],v[2]);if orient==0{return None;}
+    for x in [r.x0,r.x1-1]{for y in [r.y0,r.y1-1]{
+        let q=[(x as i128-c.cx as i128)*z,(y as i128-c.cy as i128)*z];
+        for i in 0..3{let e=edge(v[i],v[(i+1)%3],q);
+            if (orient>0&&e<0)||(orient<0&&e>0){return None;}}
+    }}
+    Some(Hit{id:t.id,axial_depth:z as f64,rgb:t.rgb})
+}
 #[derive(Clone,Copy,Debug,Default)]
 pub struct Work {
     pub scene_records:u64,pub nodes:u64,pub support_tests:u64,
@@ -160,6 +183,7 @@ pub struct Work {
     pub winner_reuses:u64,pub winner_reacquisitions:u64,
     pub transported_pixels:u64,
     pub index_tests:u64,pub indexed_tiles:u64,pub index_fallbacks:u64,
+    pub coarse_tests:u64,pub coarse_tiles:u64,pub coarse_pixels:u64,
 }
 fn nearest(c:Camera,x:usize,y:usize,ss:&[&Primitive],w:&mut Work)->Pixel{
     extend_nearest(c,x,y,ss,None,w)
@@ -178,36 +202,39 @@ fn filtered<'a>(c:Camera,r:Rect,ss:&[&'a Primitive],w:&mut Work)->Vec<&'a Primit
     ss.iter().copied().filter(|s|{w.support_tests+=1;support(c,r,**s)}).collect()
 }
 struct Changes<'a>{scene:&'a Scene,geometry:BTreeSet<u32>}
+fn fill_uniform(c:Camera,r:Rect,candidates:&[&Primitive],pixels:&mut[Pixel],w:&mut Work,patches:&mut Vec<Rect>)->bool{
+    let [p]=candidates else{return false;};w.coarse_tests+=1;
+    let Some(hit)=uniform_tile_hit(c,r,**p) else{return false;};
+    let count=((r.x1-r.x0)*(r.y1-r.y0)) as u64;
+    for y in r.y0..r.y1{pixels[y*c.width+r.x0..y*c.width+r.x1].fill(Some(hit));}
+    patches.push(r);w.coarse_tiles+=1;w.coarse_pixels+=count;w.pixel_writes+=count;w.dirty_leaves+=1;true
+}
+fn render_leaf(c:Camera,r:Rect,candidates:&[&Primitive],change:Option<&Changes<'_>>,pixels:&mut[Pixel],w:&mut Work,patches:&mut Vec<Rect>){
+    if fill_uniform(c,r,candidates,pixels,w,patches){return;}
+    w.dirty_leaves+=1;patches.push(r);
+    let new_geometry:Vec<_>=change.map_or_else(Vec::new,|d|candidates.iter().copied()
+        .filter(|s|d.geometry.contains(&s.id())).collect());
+    for y in r.y0..r.y1 {for x in r.x0..r.x1{
+        let i=y*c.width+x;
+        let value=match change{
+            Some(d) if !pixels[i].is_some_and(|h|d.geometry.contains(&h.id))=>{
+                let seed=pixels[i].map(|mut h|{h.rgb=d.scene.0[&h.id].rgb();h});
+                w.winner_reuses+=1;extend_nearest(c,x,y,&new_geometry,seed,w)
+            }
+            Some(_)=>{w.winner_reacquisitions+=1;nearest(c,x,y,candidates,w)}
+            None=>nearest(c,x,y,candidates,w),
+        };
+        pixels[i]=value;w.pixel_writes+=1;
+    }}
+}
 fn render(c:Camera,r:Rect,all:&[&Primitive],dirty:&[&Primitive],change:Option<&Changes<'_>>,pixels:&mut[Pixel],w:&mut Work,patches:&mut Vec<Rect>){
     w.nodes+=1;
     let changed=if change.is_none(){Vec::new()}else{filtered(c,r,dirty,w)};
-    if change.is_some() && changed.is_empty(){return;}
+    if change.is_some()&&changed.is_empty(){return;}
     let candidates=filtered(c,r,all,w);
-    if candidates.is_empty() || r.leaf(){
-        w.dirty_leaves+=1;
-        patches.push(r);
-        let new_geometry:Vec<_>=change.map_or_else(Vec::new,|d|candidates.iter().copied()
-            .filter(|s|d.geometry.contains(&s.id())).collect());
-        for y in r.y0..r.y1 {for x in r.x0..r.x1 {
-            let i=y*c.width+x;
-            let value=match change{
-                Some(d) if !pixels[i].is_some_and(|h|d.geometry.contains(&h.id))=>{
-                    // The old winner minimizes all old geometry. If it survives
-                    // unchanged, it also minimizes the unchanged subset.
-                    // Only newly inserted/moved geometry can beat it.
-                    // Material changes cannot affect the primary winner.
-                    let seed=pixels[i].map(|mut h|{
-                        h.rgb=d.scene.0[&h.id].rgb();h
-                    });
-                    w.winner_reuses+=1;
-                    extend_nearest(c,x,y,&new_geometry,seed,w)
-                }
-                Some(_)=>{w.winner_reacquisitions+=1;nearest(c,x,y,&candidates,w)}
-                None=>nearest(c,x,y,&candidates,w),
-            };
-            pixels[i]=value;w.pixel_writes+=1;
-        }}
-    }else{
+    if candidates.is_empty()||r.leaf(){
+        render_leaf(c,r,&candidates,change,pixels,w,patches);
+    }else if !fill_uniform(c,r,&candidates,pixels,w,patches){
         for child in r.children(){render(c,child,&candidates,&changed,change,pixels,w,patches);}
     }
 }
@@ -358,12 +385,10 @@ impl Frame{
                     w.indexed_tiles+=1;
                     let candidates=index.candidates(t,&self.scene);
                     let r=index.rect(self.camera,t);
-                    // Old/new support already witnessed the dirty tile. Reuse
-                    // the existing terminal winner reducer, with the local
-                    // complete candidate set, not a scene-wide list.
-                    let local_dirty:Vec<_>=dirty.iter().filter(|p|support(self.camera,r,**p)).collect();
-                    w.support_tests+=dirty.len() as u64;
-                    render(self.camera,r,&candidates,&local_dirty,Some(&change),&mut self.pixels,&mut w,&mut self.delta.patches);
+                    // The old/new index already admits this dirty tile and
+                    // all current candidates. No per-tile scan of the edit set.
+                    w.nodes+=1;
+                    render_leaf(self.camera,r,&candidates,Some(&change),&mut self.pixels,&mut w,&mut self.delta.patches);
                 }
             }else{
                 self.index=None;w.index_fallbacks+=1;
@@ -539,6 +564,15 @@ mod tests{
         f.edit(&[Edit::Remove(2)]).unwrap();v.apply(&f).unwrap();
         assert_eq!(v.pixels(),dense(c,&Scene::mixed([back]).unwrap()).unwrap().0.as_slice());
         let w=f.edit(&[]).unwrap();assert_eq!(w.pixel_writes,0);assert_eq!(v.apply(&f).unwrap(),0);
+    }
+    #[test]fn exact_whole_triangle_tile_admission(){
+        let c=cam();let mut t=Triangle{id:1,vertices:[[-1000,-1000,100],[1000,-1000,100],[0,1000,100]],rgb:[3,4,5]};
+        let s=Scene::mixed([Primitive::Triangle(t)]).unwrap();let(mut f,w)=Frame::new(c,s.clone()).unwrap();
+        assert_eq!(w.ray_tests,0);assert_eq!(w.coarse_pixels,(c.width*c.height) as u64);
+        assert_eq!(f.delta().patches.len(),1);assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
+        t.vertices.swap(1,2);t.rgb=[2,3,4];
+        f.edit(&[Edit::Upsert(Primitive::Triangle(t))]).unwrap();
+        let s=Scene::mixed([Primitive::Triangle(t)]).unwrap();assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
     }
     #[test]fn finite_root_and_axial_depth(){
         let c=cam();let s=sphere(3,0,0,10,2);
