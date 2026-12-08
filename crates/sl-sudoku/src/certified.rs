@@ -4,6 +4,7 @@ use super::{Topology, InputError, Status, validate, side_for, verify};
 use std::collections::BTreeMap;
 pub mod band;
 pub mod transfer;
+pub mod character;
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub enum Node {
