@@ -589,13 +589,12 @@ impl CaptureQuotient{
             transform_board(s.n,s.board,g)==s.board &&
             s.history.orbit[g as usize]==s.history.orbit[0]).collect()
     }
-    fn class(&self,m:Move,stab:&[u8])->CaptureClass{
+    fn class(&self,m:Move,captured:Bits,stab:&[u8])->CaptureClass{
         let s=&self.query.state;
         match m{
             Move::Pass=>if self.remaining==1||s.passes==1{CaptureClass::Final(0)}
                 else{CaptureClass::Orbit(s.n*s.n)},
             Move::Place(p)=>{
-                let (_,captured)=s.candidate(m).expect("admitted action");
                 if captured.has(self.query.target){CaptureClass::Final(1)}
                 else if self.remaining==1{CaptureClass::Final(0)}
                 else{CaptureClass::Orbit(stab.iter().map(|&g|transform_point(s.n,p,g)).min().expect("identity"))}
@@ -606,7 +605,10 @@ impl CaptureQuotient{
         if self.terminal().is_some(){return vec![];}
         let stab=self.stabilizer();
         let mut parts=std::collections::BTreeMap::<CaptureClass,Vec<Move>>::new();
-        for m in self.query.moves(){parts.entry(self.class(m,&stab)).or_default().push(m);}
+        let s=&self.query.state;
+        for m in (0..s.n*s.n).map(Move::Place).chain(std::iter::once(Move::Pass)){
+            if let Ok((_,captured))=s.candidate(m){parts.entry(self.class(m,captured,&stab)).or_default().push(m);}
+        }
         parts.into_values().map(|members|CapturePartition{representative:members[0],members}).collect()
     }
     /// Receiver audits every full action against its representative. It
@@ -890,6 +892,16 @@ mod tests{
         let y=CaptureQuotient::new(q,2);let parts=y.partition();
         assert!(parts.len()<y.query.moves().len());assert!(y.audit_partition(&parts));
         assert!(parts.iter().any(|p|p.members==vec![Move::Pass]));
+    }
+    #[test] fn remote_placement_is_not_a_pass(){
+        let mut s=Go::new(3,0).unwrap();
+        s.play(Move::Place(0)).unwrap();s.play(Move::Pass).unwrap();
+        let q=CaptureQuery::new(s,0).unwrap();
+        let x=CaptureQuotient::new(q,3);
+        assert_eq!(x.successor(&Move::Pass).terminal(),Some(0));
+        assert_eq!(x.successor(&Move::Place(8)).terminal(),None);
+        let parts=x.partition();
+        assert!(!parts.iter().any(|p|p.members.contains(&Move::Pass)&&p.members.contains(&Move::Place(8))));
     }
     #[test] fn capture_quotient_matches_full_reachable_small(){
         fn walk(s:&Go,d:u8){
