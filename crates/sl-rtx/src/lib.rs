@@ -62,8 +62,8 @@ fn intersect(c:Camera,x:usize,y:usize,s:Sphere)->Pixel {
         else {q/a as f64};
     Some(Hit{id:s.id,axial_depth:t*c.focal as f64,rgb:s.rgb})
 }
-#[derive(Clone,Copy,Debug)]
-struct Rect{x0:usize,x1:usize,y0:usize,y1:usize}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Rect{pub x0:usize,pub x1:usize,pub y0:usize,pub y1:usize}
 impl Rect {
     fn full(c:Camera)->Self{Self{x0:0,x1:c.width,y0:0,y1:c.height}}
     fn leaf(self)->bool{self.x1-self.x0<=TILE && self.y1-self.y0<=TILE}
@@ -114,13 +114,14 @@ fn filtered<'a>(c:Camera,r:Rect,ss:&[&'a Sphere],w:&mut Work)->Vec<&'a Sphere>{
     ss.iter().copied().filter(|s|{w.support_tests+=1;support(c,r,**s)}).collect()
 }
 struct Changes<'a>{scene:&'a Scene,geometry:BTreeSet<u32>}
-fn render(c:Camera,r:Rect,all:&[&Sphere],dirty:&[&Sphere],change:Option<&Changes<'_>>,pixels:&mut[Pixel],w:&mut Work){
+fn render(c:Camera,r:Rect,all:&[&Sphere],dirty:&[&Sphere],change:Option<&Changes<'_>>,pixels:&mut[Pixel],w:&mut Work,patches:&mut Vec<Rect>){
     w.nodes+=1;
     let changed=if change.is_none(){Vec::new()}else{filtered(c,r,dirty,w)};
     if change.is_some() && changed.is_empty(){return;}
     let candidates=filtered(c,r,all,w);
     if candidates.is_empty() || r.leaf(){
         w.dirty_leaves+=1;
+        patches.push(r);
         let new_geometry:Vec<_>=change.map_or_else(Vec::new,|d|candidates.iter().copied()
             .filter(|s|d.geometry.contains(&s.id)).collect());
         for y in r.y0..r.y1 {for x in r.x0..r.x1 {
@@ -143,12 +144,72 @@ fn render(c:Camera,r:Rect,all:&[&Sphere],dirty:&[&Sphere],change:Option<&Changes
             pixels[i]=value;w.pixel_writes+=1;
         }}
     }else{
-        for child in r.children(){render(c,child,&candidates,&changed,change,pixels,w);}
+        for child in r.children(){render(c,child,&candidates,&changed,change,pixels,w,patches);}
     }
 }
 /// Scene ownership is local. Update compares complete old/new records rather
 /// than trusting an externally supplied dirty mask. Pixel output is resident.
-pub struct Frame{camera:Camera,scene:Scene,pixels:Vec<Pixel>}
+pub struct Frame{camera:Camera,scene:Scene,pixels:Vec<Pixel>,delta:FrameDelta}
+/// Local, producer-owned delta. Not a network authentication mechanism.
+/// A shift is applied first, followed by replacement rectangles from the new
+/// frame. Rectangles partition the actually recomputed regions.
+#[derive(Clone,Debug)]
+pub struct FrameDelta{
+    pub owner:u64,pub seq:u64,pub parent:Option<u64>,
+    pub shift:Option<(i64,i64)>,pub patches:Vec<Rect>,
+}
+static NEXT_OWNER:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+
+fn shift_overlap(pixels:&mut[Pixel],width:usize,height:usize,dx:i64,dy:i64)->Option<Rect>{
+    let w=width as i64;let h=height as i64;
+    if dx.abs()>=w || dy.abs()>=h{return None;}
+    let x0=dx.max(0) as usize;let x1=(w+dx).min(w) as usize;
+    let y0=dy.max(0) as usize;let y1=(h+dy).min(h) as usize;
+    let sx0=(x0 as i64-dx) as usize;
+    let n=x1-x0;
+    for j in 0..(y1-y0){
+        let y=if dy>0{y1-1-j}else{y0+j};
+        let sy=(y as i64-dy) as usize;
+        let src=sy*width+sx0;
+        pixels.copy_within(src..src+n,y*width+x0);
+    }
+    Some(Rect{x0,x1,y0,y1})
+}
+
+/// Trusted in-process receiver. Checkpoint explicitly copies a full frame;
+/// subsequent applications require the exact immediate predecessor and owner.
+/// No hidden full-frame equality validation on the hot path.
+pub struct ResidentView{owner:u64,seq:u64,width:usize,height:usize,pixels:Vec<Pixel>}
+impl ResidentView{
+    pub fn checkpoint(frame:&Frame)->Result<Self,&'static str>{
+        let mut pixels=Vec::new();
+        pixels.try_reserve_exact(frame.pixels.len()).map_err(|_|"view allocation")?;
+        pixels.extend_from_slice(&frame.pixels);
+        Ok(Self{owner:frame.delta.owner,seq:frame.delta.seq,width:frame.camera.width,height:frame.camera.height,pixels})
+    }
+    pub fn pixels(&self)->&[Pixel]{&self.pixels}
+    pub fn apply(&mut self,frame:&Frame)->Result<u64,&'static str>{
+        let d=&frame.delta;
+        if d.owner!=self.owner || d.parent!=Some(self.seq) ||
+            self.seq.checked_add(1)!=Some(d.seq) ||
+            self.width!=frame.camera.width || self.height!=frame.camera.height{
+            return Err("wrong owner, extent or predecessor; checkpoint required");
+        }
+        let mut copied=0u64;
+        if let Some((dx,dy))=d.shift{
+            let r=shift_overlap(&mut self.pixels,self.width,self.height,dx,dy).expect("producer admitted shift");
+            copied+=((r.x1-r.x0)*(r.y1-r.y0)) as u64;
+        }
+        for r in &d.patches{
+            for y in r.y0..r.y1{
+                let start=y*self.width+r.x0;let end=y*self.width+r.x1;
+                self.pixels[start..end].copy_from_slice(&frame.pixels[start..end]);
+                copied+=(end-start) as u64;
+            }
+        }
+        self.seq=d.seq;Ok(copied)
+    }
+}
 impl Frame{
     pub fn new(camera:Camera,scene:Scene)->Result<(Self,Work),&'static str>{
         if !camera.valid(){return Err("invalid camera");}
@@ -156,30 +217,23 @@ impl Frame{
         let mut pixels=Vec::new();pixels.try_reserve_exact(n).map_err(|_|"frame allocation")?;
         pixels.resize(n,None);
         let mut w=Work{scene_records:scene.0.len() as u64,..Work::default()};
+        use std::sync::atomic::Ordering::Relaxed;
+        let owner=NEXT_OWNER.fetch_update(Relaxed,Relaxed,|n|n.checked_add(1)).map_err(|_|"frame owner exhausted")?;
+        let mut delta=FrameDelta{owner,seq:0,parent:None,shift:None,patches:Vec::new()};
         let all:Vec<_>=scene.0.values().collect();
-        render(camera,Rect::full(camera),&all,&[],None,&mut pixels,&mut w);
-        Ok((Self{camera,scene,pixels},w))
+        render(camera,Rect::full(camera),&all,&[],None,&mut pixels,&mut w,&mut delta.patches);
+        Ok((Self{camera,scene,pixels,delta},w))
     }
     pub fn pixels(&self)->&[Pixel]{&self.pixels}
+    pub fn delta(&self)->&FrameDelta{&self.delta}
     /// Exact integer principal-point shift with identical scene, origin and focal
     /// length. Overlap pixels have IDENTICAL rays; no interpolated reprojection.
     /// Return false if no overlap; caller performs normal full acquisition.
     fn shift_principal(&mut self,c:Camera,scene:&Scene,w:&mut Work)->bool{
         let dx=c.cx-self.camera.cx;let dy=c.cy-self.camera.cy;
-        let width=c.width as i64;let height=c.height as i64;
-        if dx.abs()>=width || dy.abs()>=height{return false;}
-        let x0=dx.max(0) as usize;let x1=(width+dx).min(width) as usize;
-        let y0=dy.max(0) as usize;let y1=(height+dy).min(height) as usize;
-        let sx0=(x0 as i64-dx) as usize;
-        let n=x1-x0;
-        // Destination rows may overlap source rows. Traverse in memmove order.
-        for j in 0..(y1-y0){
-            let y=if dy>0{y1-1-j}else{y0+j};
-            let sy=(y as i64-dy) as usize;
-            let src=sy*c.width+sx0;
-            self.pixels.copy_within(src..src+n,y*c.width+x0);
-        }
-        w.transported_pixels=(n*(y1-y0)) as u64;
+        let Some(Rect{x0,x1,y0,y1})=shift_overlap(&mut self.pixels,c.width,c.height,dx,dy) else{return false;};
+        self.delta.shift=Some((dx,dy));
+        w.transported_pixels=((x1-x0)*(y1-y0)) as u64;
         w.pixel_writes+=w.transported_pixels;
         let all:Vec<_>=scene.0.values().collect();
         // Disjoint complement of the reused rectangle.
@@ -190,7 +244,7 @@ impl Frame{
             Rect{x0:x1,x1:c.width,y0,y1},
         ]{
             if rect.x0<rect.x1 && rect.y0<rect.y1{
-                render(c,rect,&all,&[],None,&mut self.pixels,w);
+                render(c,rect,&all,&[],None,&mut self.pixels,w,&mut self.delta.patches);
             }
         }
         true
@@ -199,6 +253,9 @@ impl Frame{
         if !camera.valid() || camera.width!=self.camera.width || camera.height!=self.camera.height{
             return Err("invalid camera or extent change; create new frame");
         }
+        let next=self.delta.seq.checked_add(1).ok_or("frame sequence exhausted")?;
+        self.delta.parent=Some(self.delta.seq);self.delta.seq=next;
+        self.delta.shift=None;self.delta.patches.clear();
         let mut w=Work{scene_records:(self.scene.0.len()+scene.0.len()) as u64,..Work::default()};
         let full=self.camera!=camera;
         if full && self.camera.origin==camera.origin && self.camera.focal==camera.focal
@@ -222,7 +279,7 @@ impl Frame{
         if full || !dirty.is_empty(){
             let all:Vec<_>=scene.0.values().collect();
             let change=Changes{scene:&scene,geometry};
-            render(camera,Rect::full(camera),&all,&dirty,(!full).then_some(&change),&mut self.pixels,&mut w);
+            render(camera,Rect::full(camera),&all,&dirty,(!full).then_some(&change),&mut self.pixels,&mut w,&mut self.delta.patches);
         }
         self.camera=camera;self.scene=scene;Ok(w)
     }
@@ -299,6 +356,22 @@ mod tests{
         }
         c.cx=500;let w=f.update(c,s.clone()).unwrap();
         assert_eq!(w.transported_pixels,0);assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
+    }
+    #[test]fn local_delta_reconstructs_and_refuses_stale_or_wrong_owner(){
+        let mut c=cam();let mut front=sphere(2,0,0,25,3);let back=sphere(1,0,0,80,24);
+        let mut s=Scene::new([back,front]).unwrap();
+        let(mut f,_)=Frame::new(c,s.clone()).unwrap();let mut v=ResidentView::checkpoint(&f).unwrap();
+        for i in 0..12{
+            if i%3==0{front.center[0]+=1;s=Scene::new([back,front]).unwrap();}
+            else if i%3==1{c.cx+=1;c.cy-=1;}
+            let w=f.update(c,s.clone()).unwrap();
+            assert_eq!(v.apply(&f).unwrap(),w.pixel_writes);
+            assert_eq!(v.pixels(),f.pixels());assert_eq!(v.pixels(),dense(c,&s).unwrap().0.as_slice());
+            assert!(v.apply(&f).is_err());
+        }
+        let(g,_)=Frame::new(c,s.clone()).unwrap();assert!(v.apply(&g).is_err());
+        f.update(c,s.clone()).unwrap();f.update(c,s.clone()).unwrap();assert!(v.apply(&f).is_err());
+        v=ResidentView::checkpoint(&f).unwrap();assert_eq!(v.pixels(),f.pixels());
     }
     #[test]fn finite_root_and_axial_depth(){
         let c=cam();let s=sphere(3,0,0,10,2);
