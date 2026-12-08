@@ -10,7 +10,7 @@ fn main()->Result<(),String>{
     #[cfg(feature="allocation-telemetry")]
     let _allocator_report=alloc_meter::Report(std::env::var("DASHI_GAME_ALLOC_TELEMETRY").as_deref()==Ok("1"));
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="go-proof MODE SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...] | verify-go-proof | gtp DEPTH STEPS | uci | mate-reach BUDGET FEN | dead-board BUDGET FEN | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-reference 81_DIGITS STEPS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient|go-capture-envelope SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
+    let usage="go-proof MODE SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...] | verify-go-proof | gtp DEPTH STEPS | uci | mate-reach BUDGET FEN | dead-board BUDGET FEN | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | go-tile-stream SIZE KOMI2 [POINT|pass|undo ...] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-reference 81_DIGITS STEPS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient|go-capture-envelope SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     fn cap(name:&str,default:usize)->Result<usize,String>{
         match std::env::var(name){
@@ -27,6 +27,30 @@ fn main()->Result<(),String>{
     let scratch=cap("DASHI_GAME_STEP_SCRATCH_BYTES",0)?;
     let proof_scans=cap("DASHI_GAME_PROOF_SCAN_EDGES",0)?;
     match cmd.as_str(){
+        "go-tile-stream"=>{
+            use sl_game_kernel::{go::Move,go_runtime::{GoRuntime,GoReceiver,GoAction,GoEvent},render_tiles::GoRaster};
+            let n=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid size")?;
+            let k=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid komi")?;
+            let mut r=GoRuntime::new(n,k,[0;16],1,limits,resources,args.len().max(1))?;
+            r.configure_scratch(scratch);
+            let t=r.stage_checkpoint()?;
+            let recv=GoReceiver::read_checkpoint(&mut r.staged_bytes(t).ok_or("missing checkpoint")?)
+                .map_err(|e|e.to_string())?;
+            r.complete_staging(t)?;
+            let mut raster=GoRaster::new(recv);let mut w=std::io::stdout().lock();
+            raster.write_acceptance(&mut w).map_err(|e|e.to_string())?;
+            for token in &args[3..]{
+                let a=if token=="undo"{GoAction::Undo}else{GoAction::Play(if token=="pass"{Move::Pass}else{Move::Place(token.parse().map_err(|_|"invalid point")?)})};
+                let e=r.apply(a)?;let t=r.stage_event(&e)?;
+                let wire=GoEvent::read(&mut r.staged_bytes(t).ok_or("missing event")?).map_err(|e|e.to_string())?;
+                raster.accept(wire)?;
+                if !raster.dense_matches(){return Err("Go raster dense mismatch".into());}
+                raster.write_acceptance(&mut w).map_err(|e|e.to_string())?;
+                // Synchronous host replay only. Device fixture runs separately.
+                r.complete_staging(t)?;
+            }
+            r.dag().audit_payload()?;
+        }
         "go-proof"=>{
             use sl_game_kernel::{go::Move,go_proof::{GoProof,ProofMode}};
             let mode=match args.get(1).map(String::as_str){Some("full")=>ProofMode::Full,Some("quotient")=>ProofMode::Quotient,_=>return Err(usage.into())};
