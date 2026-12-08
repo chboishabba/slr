@@ -20,6 +20,7 @@ pub struct Work {
     pub visits:u64,pub mask_slots:u64,pub fibre_slots:u64,pub incidence_slots:u64,
     pub component_slots:u64,pub memo_hits:u64,pub proof_nodes:u64,
     pub band_visits:u64,pub band_keys:u64,pub band_witnesses:u64,pub band_join_checks:u64,
+    pub band_productive_keys:u64,pub band_reopen_visits:u64,pub band_reopen_signature_checks:u64,pub band_support_slots:u64,
     pub conditional:super::conditional::ConditionalWork,
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
