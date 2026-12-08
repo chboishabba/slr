@@ -69,7 +69,12 @@ fn main()->Result<(),String>{
             let mut input=std::io::stdin().lock();
             let p=sl_game_kernel::go_proof::GoProof::read(&mut input).map_err(|e|e.to_string())?;
             let mut trailing=[0;1];if input.read(&mut trailing).map_err(|e|e.to_string())?!=0{return Err("trailing proof bytes".into());}
-            if !p.verify(){return Err("capture proof rejected".into());}
+            match p.verify_independent(cap("DASHI_GO_PROOF_AUDIT_WORK",100_000_000)?){
+                sl_game_kernel::go_oracle::Audit::Accepted=>{},
+                sl_game_kernel::go_oracle::Audit::Rejected=>return Err("independent capture proof rejected".into()),
+                sl_game_kernel::go_oracle::Audit::WorkLimit=>return Err("independent proof work limit; unresolved".into()),
+            }
+            if !p.verify(){return Err("native capture proof correspondence failed".into());}
             println!("verified_capture={} horizon={} target={} mode={:?}",p.value,p.depth,p.target,p.mode);
         }
         "gtp"=>{
