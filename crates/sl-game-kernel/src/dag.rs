@@ -60,10 +60,11 @@ pub struct DagMeter{
     pub steps:u64,pub materialized:u64,pub evicted:u64,pub gc_scanned:u64,
     pub refusals:u64,pub resets:u64,pub priority_batches:u64,pub priority_actions:u64,
     pub resource_acquire_visits:u64,pub resource_retire_visits:u64,pub resource_plan_visits:u64,pub scratch_refusals:u64,
+    pub proof_cost_edges:u64,
 }
 pub struct Dag<G:DagGame>{
     nodes:Vec<Option<Node<G>>>,free:Vec<Id>,index:HashMap<(G::Key,u16),Id>,
-    root:Id,meter:DagMeter,limits:Limits,edges:usize,last_stop:Stop,geometry_order:bool,ledger:GraphLedger,scratch_per_step:usize,
+    root:Id,meter:DagMeter,limits:Limits,edges:usize,last_stop:Stop,geometry_order:bool,ledger:GraphLedger,scratch_per_step:usize,proof_scan_budget:usize,
 }
 enum Demand{Expand(Id),Attach(Id,usize)}
 impl<G:DagGame> Dag<G>{
@@ -75,7 +76,7 @@ impl<G:DagGame> Dag<G>{
         if limits.nodes==0{return Err("node limit must be positive");}
         if state.query_horizon().is_some_and(|h|h!=depth){return Err("query horizon mismatch");}
         let ledger=GraphLedger::new(resources.payload_cap,resources.external_reserved)?;
-        let mut d=Self{nodes:vec![],free:vec![],index:HashMap::new(),root:0,meter:DagMeter::default(),limits,edges:0,last_stop:Stop::Budget,geometry_order:false,ledger,scratch_per_step:0};
+        let mut d=Self{nodes:vec![],free:vec![],index:HashMap::new(),root:0,meter:DagMeter::default(),limits,edges:0,last_stop:Stop::Budget,geometry_order:false,ledger,scratch_per_step:0,proof_scan_budget:0};
         let local=Self::local_charge(&state);
         d.root=d.insert(state,depth,local)?;Ok(d)
     }
@@ -83,6 +84,7 @@ impl<G:DagGame> Dag<G>{
     pub fn payload_cap(&self)->usize{self.ledger.cap()}
     pub fn shared_objects(&self)->usize{self.ledger.objects()}
     pub fn configure_scratch(&mut self,bytes:usize){self.scratch_per_step=bytes;}
+    pub fn configure_proof_order(&mut self,edge_scans:usize){self.proof_scan_budget=edge_scans.min(4096);}
     pub fn scratch_reserved(&self)->usize{self.ledger.scratch()}
     /// Expensive diagnostic: rebuild ownership from actual live state payloads.
     /// No call in the hot acquisition path.
@@ -191,30 +193,59 @@ impl<G:DagGame> Dag<G>{
         assert!(self.bounds().lower()<=expected&&expected<=self.bounds().upper());
         Some(expected)
     }
-    /// Root-directed Boolean threshold query. A max node is existential,
-    /// a min node universal for V >= t. Recurse only into a straddling
-    /// child: the SAME threshold must remain unresolved along the path.
-    /// This contracts ancestor-irrelevant evaluation, without changing
-    /// the underlying minimax value or introducing a heuristic cutoff.
+    // Optional bounded proof/disproof cost estimate. Transpositions can
+    // double-count descendants; these numbers are scheduling only.
+    const COST_INF:u32=1_000_000;
+    fn known_cost(b:Interval,t:i32)->Option<(u32,u32)>{
+        if b.lower()>=t{Some((0,Self::COST_INF))}
+        else if b.upper()<t{Some((Self::COST_INF,0))}else{None}
+    }
+    fn proof_cost(&self,id:Id,t:i32,left:&mut usize,memo:&mut HashMap<Id,(u32,u32)>,level:u8)->(u32,u32){
+        let n=self.n(id);
+        if let Some(v)=Self::known_cost(n.bounds,t){return v;}
+        if let Some(&v)=memo.get(&id){return v;}
+        let Some(es)=&n.children else{return (1,1);};
+        if level==0||es.len()>*left{return (1,1);}
+        *left-=es.len();let max=n.state.maximizing();
+        let mut value=if max{(Self::COST_INF,0u32)}else{(0u32,Self::COST_INF)};
+        for e in es{
+            let v=Self::known_cost(self.edge_bounds(e),t).unwrap_or_else(||{
+                e.child.map_or((2,2),|c|self.proof_cost(c,t,left,memo,level-1))
+            });
+            value=if max{(value.0.min(v.0),value.1.saturating_add(v.1).min(Self::COST_INF))}
+                else{(value.0.saturating_add(v.0).min(Self::COST_INF),value.1.min(v.1))};
+        }
+        memo.insert(id,value);value
+    }
+    /// Root-directed Boolean threshold. For V>=t a max node is
+    /// existential and a min node universal. The same unresolved query
+    /// descends through every edge. The default optimistic order is
+    /// equivalent to the original local selector; optional proof-cost
+    /// ordering changes scheduling, never admissible bounds.
     fn select(&mut self)->Option<Demand>{
-        let root=self.bounds();
-        if root.is_exact(){return None;}
+        let root=self.bounds();if root.is_exact(){return None;}
         let t=((root.lower() as i64+root.upper() as i64+1).div_euclid(2)) as i32;
         debug_assert!(root.lower()<t&&t<=root.upper());
-        let mut id=self.root;
-        loop{
+        let mut id=self.root;let mut memo=HashMap::new();let mut left=self.proof_scan_budget;
+        let demand=loop{
             let n=self.n(id);
             debug_assert!(n.bounds.lower()<t&&t<=n.bounds.upper());
-            let Some(es)=&n.children else{return Some(Demand::Expand(id));};
+            let Some(es)=&n.children else{break Demand::Expand(id);};
             let max=n.state.maximizing();let count=es.len();
             let (i,child)=es.iter().enumerate().filter_map(|(i,e)|{
                 let b=self.edge_bounds(e);
                 (b.lower()<t&&t<=b.upper()).then_some((i,e.child,b))
-            }).max_by_key(|(i,_,b)|(if max{b.upper()}else{-b.lower()},es[*i].priority,std::cmp::Reverse(*i)))
-                .map(|(i,c,_)|(i,c)).expect("unresolved threshold has straddling child");
+            }).max_by_key(|(i,c,b)|{
+                let cost=if self.proof_scan_budget==0{0}else{
+                    let v=c.map_or((2,2),|id|self.proof_cost(id,t,&mut left,&mut memo,32));
+                    if max{v.0}else{v.1}
+                };
+                (std::cmp::Reverse(cost),if max{b.upper()}else{-b.lower()},es[*i].priority,std::cmp::Reverse(*i))
+            }).map(|(i,c,_)|(i,c)).expect("unresolved threshold has straddling child");
             self.meter.selection_edges+=count as u64;
-            if let Some(c)=child{id=c;}else{return Some(Demand::Attach(id,i));}
-        }
+            if let Some(c)=child{id=c;}else{break Demand::Attach(id,i);}
+        };
+        self.meter.proof_cost_edges+=(self.proof_scan_budget-left) as u64;Some(demand)
     }
     fn aggregate(&mut self,id:Id)->bool{
         let n=self.n(id);let Some(es)=&n.children else{return false;};
@@ -345,11 +376,12 @@ impl<G:DagGame> Dag<G>{
     pub fn refine(&mut self,additional_steps:u64)->Stop{
         self.last_stop=Stop::Budget;
         for _ in 0..additional_steps{
-            let Some(d)=self.select()else{self.last_stop=Stop::Exact;return self.last_stop;};
+            if self.bounds().is_exact(){self.last_stop=Stop::Exact;return self.last_stop;}
             self.meter.steps+=1;
             if self.ledger.begin_scratch(self.scratch_per_step).is_err(){
                 self.meter.scratch_refusals+=1;self.meter.refusals+=1;self.last_stop=Stop::Payload;return self.last_stop;
             }
+            let d=self.select().expect("unresolved root demand");
             let ok=match d{Demand::Expand(id)=>self.expand(id),Demand::Attach(id,i)=>self.attach(id,i)};
             self.ledger.end_scratch();
             if !ok{self.meter.refusals+=1;return self.last_stop;}
@@ -576,6 +608,16 @@ mod tests{
         let mut d=Dag::new(T(0),2);assert_eq!(d.refine(100),Stop::Exact);
         assert_eq!(d.bounds(),Interval::exact(1));assert!(d.certified().is_some());
         assert_eq!(d.meter().materialized,3); // leaf 4 never acquired
+    }
+    #[test]fn proof_cost_order_is_only_scheduling(){
+        for a in -3..=3{for b in -3..=3{
+            let mut d=Dag::new(Diamond(0,a,b),2);d.configure_proof_order(128);
+            for _ in 0..30{
+                d.refine(1);let v=d.bounds();assert!(v.lower()<=a.min(b)&&a.min(b)<=v.upper());
+                assert!(d.meter().proof_cost_edges<=128*d.meter().steps);
+            }
+            assert_eq!(d.bounds(),Interval::exact(a.min(b)));
+        }}
     }
     #[test]fn chess_matches_baseline(){
         let s=HistoryChess::start();let baseline=crate::analyze(&s,2,10000);
