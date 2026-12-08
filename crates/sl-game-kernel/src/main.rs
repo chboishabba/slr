@@ -10,7 +10,7 @@ fn main()->Result<(),String>{
     #[cfg(feature="allocation-telemetry")]
     let _allocator_report=alloc_meter::Report(std::env::var("DASHI_GAME_ALLOC_TELEMETRY").as_deref()==Ok("1"));
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
+    let usage="perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS EXPANSIONS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     fn cap(name:&str,default:usize)->Result<usize,String>{
         match std::env::var(name){
@@ -44,7 +44,7 @@ fn main()->Result<(),String>{
                 else{println!("certified_horizon_move=unresolved");}
             }
         }
-        "go"|"go-bench"|"go-capture"=>{
+        "go"|"go-bench"|"go-capture"|"go-capture-quotient"=>{
             use sl_game_kernel::go::{Go,Move};
             let n:usize=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid size")?;
             let komi2:i32=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid twice-komi")?;
@@ -52,7 +52,7 @@ fn main()->Result<(),String>{
             if depth>12{return Err("depth must be <=12".into());}
             let budget:u64=args.get(4).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
             let mut s=Go::new(n,komi2).map_err(|e|format!("{e:?}"))?;
-            let target=if cmd=="go-capture"{Some(args.get(5).ok_or(usage)?.parse::<usize>().map_err(|_|"invalid target")?)}else{None};
+            let target=if matches!(cmd.as_str(),"go-capture"|"go-capture-quotient"){Some(args.get(5).ok_or(usage)?.parse::<usize>().map_err(|_|"invalid target")?)}else{None};
             let offset=if target.is_some(){6}else{5};
             for token in &args[offset..]{
                 let m=if token=="pass"{Move::Pass}else{Move::Place(token.parse().map_err(|_|"invalid row-major point")?)};
@@ -61,6 +61,33 @@ fn main()->Result<(),String>{
             println!("scope=positional superko, pass-exempt, no suicide, two-pass raw area; finite horizon; score units={}",if target.is_some(){"binary first-capture"}else{"half points"});
             if let Some(target)=target{
                 use sl_game_kernel::go::CaptureQuery;
+                if cmd=="go-capture-quotient"{
+                    use sl_game_kernel::{Game,go::CaptureQuotient};
+                    use std::time::Instant;
+                    let full=CaptureQuery::new(s.cold_cache_clone(),target).ok_or("capture target must be occupied")?;
+                    let quotient=CaptureQuotient::new(CaptureQuery::new(s.cold_cache_clone(),target).ok_or("capture target must be occupied")?,depth);
+                    let parts=quotient.partition();
+                    println!("root_full_actions={} root_classes={} root_covered={}",full.moves().len(),parts.len(),parts.iter().map(|p|p.members.len()).sum::<usize>());
+                    let t=Instant::now();
+                    let baseline={
+                        let mut d=Dag::with_resources(full,depth,limits,resources)?;
+                        d.enable_geometry_order();d.refine(budget);
+                        println!("full bounds={:?} stop={:?} meter={:?} ledger={:?} elapsed_us={}",d.bounds(),d.last_stop(),d.meter(),d.payload(),t.elapsed().as_micros());
+                        d.bounds()
+                    };
+                    let t=Instant::now();
+                    let mut d=Dag::with_resources(quotient.clone(),depth,limits,resources)?;
+                    d.enable_geometry_order();d.refine(budget);
+                    println!("quotient bounds={:?} stop={:?} meter={:?} ledger={:?} elapsed_us={}",d.bounds(),d.last_stop(),d.meter(),d.payload(),t.elapsed().as_micros());
+                    let proof_budget=100_000;
+                    let t=Instant::now();
+                    let proof=d.binary_proof(proof_budget).map(|(v,p)|(v,quotient.verify(v,&p,proof_budget)));
+                    println!("quotient_proof={proof:?} export_and_verify_us={}",t.elapsed().as_micros());
+                    if matches!(proof,Some((_,false)))||baseline.lower()>d.bounds().upper()||d.bounds().lower()>baseline.upper(){
+                        return Err("capture quotient correspondence failed".into());
+                    }
+                    return Ok(());
+                }
                 let q=CaptureQuery::new(s,target).ok_or("capture target must be occupied")?;
                 let mut d=Dag::with_resources(q.clone(),depth,limits,resources)?;d.enable_geometry_order();d.refine(budget);
                 let proof_budget=100_000;
