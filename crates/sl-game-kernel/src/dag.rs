@@ -186,18 +186,27 @@ impl<G:DagGame> Dag<G>{
         assert!(self.bounds().lower()<=expected&&expected<=self.bounds().upper());
         Some(expected)
     }
+    /// Root-directed Boolean threshold query. A max node is existential,
+    /// a min node universal for V >= t. Recurse only into a straddling
+    /// child: the SAME threshold must remain unresolved along the path.
+    /// This contracts ancestor-irrelevant evaluation, without changing
+    /// the underlying minimax value or introducing a heuristic cutoff.
     fn select(&mut self)->Option<Demand>{
+        let root=self.bounds();
+        if root.is_exact(){return None;}
+        let t=((root.lower() as i64+root.upper() as i64+1).div_euclid(2)) as i32;
+        debug_assert!(root.lower()<t&&t<=root.upper());
         let mut id=self.root;
         loop{
-            let n=self.n(id);if n.bounds.is_exact(){return None;}
+            let n=self.n(id);
+            debug_assert!(n.bounds.lower()<t&&t<=n.bounds.upper());
             let Some(es)=&n.children else{return Some(Demand::Expand(id));};
             let max=n.state.maximizing();let count=es.len();
             let (i,child)=es.iter().enumerate().filter_map(|(i,e)|{
                 let b=self.edge_bounds(e);
-                (!b.is_exact()&&if max{b.upper()>=n.bounds.lower()}else{b.lower()<=n.bounds.upper()})
-                    .then_some((i,e.child,b))
+                (b.lower()<t&&t<=b.upper()).then_some((i,e.child,b))
             }).max_by_key(|(i,_,b)|(if max{b.upper()}else{-b.lower()},es[*i].priority,std::cmp::Reverse(*i)))
-                .map(|(i,c,_)|(i,c)).expect("unresolved aggregate has relevant edge");
+                .map(|(i,c,_)|(i,c)).expect("unresolved threshold has straddling child");
             self.meter.selection_edges+=count as u64;
             if let Some(c)=child{id=c;}else{return Some(Demand::Attach(id,i));}
         }
@@ -537,6 +546,29 @@ mod tests{
         let mut d=Dag::new(Diamond(1,-3,2),1);
         assert_eq!(d.refine(100),Stop::Exact);assert_eq!(d.bounds(),Interval::exact(-3));
         assert_eq!(d.meter().generated,2);assert_eq!(d.meter().materialized,1);
+    }
+    #[test]fn threshold_reopens_ancestor_relevant_child(){
+        // Root MAX has value 1. MIN branch can be refuted at threshold 2
+        // without paying to identify its precise (lower) value.
+        #[derive(Clone,Copy)]struct T(u8);
+        impl Game for T{
+            type Move=u8;
+            fn score_limit(&self)->i32{4}
+            fn maximizing(&self)->bool{self.0==0}
+            fn terminal(&self)->Option<i32>{match self.0{1=>Some(1),3=>Some(0),4=>Some(-2),_=>None}}
+            fn evaluate(&self)->i32{0}
+            fn moves(&self)->Vec<u8>{match self.0{0=>vec![1,2],2=>vec![3,4],_=>vec![]}}
+            fn successor(&self,m:&u8)->Self{Self(*m)}
+        }
+        impl DagGame for T{
+            type Key=u8;
+            fn action_key(&self)->u8{self.0}
+            fn allocations(&self)->Vec<Allocation>{vec![]}
+            fn resource_roots(&self)->Vec<&dyn ResourceNode>{vec![]}
+        }
+        let mut d=Dag::new(T(0),2);assert_eq!(d.refine(100),Stop::Exact);
+        assert_eq!(d.bounds(),Interval::exact(1));assert!(d.certified().is_some());
+        assert_eq!(d.meter().materialized,3); // leaf 4 never acquired
     }
     #[test]fn chess_matches_baseline(){
         let s=HistoryChess::start();let baseline=crate::analyze(&s,2,10000);
