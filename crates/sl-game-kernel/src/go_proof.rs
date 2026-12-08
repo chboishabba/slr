@@ -146,6 +146,36 @@ mod tests{
         }
         let mut controls=0;walk(&mut vec![],&Go::new(2,0).unwrap(),3,&mut controls);assert!(controls>100);
     }
+    #[test]fn multi_point_life_has_distinct_wire_mode_and_independent_replay(){
+        use crate::{Game,go::Color};
+        let mut log=Vec::new();let mut state=Go::new(7,0).unwrap();
+        for p in 0..49{
+            if [8,9,11,12].contains(&p){continue;}
+            if state.turn()==Color::White{state.play(Move::Pass).unwrap();log.push(Move::Pass);}
+            state.play(Move::Place(p)).unwrap();log.push(Move::Place(p));
+        }
+        let cert=state.pass_alive(Color::Black);assert!(cert.contains(0)&&cert.recheck(&state));
+        assert_eq!(cert.regions().iter().map(Vec::len).collect::<Vec<_>>(),vec![2,2]);
+        assert!(state.two_eye_certificate(0).is_none());
+        let q=CaptureQuery::new(state.clone(),0).unwrap();
+        assert_eq!(CaptureQuotient::legacy(q.clone(),12).terminal(),None);
+        assert_eq!(CaptureQuotient::new(q,12).terminal(),Some(0));
+        fn defense(s:&Go,c:&crate::go::PassAlive,h:u8){
+            assert!(c.residual(s));
+            if h==0||s.terminal().is_some(){return;}
+            let moves=if s.turn()==Color::Black{vec![Move::Pass]}else{s.moves()};
+            for m in moves{defense(&c.defend_step(s,m).unwrap(),c,h-1);}
+        }
+        defense(&state,&cert,5);
+        let p=GoProof::acquire(ProofMode::LifeQuotient,7,0,0,12,log,1,
+            Limits::default(),ResourceConfig::default(),0).unwrap();
+        assert_eq!(p.value,0);assert!(matches!(&p.tree,BinaryProof::Leaf));
+        assert_eq!(p.verify_independent(10_000_000),crate::go_oracle::Audit::Accepted);
+        let mut bytes=Vec::new();p.write(&mut bytes).unwrap();assert_eq!(bytes[4],2);
+        let x=GoProof::read(&mut bytes.as_slice()).unwrap();assert!(x.verify());
+        bytes[4]=1;let legacy=GoProof::read(&mut bytes.as_slice()).unwrap();
+        assert!(!legacy.verify());assert_eq!(legacy.verify_independent(10_000_000),crate::go_oracle::Audit::Rejected);
+    }
     #[test]fn codec_replay_and_mutation(){
         let p=GoProof::acquire(ProofMode::Quotient,3,0,0,1,vec![Move::Place(0)],1000,
             Limits::default(),ResourceConfig::default(),0).unwrap();
