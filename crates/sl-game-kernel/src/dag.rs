@@ -105,6 +105,67 @@ impl<G:DagGame> Dag<G>{
         if !audit.same_live(&self.ledger)||union.len()!=self.shared_objects()||
             union.values().sum::<usize>()!=self.payload().shared{return Err("payload ledger mismatch");}Ok(())
     }
+    /// Audit actual live index, free slots, bidirectional incidences,
+    /// horizon and range, legal action inventory and attached successor keys.
+    /// Detached exact values remain receipts, NOT independently proved leaves.
+    /// Explicit diagnostic work caps; no mutation of the DAG or its values.
+    pub fn audit_graph(&self,node_cap:usize,edge_cap:usize)->Result<usize,&'static str>
+    where G::Move:Eq{
+        use std::collections::BTreeSet;
+        if self.nodes.len()>node_cap||self.edges>edge_cap{return Err("graph audit work limit");}
+        if self.nodes.get(self.root).and_then(Option::as_ref).is_none(){return Err("missing root");}
+        let free:BTreeSet<_>=self.free.iter().copied().collect();
+        if free.len()!=self.free.len()||free.iter().any(|&i|i>=self.nodes.len()){return Err("invalid free slots");}
+        let mut live=0;let mut edges=0;let mut detached=0;
+        let mut parents=vec![BTreeSet::<Id>::new();self.nodes.len()];
+        for (id,slot) in self.nodes.iter().enumerate(){
+            let Some(n)=slot else{if !free.contains(&id){return Err("untracked free slot");}continue;};
+            live+=1;
+            if free.contains(&id)||self.index.get(&(n.state.action_key(),n.depth))!=Some(&id){return Err("index mismatch");}
+            if n.state.query_horizon().is_some_and(|h|h!=n.depth){return Err("horizon mismatch");}
+            let range=n.state.score_range();
+            let within=|b:Interval|range.lower()<=b.lower()&&b.lower()<=b.upper()&&b.upper()<=range.upper();
+            if !within(n.bounds){return Err("node bound outside score range");}
+            let terminal=n.state.terminal().or_else(||(n.depth==0).then(||n.state.evaluate()));
+            if let Some(es)=&n.children{
+                if terminal.is_some()||es.is_empty(){return Err("terminal or empty expanded node");}
+                let ms=n.state.moves();
+                if ms.len()!=es.len()||ms.iter().any(|m|es.iter().filter(|e|&e.action==m).count()!=1){
+                    return Err("legal action inventory mismatch");
+                }
+                edges+=es.len();if edges>edge_cap{return Err("graph audit work limit");}
+                let mut aggregate:Option<Interval>=None;
+                for e in es{
+                    if !within(e.retained){return Err("invalid retained interval");}
+                    let b=if let Some(c)=e.child{
+                        let child=self.nodes.get(c).and_then(Option::as_ref).ok_or("dangling child")?;
+                        if n.depth.checked_sub(1)!=Some(child.depth){return Err("edge horizon mismatch");}
+                        if child.state.score_range()!=range||n.state.successor(&e.action).action_key()!=child.state.action_key(){
+                            return Err("attached successor mismatch");
+                        }
+                        parents[c].insert(id);child.bounds
+                    }else{
+                        if e.retained.is_exact(){detached+=1;}
+                        else if e.retained!=range{return Err("detached partial value");}
+                        e.retained
+                    };
+                    if !within(b){return Err("edge interval outside range");}
+                    aggregate=Some(match aggregate{None=>b,Some(a)=>a.join(b,n.state.maximizing())});
+                }
+                if aggregate!=Some(n.bounds){return Err("node aggregate mismatch");}
+            }else if n.bounds!=range&&terminal.map(Interval::exact)!=Some(n.bounds){
+                return Err("unexpanded value without terminal evidence");
+            }
+        }
+        if live!=self.index.len()||edges!=self.edges||live>self.limits.nodes||edges>self.limits.edges{
+            return Err("resident cardinality mismatch");
+        }
+        for (id,n) in self.nodes.iter().enumerate(){if let Some(n)=n{
+            let actual:BTreeSet<_>=n.parents.iter().copied().collect();
+            if actual.len()!=n.parents.len()||actual!=parents[id]{return Err("reverse parent incidence mismatch");}
+        }}
+        Ok(detached)
+    }
     pub fn reserve_external(&mut self,bytes:usize)->Result<(),&'static str>{self.ledger.set_reserved(bytes)}
     fn local_charge(state:&G)->usize{
         size_of::<Option<Node<G>>>().saturating_add(size_of::<((G::Key,u16),Id)>())
@@ -764,6 +825,7 @@ mod tests{
             let mut d=Dag::new(Diamond(0,a,b),2);d.configure_proof_order(128);
             for _ in 0..30{
                 d.refine(1);let v=d.bounds();assert!(v.lower()<=a.min(b)&&a.min(b)<=v.upper());
+                d.audit_graph(100,100).unwrap();
                 assert!(d.meter().proof_cost_edges<=128*d.meter().steps);
             }
             assert_eq!(d.bounds(),Interval::exact(a.min(b)));
@@ -789,6 +851,7 @@ mod tests{
         let mut d=Dag::new(s,3);assert!(d.enable_geometry_order());
         for _ in 0..10000{
             let stop=d.refine(1);let b=d.bounds();
+            d.audit_graph(10000,10000).unwrap();
             assert!(b.lower()<=want.lower()&&want.upper()<=b.upper());
             if stop==Stop::Exact{break;}
         }
