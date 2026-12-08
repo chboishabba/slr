@@ -410,8 +410,8 @@ fn main()->Result<(),String>{
             let state=GeometryChess::new(state);
             let mut d=Dag::with_resources(state.clone(),depth,limits,resources)?;
             d.configure_scratch(scratch);d.configure_proof_order(proof_scans);d.refine(steps);
-            let graph=d.audit_graph(proof_nodes)?;
-            println!("graph_audit={graph:?} bounds={:?} stop={:?}",d.bounds(),d.last_stop());
+            let graph=d.audit_graph(proof_nodes,proof_nodes)?;
+            println!("graph_audit_detached_exact={graph} bounds={:?} stop={:?}",d.bounds(),d.last_stop());
             if let Some(p)=d.value_proof(proof_nodes){
                 if !verify_value(&state,depth,&p,proof_nodes){return Err("signed proof replay refused".into());}
                 println!("verified_chess_value={} depth={depth}",p.value);
