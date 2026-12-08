@@ -18,6 +18,8 @@ pub mod runtime;
 pub mod render_stage;
 pub mod render_tiles;
 pub mod go;
+pub mod go_runtime;
+pub mod go_protocol;
 
 pub const LIMIT: i32 = 1_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
