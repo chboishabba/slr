@@ -25,6 +25,7 @@ pub struct Work {
     pub band_productive_keys:u64,pub band_reopen_visits:u64,pub band_reopen_signature_checks:u64,pub band_support_slots:u64,
     pub transfer_factor_slots:u64,pub transfer_layers:u64,pub transfer_transitions:u64,
     pub transfer_accepted:u64,pub transfer_merges:u64,pub transfer_peak_states:u64,pub transfer_keys:u64,pub transfer_replay_keys:u64,
+    pub transfer_cache_slots:u64,pub transfer_cache_hits:u64,pub transfer_cache_misses:u64,pub transfer_cache_evictions:u64,
     pub conditional:super::conditional::ConditionalWork,
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
