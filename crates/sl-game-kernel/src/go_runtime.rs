@@ -119,9 +119,10 @@ impl GoRuntime{
 }
 /// Independently replayed renderer state; no caller-supplied dirty mask is
 /// trusted. Checkpoints explicitly initialize a receiver, not overwrite it.
-pub struct GoReceiver{state:Go,log:Vec<Move>,stream:[u8;16],seq:u64,komi2:i32}
+static NEXT_RECEIVER:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+pub struct GoReceiver{state:Go,log:Vec<Move>,stream:[u8;16],seq:u64,komi2:i32,owner:u64}
 /// Opaque proposal produced only after predecessor and rule checks.
-pub(crate) struct GoReplay{event:GoEvent,predecessor:GoKey,state:Go,dirty:Vec<usize>}
+pub(crate) struct GoReplay{event:GoEvent,owner:u64,predecessor:GoKey,state:Go,dirty:Vec<usize>}
 impl GoReplay{
     pub(crate) fn state(&self)->&Go{&self.state}
     pub(crate) fn dirty(&self)->&[usize]{&self.dirty}
@@ -138,7 +139,9 @@ impl GoReceiver{
             GoAction::Play(m)=>log.push(m),GoAction::Undo=>return Err(invalid("undo in checkpoint log"))
         }}
         let state=replay(n,komi2,&log).map_err(|e|invalid(&e))?;
-        Ok(Self{state,log,stream,seq,komi2})
+        use std::sync::atomic::Ordering::Relaxed;
+        let owner=NEXT_RECEIVER.fetch_update(Relaxed,Relaxed,|n|n.checked_add(1)).map_err(|_|invalid("Go receiver owner exhausted"))?;
+        Ok(Self{state,log,stream,seq,komi2,owner})
     }
     pub fn state(&self)->&Go{&self.state}
     pub fn seq(&self)->u64{self.seq}
@@ -153,11 +156,11 @@ impl GoReceiver{
                 replay(self.state.size(),self.komi2,&self.log[..end])?}
         };
         let dirty=(0..self.state.size()*self.state.size()).filter(|&p|self.state.at(p)!=next.at(p)).collect();
-        Ok(GoReplay{event:e,predecessor:self.state.oriented_key(),state:next,dirty})
+        Ok(GoReplay{event:e,owner:self.owner,predecessor:self.state.oriented_key(),state:next,dirty})
     }
     pub(crate) fn commit(&mut self,p:GoReplay)->Result<Vec<usize>,String>{
         let e=p.event;
-        if e.stream!=self.stream||self.seq.checked_add(1)!=Some(e.seq)||p.predecessor!=self.state.oriented_key(){return Err("stale Go replay proposal".into());}
+        if p.owner!=self.owner||e.stream!=self.stream||self.seq.checked_add(1)!=Some(e.seq)||p.predecessor!=self.state.oriented_key(){return Err("stale Go replay proposal".into());}
         match e.action{GoAction::Play(m)=>{self.log.try_reserve(1).map_err(|e|e.to_string())?;self.log.push(m);},GoAction::Undo=>{self.log.pop();}}
         self.state=p.state;self.seq=e.seq;Ok(p.dirty)
     }
@@ -182,6 +185,16 @@ mod tests{
         assert_eq!(r.state().at(4),None);
         let e=r.apply(GoAction::Undo).unwrap();assert_eq!(recv.accept(e).unwrap(),vec![4,7]);
         assert_eq!(recv.state().oriented_key(),r.state().oriented_key());assert!(r.dag().audit_payload().is_ok());
+    }
+    #[test]fn proposals_are_receiver_owned_even_for_same_checkpoint(){
+        let mut r=GoRuntime::new(3,0,[1;16],1,Limits::default(),ResourceConfig::default(),32).unwrap();
+        let t=r.stage_checkpoint().unwrap();let bytes=r.staged_bytes(t).unwrap();
+        let a=GoReceiver::read_checkpoint(&mut &bytes[..]).unwrap();
+        let mut b=GoReceiver::read_checkpoint(&mut &bytes[..]).unwrap();r.complete_staging(t).unwrap();
+        let e=r.apply(GoAction::Play(Move::Place(0))).unwrap();
+        let proposal=a.preview(e).unwrap();
+        assert!(b.commit(proposal).is_err());assert_eq!(b.seq(),0);
+        assert!(b.accept(e).is_ok());
     }
     #[test]fn transition_scratch_refusal_preserves_root_and_log(){
         let mut r=GoRuntime::new(3,0,[1;16],1,Limits::default(),ResourceConfig::default(),32).unwrap();
