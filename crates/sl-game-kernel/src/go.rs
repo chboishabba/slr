@@ -296,6 +296,11 @@ impl ResourceNode for Mutex<RegionalCache>{
         Allocation{address:self as *const Self as usize,bytes:size_of::<Self>()+cache.slots.capacity()*size_of::<Option<RegionalMove>>()}}
     fn children<'a>(&'a self,_:&mut Vec<&'a dyn ResourceNode>){}
 }
+impl Receipt{
+    pub fn changed_points(&self)->Vec<usize>{
+        let mut dirty=self.captured;if let Move::Place(p)=self.mv{dirty.add(p);}dirty.points().collect()
+    }
+}
 impl Go {
     pub fn new(n:usize,komi2:i32)->Result<Self,Error>{
         if !(2..=19).contains(&n){return Err(Error::Size);}
@@ -329,6 +334,7 @@ impl Go {
         self.allocations().into_iter().filter(|a|seen.insert(a.address)).map(|a|a.bytes).sum()
     }
     pub fn size(&self)->usize{self.n}
+    pub fn komi2(&self)->i32{self.komi2}
     pub fn turn(&self)->Color{self.turn}
     pub fn consecutive_passes(&self)->u8{self.passes}
     pub fn at(&self,p:usize)->Option<Color>{
