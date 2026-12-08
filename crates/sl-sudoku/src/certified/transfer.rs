@@ -18,7 +18,7 @@ type Relation=BTreeMap<u128,Coeff>;
 const STATE_CAP:usize=50_000;
 fn charge(left:&mut u64)->Option<()>{*left=left.checked_sub(1)?;Some(())}
 
-fn local(t:&Topology,s:&Residual,order:usize,b:usize,reverse:bool,left:&mut u64,w:&mut Work)
+fn local_relation(t:&Topology,s:&Residual,order:usize,b:usize,reverse:bool,left:&mut u64,w:&mut Work)
     ->Option<Relation>{
     let n=t.side;let h=n*n;
     let mut cells:Vec<usize>=(b*order*n..(b+1)*order*n).filter(|&q|s.uncovered[q]).collect();
@@ -94,7 +94,7 @@ fn compile(t:&Topology,s:&Residual,order:usize,reverse:bool,left:&mut u64,w:&mut
     if !(1..=3).contains(&order){return None;}
     let mut out=Vec::new();
     for b in 0..order{
-        let relation=local(t,s,order,b,reverse,left,w)?;
+        let relation=local_relation(t,s,order,b,reverse,left,w)?;
         w.transfer_keys+=relation.len() as u64;
         out.push(relation);
     }
@@ -104,6 +104,11 @@ fn tables(rs:&[Relation])->Vec<band::Table>{
     rs.iter().map(|r|r.iter().map(|(&k,v)|(k,v.ws.clone())).collect()).collect()
 }
 fn evaluate(t:&Topology,s:&Residual,rs:&[Relation],ts:&[band::Table],left:&mut u64,w:&mut Work)
+    ->Option<(Witnesses,Support)>{
+    let refs:Vec<&Relation>=rs.iter().collect();
+    evaluate_refs(t,s,&refs,ts,left,w)
+}
+fn evaluate_refs(t:&Topology,s:&Residual,rs:&[&Relation],ts:&[band::Table],left:&mut u64,w:&mut Work)
     ->Option<(Witnesses,Support)>{
     let mut ws=Vec::new();let mut support=[0;12];
     band::compatible(ts,band::boundary(t,s),left,w,|keys|{
@@ -153,10 +158,73 @@ pub struct TransferReport{
 fn unresolved(w:Work)->TransferReport{
     TransferReport{status:Status::BudgetExhausted,witnesses:vec![],support:vec![],proof:None,work:w}
 }
+// Exact local key: the authoritative live candidates and uncovered
+// internal rows of THIS band, in original incidence order. Global target
+// column-digit bits are not part of this key: they are used at join time.
+// A change to any other band can reuse this relation only if this key
+// remains literally equal. Two immutable entries per band permit rollback.
+#[derive(Debug,Clone,PartialEq,Eq)]
+struct LocalKey { live:Vec<bool>, internal:Vec<bool> }
+struct Cached { key:LocalKey, relation:std::sync::Arc<Relation> }
+pub struct TransferSession { order:usize, bands:Vec<Vec<Cached>> }
+impl TransferSession {
+    pub fn new(order:usize)->Result<Self,InputError>{
+        if !(1..=3).contains(&order){return Err(InputError::UnsupportedOrder);}
+        Ok(Self{order,bands:(0..order).map(|_|Vec::new()).collect()})
+    }
+    pub fn solve(&mut self,clues:&[usize],budget:u64)->Result<TransferReport,InputError>{
+        solve_with(self.order,clues,budget,Some(self))
+    }
+    fn acquire(&mut self,t:&Topology,s:&Residual,left:&mut u64,w:&mut Work)
+        ->Option<(band::BandProof,Witnesses,Support)>{
+        let mut relations=Vec::new();
+        for b in 0..self.order{
+            let local=band::sub(t,s,self.order,b);
+            let key=LocalKey{live:local.live,internal:local.uncovered};
+            let slots=key.live.len()+key.internal.len();
+            *left=left.checked_sub(slots as u64)?;
+            w.transfer_cache_slots+=slots as u64;
+            let entries=&mut self.bands[b];
+            let mut hit=None;
+            for (j,e) in entries.iter().enumerate(){
+                *left=left.checked_sub(slots as u64)?;
+                w.transfer_cache_slots+=slots as u64;
+                if e.key==key{hit=Some(j);break;}
+            }
+            if let Some(j)=hit{
+                let e=entries.remove(j);
+                relations.push(e.relation.clone());
+                entries.push(e);w.transfer_cache_hits+=1;
+                continue;
+            }
+            w.transfer_cache_misses+=1;
+            let forward=local_relation(t,s,self.order,b,false,left,w)?;
+            let backward=local_relation(t,s,self.order,b,true,left,w)?;
+            if forward.len()!=backward.len(){return None;}
+            for (k,v) in &forward{
+                charge(left)?;w.transfer_replay_keys+=1;
+                let r=backward.get(k)?;
+                if r.ws.len()!=v.ws.len()||r.support!=v.support{return None;}
+            }
+            let relation=std::sync::Arc::new(forward);
+            if entries.len()==2{entries.remove(0);w.transfer_cache_evictions+=1;}
+            entries.push(Cached{key,relation:relation.clone()});
+            relations.push(relation);
+        }
+        let refs:Vec<&Relation>=relations.iter().map(|r|r.as_ref()).collect();
+        let ts:Vec<band::Table>=refs.iter().map(|r|r.iter().map(|(&k,v)|(k,v.ws.clone())).collect()).collect();
+        let (ws,support)=evaluate_refs(t,s,&refs,&ts,left,w)?;
+        Some((band::BandProof{tables:ts},ws,support))
+    }
+}
+
 /// No speculative search or fallback: deterministic singleton prefix,
 /// forward coefficient contraction, reverse-order replay, all-support join.
 /// A bounded refusal returns no support conclusions.
-pub fn solve_transfer(order:usize,clues:&[usize],mut budget:u64)->Result<TransferReport,InputError>{
+pub fn solve_transfer(order:usize,clues:&[usize],budget:u64)->Result<TransferReport,InputError>{
+    solve_with(order,clues,budget,None)
+}
+fn solve_with(order:usize,clues:&[usize],mut budget:u64,mut session:Option<&mut TransferSession>)->Result<TransferReport,InputError>{
     let n=side_for(order)?;validate(n,clues)?;
     if order>3{return Err(InputError::UnsupportedOrder);}
     let t=Topology::new(order)?;let mut w=Work::default();
@@ -174,9 +242,15 @@ pub fn solve_transfer(order:usize,clues:&[usize],mut budget:u64)->Result<Transfe
                 s=s.choose(&t,i,&mut w).expect("singleton");
             }
             Some(_)=>{
-                let Some((p,ws,bits))=produce(&t,&s,order,&mut budget,&mut w)else{return Ok(unresolved(w));};
-                let Some((checked,checked_bits))=replay(&t,&s,order,&p,&mut budget,&mut w)else{return Ok(unresolved(w));};
-                assert_eq!(checked,ws);assert_eq!(checked_bits,bits);
+                let (p,ws,bits)=if let Some(cache)=session.as_deref_mut(){
+                    let Some(result)=cache.acquire(&t,&s,&mut budget,&mut w)else{return Ok(unresolved(w));};
+                    result
+                }else{
+                    let Some((p,ws,bits))=produce(&t,&s,order,&mut budget,&mut w)else{return Ok(unresolved(w));};
+                    let Some((checked,checked_bits))=replay(&t,&s,order,&p,&mut budget,&mut w)else{return Ok(unresolved(w));};
+                    assert_eq!(checked,ws);assert_eq!(checked_bits,bits);
+                    (p,ws,bits)
+                };
                 break (Node::Transfer(p),ws,bits);
             }
         }
@@ -249,6 +323,24 @@ mod tests{
         let decoded=Proof::decode(&wire).unwrap();
         assert_eq!(verify_proof(3,&clues,&decoded,10_000_000),Some((r.status,r.witnesses.clone())));
         assert_eq!(verify_transfer_support(3,&clues,&decoded,10_000_000),Some((r.status,r.witnesses,r.support)));
+    }
+    #[test]
+    fn cached_exact_revision_and_rollback(){
+        let mut session=TransferSession::new(2).unwrap();
+        let a=[0;16];let mut b=a;b[0]=1;
+        let r=session.solve(&a,1_000_000).unwrap();
+        assert_eq!(r.status,Status::Multiple);
+        let s=session.solve(&a,1_000_000).unwrap();
+        assert_eq!(s.work.transfer_cache_hits,2);
+        assert_eq!(s.work.transfer_transitions,0);
+        let changed=session.solve(&b,1_000_000).unwrap();
+        let reference=solve_transfer(2,&b,1_000_000).unwrap();
+        assert_eq!(changed.status,reference.status);assert_eq!(changed.support,reference.support);
+        let reopened=session.solve(&a,1_000_000).unwrap();
+        assert_eq!(reopened.work.transfer_cache_hits,2);
+        assert_eq!(reopened.support,r.support);
+        let proof=reopened.proof.unwrap();
+        assert_eq!(verify_transfer_support(2,&a,&proof,1_000_000),Some((reopened.status,reopened.witnesses,reopened.support)));
     }
     #[test]
     fn support_and_budget(){
