@@ -155,3 +155,28 @@ classic 9x9 branch-free witness (batched 611 rounds, one deduction at a
 time 988 rounds); hard control unresolved after 64 rounds. These are
 independent algorithm controls, not execution of the native source.
 Rust/Agda remain unexecuted here. See dashi_agda #1583 roadmap.
+
+
+## Conditional nonlinear acquisition
+
+`conditional::analyze_literal` accepts an authoritative residual mask,
+one Boolean endpoint and a bounded dual-round allowance. It closes
+singleton fibres on a private mask and returns a replayable literal
+certificate (empty fibre or signed cell-simplex dual), or None.
+`conditional::verify_literal` replays every forced selection and checks
+the final inequality against original incidences; it does not trust
+the producer's proposed maximizing assignment. No floating point.
+`solve_conditioned` adds this to existing exhaustive search, with
+singleton-only pass before the bounded dual pass and cumulative
+trial+round allowance. Order 1..4 in this extension; zero allowance
+preserves the existing comparator. The allowance is not a complete
+machine clock; snapshots, allocation, support scans and receiver work
+must be included in measured cost. Native tests include hard literal
+613, tampering and 4x4 comparison. Full certificate wire/trace and
+native compiler execution remain open. No end-to-end speedup claimed.
+
+Independent Python control: 2048 literal tests over 128 4x4 masks;
+1154 singleton refutations, 894 unresolved, no extra duals. Hard
+9x9 after singleton closure: exact 11/12 fractional witness at r8c6
+digit2; conditional positive-literal dual after 803 rounds, gap 6.
+See dashi_agda #1583 for the proof and independent controls.
