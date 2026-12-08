@@ -96,3 +96,108 @@ mod tests{
         assert_eq!(r.pixels,first);
     }
 }
+
+
+/// Go descriptor ABI DGR2. The original chess DGR1 is unchanged.
+/// A tile consists of background, grid, stone and edge/stone flags.
+/// Geometry stays in the native descriptor owner; GPU only rasterizes.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct GoTile{bg:u32,grid:u32,stone:u32,flags:u32}
+fn go_desc(s:&crate::go_spectral::StrategicGo,p:usize)->GoTile{
+    use crate::go::Color;
+    let n=s.state().size();let x=p%n;let y=p/n;
+    let h=s.field()[p];let d=(h.abs()*55/s.denominator()) as u32;
+    let bg=if h>=0{rgb(205-d,165-d/2,103)}else{rgb(205,165+d/2,103+d)};
+    let (stone,occupied)=match s.state().at(p){
+        Some(Color::Black)=>(rgb(22,25,29),16),
+        Some(Color::White)=>(rgb(248,244,229),16),
+        None=>(0,0)
+    };
+    let flags=occupied|u32::from(x>0)|u32::from(x+1<n)*2|
+        u32::from(y>0)*4|u32::from(y+1<n)*8;
+    GoTile{bg,grid:rgb(90,64,37),stone,flags}
+}
+fn go_pixel(t:GoTile,x:usize,y:usize)->u32{
+    let dx=2*x as i32-15;let dy=2*y as i32-15;
+    if t.flags&16!=0&&dx*dx+dy*dy<=169{return t.stone;}
+    let line=(y==7||y==8)&&((x<=8&&t.flags&1!=0)||(x>=7&&t.flags&2!=0))||
+        (x==7||x==8)&&((y<=8&&t.flags&4!=0)||(y>=7&&t.flags&8!=0));
+    if line{t.grid}else{t.bg}
+}
+fn go_render(pixels:&mut [u32],n:usize,i:usize,t:GoTile){
+    let w=n*TILE;let x=i%n*TILE;let y=i/n*TILE;
+    for dy in 0..TILE{for dx in 0..TILE{pixels[(y+dy)*w+x+dx]=go_pixel(t,dx,dy);}}
+}
+pub struct GoRaster{
+    receiver:crate::go_runtime::GoReceiver,field:crate::go_spectral::StrategicGo,
+    tiles:Vec<GoTile>,pixels:Vec<u32>,dirty:[u32;12],
+}
+impl GoRaster{
+    pub fn new(receiver:crate::go_runtime::GoReceiver)->Self{
+        let field=crate::go_spectral::StrategicGo::new(receiver.state().clone());
+        let n=receiver.state().size();
+        let tiles:Vec<_>=(0..n*n).map(|p|go_desc(&field,p)).collect();
+        let mut pixels=vec![0;n*n*TILE*TILE];let mut dirty=[0;12];
+        for (i,&t) in tiles.iter().enumerate(){go_render(&mut pixels,n,i,t);dirty[i/32]|=1<<(i%32);}
+        Self{receiver,field,tiles,pixels,dirty}
+    }
+    pub fn accept(&mut self,e:crate::go_runtime::GoEvent)->Result<(),String>{
+        // Only the replay receiver can advance the board. Recompute the
+        // exact field from its state (reference oracle); audit locality
+        // before any raster publication.
+        let changed=self.receiver.accept(e)?;let n=self.receiver.state().size();
+        let field=self.field.rebase(self.receiver.state().clone());
+        let mut dirty=[0u32;12];
+        for i in 0..n*n{
+            if changed.iter().any(|&p|(p%n).abs_diff(i%n)+(p/n).abs_diff(i/n)<=4){
+                dirty[i/32]|=1<<(i%32);
+            }
+        }
+        let next:Vec<_>=(0..n*n).map(|p|go_desc(&field,p)).collect();
+        for i in 0..n*n{
+            if next[i]!=self.tiles[i]&&dirty[i/32]&(1<<(i%32))==0{
+                return Err("Go descriptor exceeds admitted heat support".into());
+            }
+        }
+        for (i,&t) in next.iter().enumerate(){if dirty[i/32]&(1<<(i%32))!=0{
+            go_render(&mut self.pixels,n,i,t);
+        }}
+        self.field=field;self.tiles=next;self.dirty=dirty;Ok(())
+    }
+    pub fn dense_matches(&self)->bool{
+        let n=self.receiver.state().size();let mut pixels=vec![0;n*n*TILE*TILE];
+        for (i,&t) in self.tiles.iter().enumerate(){go_render(&mut pixels,n,i,t);}
+        pixels==self.pixels
+    }
+    /// DGR2: magic, seq u64, size u32, dirty 12*u32, n*n descriptors,
+    /// n*n*256 reference pixels. All little endian. Fixture only.
+    pub fn write_acceptance<W:Write>(&self,w:&mut W)->io::Result<()>{
+        w.write_all(b"DGR2")?;w.write_all(&self.receiver.seq().to_le_bytes())?;
+        w.write_all(&(self.receiver.state().size() as u32).to_le_bytes())?;
+        for v in self.dirty{w.write_all(&v.to_le_bytes())?;}
+        for t in &self.tiles{for v in [t.bg,t.grid,t.stone,t.flags]{w.write_all(&v.to_le_bytes())?;}}
+        for &v in &self.pixels{w.write_all(&v.to_le_bytes())?;}Ok(())
+    }
+}
+#[cfg(test)]
+mod go_tests{
+    use super::*;
+    use crate::{go::Move,go_runtime::{GoRuntime,GoReceiver,GoAction},dag::{Limits,ResourceConfig}};
+    #[test]fn variable_board_capture_pass_and_undo_raster(){
+        for n in [3,9,19]{
+            let mut r=GoRuntime::new(n,1,[7;16],1,Limits::default(),ResourceConfig::default(),64).unwrap();
+            let t=r.stage_checkpoint().unwrap();
+            let recv=GoReceiver::read_checkpoint(&mut r.staged_bytes(t).unwrap()).unwrap();
+            r.complete_staging(t).unwrap();
+            let mut raster=GoRaster::new(recv);let initial=raster.pixels.clone();
+            for m in [Move::Place(1),Move::Place(n+1),Move::Place(n),Move::Pass,
+                Move::Place(n+2),Move::Pass,Move::Place(2*n+1)]{
+                raster.accept(r.apply(GoAction::Play(m)).unwrap()).unwrap();
+                assert!(raster.dense_matches());
+                if m==Move::Pass{assert_eq!(raster.dirty,[0;12]);}
+            }
+            for _ in 0..7{raster.accept(r.apply(GoAction::Undo).unwrap()).unwrap();assert!(raster.dense_matches());}
+            assert_eq!(initial,raster.pixels);
+        }
+    }
+}
