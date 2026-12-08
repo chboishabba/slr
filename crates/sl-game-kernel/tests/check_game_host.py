@@ -55,6 +55,7 @@ bad=dc[:73]+(767).to_bytes(4,"little")+dc[145:]
 run("dead-proof-omitted-member",[bin,"verify-dead-proof","10000",locked],bad,expect_failure=True)
 run("dead-proof-budget",[bin,"verify-dead-proof","1",locked],dc,expect_failure=True)
 run("terminal-receiver-model",[sys.executable,root/"tests/check_terminal_receivers_model.py"])
+run("board-wire-model",[sys.executable,root/"tests/check_game_wire_model.py"])
 fen="4k3/8/8/8/8/8/8/4K3 w - - 0 1"
 assert b"board_geometry=dead" in run("board-closure",[bin,"dead-board","20000",fen])
 assert b"cooperative_mate" in run("mate-rank",[bin,"mate-reach","1",fen])
