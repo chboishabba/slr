@@ -10,7 +10,7 @@ fn main()->Result<(),String>{
     #[cfg(feature="allocation-telemetry")]
     let _allocator_report=alloc_meter::Report(std::env::var("DASHI_GAME_ALLOC_TELEMETRY").as_deref()==Ok("1"));
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="gtp DEPTH STEPS | uci | mate-reach BUDGET FEN | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-reference 81_DIGITS STEPS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient|go-capture-envelope SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
+    let usage="gtp DEPTH STEPS | uci | mate-reach BUDGET FEN | dead-board BUDGET FEN | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-reference 81_DIGITS STEPS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient|go-capture-envelope SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     fn cap(name:&str,default:usize)->Result<usize,String>{
         match std::env::var(name){
@@ -163,6 +163,20 @@ fn main()->Result<(),String>{
                 return Err("nonintersecting bounds for same horizon".into());
             }
             println!("all_exact={}",bounds.iter().all(|b|b.is_exact()));
+        }
+        "dead-board"=>{
+            use sl_game_kernel::dead_board::{decide,verify_dead,verify_mate,Outcome};
+            let budget:u64=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
+            let s=HistoryChess::from_fen(&args.get(2..).ok_or(usage)?.join(" "))?;
+            let (result,work)=decide(*s.board(),budget,limits.nodes);
+            match result{
+                Outcome::Dead(c)=>{if !verify_dead(s.board(),&c){return Err("closure receiver refused".into());}
+                    println!("board_geometry=dead closure={} work={work:?}",c.len());}
+                Outcome::MatePossible(m)=>{if !verify_mate(s.board(),&m){return Err("mate receiver refused".into());}
+                    println!("board_geometry=mate_possible line={:?} work={work:?}",m.iter().map(ToString::to_string).collect::<Vec<_>>());}
+                Outcome::Budget=>println!("board_geometry=unresolved stop=Budget work={work:?}"),
+                Outcome::Residency=>println!("board_geometry=unresolved stop=Residency work={work:?}"),
+            }
         }
         "mate-reach"=>{
             let budget:u64=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
