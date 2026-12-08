@@ -114,18 +114,19 @@ struct Producer<'a>{
     work:Work,nodes:Vec<Node>,memo:BTreeMap<Residual,(usize,Witnesses)>,
 }
 impl<'a> Producer<'a>{
-    fn emit(&mut self,s:Residual,node:Node,ws:Witnesses)->(usize,Witnesses){
+    fn emit(&mut self,s:Residual,node:Node,ws:Witnesses)->Option<(usize,Witnesses)>{
+        if self.nodes.len()>=MAX_NODES{return None;}
         let i=self.nodes.len();self.nodes.push(node);self.work.proof_nodes+=1;
-        self.memo.insert(s,(i,ws.clone()));(i,ws)
+        self.memo.insert(s,(i,ws.clone()));Some((i,ws))
     }
     fn visit(&mut self,s:Residual,depth:usize)->Option<(usize,Witnesses)>{
         if depth>512||self.nodes.len()>=MAX_NODES{return None;}
         if self.left==0{return None;}self.left-=1;self.work.visits+=1;
         if let Some(v)=self.memo.get(&s){self.work.memo_hits+=1;return Some(v.clone());}
         let Some((q,choices))=s.best(self.t,&mut self.work)else{
-            return Some(self.emit(s,Node::Done,vec![vec![]]));
+            return self.emit(s,Node::Done,vec![vec![]]);
         };
-        if choices.is_empty(){return Some(self.emit(s,Node::Dead(q),vec![]));}
+        if choices.is_empty(){return self.emit(s,Node::Dead(q),vec![]);}
         // A singleton is cheaper than compiling the component partition.
         if choices.len()>1{
             let parts=s.components(self.t,&mut self.work);
@@ -139,14 +140,14 @@ impl<'a> Producer<'a>{
                     // receiver permits a partial partition only for zero.
                     if ws.is_empty(){break;}
                 }
-                return Some(self.emit(s,Node::Split{parts:edges},ws));
+                return self.emit(s,Node::Split{parts:edges},ws);
             }
             // One whole-region boundary acquisition before fine branching.
             // Partial tables are discarded on budget exhaustion.
             if !self.band_attempted&&self.band_left>0&&self.order<=3{
                 self.band_attempted=true;
                 if let Some((proof,ws))=band::produce(self.t,&s,self.order,&mut self.band_left,&mut self.work){
-                    return Some(self.emit(s,Node::Band(proof),ws));
+                    return self.emit(s,Node::Band(proof),ws);
                 }
             }
             // Retain an actual conditional certificate, not a claim that
@@ -161,7 +162,7 @@ impl<'a> Producer<'a>{
                     if let Some(certificate)=cert{
                         let next=s.remove(i,&mut self.work)?;
                         let (child,ws)=self.visit(next,depth+1)?;
-                        return Some(self.emit(s,Node::Contract{certificate,child},ws));
+                        return self.emit(s,Node::Contract{certificate,child},ws);
                     }
                 }
             }
@@ -173,7 +174,7 @@ impl<'a> Producer<'a>{
             plus(&mut ws,prepend(got,i));edges.push((i,child));
             if ws.len()==2{break;}
         }
-        Some(self.emit(s,Node::Branch{fibre:q,edges},ws))
+        self.emit(s,Node::Branch{fibre:q,edges},ws)
     }
 }
 fn clues_root(t:&Topology,clues:&[usize],w:&mut Work)->Option<(Residual,Vec<usize>)>{
@@ -229,6 +230,50 @@ pub fn solve_certified_banded(order:usize,clues:&[usize],visits:u64,
     Ok(CertifiedReport{status:status(&witnesses),witnesses,proof:Some(proof),work:p.work})
 }
 
+// Independently check the inverse incidence of each original constraint.
+// This is the concrete integer-address weld, separate from the forward
+// candidate loop in Topology::new.
+fn reverse_incidence(t:&Topology,order:usize)->bool{
+    let n=t.side;let m=n*n;
+    if t.cols.len()!=m*n||t.rows.len()!=4*m{return false;}
+    for q in 0..4*m{
+        let family=q/m;let k=q%m;let (a,d)=(k/n,k%n);
+        let expected:Vec<usize>=(0..n).map(|j|match family{
+            0=>k*n+j,
+            1=>(a*n+j)*n+d,
+            2=>(j*n+a)*n+d,
+            _=>(((a/order)*order+j/order)*n+(a%order)*order+j%order)*n+d,
+        }).collect();
+        if t.rows[q]!=expected||expected.iter().any(|&i|!t.cols[i].contains(&q)){return false;}
+    }
+    t.cols.iter().all(|qs|qs.windows(2).all(|p|p[0]<p[1])&&qs[3]<4*m)
+}
+fn receiver_root(t:&Topology,clues:&[usize])->Option<(Residual,Vec<usize>)>{
+    let mut u=vec![true;t.rows.len()];let mut fixed=Vec::new();
+    for (cell,&d) in clues.iter().enumerate(){
+        if d==0{continue;}
+        let i=cell*t.side+d-1;
+        for q in t.cols[i]{if !u[q]{return None;}u[q]=false;}
+        fixed.push(i);
+    }
+    let live=t.cols.iter().map(|qs|qs.iter().all(|&q|u[q])).collect();
+    Some((Residual{live,uncovered:u},fixed))
+}
+fn receiver_choices(t:&Topology,s:&Residual,q:usize,w:&mut Work)->Vec<usize>{
+    s.live.iter().enumerate().filter_map(|(i,&v)|{
+        w.fibre_slots+=1;(v&&t.cols[i].contains(&q)).then_some(i)
+    }).collect()
+}
+fn receiver_select(t:&Topology,s:&Residual,i:usize,w:&mut Work)->Option<Residual>{
+    if !s.live.get(i).copied().unwrap_or(false){return None;}
+    let mut u=s.uncovered.clone();
+    for q in t.cols[i]{if !u[q]{return None;}u[q]=false;}
+    let live=s.live.iter().enumerate().map(|(i,&v)|{
+        w.mask_slots+=1;v&&t.cols[i].iter().all(|&q|u[q])
+    }).collect();
+    Some(Residual{live,uncovered:u})
+}
+
 // The checker does not call the producer, its component finder, its branch
 // chooser, its memo, or its heuristic acquisition. It checks local rules
 // with the authoritative incidence. DAG sharing is admitted only at the
@@ -249,17 +294,17 @@ impl Receiver<'_>{
                 vec![vec![]]
             },
             Node::Dead(q)=>{
-                if !s.uncovered.get(q).copied().unwrap_or(false)||!s.alternatives(self.t,q,&mut self.work).is_empty(){return None;}
+                if !s.uncovered.get(q).copied().unwrap_or(false)||!receiver_choices(self.t,&s,q,&mut self.work).is_empty(){return None;}
                 vec![]
             },
             Node::Branch{fibre,edges}=>{
                 if !s.uncovered.get(fibre).copied().unwrap_or(false)||edges.is_empty(){return None;}
-                let all=s.alternatives(self.t,fibre,&mut self.work);
+                let all=receiver_choices(self.t,&s,fibre,&mut self.work);
                 let mut seen=Vec::new();let mut out=Vec::new();
                 for (i,child) in edges{
                     if child>=id||!all.contains(&i)||seen.contains(&i)||out.len()==2{return None;}
                     seen.push(i);
-                    let next=s.choose(self.t,i,&mut self.work)?;
+                    let next=receiver_select(self.t,&s,i,&mut self.work)?;
                     plus(&mut out,prepend(self.visit(child,next,depth+1)?,i));
                 }
                 if out.len()<2&&seen.len()!=all.len(){return None;}
@@ -293,7 +338,7 @@ impl Receiver<'_>{
                 if certificate.assumed{
                     self.visit(child,s.remove(certificate.candidate,&mut self.work)?,depth+1)?
                 }else{
-                    let next=s.choose(self.t,certificate.candidate,&mut self.work)?;
+                    let next=receiver_select(self.t,&s,certificate.candidate,&mut self.work)?;
                     prepend(self.visit(child,next,depth+1)?,certificate.candidate)
                 }
             }
@@ -306,8 +351,9 @@ impl Receiver<'_>{
 pub fn verify_proof(order:usize,clues:&[usize],p:&Proof,visits:u64)
     ->Option<(Status,Vec<Vec<usize>>)>{
     let m=side_for(order).ok()?;validate(m,clues).ok()?;if order>4{return None;}
-    let t=Topology::new(order).ok()?;let mut w=Work::default();
-    let Some((s,fixed))=clues_root(&t,clues,&mut w)else{
+    let t=Topology::new(order).ok()?;if !reverse_incidence(&t,order){return None;}
+    let w=Work::default();
+    let Some((s,fixed))=receiver_root(&t,clues)else{
         return (p.nodes.is_empty()&&p.root==0).then_some((Status::Unsatisfiable,vec![]));
     };
     if p.nodes.is_empty()||p.nodes.len()>MAX_NODES||p.root!=p.nodes.len()-1{return None;}
@@ -444,6 +490,11 @@ impl Proof{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn reverse_incidence_control(){
+        for order in 1..=4{let t=Topology::new(order).unwrap();assert!(reverse_incidence(&t,order));}
+        let mut t=Topology::new(3).unwrap();t.rows[0].swap(0,1);assert!(!reverse_incidence(&t,3));
+    }
     #[test]
     fn terminal_replay_and_tampering(){
         for clues in [vec![0;16],vec![1;16],vec![1,2,3,4,3,4,1,2,2,1,4,3,4,3,2,0]]{
