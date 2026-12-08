@@ -61,19 +61,22 @@ impl StrategicGo{
         if state.size()!=n||state.komi2()!=self.state.komi2(){return Err("Go spectral identity mismatch");}
         let actual:Vec<_>=(0..n*n).filter(|&p|self.state.at(p)!=state.at(p)).collect();
         if actual!=changed{return Err("incomplete or noncanonical Go signed delta");}
-        let mut field=self.field;
+        Ok(self.apply_signed_delta(state,changed))
+    }
+    fn apply_signed_delta(&self,state:Go,changed:&[usize])->Self{
+        let n=self.state.size();let mut field=self.field;
         for &p in changed{
             let d=sign(state.at(p))-sign(self.state.at(p));
             for &(q,w) in &self.kernel.columns[p]{field[q]+=d*w;}
         }
         let next=Self{state,field,kernel:self.kernel.clone()};
         debug_assert_eq!(next.field(),dense(n,(0..n*n).map(|p|sign(next.state.at(p))).collect()).as_slice());
-        Ok(next)
+        next
     }
     pub fn try_play(&self,m:Move)->Result<Self,Error>{
         let mut state=self.state.clone();let receipt=state.play(m)?;
         // A legal native receipt supplies exactly the signed cell support.
-        Ok(self.transport_to(state,&receipt.changed_points()).expect("native signed delta"))
+        Ok(self.apply_signed_delta(state,&receipt.changed_points()))
     }
     /// Explicit bounded heuristic: stones contribute +/-2 half-points;
     /// empty points contribute clipped signed heat, not ownership.
