@@ -142,6 +142,14 @@ mod tests{
         assert!(position(&["startpos","moves","e2e5"]).is_err());
         assert!(position(&["fen","4k3/8/8/8/8/8/8/4K2R","w","K","-","0","1"]).is_ok());
     }
+    #[test]fn repeated_go_retains_exact_query_and_fresh_step_budget(){
+        let state=HistoryChess::start();let g=parse_go(&["depth","1","nodes","10000"],true).unwrap();
+        let d=search(state.clone(),g,Arc::new(AtomicBool::new(false)),Limits::default(),ResourceConfig::default(),0,0,None).unwrap();
+        assert!(d.bounds().is_exact());let steps=d.meter().steps;let reuse=d.meter().reused;
+        let d=search(state,g,Arc::new(AtomicBool::new(false)),Limits::default(),ResourceConfig::default(),0,0,Some(d)).unwrap();
+        assert_eq!(d.meter().steps,steps);assert!(d.meter().reused>reuse);
+        d.audit_graph(1000).unwrap();
+    }
     #[test]fn bounded_go_parser(){
         let g=parse_go(&["depth","3","nodes","7"],true).unwrap();assert_eq!(g.depth,3);assert_eq!(g.steps,7);
         assert!(parse_go(&["searchmoves","e2e4"],true).is_err());
