@@ -10,7 +10,7 @@ fn main()->Result<(),String>{
     #[cfg(feature="allocation-telemetry")]
     let _allocator_report=alloc_meter::Report(std::env::var("DASHI_GAME_ALLOC_TELEMETRY").as_deref()==Ok("1"));
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="go-proof MODE SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...] | verify-go-proof | gtp DEPTH STEPS | uci | mate-reach BUDGET FEN | dead-board BUDGET FEN | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | go-tile-stream SIZE KOMI2 [POINT|pass|undo ...] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-reference 81_DIGITS STEPS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient|go-capture-envelope SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
+    let usage="go-proof MODE SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...] | verify-go-proof | gtp DEPTH STEPS | uci | mate-reach BUDGET FEN | dead-board BUDGET FEN | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | go-tile-stream SIZE KOMI2 [POINT|pass|undo ...] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-certified 81_DIGITS VISITS [CONDITIONAL BAND] | verify-sudoku 81_DIGITS VISITS | sudoku-reference 81_DIGITS STEPS | chess-proof DEPTH STEPS PROOF_NODES [FEN] | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient|go-capture-envelope SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     fn cap(name:&str,default:usize)->Result<usize,String>{
         match std::env::var(name){
@@ -338,6 +338,52 @@ fn main()->Result<(),String>{
             }
             if count==0{return Err("empty frame stream".into());}
             println!("validated_frames={}",count);
+        }
+        "sudoku-certified"|"verify-sudoku"=>{
+            use std::io::{Read,Write};
+            use sl_sudoku::{Status,certified::Proof,solve_certified_banded,verify_proof};
+            const MAX_WIRE:u64=64*1024*1024;
+            let digits=args.get(1).ok_or(usage)?.as_bytes();
+            if digits.len()!=81||!digits.iter().all(u8::is_ascii_digit){return Err("expected 81 ASCII digits".into());}
+            let clues:Vec<usize>=digits.iter().map(|d|usize::from(*d-b'0')).collect();
+            let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid visit budget")?;
+            if cmd=="verify-sudoku"{
+                let mut bytes=Vec::new();
+                std::io::stdin().lock().take(MAX_WIRE+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+                if bytes.len() as u64>MAX_WIRE{return Err("proof wire cap".into());}
+                let p=Proof::decode(&bytes).ok_or("proof decode refused")?;
+                let (status,witnesses)=verify_proof(3,&clues,&p,budget).ok_or("proof replay refused or exhausted")?;
+                for w in &witnesses{
+                    println!("solution={}",w.iter().map(|v|char::from(b'0'+*v as u8)).collect::<String>());
+                }
+                println!("verified_sudoku={status:?} witnesses={}",witnesses.len());
+            }else{
+                let read=|i:usize|->Result<u64,String>{args.get(i).map_or(Ok(0),|v|v.parse().map_err(|_|"invalid acquisition budget".into()))};
+                let r=solve_certified_banded(3,&clues,budget,read(3)?,read(4)?).map_err(|e|format!("{e:?}"))?;
+                let Some(p)=r.proof else{
+                    assert_eq!(r.status,Status::BudgetExhausted);return Err("sudoku certificate unresolved".into());
+                };
+                let wire=p.encode().ok_or("proof wire cap")?;
+                eprintln!("producer_sudoku={:?} work={:?} wire_bytes={}",r.status,r.work,wire.len());
+                std::io::stdout().lock().write_all(&wire).map_err(|e|e.to_string())?;
+            }
+        }
+        "chess-proof"=>{
+            use sl_game_kernel::{chess_geometry::GeometryChess,dag::verify_value};
+            let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
+            if depth>12{return Err("depth must be <=12".into());}
+            let steps:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid steps")?;
+            let proof_nodes:usize=args.get(3).ok_or(usage)?.parse().map_err(|_|"invalid proof budget")?;
+            let state=if args.len()>4{HistoryChess::from_fen(&args[4..].join(" "))?}else{HistoryChess::start()};
+            let state=GeometryChess::new(state);
+            let mut d=Dag::with_resources(state.clone(),depth,limits,resources)?;
+            d.configure_scratch(scratch);d.configure_proof_order(proof_scans);d.refine(steps);
+            let graph=d.audit_graph(proof_nodes)?;
+            println!("graph_audit={graph:?} bounds={:?} stop={:?}",d.bounds(),d.last_stop());
+            if let Some(p)=d.value_proof(proof_nodes){
+                if !verify_value(&state,depth,&p,proof_nodes){return Err("signed proof replay refused".into());}
+                println!("verified_chess_value={} depth={depth}",p.value);
+            }else{println!("chess_proof=unresolved");}
         }
         "sudoku"=>{
             let digits=args.get(1).ok_or(usage)?.as_bytes();
