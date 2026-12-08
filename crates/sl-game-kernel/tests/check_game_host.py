@@ -88,4 +88,13 @@ run("go-geometry-model",[sys.executable,root/"tests/check_go_p0_geometry_model.p
 run("go-heat-model",[sys.executable,root/"tests/check_go_heat_model.py"])
 run("go-raster-model",[sys.executable,root/"tests/check_go_raster_model.py"])
 run("go-transition-model",[sys.executable,root/"tests/check_go_transition_model.py"])
+run("go-first-event-model",[sys.executable,root/"tests/check_go_first_event_model.py"])
+life_log=[]
+for p in range(49):
+    if p in (8,9,11,12):continue
+    if life_log:life_log.append("pass")
+    life_log.append(str(p))
+life=run("go-life-proof",[bin,"go-proof","life-quotient","7","0","12","1","0"]+life_log)
+assert life[:5]==b"DGP1\x02" and b"verified_capture=0" in run("go-life-replay",[bin,"verify-go-proof"],life)
+run("go-life-legacy-tag-rejection",[bin,"verify-go-proof"],life[:4]+b"\x01"+life[5:],expect_failure=True)
 print(json.dumps({"status":"PASS_GAME_HOST","gpu_executed":False,"raster_fixture":str(out),"go_raster_fixtures":go_out}))
