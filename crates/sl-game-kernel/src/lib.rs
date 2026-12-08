@@ -3,6 +3,7 @@
 pub mod chess_adapter;
 pub mod chess_geometry;
 pub mod mate_reach;
+pub mod dead_board;
 pub mod uci;
 pub mod sudoku;
 pub mod frontier;
