@@ -36,7 +36,7 @@ impl<G:MemoGame> ValueMemo<G>{
         (value,stats)
     }
     fn visit(&mut self,s:&G,depth:u16,budget:u64,m:&mut Stats)->Interval{
-        if m.probes>=budget{m.deferred+=1;return Interval::unknown(s.score_limit());}
+        if m.probes>=budget{m.deferred+=1;return s.score_range();}
         m.probes+=1;
         let k=(s.value_key(),depth);
         if let Some(v)=self.values.get(&k){m.hits+=1;return Interval::exact(*v);}
@@ -46,7 +46,7 @@ impl<G:MemoGame> ValueMemo<G>{
             let mut out=None::<Interval>;
             let max=s.maximizing();let moves=s.moves();m.generated+=moves.len() as u64;
             for action in moves{
-                let b=if m.probes>=budget{m.deferred+=1;Interval::unknown(s.score_limit())}
+                let b=if m.probes>=budget{m.deferred+=1;s.score_range()}
                     else{self.visit(&s.successor(&action),depth-1,budget,m)};
                 out=Some(match out{None=>b,Some(a)=>a.join(b,max)});
             }
