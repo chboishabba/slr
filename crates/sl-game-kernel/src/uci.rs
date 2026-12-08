@@ -45,16 +45,21 @@ fn position(words:&[&str])->Result<HistoryChess,String>{
     Ok(s)
 }
 fn line(s:&str){let mut out=io::stdout().lock();let _=writeln!(out,"{s}");let _=out.flush();}
-fn search(state:HistoryChess,g:Go,cancel:Arc<AtomicBool>,limits:Limits,resources:ResourceConfig,scratch:usize,proof_scans:usize){
+fn search(state:HistoryChess,g:Go,cancel:Arc<AtomicBool>,limits:Limits,resources:ResourceConfig,scratch:usize,proof_scans:usize,retained:Option<Dag<GeometryChess>>)->Option<Dag<GeometryChess>>{
     let max=state.maximizing();let source=GeometryChess::new(state);
     // Fallback is legal, never advertised as a certified minimax decision.
     let mut best=source.moves().into_iter().find_map(|m|if let Action::Move(m)=m{Some(m)}else{None});
-    if best.is_none(){line("bestmove 0000");return;}
-    let mut d=match Dag::with_resources(source.clone(),1,limits,resources){
-        Ok(d)=>d,Err(e)=>{line(&format!("info string resource refusal: {e}"));line(&format!("bestmove {}",best.unwrap()));return;}
+    if best.is_none(){line("bestmove 0000");return retained;}
+    let start=Instant::now();
+    let mut d=match retained{
+        Some(d)=>d,
+        None=>match Dag::with_resources(source.clone(),1,limits,resources){
+            Ok(d)=>d,Err(e)=>{line(&format!("info string resource refusal: {e}"));line(&format!("bestmove {}",best.unwrap()));return None;}
+        }
     };
-    d.configure_scratch(scratch);d.configure_proof_order(proof_scans);let start=Instant::now();
-    let done=|d:&Dag<GeometryChess>|cancel.load(Ordering::Acquire)||d.meter().steps>=g.steps||
+    d.configure_scratch(scratch);d.configure_proof_order(proof_scans);
+    let start_steps=d.meter().steps;let start_reuse=d.meter().reused;
+    let done=|d:&Dag<GeometryChess>|cancel.load(Ordering::Acquire)||d.meter().steps.saturating_sub(start_steps)>=g.steps||
         g.time.is_some_and(|t|start.elapsed()>=t);
     for depth in 1..=g.depth{
         if done(&d){break;}
@@ -76,7 +81,7 @@ fn search(state:HistoryChess,g:Go,cancel:Arc<AtomicBool>,limits:Limits,resources
         line(&format!("info string depth {depth} interval [{lo},{hi}] stop {stop:?} certified {certified:?}"));
         // Mate distance is not available, so never encode terminal magnitude as mate count.
         if v.is_exact()&&v.lower().abs()<LIMIT&&matches!(certified,Some(Action::Move(_))){
-            line(&format!("info depth {depth} nodes {} time {} score cp {lo}",d.meter().steps,start.elapsed().as_millis()));
+            line(&format!("info depth {depth} nodes {} time {} score cp {lo}",d.meter().steps.saturating_sub(start_steps),start.elapsed().as_millis()));
         }
         if matches!(certified,Some(Action::ClaimNow|Action::ClaimByMove(_))){
             line("info string draw claim is available; UCI emits a legal board move instead");
@@ -86,43 +91,47 @@ fn search(state:HistoryChess,g:Go,cancel:Arc<AtomicBool>,limits:Limits,resources
     if g.infinite&&!cancel.load(Ordering::Acquire){
         while !cancel.load(Ordering::Acquire){thread::sleep(Duration::from_millis(5));}
     }
-    line(&format!("bestmove {}",best.unwrap()));
+    line(&format!("info string retained_nodes {} reused_this_search {} steps_this_search {}",d.resident_nodes(),d.meter().reused.saturating_sub(start_reuse),d.meter().steps.saturating_sub(start_steps)));
+    line(&format!("bestmove {}",best.unwrap()));Some(d)
 }
-struct Worker{cancel:Arc<AtomicBool>,join:JoinHandle<()>}
-fn stop(worker:&mut Option<Worker>){
-    if let Some(w)=worker.take(){w.cancel.store(true,Ordering::Release);if w.join.join().is_err(){line("info string search worker failed");}}
+struct Worker{cancel:Arc<AtomicBool>,join:JoinHandle<Option<Dag<GeometryChess>>>}
+fn stop(worker:&mut Option<Worker>,retained:&mut Option<Dag<GeometryChess>>){
+    if let Some(w)=worker.take(){
+        w.cancel.store(true,Ordering::Release);
+        match w.join.join(){Ok(d)=>*retained=d,Err(_)=>{*retained=None;line("info string search worker failed");}}
+    }
 }
 pub fn run(limits:Limits,mut resources:ResourceConfig,scratch:usize,proof_scans:usize)->Result<(),String>{
-    let mut state=HistoryChess::start();let mut worker=None;
+    let mut state=HistoryChess::start();let mut worker=None;let mut retained=None;
     for input in io::stdin().lock().lines(){
-        let input=input.map_err(|e|e.to_string())?;let words:Vec<_>=input.split_whitespace().collect();
+        let input=match input{Ok(s)=>s,Err(e)=>{stop(&mut worker,&mut retained);return Err(e.to_string());}};let words:Vec<_>=input.split_whitespace().collect();
         match words.first().copied(){
             Some("uci")=>{line("id name DASHI Geometry");line("id author DASHI");line("option name Hash type spin default 256 min 1 max 4096");line("uciok");}
             Some("isready")=>line("readyok"),
             Some("setoption")=>{
                 if let ["setoption","name","Hash","value",n]=words.as_slice(){
                     if let Ok(n)=n.parse::<usize>(){if (1..=4096).contains(&n){
-                        stop(&mut worker);resources.payload_cap=n*1024*1024;continue;
+                        stop(&mut worker,&mut retained);resources.payload_cap=n*1024*1024;retained=None;continue;
                     }}
                 }
                 line("info string unsupported option or value");
             }
-            Some("ucinewgame")=>{stop(&mut worker);state=HistoryChess::start();}
-            Some("position")=>{stop(&mut worker);match position(&words[1..]){
+            Some("ucinewgame")=>{stop(&mut worker,&mut retained);state=HistoryChess::start();retained=None;}
+            Some("position")=>{stop(&mut worker,&mut retained);match position(&words[1..]){
                 Ok(s)=>state=s,Err(e)=>line(&format!("info string position refused: {e}")),
             }}
-            Some("go")=>{stop(&mut worker);match parse_go(&words[1..],state.maximizing()){
-                Ok(g)=>{let cancel=Arc::new(AtomicBool::new(false));let c=cancel.clone();let s=state.clone();
-                    worker=Some(Worker{cancel,join:thread::spawn(move||search(s,g,c,limits,resources,scratch,proof_scans))});}
+            Some("go")=>{stop(&mut worker,&mut retained);match parse_go(&words[1..],state.maximizing()){
+                Ok(g)=>{let cancel=Arc::new(AtomicBool::new(false));let c=cancel.clone();let s=state.clone();let old=retained.take();
+                    worker=Some(Worker{cancel,join:thread::spawn(move||search(s,g,c,limits,resources,scratch,proof_scans,old))});}
                 Err(e)=>line(&format!("info string go refused: {e}")),
             }}
-            Some("stop")=>stop(&mut worker),
-            Some("quit")=>{stop(&mut worker);return Ok(());}
+            Some("stop")=>stop(&mut worker,&mut retained),
+            Some("quit")=>{stop(&mut worker,&mut retained);return Ok(());}
             Some(_)=>line("info string unsupported command"),
             None=>{},
         }
     }
-    stop(&mut worker);Ok(())
+    stop(&mut worker,&mut retained);Ok(())
 }
 #[cfg(test)]
 mod tests{
