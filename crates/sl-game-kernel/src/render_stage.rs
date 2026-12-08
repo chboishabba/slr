@@ -4,11 +4,11 @@
 use std::{collections::BTreeMap,io::{self,Write}};
 use crate::{dag::{Dag,DagGame},frame::{Frame,Delta}};
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
-pub struct Ticket(u64);
-impl Ticket{pub fn id(self)->u64{self.0}}
-#[derive(Default)]
+pub struct Ticket{owner:u64,id:u64}
+impl Ticket{pub fn id(self)->u64{self.id}}
+static NEXT_OWNER:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
 pub struct Staging{
-    next:u64,pending:BTreeMap<Ticket,Vec<u8>>,bytes:usize,base_reserve:usize,
+    owner:u64,next:u64,pending:BTreeMap<Ticket,Vec<u8>>,bytes:usize,base_reserve:usize,
 }
 struct Bounded<'a>{dst:&'a mut Vec<u8>,limit:usize}
 impl Write for Bounded<'_>{
@@ -19,13 +19,17 @@ impl Write for Bounded<'_>{
     fn flush(&mut self)->io::Result<()>{Ok(())}
 }
 impl Staging{
-    pub fn new(base_reserve:usize)->Self{Self{base_reserve,..Self::default()}}
+    pub fn new(base_reserve:usize)->Self{
+        use std::sync::atomic::Ordering::Relaxed;
+        let owner=NEXT_OWNER.fetch_update(Relaxed,Relaxed,|n|n.checked_add(1)).expect("staging owner exhausted");
+        Self{owner,next:0,pending:BTreeMap::new(),bytes:0,base_reserve}
+    }
     pub fn pending_bytes(&self)->usize{self.bytes}
     pub fn pending_count(&self)->usize{self.pending.len()}
     pub fn bytes(&self,t:Ticket)->Option<&[u8]>{self.pending.get(&t).map(Vec::as_slice)}
     fn stage<G:DagGame>(&mut self,dag:&mut Dag<G>,len:usize,
         encode:impl FnOnce(&mut Bounded<'_>)->io::Result<()>)->Result<Ticket,String>{
-        let id=Ticket(self.next);let next=self.next.checked_add(1).ok_or("ticket overflow")?;
+        let id=Ticket{owner:self.owner,id:self.next};let next=self.next.checked_add(1).ok_or("ticket overflow")?;
         let previous=self.base_reserve.checked_add(self.bytes).ok_or("reservation overflow")?;
         if dag.payload().reserved!=previous{return Err("external reservation owner mismatch".into());}
         let proposed=previous.checked_add(len).ok_or("reservation overflow")?;
