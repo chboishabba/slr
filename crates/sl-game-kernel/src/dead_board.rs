@@ -7,6 +7,13 @@ use crate::history::{PositionKey,position_key};
 use std::collections::{HashMap,HashSet};
 pub struct Closure{boards:Vec<Board>}
 impl Closure{pub fn len(&self)->usize{self.boards.len()} pub fn is_empty(&self)->bool{self.boards.is_empty()}}
+/// Unforgeable in safe external Rust: constructor checks actual closure.
+#[derive(Clone,Debug)]
+pub struct DeadReceipt{key:PositionKey}
+impl DeadReceipt{pub(crate) fn admits(&self,b:&Board)->bool{self.key==position_key(b)}}
+pub fn receive_dead(start:&Board,c:&Closure)->Option<DeadReceipt>{
+    verify_dead(start,c).then(||DeadReceipt{key:position_key(start)})
+}
 pub enum Outcome{MatePossible(Vec<ChessMove>),Dead(Closure),Budget,Residency}
 #[derive(Debug,Default)]
 pub struct Work{pub expanded:u64,pub generated:u64,pub resident:usize}
@@ -59,6 +66,16 @@ pub fn decide(start:Board,budget:u64,cap:usize)->(Outcome,Work){
 mod tests{
     use super::*;
     use std::str::FromStr;
+    #[test]fn locked_pawns_not_material_only(){
+        let s=Board::from_str("4k3/8/8/p1p1p1p1/PpPpPpPp/1P1P1P1P/8/4K3 w - - 0 1").unwrap();
+        let (result,w)=decide(s,2000,2000);
+        match result{
+            Outcome::Dead(c)=>{assert_eq!(c.len(),768);assert_eq!(w.generated,3808);
+                let receipt=receive_dead(&s,&c).unwrap();assert!(receipt.admits(&s));
+                assert!(!receipt.admits(&Board::default()));}
+            _=>panic!("locked pawn closure unresolved")
+        }
+    }
     #[test]fn closure_mate_and_budget(){
         let s=Board::from_str("4k3/8/8/8/8/8/8/4K3 w - - 0 1").unwrap();
         assert!(matches!(decide(s,0,100).0,Outcome::Budget));
