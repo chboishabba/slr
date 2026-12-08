@@ -10,7 +10,7 @@ fn main()->Result<(),String>{
     #[cfg(feature="allocation-telemetry")]
     let _allocator_report=alloc_meter::Report(std::env::var("DASHI_GAME_ALLOC_TELEMETRY").as_deref()==Ok("1"));
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="go-proof MODE SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...] | verify-go-proof | gtp DEPTH STEPS | uci | mate-reach BUDGET FEN | dead-board BUDGET FEN | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | go-tile-stream SIZE KOMI2 [POINT|pass|undo ...] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-certified 81_DIGITS VISITS [CONDITIONAL BAND] | verify-sudoku 81_DIGITS VISITS | sudoku-reference 81_DIGITS STEPS | chess-proof DEPTH STEPS PROOF_NODES [FEN] | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient|go-capture-envelope SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
+    let usage="go-proof MODE SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...] | verify-go-proof | gtp DEPTH STEPS | uci | mate-reach BUDGET FEN | dead-board BUDGET FEN | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | go-tile-stream SIZE KOMI2 [POINT|pass|undo ...] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-certified 81_DIGITS VISITS [CONDITIONAL BAND] | verify-sudoku 81_DIGITS VISITS | sudoku-reference 81_DIGITS STEPS | chess-proof DEPTH STEPS PROOF_NODES [FEN] | export-chess-proof DEPTH STEPS [startpos|fen ... moves ...] | verify-chess-proof DEPTH PROOF_NODES [startpos|fen ... moves ...] | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient|go-capture-envelope SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     fn cap(name:&str,default:usize)->Result<usize,String>{
         match std::env::var(name){
@@ -366,6 +366,24 @@ fn main()->Result<(),String>{
                 let wire=p.encode().ok_or("proof wire cap")?;
                 eprintln!("producer_sudoku={:?} work={:?} wire_bytes={}",r.status,r.work,wire.len());
                 std::io::stdout().lock().write_all(&wire).map_err(|e|e.to_string())?;
+            }
+        }
+        "export-chess-proof"|"verify-chess-proof"=>{
+            use sl_game_kernel::{chess_proof,uci,chess_geometry::GeometryChess};
+            let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
+            if depth>chess_proof::MAX_DEPTH{return Err("proof depth cap".into());}
+            let budget:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
+            let words:Vec<_>=args[3..].iter().map(String::as_str).collect();
+            let state=if words.is_empty(){HistoryChess::start()}else{uci::position(&words)?};
+            if cmd=="verify-chess-proof"{
+                let v=chess_proof::receive(&mut std::io::stdin().lock(),&state,depth,usize::try_from(budget).unwrap_or(usize::MAX)).map_err(|e|e.to_string())?;
+                println!("verified_chess_value={v} depth={depth}");
+            }else{
+                let mut d=Dag::with_resources(GeometryChess::new(state.clone()),depth,limits,resources)?;
+                d.configure_scratch(scratch);d.configure_proof_order(proof_scans);d.refine(budget);
+                let p=d.value_proof(chess_proof::MAX_NODES).ok_or("concrete chess proof unresolved")?;
+                chess_proof::write(&mut std::io::stdout().lock(),&state,depth,&p).map_err(|e|e.to_string())?;
+                eprintln!("producer_chess_value={} depth={depth}",p.value);
             }
         }
         "chess-proof"=>{
