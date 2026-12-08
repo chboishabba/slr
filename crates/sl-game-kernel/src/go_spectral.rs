@@ -53,15 +53,27 @@ impl StrategicGo{
     pub fn field(&self)->&[i64]{&self.field[..self.state.size()*self.state.size()]}
     pub fn denominator(&self)->i64{SCALE}
     pub fn rebase(&self,state:Go)->Self{Self::with_kernel(state,self.kernel.clone())}
-    pub fn try_play(&self,m:Move)->Result<Self,Error>{
-        let mut next=self.clone();let receipt=next.state.play(m)?;
-        for p in receipt.changed_points(){
-            let d=sign(next.state.at(p))-sign(self.state.at(p));
-            for &(q,w) in &self.kernel.columns[p]{next.field[q]+=d*w;}
+    /// Transport the field to an admitted rule successor (including undo).
+    /// The complete signed dirty inventory is independently compared with
+    /// the actual old/new cells before the sparse operator is applied.
+    pub(crate) fn transport_to(&self,state:Go,changed:&[usize])->Result<Self,&'static str>{
+        let n=self.state.size();
+        if state.size()!=n||state.komi2()!=self.state.komi2(){return Err("Go spectral identity mismatch");}
+        let actual:Vec<_>=(0..n*n).filter(|&p|self.state.at(p)!=state.at(p)).collect();
+        if actual!=changed{return Err("incomplete or noncanonical Go signed delta");}
+        let mut field=self.field;
+        for &p in changed{
+            let d=sign(state.at(p))-sign(self.state.at(p));
+            for &(q,w) in &self.kernel.columns[p]{field[q]+=d*w;}
         }
-        debug_assert_eq!(next.field(),dense(next.state.size(),(0..next.state.size()*next.state.size())
-            .map(|p|sign(next.state.at(p))).collect()).as_slice());
+        let next=Self{state,field,kernel:self.kernel.clone()};
+        debug_assert_eq!(next.field(),dense(n,(0..n*n).map(|p|sign(next.state.at(p))).collect()).as_slice());
         Ok(next)
+    }
+    pub fn try_play(&self,m:Move)->Result<Self,Error>{
+        let mut state=self.state.clone();let receipt=state.play(m)?;
+        // A legal native receipt supplies exactly the signed cell support.
+        Ok(self.transport_to(state,&receipt.changed_points()).expect("native signed delta"))
     }
     /// Explicit bounded heuristic: stones contribute +/-2 half-points;
     /// empty points contribute clipped signed heat, not ownership.
