@@ -1,7 +1,7 @@
 //! dashiRTX: conservative primary-ray support and persistent observer.
 //! Integer predicates, floating output depth. No shadows, indirect transport,
 //! camera rotation or physical GPU admission. Dense comparator is not runtime input.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 
 const MAX: i64 = 1_000_000;
 const TILE: usize = 8;
@@ -46,7 +46,7 @@ impl Scene {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {pub id:u32, pub axial_depth:f64, pub rgb:[u8;3]}
-type Pixel=Option<Hit>;
+pub type Pixel=Option<Hit>;
 fn dot(a:[i128;3],b:[i128;3])->i128 { (0..3).map(|i|a[i]*b[i]).sum() }
 fn intersect(c:Camera,x:usize,y:usize,s:Sphere)->Pixel {
     let d=c.ray(x,y);let p=s.relative(c);
@@ -94,9 +94,12 @@ fn support(c:Camera,r:Rect,s:Sphere)->bool {
 pub struct Work {
     pub scene_records:u64,pub nodes:u64,pub support_tests:u64,
     pub ray_tests:u64,pub pixel_writes:u64,pub dirty_leaves:u64,
+    pub winner_reuses:u64,pub winner_reacquisitions:u64,
 }
 fn nearest(c:Camera,x:usize,y:usize,ss:&[&Sphere],w:&mut Work)->Pixel{
-    let mut best:Pixel=None;
+    extend_nearest(c,x,y,ss,None,w)
+}
+fn extend_nearest(c:Camera,x:usize,y:usize,ss:&[&Sphere],mut best:Pixel,w:&mut Work)->Pixel{
     for &s in ss {
         w.ray_tests+=1;
         if let Some(h)=intersect(c,x,y,*s) {
@@ -109,18 +112,37 @@ fn nearest(c:Camera,x:usize,y:usize,ss:&[&Sphere],w:&mut Work)->Pixel{
 fn filtered<'a>(c:Camera,r:Rect,ss:&[&'a Sphere],w:&mut Work)->Vec<&'a Sphere>{
     ss.iter().copied().filter(|s|{w.support_tests+=1;support(c,r,**s)}).collect()
 }
-fn render(c:Camera,r:Rect,all:&[&Sphere],dirty:&[&Sphere],full:bool,pixels:&mut[Pixel],w:&mut Work){
+struct Changes<'a>{scene:&'a Scene,geometry:BTreeSet<u32>}
+fn render(c:Camera,r:Rect,all:&[&Sphere],dirty:&[&Sphere],change:Option<&Changes<'_>>,pixels:&mut[Pixel],w:&mut Work){
     w.nodes+=1;
-    let changed=if full{Vec::new()}else{filtered(c,r,dirty,w)};
-    if !full && changed.is_empty(){return;}
+    let changed=if change.is_none(){Vec::new()}else{filtered(c,r,dirty,w)};
+    if change.is_some() && changed.is_empty(){return;}
     let candidates=filtered(c,r,all,w);
     if candidates.is_empty() || r.leaf(){
         w.dirty_leaves+=1;
+        let new_geometry:Vec<_>=change.map_or_else(Vec::new,|d|candidates.iter().copied()
+            .filter(|s|d.geometry.contains(&s.id)).collect());
         for y in r.y0..r.y1 {for x in r.x0..r.x1 {
-            pixels[y*c.width+x]=nearest(c,x,y,&candidates,w);w.pixel_writes+=1;
+            let i=y*c.width+x;
+            let value=match change{
+                Some(d) if !pixels[i].is_some_and(|h|d.geometry.contains(&h.id))=>{
+                    // The old winner minimizes all old geometry. If it survives
+                    // unchanged, it also minimizes the unchanged subset.
+                    // Only newly inserted/moved geometry can beat it.
+                    // Material changes cannot affect the primary winner.
+                    let seed=pixels[i].map(|mut h|{
+                        h.rgb=d.scene.0[&h.id].rgb;h
+                    });
+                    w.winner_reuses+=1;
+                    extend_nearest(c,x,y,&new_geometry,seed,w)
+                }
+                Some(_)=>{w.winner_reacquisitions+=1;nearest(c,x,y,&candidates,w)}
+                None=>nearest(c,x,y,&candidates,w),
+            };
+            pixels[i]=value;w.pixel_writes+=1;
         }}
     }else{
-        for child in r.children(){render(c,child,&candidates,&changed,full,pixels,w);}
+        for child in r.children(){render(c,child,&candidates,&changed,change,pixels,w);}
     }
 }
 /// Scene ownership is local. Update compares complete old/new records rather
@@ -134,7 +156,7 @@ impl Frame{
         pixels.resize(n,None);
         let mut w=Work{scene_records:scene.0.len() as u64,..Work::default()};
         let all:Vec<_>=scene.0.values().collect();
-        render(camera,Rect::full(camera),&all,&[],true,&mut pixels,&mut w);
+        render(camera,Rect::full(camera),&all,&[],None,&mut pixels,&mut w);
         Ok((Self{camera,scene,pixels},w))
     }
     pub fn pixels(&self)->&[Pixel]{&self.pixels}
@@ -145,13 +167,23 @@ impl Frame{
         let mut w=Work{scene_records:(self.scene.0.len()+scene.0.len()) as u64,..Work::default()};
         let full=self.camera!=camera;
         let mut dirty=Vec::new();
+        let mut geometry=BTreeSet::new();
+        let same_geometry=|a:&Sphere,b:Option<&Sphere>|
+            b.is_some_and(|b|a.center==b.center && a.radius==b.radius);
         if !full {
-            for (id,s) in &self.scene.0 {if scene.0.get(id)!=Some(s){dirty.push(s);}}
-            for (id,s) in &scene.0 {if self.scene.0.get(id)!=Some(s){dirty.push(s);}}
+            for (id,s) in &self.scene.0 {
+                if scene.0.get(id)!=Some(s){dirty.push(s);}
+                if !same_geometry(s,scene.0.get(id)){geometry.insert(*id);}
+            }
+            for (id,s) in &scene.0 {
+                if self.scene.0.get(id)!=Some(s){dirty.push(s);}
+                if !same_geometry(s,self.scene.0.get(id)){geometry.insert(*id);}
+            }
         }
         if full || !dirty.is_empty(){
             let all:Vec<_>=scene.0.values().collect();
-            render(camera,Rect::full(camera),&all,&dirty,full,&mut self.pixels,&mut w);
+            let change=Changes{scene:&scene,geometry};
+            render(camera,Rect::full(camera),&all,&dirty,(!full).then_some(&change),&mut self.pixels,&mut w);
         }
         self.camera=camera;self.scene=scene;Ok(w)
     }
@@ -202,6 +234,19 @@ mod tests{
             s=Scene::new(ss).unwrap();f.update(c,s.clone()).unwrap();assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
         }
         c.origin[0]=3;f.update(c,s.clone()).unwrap();assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
+    }
+    #[test]fn recolour_never_retraces_and_new_occluder_competes(){
+        let c=cam();let back=sphere(1,0,0,80,24);
+        let mut front=sphere(2,0,0,30,3);
+        let(mut f,_)=Frame::new(c,Scene::new([back]).unwrap()).unwrap();
+        let s=Scene::new([back,front]).unwrap();let w=f.update(c,s.clone()).unwrap();
+        assert_eq!(w.winner_reacquisitions,0);assert!(w.winner_reuses>0);
+        assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
+        front.rgb=[0,255,0];let s=Scene::new([back,front]).unwrap();
+        let w=f.update(c,s.clone()).unwrap();assert_eq!(w.ray_tests,0);
+        assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
+        let s=Scene::new([back]).unwrap();let w=f.update(c,s.clone()).unwrap();
+        assert!(w.winner_reacquisitions>0);assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
     }
     #[test]fn finite_root_and_axial_depth(){
         let c=cam();let s=sphere(3,0,0,10,2);
