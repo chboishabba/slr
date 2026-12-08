@@ -70,4 +70,5 @@ for n in (3,9,19):
 run("go-geometry-model",[sys.executable,root/"tests/check_go_p0_geometry_model.py"])
 run("go-heat-model",[sys.executable,root/"tests/check_go_heat_model.py"])
 run("go-raster-model",[sys.executable,root/"tests/check_go_raster_model.py"])
+run("go-transition-model",[sys.executable,root/"tests/check_go_transition_model.py"])
 print(json.dumps({"status":"PASS_GAME_HOST","gpu_executed":False,"raster_fixture":str(out),"go_raster_fixtures":go_out}))
