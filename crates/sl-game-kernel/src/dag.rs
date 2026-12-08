@@ -398,6 +398,7 @@ impl<G:DagGame> Dag<G>{
     /// stand in for a missing proof. The caller must use a binary 0/1 game.
     pub fn binary_proof(&self,budget:usize)->Option<(i32,BinaryProof<G::Move>)>{
         let b=self.bounds();let v=b.lower();
+        if self.root_state().score_range()!=Interval::BINARY{return None;}
         if !b.is_exact()||!(0..=1).contains(&v){return None;}
         let mut left=budget;
         Some((v,self.binary_at(self.root,v,&mut left)?))
@@ -452,7 +453,144 @@ where G::Move:Eq{
             _=>false
         }
     }
-    let mut left=budget;(0..=1).contains(&v)&&walk(s,depth,v,proof,&mut left)
+    let mut left=budget;s.score_range()==Interval::BINARY&&(0..=1).contains(&v)&&walk(s,depth,v,proof,&mut left)
+}
+/// Signed threshold certificate uses the existing quantified tree shape.
+/// A Leaf may also be discharged by the declared uniform score range.
+/// True proves V >= threshold, false proves V < threshold.
+pub struct ValueProof<M>{pub value:i32,pub lower:BinaryProof<M>,pub upper:BinaryProof<M>}
+fn threshold_known(b:Interval,t:i32,truth:bool)->bool{
+    if truth{b.lower()>=t}else{b.upper()<t}
+}
+impl<G:DagGame> Dag<G>{
+    pub fn threshold_proof(&self,t:i32,truth:bool,budget:usize)->Option<BinaryProof<G::Move>>{
+        let mut left=budget;self.threshold_at(self.root,t,truth,&mut left,0)
+    }
+    pub fn value_proof(&self,budget:usize)->Option<ValueProof<G::Move>>{
+        let b=self.bounds();if !b.is_exact(){return None;}
+        let v=b.lower();let mut left=budget;
+        let lower=self.threshold_at(self.root,v,true,&mut left,0)?;
+        let upper=self.threshold_at(self.root,v.checked_add(1)?,false,&mut left,0)?;
+        Some(ValueProof{value:v,lower,upper})
+    }
+    fn threshold_at(&self,id:Id,t:i32,truth:bool,left:&mut usize,level:usize)->Option<BinaryProof<G::Move>>{
+        if level>256{return None;}
+        *left=left.checked_sub(1)?;
+        let n=self.n(id);
+        if !threshold_known(n.bounds,t,truth){return None;}
+        if let Some(v)=n.state.terminal().or_else(||(n.depth==0).then(||n.state.evaluate())){
+            return ((v>=t)==truth).then_some(BinaryProof::Leaf);
+        }
+        if threshold_known(n.state.score_range(),t,truth){return Some(BinaryProof::Leaf);}
+        let es=n.children.as_ref()?;
+        if n.state.maximizing()==truth{
+            for e in es{
+                if !threshold_known(self.edge_bounds(e),t,truth){continue;}
+                if let Some(c)=e.child{
+                    if let Some(p)=self.threshold_at(c,t,truth,left,level+1){
+                        return Some(BinaryProof::Exists(e.action.clone(),Box::new(p)));
+                    }
+                }
+            }
+            None
+        }else{
+            if es.len()>*left{return None;}
+            let mut all=Vec::with_capacity(es.len());
+            for e in es{all.push((e.action.clone(),self.threshold_at(e.child?,t,truth,left,level+1)?));}
+            Some(BinaryProof::All(all))
+        }
+    }
+}
+fn verify_threshold_at<G:Game>(s:&G,d:u16,t:i32,truth:bool,p:&BinaryProof<G::Move>,left:&mut usize,level:usize)->bool
+where G::Move:Eq{
+    if level>256{return false;}
+    let Some(n)=left.checked_sub(1)else{return false;};*left=n;
+    if let Some(v)=s.terminal().or_else(||(d==0).then(||s.evaluate())){
+        return (v>=t)==truth&&matches!(p,BinaryProof::Leaf);
+    }
+    if matches!(p,BinaryProof::Leaf){return threshold_known(s.score_range(),t,truth);}
+    let moves=s.moves();if moves.is_empty(){return false;}
+    match p{
+        BinaryProof::Exists(m,q) if s.maximizing()==truth=>
+            moves.contains(m)&&verify_threshold_at(&s.successor(m),d-1,t,truth,q,left,level+1),
+        BinaryProof::All(es) if s.maximizing()!=truth=>
+            es.len()==moves.len()&&moves.iter().all(|m|{
+                let mut found=es.iter().filter(|(a,_)|a==m);
+                let Some((_,q))=found.next()else{return false;};
+                found.next().is_none()&&verify_threshold_at(&s.successor(m),d-1,t,truth,q,left,level+1)
+            }),
+        _=>false
+    }
+}
+pub fn verify_threshold<G:Game>(s:&G,d:u16,t:i32,truth:bool,p:&BinaryProof<G::Move>,budget:usize)->bool
+where G::Move:Eq{
+    let mut left=budget;verify_threshold_at(s,d,t,truth,p,&mut left,0)
+}
+pub fn verify_value<G:Game>(s:&G,d:u16,p:&ValueProof<G::Move>,budget:usize)->bool
+where G::Move:Eq{
+    let Some(t)=p.value.checked_add(1)else{return false;};
+    let mut left=budget;
+    verify_threshold_at(s,d,p.value,true,&p.lower,&mut left,0)&&
+        verify_threshold_at(s,d,t,false,&p.upper,&mut left,0)
+}
+/// Diagnostic, not a certificate: detached exact values are counted but
+/// cannot be semantically replayed from the resident graph alone.
+#[derive(Debug,Default,PartialEq,Eq)]
+pub struct GraphAudit{pub nodes:usize,pub edges:usize,pub attached:usize,pub detached_exact:usize,pub transition_checks:usize}
+impl<G:DagGame> Dag<G> where G::Move:Eq{
+    pub fn audit_graph(&self,max_checks:usize)->Result<GraphAudit,&'static str>{
+        let mut a=GraphAudit::default();
+        let mut incoming:Vec<Vec<Id>>=vec![vec![];self.nodes.len()];
+        let mut free=vec![false;self.nodes.len()];
+        for &id in &self.free{
+            if id>=free.len()||free[id]||self.nodes[id].is_some(){return Err("invalid free slot");}
+            free[id]=true;
+        }
+        if self.nodes.get(self.root).and_then(Option::as_ref).is_none(){return Err("missing root");}
+        for (id,slot) in self.nodes.iter().enumerate(){
+            let Some(n)=slot else{if !free[id]{return Err("unregistered hole");}continue;};
+            a.nodes+=1;
+            if self.index.get(&(n.state.action_key(),n.depth))!=Some(&id){return Err("index mismatch");}
+            let range=n.state.score_range();
+            if n.bounds.lower()<range.lower()||n.bounds.upper()>range.upper(){return Err("range mismatch");}
+            if n.state.query_horizon().is_some_and(|h|h!=n.depth){return Err("horizon mismatch");}
+            let terminal=n.state.terminal().or_else(||(n.depth==0).then(||n.state.evaluate()));
+            if let Some(es)=&n.children{
+                if terminal.is_some()||es.is_empty(){return Err("invalid expansion");}
+                let moves=n.state.moves();
+                if moves.len()!=es.len()||moves.iter().any(|m|es.iter().filter(|e|&e.action==m).count()!=1){
+                    return Err("action coverage mismatch");
+                }
+                a.edges+=es.len();
+                let mut aggregate:Option<Interval>=None;
+                for e in es{
+                    if let Some(c)=e.child{
+                        let child=self.nodes.get(c).and_then(Option::as_ref).ok_or("dangling child")?;
+                        if child.depth.checked_add(1)!=Some(n.depth){return Err("child horizon mismatch");}
+                        if a.transition_checks>=max_checks{return Err("audit transition budget");}
+                        a.transition_checks+=1;
+                        if n.state.successor(&e.action).action_key()!=child.state.action_key(){
+                            return Err("interned successor mismatch");
+                        }
+                        if !incoming[c].contains(&id){incoming[c].push(id);}
+                        a.attached+=1;
+                    }else if e.retained.is_exact(){a.detached_exact+=1;}
+                    else if e.retained!=range{return Err("detached partial interval");}
+                    let b=self.edge_bounds(e);
+                    aggregate=Some(match aggregate{None=>b,Some(old)=>old.join(b,n.state.maximizing())});
+                }
+                if aggregate!=Some(n.bounds){return Err("aggregate mismatch");}
+            }else if n.bounds!=range&&terminal.map(Interval::exact)!=Some(n.bounds){
+                return Err("unexpanded value mismatch");
+            }
+        }
+        if a.nodes!=self.index.len()||a.edges!=self.edges{return Err("graph count mismatch");}
+        for (id,slot) in self.nodes.iter().enumerate(){if let Some(n)=slot{
+            let mut p=n.parents.clone();p.sort_unstable();incoming[id].sort_unstable();
+            if p!=incoming[id]{return Err("reverse incidence mismatch");}
+        }}
+        Ok(a)
+    }
 }
 /// Accounted resident allocation payload; not allocator overhead, RSS,
 /// temporary acquisition storage, or a byte admission bound.
@@ -492,6 +630,18 @@ mod tests{
         fn allocations(&self)->Vec<Allocation>{vec![]}
     fn resource_roots(&self)->Vec<&dyn ResourceNode>{vec![]}
     }
+    #[test]fn signed_value_replay_and_graph_audit(){
+        for a in -3..=3{for b in -3..=3{
+            let s=Diamond(0,a,b);let mut d=Dag::new(s,2);
+            for _ in 0..24{d.refine(1);d.audit_graph(100).unwrap();}
+            let p=d.value_proof(100).unwrap();
+            assert_eq!(p.value,a.min(b));assert!(verify_value(&s,2,&p,100));
+            assert!(!verify_value(&s,2,&p,0));
+            let forged=ValueProof{value:p.value+1,lower:p.lower,upper:p.upper};
+            assert!(!verify_value(&s,2,&forged,100));
+            assert!(d.binary_proof(100).is_none());
+        }}
+    }
     #[test]fn shared_diamond_propagates_and_reuses(){
         for a in -3..=3{for b in -3..=3{
             let root=Diamond(0,a,b);let mut d=Dag::new(root,2);
@@ -514,7 +664,7 @@ mod tests{
         assert_eq!(d.resident_edges(),2);
         assert_eq!(d.refine(100),Stop::Exact);
         assert_eq!(d.bounds(),Interval::exact(1));assert!(d.meter().evicted>0);
-        assert!(d.resident_nodes()<=4&&d.resident_edges()<=8);
+        assert!(d.resident_nodes()<=4&&d.resident_edges()<=8);d.audit_graph(100).unwrap();
         assert!(d.certified().is_some());
         // A new external root must never inherit the old query's value.
         d.reroot(Diamond(0,-2,-1),2).unwrap();
