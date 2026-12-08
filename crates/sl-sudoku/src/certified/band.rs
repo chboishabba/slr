@@ -6,18 +6,18 @@ pub type Table=BTreeMap<u128,Vec<Vec<usize>>>;
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct BandProof {pub tables:Vec<Table>}
 
-fn region(t:&Topology,q:usize,order:usize)->Option<usize>{
+pub(super) fn region(t:&Topology,q:usize,order:usize)->Option<usize>{
     let m=t.side;let m2=m*m;
     if q<2*m2{Some((q%m2)/(m*order))}
     else if q<3*m2{None}
     else{Some((q-3*m2)/(m*order))}
 }
 fn bit(t:&Topology,i:usize)->u128{1u128<<(t.cols[i][2]-2*t.side*t.side)}
-fn boundary(t:&Topology,s:&Residual)->u128{
+pub(super) fn boundary(t:&Topology,s:&Residual)->u128{
     let m2=t.side*t.side;
     (0..m2).fold(0,|a,q|if s.uncovered[2*m2+q]{a|(1u128<<q)}else{a})
 }
-fn sub(t:&Topology,s:&Residual,order:usize,b:usize)->Residual{
+pub(super) fn sub(t:&Topology,s:&Residual,order:usize,b:usize)->Residual{
     let mut u=s.uncovered.clone();
     for (q,v) in u.iter_mut().enumerate(){*v&=region(t,q,order)==Some(b);}
     let live=s.live.iter().enumerate().map(|(i,&v)|v&&region(t,t.cols[i][0],order)==Some(b)).collect();
@@ -53,7 +53,7 @@ fn enumerate(t:&Topology,s:&Residual,mask:u128,chosen:&mut Vec<usize>,
 }
 // One join traversal is shared by the count and all-support consumers.
 // Returning false stops only a consumer whose result is already complete.
-fn compatible<F>(tables:&[Table],full:u128,left:&mut u64,w:&mut Work,mut accept:F)->Option<()>
+pub(super) fn compatible<F>(tables:&[Table],full:u128,left:&mut u64,w:&mut Work,mut accept:F)->Option<()>
 where F:FnMut(&[(usize,u128)])->bool{
     if tables.iter().any(Table::is_empty){return Some(());}
     let mut order:Vec<usize>=(0..tables.len()).collect();
@@ -129,7 +129,7 @@ fn cell_enum(t:&Topology,s:&Residual,cells:&[usize],at:usize,used:&mut [bool],
     }
     Some(())
 }
-fn local_witness(t:&Topology,s:&Residual,mask:u128,v:&[usize])->bool{
+pub(super) fn local_witness(t:&Topology,s:&Residual,mask:u128,v:&[usize])->bool{
     let mut used=vec![false;t.rows.len()];let mut actual=0;
     for &i in v{
         if !s.live.get(i).copied().unwrap_or(false)||t.cols[i].iter().any(|&q|used[q]){return false;}
