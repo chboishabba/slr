@@ -62,10 +62,94 @@ pub fn decide(start:Board,budget:u64,cap:usize)->(Outcome,Work){
     // Receiver replay is separate work, explicitly invoked by the caller.
     (Outcome::Dead(closure),work)
 }
+/// DCD1 board-only certificate. A negative proof carries sorted structural
+/// keys, never untrusted Board objects. Replay constructs legal boards
+/// from the admitted start, and checks every outgoing edge is present.
+pub const MAX_CERT_STATES:usize=100_000;
+pub enum Verified{Dead(DeadReceipt),MatePossible}
+fn invalid(s:&str)->std::io::Error{std::io::Error::new(std::io::ErrorKind::InvalidData,s)}
+fn bytes<const N:usize,R:std::io::Read>(r:&mut R)->std::io::Result<[u8;N]>{let mut b=[0;N];r.read_exact(&mut b)?;Ok(b)}
+pub fn write_certificate<W:std::io::Write>(w:&mut W,start:&Board,outcome:&Outcome)->std::io::Result<()>{
+    match outcome{
+        Outcome::Dead(c) if c.len()<=MAX_CERT_STATES&&verify_dead(start,c)=>{
+            let mut keys:Vec<_>=c.boards.iter().map(position_key).collect();keys.sort_unstable();
+            w.write_all(b"DCD1")?;w.write_all(&position_key(start).0)?;w.write_all(&[0])?;
+            w.write_all(&(keys.len()as u32).to_le_bytes())?;
+            for k in keys{w.write_all(&k.0)?;}Ok(())
+        }
+        Outcome::MatePossible(line) if line.len()<=MAX_CERT_STATES&&verify_mate(start,line)=>{
+            w.write_all(b"DCD1")?;w.write_all(&position_key(start).0)?;w.write_all(&[1])?;
+            w.write_all(&(line.len()as u32).to_le_bytes())?;
+            for &m in line{w.write_all(&crate::chess_proof::encode_action(crate::history::Action::Move(m))?)?;}Ok(())
+        }
+        _=>Err(invalid("concrete board proof unavailable"))
+    }
+}
+pub fn receive_certificate<R:std::io::Read>(r:&mut R,start:&Board,mut work:usize)->std::io::Result<Verified>{
+    let root=position_key(start);
+    if bytes::<4,_>(r)?!=*b"DCD1"||bytes::<68,_>(r)?!=root.0{return Err(invalid("board proof query mismatch"));}
+    let tag=bytes::<1,_>(r)?[0];let n=u32::from_le_bytes(bytes(r)?)as usize;
+    if n>MAX_CERT_STATES||n>work{return Err(invalid("board proof cap"));}
+    work-=n;
+    let charge=|w:&mut usize|->std::io::Result<()>{*w=w.checked_sub(1).ok_or_else(||invalid("board proof work exhausted"))?;Ok(())};
+    let result=match tag{
+        0=>{
+            if n==0{return Err(invalid("empty closure"));}
+            let mut keys=Vec::new();keys.try_reserve_exact(n).map_err(|_|invalid("closure allocation refusal"))?;
+            for _ in 0..n{
+                let k=PositionKey(bytes(r)?);
+                if keys.last().is_some_and(|p|p>=&k){return Err(invalid("closure order or duplicate"));}
+                keys.push(k);
+            }
+            let root_id=keys.binary_search(&root).map_err(|_|invalid("closure missing root"))?;
+            let mut visited=vec![false;n];visited[root_id]=true;
+            let mut pending=vec![*start];let mut count=1;
+            while let Some(b)=pending.pop(){
+                charge(&mut work)?;
+                if b.status()==BoardStatus::Checkmate{return Err(invalid("closure contains mate"));}
+                for m in MoveGen::new_legal(&b){
+                    charge(&mut work)?;let next=b.make_move_new(m);let k=position_key(&next);
+                    let id=keys.binary_search(&k).map_err(|_|invalid("closure omitted legal successor"))?;
+                    if !visited[id]{visited[id]=true;count+=1;pending.push(next);}
+                }
+            }
+            if count!=n{return Err(invalid("unreachable closure member"));}
+            Verified::Dead(DeadReceipt{key:root})
+        }
+        1=>{
+            let mut b=*start;
+            for _ in 0..n{
+                let crate::history::Action::Move(m)=crate::chess_proof::decode_action(bytes(r)?)? else{return Err(invalid("claim in board proof"));};
+                let mut found=false;
+                for legal in MoveGen::new_legal(&b){charge(&mut work)?;if legal==m{found=true;break;}}
+                if !found{return Err(invalid("illegal mating line"));}
+                b=b.make_move_new(m);
+            }
+            if b.status()!=BoardStatus::Checkmate{return Err(invalid("mating line has no mate"));}
+            Verified::MatePossible
+        }
+        _=>return Err(invalid("board proof tag"))
+    };
+    let mut extra=[0];if r.read(&mut extra)?!=0{return Err(invalid("trailing board proof bytes"));}Ok(result)
+}
 #[cfg(test)]
 mod tests{
     use super::*;
     use std::str::FromStr;
+    #[test]fn portable_closed_component_and_mate_line(){
+        let s=Board::from_str("4k3/8/8/p1p1p1p1/PpPpPpPp/1P1P1P1P/8/4K3 w - - 0 1").unwrap();
+        let o=decide(s,2000,2000).0;let mut w=vec![];write_certificate(&mut w,&s,&o).unwrap();
+        let Verified::Dead(r)=receive_certificate(&mut w.as_slice(),&s,10000).unwrap()else{panic!("not dead");};
+        assert!(r.admits(&s));assert!(receive_certificate(&mut w.as_slice(),&Board::default(),10000).is_err());
+        assert!(receive_certificate(&mut w.as_slice(),&s,1).is_err());
+        assert!(receive_certificate(&mut &w[..w.len()-1],&s,10000).is_err());
+        // Remove a sorted member without leaving a malformed length.
+        let mut bad=w.clone();bad[73..77].copy_from_slice(&767u32.to_le_bytes());bad.drain(77..145);
+        assert!(receive_certificate(&mut bad.as_slice(),&s,10000).is_err());
+        let s=Board::from_str("7k/5Q2/6K1/8/8/8/8/8 w - - 0 1").unwrap();
+        let o=decide(s,1000,10000).0;let mut w=vec![];write_certificate(&mut w,&s,&o).unwrap();
+        assert!(matches!(receive_certificate(&mut w.as_slice(),&s,10000).unwrap(),Verified::MatePossible));
+    }
     #[test]fn locked_pawns_not_material_only(){
         let s=Board::from_str("4k3/8/8/p1p1p1p1/PpPpPpPp/1P1P1P1P/8/4K3 w - - 0 1").unwrap();
         let (result,w)=decide(s,2000,2000);
