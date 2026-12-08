@@ -13,3 +13,5 @@ allocation-telemetry = []
 
 [dependencies]
 chess = "=3.2.0"
+
+sl-sudoku = { path = "../sl-sudoku" }
