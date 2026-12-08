@@ -341,6 +341,22 @@ impl Go {
         if p>=self.n*self.n{return None;}
         if self.board.black.has(p){Some(Color::Black)}else if self.board.white.has(p){Some(Color::White)}else{None}
     }
+    /// Dense reference correspondence: exact support/liberty sets and the
+    /// full literal history in each of the eight common orientations.
+    pub(crate) fn audit_dense(&self,d:&crate::go_oracle::DenseGo)->bool{
+        use std::collections::BTreeSet;
+        let cells=|b:Board|(0..self.n*self.n).map(|p|if b.black.has(p){1u8}else if b.white.has(p){2}else{0}).collect::<Vec<_>>();
+        for g in 0..8{
+            let mut actual=BTreeSet::new();
+            self.history.orbit[g as usize].each(&mut |b|{actual.insert(cells(b));});
+            let expected:BTreeSet<_>=d.seen.iter().map(|b|crate::go_oracle::transformed(self.n,b,g)).collect();
+            if actual!=expected{return false;}
+        }
+        (0..self.n*self.n).all(|p|{
+            let cached=self.groups.at(p).map(|g|(g.stones.points().collect::<Vec<_>>(),g.free.points().collect::<Vec<_>>()));
+            cached==d.group_at(p)
+        })
+    }
     pub fn group_liberties(&self,p:usize)->Option<i32>{
         if p>=self.n*self.n{return None;}
         self.groups.at(p).map(|g|g.free.count())
