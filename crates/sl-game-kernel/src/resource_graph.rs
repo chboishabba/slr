@@ -21,6 +21,12 @@ impl GraphLedger{
         Ok(Self{cap,usage:Usage{reserved,peak:reserved,..Usage::default()},entries:BTreeMap::new(),scratch:0})
     }
     pub fn cap(&self)->usize{self.cap}
+    pub(crate) fn set_cap(&mut self,cap:usize)->Result<(),&'static str>{
+        if self.usage.total().checked_add(self.scratch).map_or(true,|x|x>cap){
+            return Err("new payload cap below live admission");
+        }
+        self.cap=cap;Ok(())
+    }
     pub fn usage(&self)->Usage{self.usage}
     pub fn scratch(&self)->usize{self.scratch}
     pub fn objects(&self)->usize{self.entries.len()}
