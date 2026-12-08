@@ -10,7 +10,7 @@ fn main()->Result<(),String>{
     #[cfg(feature="allocation-telemetry")]
     let _allocator_report=alloc_meter::Report(std::env::var("DASHI_GAME_ALLOC_TELEMETRY").as_deref()==Ok("1"));
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-reference 81_DIGITS STEPS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
+    let usage="uci | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-reference 81_DIGITS STEPS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     fn cap(name:&str,default:usize)->Result<usize,String>{
         match std::env::var(name){
@@ -153,6 +153,7 @@ fn main()->Result<(),String>{
             }
             println!("all_exact={}",bounds.iter().all(|b|b.is_exact()));
         }
+        "uci"=>return sl_game_kernel::uci::run(limits,resources,scratch),
         "stage-demo"=>{
             let mut r=sl_game_kernel::runtime::Runtime::with_resources(HistoryChess::start(),[0;16],1,limits,resources)?;
             r.configure_scratch(scratch);
