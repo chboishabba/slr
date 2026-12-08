@@ -3,7 +3,7 @@
 //! proof encoding, decoding and replay are reported separately.
 use sl_sudoku::{solve,solve_hall,solve_joint,solve_separator,solve_spectral,
     solve_projected,solve_conditioned,solve_certified,solve_certified_banded,
-    verify,verify_proof,solve_transfer,verify_transfer_support,TransferSession,character_count,Status,certified::Proof};
+    verify,verify_proof,solve_transfer,verify_transfer_support,TransferSession,character_count,solve_regional,RegionalSession,Status,certified::Proof};
 use std::{env,fs,time::Instant};
 
 fn main()->Result<(),Box<dyn std::error::Error>>{
@@ -67,6 +67,30 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
                     idx+1,r.status,solve_us,wire.len(),encode_us,decode_us,start.elapsed().as_micros(),r.work);
             }else{assert_eq!(r.status,Status::BudgetExhausted);
                 println!("puzzle={} mode=transfer status=BudgetExhausted solve_us={} work={:?}",idx+1,solve_us,r.work);}
+            let start=Instant::now();
+            let regional=solve_regional(order,&clues,band_budget).map_err(|e|format!("input: {e:?}"))?;
+            compare(regional.status,&regional.witnesses);
+            let solve_us=start.elapsed().as_micros();
+            if let Some(p)=regional.proof{
+                let start=Instant::now();let wire=p.encode().ok_or("regional wire cap")?;
+                let encode_us=start.elapsed().as_micros();
+                let start=Instant::now();let decoded=Proof::decode(&wire).ok_or("regional decode")?;
+                let decode_us=start.elapsed().as_micros();
+                let start=Instant::now();
+                let got=verify_transfer_support(order,&clues,&decoded,10_000_000).ok_or("regional replay")?;
+                assert_eq!(got,(regional.status,regional.witnesses,regional.support));
+                println!("puzzle={} mode=regional status={:?} solve_us={} wire_bytes={} encode_us={} decode_us={} replay_us={} work={:?}",idx+1,regional.status,solve_us,wire.len(),encode_us,decode_us,start.elapsed().as_micros(),regional.work);
+            }else{
+                assert_eq!(regional.status,Status::BudgetExhausted);
+                println!("puzzle={} mode=regional status=BudgetExhausted solve_us={} work={:?}",idx+1,solve_us,regional.work);
+            }
+            let mut regional_session=RegionalSession::new(order).map_err(|e|format!("input: {e:?}"))?;
+            for pass in 0..2{
+                let start=Instant::now();
+                let r=regional_session.solve(&clues,band_budget).map_err(|e|format!("input: {e:?}"))?;
+                compare(r.status,&r.witnesses);
+                println!("puzzle={} mode=regional-session pass={} status={:?} solve_us={} work={:?}",idx+1,pass,r.status,start.elapsed().as_micros(),r.work);
+            }
             let mut session=TransferSession::new(order).map_err(|e|format!("input: {e:?}"))?;
             for pass in 0..2{
                 let start=Instant::now();
