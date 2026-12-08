@@ -504,6 +504,17 @@ mod tests{
         assert!(d.payload().total()<=d.payload_cap());
         assert_eq!(d.bounds(),Interval::exact(-2));d.audit_payload().unwrap();
     }
+    #[test]fn scratch_refuses_before_expansion_and_releases_after_step(){
+        let root=Diamond(0,1,2);
+        let mut d=Dag::new(root,2);
+        d.configure_scratch(d.payload_cap());
+        assert_eq!(d.refine(1),Stop::Payload);
+        assert_eq!(d.meter().generated,0);assert_eq!(d.meter().materialized,0);
+        assert_eq!(d.scratch_reserved(),0);assert_eq!(d.meter().scratch_refusals,1);
+        d.configure_scratch(1024);
+        assert_eq!(d.refine(100),Stop::Exact);assert_eq!(d.scratch_reserved(),0);
+        assert_eq!(d.bounds(),Interval::exact(1));d.audit_payload().unwrap();
+    }
     #[test]fn shared_chess_history_and_go_inventory(){
         let chess=HistoryChess::start();
         let mut d=Dag::new(chess,1);let initial=d.payload();
