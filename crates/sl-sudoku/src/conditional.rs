@@ -117,6 +117,65 @@ pub(crate) fn replay(t:&Topology,live:&[bool],uncovered:&[bool],cert:&LiteralCer
     }
 }
 
+/// Canonical Farkas normalization of the cell-simplex separator:
+/// subtract each cell's maximum coefficient from its original row weight.
+/// Then A_R^T w' <= 0 and w'^T b > 0. i128 avoids input i64 overflow.
+/// This is an exact weld to an LP certificate, not an LP producer.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct Farkas {pub weights:Vec<i128>,pub gap:i128}
+
+fn normalize_cell_dual(r:&Residual<'_>,weights:&[i64],work:&mut ConditionalWork)->Option<Farkas>{
+    let (rhs,hi)=cell_gap(r,weights,work)?;
+    if rhs<=hi{return None;}
+    let mut w:Vec<i128>=weights.iter().map(|&v|v as i128).collect();
+    for q in 0..r.t.side*r.t.side{
+        if !r.u[q]{continue;}
+        let mut best=None;
+        for &i in &r.t.rows[q]{
+            if !r.live[i]{continue;}
+            let a=r.t.cols[i].iter().map(|&k|weights[k] as i128).sum::<i128>();
+            best=Some(best.map_or(a,|b:i128|b.max(a)));
+        }
+        w[q]-=best?;
+    }
+    let gap=w.iter().sum::<i128>();
+    if gap!=rhs-hi||gap<=0{return None;}
+    if r.live.iter().enumerate().any(|(i,&v)|v&&r.t.cols[i].iter().map(|&q|w[q]).sum::<i128>()>0){return None;}
+    Some(Farkas{weights:w,gap})
+}
+
+pub fn verify_farkas(order:usize,live:&[bool],uncovered:&[bool],c:&Farkas)->bool{
+    if order>4{return false;}
+    let Ok(t)=Topology::new(order)else{return false;};
+    let Some(r)=Residual::new(&t,live,uncovered)else{return false;};
+    if c.weights.len()!=r.u.len()||c.gap<=0||c.weights.iter().zip(&r.u).any(|(&v,&u)|!u&&v!=0){return false;}
+    let Some(gap)=c.weights.iter().try_fold(0i128,|a,&b|a.checked_add(b))else{return false;};
+    if gap!=c.gap{return false;}
+    for (i,&v) in r.live.iter().enumerate(){
+        if !v{continue;}
+        let Some(a)=t.cols[i].iter().try_fold(0i128,|a,&q|a.checked_add(c.weights[q]))else{return false;};
+        if a>0{return false;}
+    }
+    true
+}
+
+/// Verify the original conditional trace first, then return the Farkas
+/// certificate for the child residual and its exact authoritative mask.
+pub fn literal_farkas(order:usize,live:&[bool],uncovered:&[bool],c:&LiteralCertificate)
+    ->Option<(Farkas,Vec<bool>,Vec<bool>)>{
+    if order>4{return None;}
+    let t=Topology::new(order).ok()?;
+    let mut work=ConditionalWork::default();
+    if !replay(&t,live,uncovered,c,&mut work){return None;}
+    let End::CellDual(weights)=&c.end else{return None;};
+    let mut r=Residual::new(&t,live,uncovered)?;
+    if !r.condition(c.candidate,c.assumed,&mut work){return None;}
+    for &i in &c.singleton_trace{if !r.condition(i,true,&mut work){return None;}}
+    let dual=normalize_cell_dual(&r,weights,&mut work)?;
+    if !verify_farkas(order,&r.live,&r.u,&dual){return None;}
+    Some((dual,r.live,r.u))
+}
+
 pub fn verify_literal(order:usize,live:&[bool],uncovered:&[bool],cert:&LiteralCertificate)->bool{
     let Ok(t)=Topology::new(order)else{return false;};
     replay(&t,live,uncovered,cert,&mut ConditionalWork::default())
@@ -210,6 +269,9 @@ mod tests{
         assert_eq!(cert.singleton_trace,vec![605,74,209,433,34]);
         assert_eq!(w.dual_rounds,803);
         assert!(verify_literal(3,&r.live,&r.u,&cert));
+        let (dual,l,u)=literal_farkas(3,&r.live,&r.u,&cert).unwrap();
+        assert_eq!(dual.gap,6);assert!(verify_farkas(3,&l,&u,&dual));
+        let mut bad_dual=dual.clone();bad_dual.gap+=1;assert!(!verify_farkas(3,&l,&u,&bad_dual));
         let mut bad=cert.clone();
         if let End::CellDual(ref mut weights)=bad.end{weights.fill(0);}else{panic!("expected nontrivial dual");}
         assert!(!verify_literal(3,&r.live,&r.u,&bad));
