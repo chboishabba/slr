@@ -1,0 +1,128 @@
+//! Bounded serialized tactical proof. The receiver reconstructs the
+//! complete initial history from a selected-rules move log, then audits
+//! the full or quotient strategy against native game semantics.
+use crate::{dag::{BinaryProof,Dag,Limits,ResourceConfig},go::{Go,Move,CaptureQuery,CaptureQuotient}};
+use std::io::{self,Read,Write};
+const MAX_LOG:usize=16384;
+const MAX_NODES:usize=100000;
+const MAX_DEPTH:u16=12;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ProofMode{Full,Quotient}
+#[derive(Clone,Debug)]
+pub struct GoProof{
+    pub mode:ProofMode,pub size:usize,pub komi2:i32,pub target:usize,
+    pub depth:u16,pub value:i32,pub log:Vec<Move>,pub tree:BinaryProof<Move>,
+}
+fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
+fn bytes<const N:usize,R:Read>(r:&mut R)->io::Result<[u8;N]>{
+    let mut a=[0;N];r.read_exact(&mut a)?;Ok(a)
+}
+fn encode_move(m:Move,n:usize)->io::Result<u16>{match m{
+    Move::Pass=>Ok(65535),Move::Place(p) if p<n*n=>Ok(p as u16),_=>Err(invalid("proof move point"))
+}}
+fn decode_move(m:u16,n:usize)->io::Result<Move>{
+    if m==65535{Ok(Move::Pass)}else if (m as usize)<n*n{Ok(Move::Place(m as usize))}else{Err(invalid("proof move point"))}
+}
+fn write_tree<W:Write>(w:&mut W,p:&BinaryProof<Move>,n:usize,h:u16,left:&mut usize)->io::Result<()>{
+    *left=left.checked_sub(1).ok_or_else(||invalid("proof node cap"))?;
+    match p{
+        BinaryProof::Leaf=>w.write_all(&[0]),
+        BinaryProof::Exists(m,q) if h>0=>{
+            w.write_all(&[1])?;w.write_all(&encode_move(*m,n)?.to_le_bytes())?;write_tree(w,q,n,h-1,left)
+        }
+        BinaryProof::All(es) if h>0&&!es.is_empty()&&es.len()<=n*n+1&&es.len()<=*left=>{
+            w.write_all(&[2])?;w.write_all(&(es.len()as u16).to_le_bytes())?;
+            for (m,q) in es{w.write_all(&encode_move(*m,n)?.to_le_bytes())?;write_tree(w,q,n,h-1,left)?;}Ok(())
+        }
+        _=>Err(invalid("proof depth or branch cap"))
+    }
+}
+fn read_tree<R:Read>(r:&mut R,n:usize,h:u16,left:&mut usize)->io::Result<BinaryProof<Move>>{
+    *left=left.checked_sub(1).ok_or_else(||invalid("proof node cap"))?;
+    match bytes::<1,_>(r)?[0]{
+        0=>Ok(BinaryProof::Leaf),
+        1 if h>0=>{
+            let m=decode_move(u16::from_le_bytes(bytes(r)?),n)?;
+            Ok(BinaryProof::Exists(m,Box::new(read_tree(r,n,h-1,left)?)))
+        }
+        2 if h>0=>{
+            let count=u16::from_le_bytes(bytes(r)?)as usize;
+            if count==0||count>n*n+1||count>*left{return Err(invalid("proof branch cap"));}
+            let mut out=Vec::with_capacity(count);
+            for _ in 0..count{let m=decode_move(u16::from_le_bytes(bytes(r)?),n)?;out.push((m,read_tree(r,n,h-1,left)?));}
+            Ok(BinaryProof::All(out))
+        }
+        _=>Err(invalid("proof tag or depth"))
+    }
+}
+impl GoProof{
+    fn valid_header(&self)->bool{
+        (2..=19).contains(&self.size)&&(-100..=100).contains(&self.komi2)&&
+            self.target<self.size*self.size&&self.depth<=MAX_DEPTH&&
+            (0..=1).contains(&self.value)&&self.log.len()<=MAX_LOG
+    }
+    fn query(&self)->Option<CaptureQuery>{
+        if !self.valid_header(){return None;}
+        let mut s=Go::new(self.size,self.komi2).ok()?;
+        for &m in &self.log{s.play(m).ok()?;}CaptureQuery::new(s,self.target)
+    }
+    pub fn verify(&self)->bool{
+        let Some(q)=self.query()else{return false;};
+        match self.mode{
+            ProofMode::Full=>q.verify(self.depth,self.value,&self.tree,MAX_NODES),
+            ProofMode::Quotient=>CaptureQuotient::new(q,self.depth).verify(self.value,&self.tree,MAX_NODES)
+        }
+    }
+    pub fn write<W:Write>(&self,w:&mut W)->io::Result<()>{
+        if !self.valid_header(){return Err(invalid("proof header"));}
+        w.write_all(b"DGP1")?;w.write_all(&[match self.mode{ProofMode::Full=>0,ProofMode::Quotient=>1},self.size as u8])?;
+        w.write_all(&self.komi2.to_le_bytes())?;w.write_all(&(self.target as u16).to_le_bytes())?;
+        w.write_all(&self.depth.to_le_bytes())?;w.write_all(&[self.value as u8])?;
+        w.write_all(&(self.log.len()as u32).to_le_bytes())?;
+        for &m in &self.log{w.write_all(&encode_move(m,self.size)?.to_le_bytes())?;}
+        let mut left=MAX_NODES;write_tree(w,&self.tree,self.size,self.depth,&mut left)
+    }
+    pub fn read<R:Read>(r:&mut R)->io::Result<Self>{
+        if bytes::<4,_>(r)?!=*b"DGP1"{return Err(invalid("proof version"));}
+        let flags=bytes::<2,_>(r)?;let mode=match flags[0]{0=>ProofMode::Full,1=>ProofMode::Quotient,_=>return Err(invalid("proof mode"))};
+        let size=flags[1]as usize;let komi2=i32::from_le_bytes(bytes(r)?);let target=u16::from_le_bytes(bytes(r)?)as usize;
+        let depth=u16::from_le_bytes(bytes(r)?);let value=bytes::<1,_>(r)?[0]as i32;
+        let count=u32::from_le_bytes(bytes(r)?)as usize;
+        if !(2..=19).contains(&size)||!(-100..=100).contains(&komi2)||target>=size*size||
+            depth>MAX_DEPTH||value>1||count>MAX_LOG{return Err(invalid("proof header"));}
+        let mut log=Vec::with_capacity(count);
+        for _ in 0..count{log.push(decode_move(u16::from_le_bytes(bytes(r)?),size)?);}
+        let mut left=MAX_NODES;let tree=read_tree(r,size,depth,&mut left)?;
+        Ok(Self{mode,size,komi2,target,depth,value,log,tree})
+    }
+    pub fn acquire(mode:ProofMode,size:usize,komi2:i32,target:usize,depth:u16,log:Vec<Move>,steps:u64,
+        limits:Limits,resources:ResourceConfig,scratch:usize)->Result<Self,String>{
+        let mut p=Self{mode,size,komi2,target,depth,value:0,log,tree:BinaryProof::Leaf};
+        let q=p.query().ok_or("invalid proof query or replay")?;
+        let result=match mode{
+            ProofMode::Full=>{
+                let mut d=Dag::with_resources(q,depth,limits,resources)?;
+                d.configure_scratch(scratch);d.enable_geometry_order();d.refine(steps);d.binary_proof(MAX_NODES)
+            }
+            ProofMode::Quotient=>{
+                let mut d=Dag::with_resources(CaptureQuotient::new(q,depth),depth,limits,resources)?;
+                d.configure_scratch(scratch);d.enable_geometry_order();d.refine(steps);d.binary_proof(MAX_NODES)
+            }
+        };
+        let (value,tree)=result.ok_or("concrete capture proof not acquired")?;p.value=value;p.tree=tree;
+        if !p.verify(){return Err("proof replay failed".into());}Ok(p)
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn codec_replay_and_mutation(){
+        let p=GoProof::acquire(ProofMode::Quotient,3,0,0,1,vec![Move::Place(0)],1000,
+            Limits::default(),ResourceConfig::default(),0).unwrap();
+        assert_eq!(p.value,0);let mut bytes=vec![];p.write(&mut bytes).unwrap();
+        let mut r=bytes.as_slice();let mut x=GoProof::read(&mut r).unwrap();assert!(r.is_empty());assert!(x.verify());
+        x.value=1;assert!(!x.verify());
+        assert!(GoProof::read(&mut &bytes[..bytes.len()-1]).is_err());
+        bytes[4]=5;assert!(GoProof::read(&mut bytes.as_slice()).is_err());
+    }
+}
