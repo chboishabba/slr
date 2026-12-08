@@ -64,6 +64,10 @@ impl Primitive{
 }
 #[derive(Clone, Debug, Default)]
 pub struct Scene(BTreeMap<u32,Primitive>);
+/// Local owner transaction; not an externally supplied dirty-mask assertion.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Edit{Upsert(Primitive),Remove(u32)}
+impl Edit{fn id(self)->u32{match self{Self::Upsert(p)=>p.id(),Self::Remove(id)=>id}}}
 impl Scene {
     pub fn new(spheres: impl IntoIterator<Item=Sphere>)->Result<Self,&'static str>{
         Self::mixed(spheres.into_iter().map(Primitive::Sphere))
@@ -75,6 +79,9 @@ impl Scene {
         }
         Ok(Self(out))
     }
+    pub fn get(&self,id:u32)->Option<Primitive>{self.0.get(&id).copied()}
+    pub fn len(&self)->usize{self.0.len()}
+    pub fn is_empty(&self)->bool{self.0.is_empty()}
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {pub id:u32, pub axial_depth:f64, pub rgb:[u8;3]}
@@ -303,6 +310,47 @@ impl Frame{
         }
         true
     }
+    /// Apply an authoritative local scene transaction under the unchanged
+    /// camera. Validate every edit before touching the frame. No scan of old
+    /// and new snapshots; the current root candidate pass still scans the scene.
+    /// Allocation failure/panic is not a transactional recovery guarantee.
+    pub fn edit(&mut self,edits:&[Edit])->Result<Work,&'static str>{
+        if edits.len()>8192{return Err("too many edits");}
+        let next=self.delta.seq.checked_add(1).ok_or("frame sequence exhausted")?;
+        let mut seen=BTreeSet::new();let mut count=self.scene.len() as i64;
+        let mut dirty=Vec::new();let mut geometry=BTreeSet::new();
+        for &edit in edits{
+            let id=edit.id();
+            if !seen.insert(id){return Err("duplicate edit identity");}
+            let old=self.scene.get(id);
+            let new=match edit{
+                Edit::Upsert(p)=>{if !p.valid(){return Err("invalid primitive");}Some(p)}
+                Edit::Remove(_)=>{if old.is_none(){return Err("absent removal");}None}
+            };
+            count+=(new.is_some() as i64)-(old.is_some() as i64);
+            if old!=new{
+                if let Some(p)=old{dirty.push(p);}
+                if let Some(p)=new{dirty.push(p);}
+                if !matches!((old,new),(Some(a),Some(b)) if a.same_geometry(b)){geometry.insert(id);}
+            }
+        }
+        if !(0..=4096).contains(&count){return Err("scene capacity");}
+        // No fallible semantic checks remain. Primitive ownership is internal.
+        for &edit in edits{match edit{
+            Edit::Upsert(p)=>{self.scene.0.insert(p.id(),p);}
+            Edit::Remove(id)=>{self.scene.0.remove(&id);}
+        }}
+        self.delta.parent=Some(self.delta.seq);self.delta.seq=next;
+        self.delta.shift=None;self.delta.patches.clear();
+        let mut w=Work{scene_records:edits.len() as u64,..Work::default()};
+        if !dirty.is_empty(){
+            let all:Vec<_>=self.scene.0.values().collect();
+            let dirty:Vec<_>=dirty.iter().collect();
+            let change=Changes{scene:&self.scene,geometry};
+            render(self.camera,Rect::full(self.camera),&all,&dirty,Some(&change),&mut self.pixels,&mut w,&mut self.delta.patches);
+        }
+        Ok(w)
+    }
     pub fn update(&mut self,camera:Camera,scene:Scene)->Result<Work,&'static str>{
         if !camera.valid() || camera.width!=self.camera.width || camera.height!=self.camera.height{
             return Err("invalid camera or extent change; create new frame");
@@ -443,6 +491,21 @@ mod tests{
         let s=Scene::mixed([back]).unwrap();f.update(c,s.clone()).unwrap();
         assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
         assert!(Scene::mixed([Primitive::Triangle(Triangle{id:9,vertices:[[1,1,1];3],rgb:[0;3]})]).is_err());
+    }
+    #[test]fn authoritative_edits_and_atomic_semantic_refusal(){
+        let c=cam();let back=Primitive::Sphere(sphere(1,0,0,80,24));
+        let front=Primitive::Sphere(sphere(2,0,0,30,3));
+        let(mut f,_)=Frame::new(c,Scene::mixed([back]).unwrap()).unwrap();
+        let mut v=ResidentView::checkpoint(&f).unwrap();
+        let w=f.edit(&[Edit::Upsert(front)]).unwrap();assert_eq!(w.scene_records,1);
+        v.apply(&f).unwrap();assert_eq!(v.pixels(),dense(c,&Scene::mixed([back,front]).unwrap()).unwrap().0.as_slice());
+        let seq=f.delta().seq;let before=f.pixels().to_vec();
+        assert!(f.edit(&[Edit::Remove(2),Edit::Remove(99)]).is_err());
+        assert!(f.edit(&[Edit::Remove(2),Edit::Upsert(front)]).is_err());
+        assert_eq!(f.delta().seq,seq);assert_eq!(f.pixels(),before.as_slice());
+        f.edit(&[Edit::Remove(2)]).unwrap();v.apply(&f).unwrap();
+        assert_eq!(v.pixels(),dense(c,&Scene::mixed([back]).unwrap()).unwrap().0.as_slice());
+        let w=f.edit(&[]).unwrap();assert_eq!(w.pixel_writes,0);assert_eq!(v.apply(&f).unwrap(),0);
     }
     #[test]fn finite_root_and_axial_depth(){
         let c=cam();let s=sphere(3,0,0,10,2);
