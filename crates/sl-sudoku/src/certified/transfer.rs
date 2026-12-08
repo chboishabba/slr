@@ -18,8 +18,9 @@ pub(super) type Relation=BTreeMap<u128,Coeff>;
 const STATE_CAP:usize=50_000;
 pub(super) fn charge(left:&mut u64)->Option<()>{*left=left.checked_sub(1)?;Some(())}
 
-// Shared contraction of an arbitrary fixed set of cells. Only explicitly
-// required internal rows expire. All other occupancies stay in the key.
+// Shared contraction of a fixed partition of candidates into fibres.
+// Each fibre contributes exactly one candidate; all other incidences
+// become occupancy coordinates. Required internal rows expire.
 pub(super) fn region_layer(t:&Topology,s:&Residual,cells:&[usize],required:&[usize],
                            left:&mut u64,w:&mut Work)->Option<Layer>{
     let h=t.side*t.side;
@@ -31,7 +32,7 @@ pub(super) fn region_layer(t:&Topology,s:&Residual,cells:&[usize],required:&[usi
             charge(left)?;w.transfer_factor_slots+=1;
             if !s.live[i]{continue;}
             let mut key=[0;6];
-            for p in t.cols[i].iter().copied().skip(1){set(&mut key,p);last[p]=Some(step);}
+            for p in t.cols[i].iter().copied().filter(|&p|p!=q){set(&mut key,p);last[p]=Some(step);}
             factor.push((i,key));
         }
         if factor.is_empty(){return Some(BTreeMap::new());}
@@ -40,7 +41,7 @@ pub(super) fn region_layer(t:&Topology,s:&Residual,cells:&[usize],required:&[usi
     let mut expiry=vec![[0;6];cells.len()];
     for &q in required{
         charge(left)?;w.transfer_factor_slots+=1;
-        if q<h||q>=4*h||!s.uncovered[q]{return None;}
+        if q>=4*h||!s.uncovered[q]{return None;}
         let Some(k)=last[q]else{return Some(BTreeMap::new());};
         set(&mut expiry[k],q);
     }
