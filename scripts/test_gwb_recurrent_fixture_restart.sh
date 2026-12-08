@@ -30,6 +30,9 @@ case "$1" in
        if [[ "${MOCK_BOOK_LATE_WAKE:-0}" == 1 && "$kind" == dispatch-registered-source-recurrent && ! -e "$MOCK_LOG.late" ]];then
          touch "$MOCK_LOG.late"
          echo '{"next_cursor":null,"numeric_progress":true,"global_frontier_complete":false}'
+       elif [[ "${MOCK_NUMERIC_DELTA:-0}" == 1 && "$kind" == dispatch-indexed-recurrent && -e "$MOCK_PAYMENT_MARKER" && ! -e "$MOCK_PAYMENT_MARKER.numeric" ]];then
+         touch "$MOCK_PAYMENT_MARKER.numeric"
+         echo '{"next_cursor":null,"phase":"numeric","result":{"signed_projection":{"delta":{"changed_numeric_output_rows":1}}},"numeric_progress":true,"global_frontier_complete":false}'
        else echo '{"next_cursor":null,"numeric_progress":false,"global_frontier_complete":false}';fi ;;
      *) exit 43;; esac ;;
  inspect-joint-registered-frontier)
@@ -53,13 +56,36 @@ case "$1" in
  *) exit 44;;
 esac
 MOCK
-printf '#!/usr/bin/env bash\nexit 45\n' > "$tmp/bin/cli"
+cat > "$tmp/bin/cli" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+[[ "$1" == relational-family ]] || exit 45
+case "$2" in
+ register-gwb-office-pair-demands)
+   jq -nc --arg f "$3" --arg h "$4" '{schema:"slr.gwb-office-direct-pair-registration.v1",family_ref:$f,golden_head:$h,registered:[range(6)|{demand_ref:(tostring)}],same_serializable_transaction:true,independent_receipt_issued:false,proof_payment_created:false}' ;;
+ inspect-gwb-office-pair-payment-plan)
+   issued="${MOCK_ISSUED:-0}";paid=0
+   [[ ! -e "$MOCK_PAYMENT_MARKER" ]] || paid=6
+   jq -nc --arg f "$3" --arg h "$4" --argjson issued "$issued" --argjson paid "$paid" '{plan:{schema:"slr.gwb-office-pair-payment-plan.v1",family_ref:$f,golden_head:$h,registered_count:6,all_six_independent_receipts_present:($issued==1),held_missing_count:(if $issued==1 then 0 else 6 end),authenticated_paid_count:$paid,pending_count:(if $issued==1 then 6-$paid else 0 end),writes_database:false},plan_sha256:("mock-plan-"+($paid|tostring))}' ;;
+ pay-gwb-office-pair-cohort)
+   [[ "${MOCK_ISSUED:-0}" == 1 && "$6" == --commit ]] || exit 46
+   if [[ -e "$MOCK_PAYMENT_MARKER" ]];then
+     [[ "$5" == mock-plan-6 ]] || exit 47
+     jq -nc --arg f "$3" '{schema:"slr.gwb-office-guarded-pair-cohort-payment.v1",family_ref:$f,status:"already_paid_current_cohort",all_six_formal_premises_paid:true,writes_database:false,new_payment_count:0,world_truth_paid:false}'
+   else
+     [[ "$5" == mock-plan-0 ]] || exit 47
+     touch "$MOCK_PAYMENT_MARKER"
+     jq -nc --arg f "$3" '{schema:"slr.gwb-office-guarded-pair-cohort-payment.v1",family_ref:$f,status:"current_direct_pair_cohort_paid",same_serializable_transaction:true,both_affected_queries_reentered:true,all_six_formal_premises_paid:true,writes_database:true,new_payment_count:6,world_truth_paid:false}'
+   fi ;;
+ *) exit 45;;
+esac
+MOCK
 chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH" SLR_EXPECTED_HEAD=runtime-head SLR_GOLDEN_LEAN_HEAD=golden-head SLR_GOLDEN_LEAN_ROOT="$tmp/golden"
 export SLR_CONSUMER_REF=wiki SLR_CAMPAIGN_REF=campaign SLR_GWB_BOOK_CONSUMER=book SLR_GWB_STEPS_PER_LANE=1
 export SLR_P0_BUILD_RECEIPT="$tmp/build.json" SLR_P0_OUT="$tmp/out" MOCK_LOG="$tmp/dispatch.log"
 export MOCK_AUDIT_LOG="$tmp/audits.log"
-unset SLR_GWB_PARITY_PUBLICATION GWB_FAMILY_REF SLR_GWB_NEXT_SWEEP
+unset SLR_GWB_PARITY_PUBLICATION GWB_FAMILY_REF SLR_GWB_NEXT_SWEEP SLR_GWB_ADVANCE_AUTHORITY MOCK_NUMERIC_DELTA MOCK_ISSUED
 hash(){ sha256sum "$1"|cut -d' ' -f1; }
 jq -n --arg h "$SLR_EXPECTED_HEAD" --arg l "$(hash "$tmp/checkout/Cargo.lock")" --arg d "$tmp/bin/driver" --arg b "$tmp/bin/cli" --arg ds "$(hash "$tmp/bin/driver")" --arg bs "$(hash "$tmp/bin/cli")" '{schema:"slr.indexed-p0-local-build.v1",checkout_head:$h,cargo_lock_sha256:$l,offline_locked_build_completed:true,driver_path:$d,cli_path:$b,driver_sha256:$ds,cli_sha256:$bs}' > "$SLR_P0_BUILD_RECEIPT"
 run(){ local rc=0;bash "$tmp/checkout/scripts/run_gwb_indexed_recurrent_fixture.sh" "$@" > "$tmp/receipt" 2> "$tmp/log" || rc=$?;return "$rc"; }
@@ -141,3 +167,28 @@ EXPECTED
 diff -u "$tmp/expected-scopes" "$MOCK_SCOPE_LOG"
 jq -e '.local_pair_computation_observed and .original_scope_mp_inverse_observed and (.authenticated_queries_observed|not) and (.authority_holds|index("authenticated-query-check-deferred")!=null) and (.holds|index("authenticated-query-check-deferred")==null) and (.full_workload_acceptance_paid|not)' "$tmp/receipt" >/dev/null
 printf 'PASS: original four scopes, native inverse order, independent authority deferral\n'
+
+# Explicit original cohort handoff; missing independent receipts cannot pay.
+# Mock-only controls, never an actual authority or numeric receipt.
+export SLR_P0_OUT="$tmp/cohort-handoff" MOCK_PAYMENT_MARKER="$tmp/pair-paid" SLR_GWB_ADVANCE_AUTHORITY=1 MOCK_ISSUED=0
+export SLR_GWB_STEPS_PER_LANE=8
+state="$SLR_P0_OUT/gwb-recurrent-cursor.json"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/checkout/scripts/run_gwb_query_consumers.sh"
+expect_hold --commit
+[[ ! -e "$MOCK_PAYMENT_MARKER" ]]
+jq -e '.article.done and .book.done and .authority_registration_observed and (.numeric_output_delta_observed|not)' "$state" >/dev/null
+jq -e '(.independent_pair_receipts_observed|not) and (.guarded_pair_cohort_payment_observed|not) and (.authority_holds|index("independent-pair-cohort-not-ready")!=null)' "$tmp/receipt" >/dev/null
+export MOCK_ISSUED=1 MOCK_NUMERIC_DELTA=1
+expect_hold --commit
+[[ -e "$MOCK_PAYMENT_MARKER" && -e "$MOCK_PAYMENT_MARKER.numeric" ]]
+jq -e '.article.done and .book.done and .numeric_output_delta_observed' "$state" >/dev/null
+jq -e '.numeric_output_delta_observed and .independent_pair_receipts_observed and .guarded_pair_cohort_payment_observed and (.global_frontier_complete|not) and (.full_workload_acceptance_paid|not)' "$tmp/receipt" >/dev/null
+before="$(wc -l < "$MOCK_LOG")"
+expect_hold --commit
+[[ "$(wc -l < "$MOCK_LOG")" == "$before" ]]
+jq -e '.numeric_output_delta_observed and .guarded_pair_cohort_payment_observed' "$tmp/receipt" >/dev/null
+# Family substitution is refused before any mutation.
+export GWB_FAMILY_REF=foreign
+if run --commit;then exit 1;fi
+[[ "$(wc -l < "$MOCK_LOG")" == "$before" ]]
+printf 'PASS: held independent receipt, guarded payment, late recurrence, retained numeric delta and exact family refusal\n'
