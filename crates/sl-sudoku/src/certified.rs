@@ -114,7 +114,8 @@ impl<'a> Producer<'a>{
         let i=self.nodes.len();self.nodes.push(node);self.work.proof_nodes+=1;
         self.memo.insert(s,(i,ws.clone()));(i,ws)
     }
-    fn visit(&mut self,s:Residual)->Option<(usize,Witnesses)>{
+    fn visit(&mut self,s:Residual,depth:usize)->Option<(usize,Witnesses)>{
+        if depth>512{return None;}
         if self.left==0{return None;}self.left-=1;self.work.visits+=1;
         if let Some(v)=self.memo.get(&s){self.work.memo_hits+=1;return Some(v.clone());}
         let Some((q,choices))=s.best(self.t,&mut self.work)else{
@@ -128,7 +129,7 @@ impl<'a> Producer<'a>{
                 let mut ws=vec![vec![]];let mut edges=Vec::new();
                 for part in parts{
                     let sub=s.sub(self.t,&part,&mut self.work);
-                    let (child,got)=self.visit(sub)?;
+                    let (child,got)=self.visit(sub,depth+1)?;
                     ws=times(&ws,&got);edges.push((part,child));
                     // A zero factor determines the whole product. The
                     // receiver permits a partial partition only for zero.
@@ -138,7 +139,7 @@ impl<'a> Producer<'a>{
             }
             // Retain an actual conditional certificate, not a claim that
             // the hypothesis failed to find a witness. Budget is global.
-            if self.order<=4&&self.conditional_left>0{
+            if depth<128&&self.order<=4&&self.conditional_left>0{
                 for &i in &choices{
                     if self.conditional_left==0{break;}
                     self.conditional_left-=1;
@@ -147,7 +148,7 @@ impl<'a> Producer<'a>{
                     self.work.conditional.add(&w);
                     if let Some(certificate)=cert{
                         let next=s.remove(i,&mut self.work)?;
-                        let (child,ws)=self.visit(next)?;
+                        let (child,ws)=self.visit(next,depth+1)?;
                         return Some(self.emit(s,Node::Contract{certificate,child},ws));
                     }
                 }
@@ -156,7 +157,7 @@ impl<'a> Producer<'a>{
         let mut ws=Vec::new();let mut edges=Vec::new();
         for i in choices{
             let next=s.choose(self.t,i,&mut self.work)?;
-            let (child,got)=self.visit(next)?;
+            let (child,got)=self.visit(next,depth+1)?;
             plus(&mut ws,prepend(got,i));edges.push((i,child));
             if ws.len()==2{break;}
         }
@@ -200,7 +201,7 @@ pub fn solve_certified(order:usize,clues:&[usize],visits:u64,conditional_budget:
             proof:Some(Proof{nodes:vec![],root:0}),work:w});
     };
     let mut p=Producer{t:&t,order,left:visits,conditional_left:conditional_budget,work:w,nodes:vec![],memo:BTreeMap::new()};
-    let Some((root,ws))=p.visit(s)else{
+    let Some((root,ws))=p.visit(s,0)else{
         return Ok(CertifiedReport{status:Status::BudgetExhausted,witnesses:vec![],proof:None,work:p.work});
     };
     let witnesses=boards(order,clues,&fixed,ws).expect("producer witness");
@@ -217,7 +218,8 @@ struct Receiver<'a>{
     cache:BTreeMap<usize,(Residual,Witnesses)>,
 }
 impl Receiver<'_>{
-    fn visit(&mut self,id:usize,s:Residual)->Option<Witnesses>{
+    fn visit(&mut self,id:usize,s:Residual,depth:usize)->Option<Witnesses>{
+        if depth>512{return None;}
         if self.left==0{return None;}self.left-=1;
         if let Some((old,ws))=self.cache.get(&id){return (old==&s).then(||ws.clone());}
         let node=self.p.nodes.get(id)?.clone();
@@ -238,7 +240,7 @@ impl Receiver<'_>{
                     if child>=id||!all.contains(&i)||seen.contains(&i)||out.len()==2{return None;}
                     seen.push(i);
                     let next=s.choose(self.t,i,&mut self.work)?;
-                    plus(&mut out,prepend(self.visit(child,next)?,i));
+                    plus(&mut out,prepend(self.visit(child,next,depth+1)?,i));
                 }
                 if out.len()<2&&seen.len()!=all.len(){return None;}
                 out
@@ -247,7 +249,7 @@ impl Receiver<'_>{
                 if parts.is_empty(){return None;}
                 let mut used=vec![false;s.uncovered.len()];let mut out=vec![vec![]];
                 for (part,child) in parts{
-                    if child>=id||part.is_empty()||out.is_empty(){return None;}
+                    if child>=id||part.is_empty()||out.is_empty()||part.len()>=s.uncovered.iter().filter(|&&v|v).count(){return None;}
                     let mut inside=vec![false;used.len()];
                     for q in part.iter().copied(){
                         if !s.uncovered.get(q).copied().unwrap_or(false)||used[q]{return None;}
@@ -260,7 +262,7 @@ impl Receiver<'_>{
                         if hits!=0&&hits!=4{return None;}
                     }
                     let sub=s.sub(self.t,&part,&mut self.work);
-                    out=times(&out,&self.visit(child,sub)?);
+                    out=times(&out,&self.visit(child,sub,depth+1)?);
                 }
                 if !out.is_empty()&&used!=s.uncovered{return None;}
                 out
@@ -268,10 +270,10 @@ impl Receiver<'_>{
             Node::Contract{certificate,child}=>{
                 if child>=id||!super::conditional::replay(self.t,&s.live,&s.uncovered,&certificate,&mut self.work.conditional){return None;}
                 if certificate.assumed{
-                    self.visit(child,s.remove(certificate.candidate,&mut self.work)?)?
+                    self.visit(child,s.remove(certificate.candidate,&mut self.work)?,depth+1)?
                 }else{
                     let next=s.choose(self.t,certificate.candidate,&mut self.work)?;
-                    prepend(self.visit(child,next)?,certificate.candidate)
+                    prepend(self.visit(child,next,depth+1)?,certificate.candidate)
                 }
             }
         };
@@ -289,9 +291,105 @@ pub fn verify_proof(order:usize,clues:&[usize],p:&Proof,visits:u64)
     };
     if p.nodes.is_empty()||p.root!=p.nodes.len()-1{return None;}
     let mut r=Receiver{t:&t,p,left:visits,work:w,cache:BTreeMap::new()};
-    let ws=r.visit(p.root,s)?;
+    let ws=r.visit(p.root,s,0)?;
     if r.cache.len()!=p.nodes.len(){return None;}
     let b=boards(order,clues,&fixed,ws)?;Some((status(&b),b))
+}
+
+// Wire v1: explicit bounded lengths, original coordinates, earlier-child
+// indices, and exact signed coefficients. No serialized status is trusted.
+const MAX_WIRE:usize=64*1024*1024;
+const MAX_NODES:usize=1_000_000;
+fn put(out:&mut Vec<u8>,v:usize)->Option<()>{
+    out.extend_from_slice(&u32::try_from(v).ok()?.to_le_bytes());Some(())
+}
+struct Reader<'a>{bytes:&'a[u8],pos:usize}
+impl Reader<'_>{
+    fn take(&mut self,n:usize)->Option<&[u8]>{
+        let end=self.pos.checked_add(n)?;let x=self.bytes.get(self.pos..end)?;self.pos=end;Some(x)
+    }
+    fn u(&mut self)->Option<usize>{Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?) as usize)}
+    fn tag(&mut self)->Option<u8>{Some(self.take(1)?[0])}
+    fn len(&mut self,cap:usize,min_bytes:usize)->Option<usize>{
+        let n=self.u()?;
+        (n<=cap&&n.checked_mul(min_bytes)?<=self.bytes.len()-self.pos).then_some(n)
+    }
+}
+impl Proof{
+    pub fn encode(&self)->Option<Vec<u8>>{
+        use super::conditional::End;
+        if self.nodes.len()>MAX_NODES{return None;}
+        let mut out=b"DSCP\x01".to_vec();put(&mut out,self.nodes.len())?;put(&mut out,self.root)?;
+        for node in &self.nodes{
+            match node{
+                Node::Done=>out.push(0),
+                Node::Dead(q)=>{out.push(1);put(&mut out,*q)?;}
+                Node::Branch{fibre,edges}=>{
+                    out.push(2);put(&mut out,*fibre)?;put(&mut out,edges.len())?;
+                    for &(i,c) in edges{put(&mut out,i)?;put(&mut out,c)?;}
+                }
+                Node::Split{parts}=>{
+                    out.push(3);put(&mut out,parts.len())?;
+                    for (qs,c) in parts{put(&mut out,qs.len())?;for &q in qs{put(&mut out,q)?;}put(&mut out,*c)?;}
+                }
+                Node::Contract{certificate:c,child}=>{
+                    out.push(4);put(&mut out,*child)?;put(&mut out,c.candidate)?;
+                    out.push(u8::from(c.assumed));put(&mut out,c.singleton_trace.len())?;
+                    for &i in &c.singleton_trace{put(&mut out,i)?;}
+                    match &c.end{
+                        End::EmptyFibre(q)=>{out.push(0);put(&mut out,*q)?;}
+                        End::CellDual(w)=>{out.push(1);put(&mut out,w.len())?;for &v in w{out.extend_from_slice(&v.to_le_bytes());}}
+                    }
+                }
+            }
+            if out.len()>MAX_WIRE{return None;}
+        }
+        Some(out)
+    }
+    pub fn decode(bytes:&[u8])->Option<Self>{
+        use super::conditional::{End,LiteralCertificate};
+        if bytes.len()>MAX_WIRE{return None;}
+        let mut r=Reader{bytes,pos:0};if r.take(5)?!=b"DSCP\x01"{return None;}
+        let n=r.len(MAX_NODES,1)?;let root=r.u()?;
+        let mut nodes=Vec::with_capacity(n.min(4096));
+        for id in 0..n{
+            let node=match r.tag()?{
+                0=>Node::Done,
+                1=>Node::Dead(r.u()?),
+                2=>{
+                    let fibre=r.u()?;let k=r.len(16,8)?;let mut edges=Vec::with_capacity(k);
+                    for _ in 0..k{let i=r.u()?;let c=r.u()?;if c>=id{return None;}edges.push((i,c));}
+                    Node::Branch{fibre,edges}
+                }
+                3=>{
+                    let k=r.len(1024,8)?;let mut parts=Vec::with_capacity(k);
+                    for _ in 0..k{
+                        let len=r.len(1024,4)?;let mut qs=Vec::with_capacity(len);
+                        for _ in 0..len{qs.push(r.u()?);}
+                        let c=r.u()?;if c>=id{return None;}parts.push((qs,c));
+                    }
+                    Node::Split{parts}
+                }
+                4=>{
+                    let child=r.u()?;if child>=id{return None;}
+                    let candidate=r.u()?;let assumed=match r.tag()?{0=>false,1=>true,_=>return None};
+                    let len=r.len(256,4)?;let mut singleton_trace=Vec::with_capacity(len);
+                    for _ in 0..len{singleton_trace.push(r.u()?);}
+                    let end=match r.tag()?{
+                        0=>End::EmptyFibre(r.u()?),
+                        1=>{let len=r.len(1024,8)?;let mut w=Vec::with_capacity(len);
+                            for _ in 0..len{w.push(i64::from_le_bytes(r.take(8)?.try_into().ok()?));}End::CellDual(w)},
+                        _=>return None,
+                    };
+                    Node::Contract{certificate:LiteralCertificate{candidate,assumed,singleton_trace,end},child}
+                }
+                _=>return None,
+            };
+            nodes.push(node);
+        }
+        if r.pos!=bytes.len()||(n==0&&root!=0)||(n>0&&root!=n-1){return None;}
+        Some(Self{nodes,root})
+    }
 }
 
 #[cfg(test)]
@@ -302,6 +400,10 @@ mod tests{
         for clues in [vec![0;16],vec![1;16],vec![1,2,3,4,3,4,1,2,2,1,4,3,4,3,2,0]]{
             let r=solve_certified(2,&clues,100_000,0).unwrap();
             let p=r.proof.unwrap();
+            let bytes=p.encode().unwrap();
+            assert_eq!(Proof::decode(&bytes),Some(p.clone()));
+            assert!(Proof::decode(&bytes[..bytes.len()-1]).is_none());
+            let mut trailing=bytes.clone();trailing.push(0);assert!(Proof::decode(&trailing).is_none());
             assert_eq!(verify_proof(2,&clues,&p,100_000),Some((r.status,r.witnesses)));
             if !p.nodes.is_empty(){
                 let mut bad=p.clone();bad.nodes[bad.root]=Node::Done;
