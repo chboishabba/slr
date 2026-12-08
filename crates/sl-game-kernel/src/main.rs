@@ -10,7 +10,7 @@ fn main()->Result<(),String>{
     #[cfg(feature="allocation-telemetry")]
     let _allocator_report=alloc_meter::Report(std::env::var("DASHI_GAME_ALLOC_TELEMETRY").as_deref()==Ok("1"));
     let args:Vec<String>=std::env::args().skip(1).collect();
-    let usage="uci | mate-reach BUDGET FEN | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-reference 81_DIGITS STEPS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
+    let usage="gtp DEPTH STEPS | uci | mate-reach BUDGET FEN | perft DEPTH [FEN] | chess DEPTH BUDGET [FEN] | tile-stream | stage-demo | session DEPTH EXPANSIONS [UCI ...|undo] | history DEPTH EXPANSIONS [UCI ...] | bench DEPTH EXPANSIONS [UCI ...] | frames|delta-frames STREAM_HEX [UCI ...|undo] | verify-frames | view-frames | sudoku 81_DIGITS NODES [FIELD PROJECTION CONDITIONAL] | sudoku-reference 81_DIGITS STEPS | go|go-bench SIZE KOMI2 DEPTH STEPS [POINT|pass ...] | go-capture|go-capture-quotient|go-capture-envelope SIZE KOMI2 DEPTH STEPS TARGET [POINT|pass ...]";
     let cmd=args.first().ok_or(usage)?;
     fn cap(name:&str,default:usize)->Result<usize,String>{
         match std::env::var(name){
@@ -26,6 +26,12 @@ fn main()->Result<(),String>{
         external_reserved:cap("DASHI_GAME_EXTERNAL_RESERVE_BYTES",0)?};
     let scratch=cap("DASHI_GAME_STEP_SCRATCH_BYTES",0)?;
     match cmd.as_str(){
+        "gtp"=>{
+            let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
+            let steps:u64=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid steps")?;
+            if args.len()!=3||!(1..=12).contains(&depth){return Err(usage.into());}
+            sl_game_kernel::go_protocol::run_with_scratch(std::io::stdin().lock(),std::io::stdout().lock(),depth,steps,limits,resources,scratch)?;
+        }
         "perft"|"chess"=>{
             let depth:u16=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid depth")?;
             if depth>12{return Err("depth must be <=12".into());}
@@ -45,7 +51,7 @@ fn main()->Result<(),String>{
                 else{println!("certified_horizon_move=unresolved");}
             }
         }
-        "go"|"go-bench"|"go-capture"|"go-capture-quotient"=>{
+        "go"|"go-bench"|"go-capture"|"go-capture-quotient"|"go-capture-envelope"=>{
             use sl_game_kernel::go::{Go,Move};
             let n:usize=args.get(1).ok_or(usage)?.parse().map_err(|_|"invalid size")?;
             let komi2:i32=args.get(2).ok_or(usage)?.parse().map_err(|_|"invalid twice-komi")?;
@@ -53,7 +59,7 @@ fn main()->Result<(),String>{
             if depth>12{return Err("depth must be <=12".into());}
             let budget:u64=args.get(4).ok_or(usage)?.parse().map_err(|_|"invalid budget")?;
             let mut s=Go::new(n,komi2).map_err(|e|format!("{e:?}"))?;
-            let target=if matches!(cmd.as_str(),"go-capture"|"go-capture-quotient"){Some(args.get(5).ok_or(usage)?.parse::<usize>().map_err(|_|"invalid target")?)}else{None};
+            let target=if matches!(cmd.as_str(),"go-capture"|"go-capture-quotient"|"go-capture-envelope"){Some(args.get(5).ok_or(usage)?.parse::<usize>().map_err(|_|"invalid target")?)}else{None};
             let offset=if target.is_some(){6}else{5};
             for token in &args[offset..]{
                 let m=if token=="pass"{Move::Pass}else{Move::Place(token.parse().map_err(|_|"invalid row-major point")?)};
@@ -62,16 +68,21 @@ fn main()->Result<(),String>{
             println!("scope=positional superko, pass-exempt, no suicide, two-pass raw area; finite horizon; score units={}",if target.is_some(){"binary first-capture"}else{"half points"});
             if let Some(target)=target{
                 use sl_game_kernel::go::CaptureQuery;
+                if cmd=="go-capture-envelope"{
+                    let q=CaptureQuery::new(s,target).ok_or("capture target must be occupied")?;
+                    let report=q.envelope(depth,budget,limits,resources,scratch,100_000)?;
+                    println!("regional_envelope={report:?}");return Ok(());
+                }
                 if cmd=="go-capture-quotient"{
                     use sl_game_kernel::{Game,go::CaptureQuotient};
                     use std::time::Instant;
                     let full=CaptureQuery::new(s.cold_cache_clone(),target).ok_or("capture target must be occupied")?;
                     let quotient=CaptureQuotient::new(CaptureQuery::new(s.cold_cache_clone(),target).ok_or("capture target must be occupied")?,depth);
                     let diagnostic=CaptureQuery::new(s.cold_cache_clone(),target).expect("validated target");
-                    let parts=CaptureQuotient::new(diagnostic.clone(),depth).partition();
+                    let diag=CaptureQuotient::new(diagnostic.clone(),depth);let parts=diag.partition();
                     let full_count=if depth==0{0}else{diagnostic.moves().len()};
-                    println!("root_full_actions={} root_classes={} root_covered={}",full_count,parts.len(),parts.iter().map(|p|p.members.len()).sum::<usize>());
-                    drop(parts);drop(diagnostic);
+                    println!("root_full_actions={} root_classes={} root_covered={} geometric_cut={:?} history_full_retained={:?}",full_count,parts.len(),parts.iter().map(|p|p.members.len()).sum::<usize>(),diag.terminal(),diag.history_counts());
+                    drop(parts);drop(diag);drop(diagnostic);
                     let t=Instant::now();
                     let baseline={
                         let mut d=Dag::with_resources(full,depth,limits,resources)?;d.configure_scratch(scratch);
