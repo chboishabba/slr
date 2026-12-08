@@ -1,5 +1,14 @@
 # DASHI Sudoku native reference engine
 
+## Whole-system controlling P0
+
+See [dashi_agda #1583 whole geometry roadmap](https://github.com/chboishabba/dashi_agda/blob/agent/dashi-sudoku-exact-cover-20261208/Docs/roadmaps/SudokuWholeGeometryP0.md).
+
+`solve_certified` produces an exact capped-count proof DAG with disjoint component products, exact residual memo and conditional certificate nodes. `solve_certified_banded` adds one bounded whole-band table attempt before fine branching, with exact boundary complement join and independent cell-enumeration replay. `Proof::encode` / `decode` use DSCP v1; `verify_proof` reconstructs original clues, checks inverse incidence and recomputes terminal/witnesses. Refusal yields no proof. Order <=4; band <=3; explicit proof/recursion/wire/table caps, not full memory accounting. `certified::band::analyze_support` separately computes all supported candidates by productive-key reopening; a saturated count of 2 is not a support receipt. `conditional::literal_farkas` normalizes a real simplex dual to exact integer LP witness. Earlier spectral modes remain independent comparators; Hall/modular/box prune trace variants still open.
+
+Local acceptance entry (source-written, not executed here): `cargo test --offline --release --manifest-path crates/sl-sudoku/Cargo.toml` and `cargo run --offline --release --manifest-path crates/sl-sudoku/Cargo.toml --bin sudoku-p0 -- 3`. Runner charges wall time of solve and separately encode/decode/replay; full hardware/peak-memory/ external Tdoku, fastdoku, DLX, SAT/LRAT comparisons outstanding. Native/Agda unavailable. Independent byte-matched Python controls: 512 count cases and 512 all-support cases passed; hard band tables 136/250/6582 keys, one join, unique board. Direct search on same hard fixture used 1378 residual visits versus 40719 local band visits +34000 joins, so no speed claim. Actual cap-two collision fixture 1003200000000000. SLR #89 game kernel remains existential; authoritative Sudoku counting is this crate, integrate after branch convergence.
+
+
 Owner: Johl Brown / DASHI. Ordinary exact-cover search is prior art (Knuth,
 Algorithm X, Dancing Links, 2000); the DASHI contribution is the proposed
 consumer-indexed residual/reopening and costed collective-contraction extension,
