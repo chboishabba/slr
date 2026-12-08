@@ -8,7 +8,7 @@ pub mod phase;
 pub mod projection;
 pub mod conditional;
 pub mod certified;
-pub use certified::{solve_certified,verify_proof,CertifiedReport};
+pub use certified::{solve_certified,solve_certified_banded,verify_proof,CertifiedReport};
 pub use spectral::{spectral_dimensions, spectral_energy, Spectrum};
 pub use hall::HallWork;
 
