@@ -221,6 +221,22 @@ impl PassAlive {
             self.regions.iter().filter(|r|r.minus(free).empty()).count()>=2
         })
     }
+    /// A pass-defense residual: original stones retained, each original
+    /// region still has an empty point, and no owner placement inside it.
+    /// Only valid starting from recheck; not a new initial certificate.
+    pub fn residual(&self,s:&Go)->bool{
+        self.n==s.n&&self.stones.minus(s.board.stones(self.color)).empty()&&
+        self.regions.iter().all(|r|!r.minus(s.board.occupied()).empty()&&!r.intersects(s.board.stones(self.color)))
+    }
+    /// Checked one-step induction control using the actual native rules.
+    /// Refuse arbitrary owner moves; attacker pass/place uses normal PSK.
+    pub fn defend_step(&self,s:&Go,m:Move)->Result<Go,Error>{
+        if !self.residual(s)||(s.turn==self.color&&m!=Move::Pass){return Err(Error::StaleRegion);}
+        let mut next=s.clone();next.play(m)?;
+        if !self.residual(&next){return Err(Error::StaleRegion);}
+        Ok(next)
+    }
+
 }
 /// One-placement geometric observation. Does NOT certify global legality:
 /// superko and terminal status are checked against the receiving state.
@@ -393,17 +409,17 @@ impl Go {
     pub fn oriented_key(&self)->GoKey{
         GoKey{n:self.n,komi2:self.komi2,turn:self.turn,passes:self.passes,board:self.board,seen:self.history.orbit[0].clone()}
     }
-    pub fn pass_alive(&self,color:Color)->PassAlive{
-        let groups=&self.groups.items;
+    fn pass_alive_board(n:usize,board:Board,groups:&Groups,color:Color)->PassAlive{
+        let groups=&groups.items;
         let mut active:Vec<bool>=groups.iter().map(|g|g.color==color).collect();
         let mut empty=Bits::default();
-        for p in 0..self.n*self.n{if !self.board.occupied().has(p){empty.add(p);}}
+        for p in 0..n*n{if !board.occupied().has(p){empty.add(p);}}
         // Each region carries ALL enclosing chains and its vital incidence.
         let mut regions:Vec<(Bits,Vec<usize>,Vec<usize>)>=Vec::new();
         while let Some(p)=empty.first(){
-            let r=component(self.n,empty,p);empty=empty.minus(r);
-            let rim=boundary(self.n,r);
-            if rim.empty()||!rim.minus(self.board.stones(color)).empty(){continue;}
+            let r=component(n,empty,p);empty=empty.minus(r);
+            let rim=boundary(n,r);
+            if rim.empty()||!rim.minus(board.stones(color)).empty(){continue;}
             let enclosing:Vec<_>=groups.iter().enumerate()
                 .filter(|(_,g)|g.stones.intersects(rim)).map(|(i,_)|i).collect();
             let vital=enclosing.iter().copied().filter(|&i|r.minus(groups[i].free).empty()).collect();
@@ -422,8 +438,31 @@ impl Go {
         // Report only regions vital to at least one surviving group.
         let regions=regions.into_iter().filter(|(_,_,v)|v.iter().any(|&i|active[i]))
             .map(|(r,_,_)|r).collect();
-        let certificate=PassAlive{n:self.n,color,stones,regions};
+        let certificate=PassAlive{n:n,color,stones,regions};
+        certificate
+    }
+    pub fn pass_alive(&self,color:Color)->PassAlive{
+        let certificate=Self::pass_alive_board(self.n,self.board,&self.groups,color);
         debug_assert!(certificate.recheck(self));certificate
+    }
+    /// Cheap necessary target-region incidence filter before rebuilding
+    /// the fixed point for a virtual board. No positive claim by filter.
+    fn life_candidate(n:usize,b:Board,t:usize,color:Color)->bool{
+        let g=component(n,b.stones(color),t);let free=liberties(n,b,g);
+        let mut empty=Bits::default();
+        for p in 0..n*n{if !b.occupied().has(p){empty.add(p);}}
+        let mut probes=free;let mut count=0;
+        while let Some(p)=probes.first(){
+            let r=component(n,empty,p);probes=probes.minus(r);
+            if r.minus(free).empty()&&boundary(n,r).minus(b.stones(color)).empty(){
+                count+=1;if count==2{return true;}
+            }
+        }false
+    }
+    fn life_on_board(n:usize,b:Board,t:usize,color:Color)->bool{
+        if !Self::life_candidate(n,b,t,color){return false;}
+        let groups=Groups::default().refresh(n,b,Bits::default());
+        Self::pass_alive_board(n,b,&groups,color).contains(t)
     }
     pub fn canonical_key(&self)->GoKey{
         (0..8).map(|sym|{
@@ -644,7 +683,7 @@ impl crate::dag::DagGame for CaptureQuery{
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 enum CaptureClass{Final(i32),Orbit(usize)}
 #[derive(Clone,Debug)]
-pub struct CaptureQuotient{query:CaptureQuery,remaining:u16,relevant:Arc<Seen>,cut:Option<i32>}
+pub struct CaptureQuotient{query:CaptureQuery,remaining:u16,relevant:Arc<Seen>,cut:Option<i32>,multi_life:bool}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct CapturePartition{pub representative:Move,pub members:Vec<Move>}
 impl CaptureQuotient{
@@ -656,18 +695,21 @@ impl CaptureQuotient{
         Seen::filter(root,&|b|b.black.minus(s.board.black).count()<=black &&
             b.white.minus(s.board.white).count()<=white).expect("current board retained")
     }
-    pub fn new(query:CaptureQuery,remaining:u16)->Self{
+    pub fn new(query:CaptureQuery,remaining:u16)->Self{Self::with_life(query,remaining,true)}
+    /// Preserve the original DGP1 quotient mode's exact partition semantics.
+    pub(crate) fn legacy(query:CaptureQuery,remaining:u16)->Self{Self::with_life(query,remaining,false)}
+    fn with_life(query:CaptureQuery,remaining:u16,multi_life:bool)->Self{
         let relevant=Self::project(&query.state.history.orbit[0],&query.state,remaining);
         {
-            let cut=Self::quick_value(&query.state,query.state.board,query.state.turn,query.state.passes,query.target,query.defender,remaining);
-            Self{query,remaining,relevant,cut}
+            let cut=Self::quick_value(&query.state,query.state.board,query.state.turn,query.state.passes,query.target,query.defender,remaining,multi_life);
+            Self{query,remaining,relevant,cut,multi_life}
         }
     }
     /// Defending pass fixes its chain: each attacking placement consumes
     /// at most one liberty. An immediate capture must fill the sole liberty.
     /// Virtual successors need not append their board for the next placement
     /// check: the next legal placement necessarily differs from its input.
-    fn quick_value(s:&Go,b:Board,turn:Color,passes:u8,t:usize,defender:Color,h:u16)->Option<i32>{
+    fn quick_value(s:&Go,b:Board,turn:Color,passes:u8,t:usize,defender:Color,h:u16,multi_life:bool)->Option<i32>{
         if !b.stones(defender).has(t){return Some(1);}
         if passes>=2||h==0{return Some(0);}
         let attacker=defender.other();
@@ -698,6 +740,7 @@ impl CaptureQuotient{
             if legal{return Some(1);}
             if attacks==1{return Some(0);}
         }
+        if multi_life&&Go::life_on_board(s.n,b,t,defender){return Some(0);}
         None
     }
     // Recheck geometry from the native group cache and ordinary admission.
@@ -716,6 +759,10 @@ impl CaptureQuotient{
             if legal{return Some(1);}
             if attacks==1{return Some(0);}
         }
+        if self.multi_life&&Go::life_candidate(s.n,s.board,self.query.target,self.query.defender){
+            let c=s.pass_alive(self.query.defender);
+            if c.contains(self.query.target)&&c.recheck(s){return Some(0);}
+        }
         None
     }
     pub fn history_counts(&self)->(usize,usize){
@@ -731,7 +778,7 @@ impl CaptureQuotient{
     fn class(&self,m:Move,board:Board,stab:&[u8])->CaptureClass{
         let s=&self.query.state;
         let passes=match m{Move::Pass=>s.passes+1,Move::Place(_)=>0};
-        if let Some(v)=Self::quick_value(s,board,s.turn.other(),passes,self.query.target,self.query.defender,self.remaining-1){
+        if let Some(v)=Self::quick_value(s,board,s.turn.other(),passes,self.query.target,self.query.defender,self.remaining-1,self.multi_life){
             return CaptureClass::Final(v);
         }
         match m{
@@ -815,20 +862,20 @@ impl Game for CaptureQuotient{
     fn evaluate(&self)->i32{0}
     fn moves(&self)->Vec<Move>{self.partition().into_iter().map(|p|p.representative).collect()}
     fn successor(&self,m:&Move)->Self{assert!(self.remaining>0);
-        let query=self.query.successor(m);let remaining=self.remaining-1;
+        let query=self.query.successor(m);let remaining=self.remaining-1;let multi_life=self.multi_life;
         let root=match m{Move::Pass=>self.relevant.clone(),Move::Place(_)=>Seen::insert(&self.relevant,query.state.board)};
         let relevant=Self::project(&root,&query.state,remaining);
         {
-            let cut=Self::quick_value(&query.state,query.state.board,query.state.turn,query.state.passes,query.target,query.defender,remaining);
-            Self{query,remaining,relevant,cut}
+            let cut=Self::quick_value(&query.state,query.state.board,query.state.turn,query.state.passes,query.target,query.defender,remaining,multi_life);
+            Self{query,remaining,relevant,cut,multi_life}
         }}
 }
 impl crate::dag::DagGame for CaptureQuotient{
-    type Key=(GoKey,usize,Color,u16);
+    type Key=(GoKey,usize,Color,u16,bool);
     fn query_horizon(&self)->Option<u16>{Some(self.remaining)}
     fn action_key(&self)->Self::Key{
         let mut key=self.query.state.oriented_key();key.seen=self.relevant.clone();
-        (key,self.query.target,self.query.defender,self.remaining)
+        (key,self.query.target,self.query.defender,self.remaining,self.multi_life)
     }
     fn allocations(&self)->Vec<crate::resources::Allocation>{
         let mut out=self.query.state.allocations();let mut seen:std::collections::HashSet<_>=out.iter().map(|a|a.address).collect();
