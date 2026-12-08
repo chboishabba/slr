@@ -676,7 +676,8 @@ impl CaptureQuotient{
         let s=&self.query.state;
         (0..8).filter(|&g|transform_point(s.n,self.query.target,g)==self.query.target &&
             transform_board(s.n,s.board,g)==s.board &&
-            (g==0||self.relevant.transformed(s.n,g)==self.relevant)).collect()
+            (g==0||if Arc::ptr_eq(&self.relevant,&s.history.orbit[0]){s.history.orbit[g as usize]==self.relevant}
+                else{self.relevant.transformed(s.n,g)==self.relevant})).collect()
     }
     fn class(&self,m:Move,board:Board,stab:&[u8])->CaptureClass{
         let s=&self.query.state;
@@ -704,6 +705,8 @@ impl CaptureQuotient{
     /// identity by a simultaneous transformed successor/history comparison.
     /// This is deliberately a slow proof receiver, not a search hot path.
     fn audit_partition(&self,parts:&[CapturePartition])->bool{
+        let s=&self.query.state;
+        if Self::project(&s.history.orbit[0],s,self.remaining)!=self.relevant{return false;}
         let moves=self.query.moves();let mut covered=Vec::new();
         let stab=self.stabilizer();
         for part in parts{
@@ -712,6 +715,8 @@ impl CaptureQuotient{
             for m in &part.members{
                 if !moves.contains(m)||covered.contains(m){return false;}covered.push(*m);
                 let child=self.successor(m);
+                let b=&child.query.state;
+                if Self::project(&b.history.orbit[0],b,child.remaining)!=child.relevant{return false;}
                 if let (Some(a),Some(b))=(rep.audit_cut(),child.audit_cut()){
                     if a==b&&rep.cut==Some(a)&&child.cut==Some(b){continue;}
                 }
@@ -732,6 +737,8 @@ impl CaptureQuotient{
         use crate::dag::BinaryProof;
         fn walk(q:&CaptureQuotient,v:i32,p:&BinaryProof<Move>,left:&mut usize)->bool{
             let Some(n)=left.checked_sub(1)else{return false;};*left=n;
+            let s=&q.query.state;
+            if CaptureQuotient::project(&s.history.orbit[0],s,q.remaining)!=q.relevant{return false;}
             if let Some(x)=q.terminal(){return x==v&&q.audit_cut()==Some(x)&&matches!(p,BinaryProof::Leaf);}
             let parts=q.partition();
             if !q.audit_partition(&parts){return false;}
@@ -786,6 +793,103 @@ impl crate::dag::DagGame for CaptureQuotient{
         let mut out=self.query.state.resource_roots();out.push(self.relevant.as_ref());out
     }
     fn acquisition_priorities(&self,moves:&[Move])->Vec<i32>{crate::dag::DagGame::acquisition_priorities(&self.query,moves)}
+}
+
+/// One-sided region contraction. Restrict ONLY the selected player's
+/// alternatives; pass and the other player's full legal inventory remain.
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
+pub enum RestrictedSide{Attacker,Defender}
+#[derive(Clone,Debug)]
+struct RestrictedCapture{query:CaptureQuery,region:Bits,side:RestrictedSide}
+impl Game for RestrictedCapture{
+    type Move=Move;
+    fn score_limit(&self)->i32{1}
+    fn score_range(&self)->crate::Interval{crate::Interval::BINARY}
+    fn maximizing(&self)->bool{self.query.maximizing()}
+    fn terminal(&self)->Option<i32>{self.query.terminal()}
+    fn evaluate(&self)->i32{self.query.evaluate()}
+    fn moves(&self)->Vec<Move>{
+        let restrict=self.query.maximizing()==(self.side==RestrictedSide::Attacker);
+        self.query.moves().into_iter().filter(|m|!restrict||match m{Move::Pass=>true,Move::Place(p)=>self.region.has(*p)}).collect()
+    }
+    fn successor(&self,m:&Move)->Self{Self{query:self.query.successor(m),region:self.region,side:self.side}}
+}
+impl crate::dag::DagGame for RestrictedCapture{
+    type Key=(GoKey,usize,Color,Bits,RestrictedSide);
+    fn action_key(&self)->Self::Key{(self.query.state.oriented_key(),self.query.target,self.query.defender,self.region,self.side)}
+    fn allocations(&self)->Vec<Allocation>{self.query.state.allocations()}
+    fn resource_roots(&self)->Vec<&dyn ResourceNode>{self.query.state.resource_roots()}
+    fn acquisition_priorities(&self,moves:&[Move])->Vec<i32>{crate::dag::DagGame::acquisition_priorities(&self.query,moves)}
+}
+#[derive(Clone,Debug)]
+pub struct EnvelopeRound{
+    pub region:usize,pub restricted:RestrictedSide,pub bounds:crate::Interval,
+    pub steps:u64,pub generated:u64,pub materialized:u64,pub stop:crate::dag::Stop,
+}
+#[derive(Clone,Debug)]
+pub struct CaptureEnvelope{
+    pub bounds:crate::Interval,pub steps:u64,pub rounds:Vec<EnvelopeRound>,
+    pub verified:bool,
+}
+impl CaptureQuery{
+    fn region_hierarchy(&self)->Vec<Bits>{
+        let s=&self.state;let mut region=Bits::default();region.add(self.target);
+        let mut whole=Bits::default();for p in 0..s.n*s.n{whole.add(p);}
+        let mut out=Vec::new();
+        loop{
+            // First close over the incident group supports and rims, then
+            // dilate one graph layer. No independence is inferred.
+            for g in &s.groups.items{if g.stones.union(g.rim).intersects(region){region=region.union(g.stones).union(g.rim);}}
+            if out.last()!=Some(&region){out.push(region);}
+            if region==whole{break;}
+            region=region.union(boundary(s.n,region));
+        }
+        out
+    }
+    /// Budget is total acquired DAG steps across both directions/regions.
+    /// Each round uses one resident DAG; earlier sound endpoints are
+    /// retained, not discarded. A concrete favorable proof is replayed
+    /// against the unrestricted game, not the restricted move inventory.
+    pub fn envelope(&self,depth:u16,budget:u64,limits:crate::dag::Limits,
+        resources:crate::dag::ResourceConfig,scratch:usize,proof_budget:usize)->Result<CaptureEnvelope,String>{
+        use crate::{Interval,dag::Dag};
+        let hierarchy=self.region_hierarchy();
+        let mut lower=0;let mut upper=1;let mut spent=0;let mut rounds=Vec::new();let mut verified=false;
+        if let Some(v)=self.terminal().or_else(||(depth==0).then_some(0)){
+            return Ok(CaptureEnvelope{bounds:Interval::exact(v),steps:0,rounds,verified:self.verify(depth,v,&crate::dag::BinaryProof::Leaf,proof_budget)});
+        }
+        'regions:for (i,&region) in hierarchy.iter().enumerate(){
+            let whole=i+1==hierarchy.len();
+            for side in [RestrictedSide::Attacker,RestrictedSide::Defender]{
+                if spent>=budget{break 'regions;}
+                let remaining=budget-spent;
+                let directions=2*(hierarchy.len()-i);
+                let share=if whole{remaining}else{(remaining/directions as u64).max(1).min(remaining)};
+                let state=RestrictedCapture{query:self.clone(),region,side};
+                let mut d=Dag::with_resources(state,depth,limits,resources)?;
+                d.configure_scratch(scratch);d.enable_geometry_order();let stop=d.refine(share);
+                let b=d.bounds();spent+=d.meter().steps;
+                rounds.push(EnvelopeRound{region:region.count() as usize,restricted:side,bounds:b,
+                    steps:d.meter().steps,generated:d.meter().generated,materialized:d.meter().materialized,stop});
+                if whole||side==RestrictedSide::Attacker{lower=lower.max(b.lower());}
+                if whole||side==RestrictedSide::Defender{upper=upper.min(b.upper());}
+                if lower>upper{return Err("regional envelope contradiction".into());}
+                if lower==upper{
+                    let favorable=whole||(side==RestrictedSide::Attacker&&lower==1)||(side==RestrictedSide::Defender&&upper==0);
+                    if favorable{
+                        if let Some((v,p))=d.binary_proof(proof_budget){
+                            if v!=lower||!self.verify(depth,v,&p,proof_budget){return Err("regional proof failed full replay".into());}
+                            verified=true;
+                        }
+                    }
+                    break 'regions;
+                }
+                if whole{break 'regions;}
+            }
+        }
+        Ok(CaptureEnvelope{bounds:if lower==upper{Interval::exact(lower)}else{Interval::BINARY},
+            steps:spent,rounds,verified})
+    }
 }
 
 #[cfg(test)]
@@ -1050,6 +1154,15 @@ mod tests{
             if d>0{for m in s.moves(){walk(&s.successor(&m),d-1);}}
         }
         walk(&Go::new(2,0).unwrap(),4);
+    }
+    #[test] fn bidirectional_region_envelope_replays_on_full_game(){
+        let q=CaptureQuery::new(fixture(5,&[7,11,13],&[12],Color::Black),12).unwrap();
+        let report=q.envelope(3,10000,crate::dag::Limits::default(),crate::dag::ResourceConfig::default(),0,10000).unwrap();
+        assert_eq!(report.bounds,crate::Interval::exact(1));assert!(report.verified);
+        assert!(report.steps<=10000);assert!(report.rounds[0].region<25);
+        let q=CaptureQuery::new(fixture(3,&[0],&[8],Color::Black),8).unwrap();
+        let report=q.envelope(1,10000,crate::dag::Limits::default(),crate::dag::ResourceConfig::default(),0,10000).unwrap();
+        assert_eq!(report.bounds,crate::Interval::exact(0));assert!(report.verified);
     }
     #[test] fn retained_frontier_weld(){
         let s=Go::new(2,1).unwrap();let exact=crate::analyze(&s,3,10000);
