@@ -48,6 +48,15 @@ fn increment(t:&Link,key:&PositionKey)->Arc<Node>{
 }
 #[derive(Clone,Default,Debug)]
 pub(crate) struct Counts(Link);
+impl crate::resource_graph::ResourceNode for Node{
+    fn allocation(&self)->crate::resources::Allocation{
+        crate::resources::Allocation{address:self as *const Self as usize,bytes:std::mem::size_of::<Self>()}
+    }
+    fn children<'a>(&'a self,out:&mut Vec<&'a dyn crate::resource_graph::ResourceNode>){
+        if let Some(n)=&self.left{out.push(n.as_ref());}
+        if let Some(n)=&self.right{out.push(n.as_ref());}
+    }
+}
 impl Counts{
     pub(crate) fn increment(&self,key:&PositionKey)->Self{Self(Some(increment(&self.0,key)))}
     pub(crate) fn get(&self,key:&PositionKey)->u32{
@@ -57,6 +66,9 @@ impl Counts{
             Ordering::Equal=>return n.count,
         }}
         0
+    }
+    pub(crate) fn resource_roots<'a>(&'a self,out:&mut Vec<&'a dyn crate::resource_graph::ResourceNode>){
+        if let Some(n)=&self.0{out.push(n.as_ref());}
     }
     pub(crate) fn allocations(&self,out:&mut Vec<crate::resources::Allocation>){
         fn visit(t:&Link,out:&mut Vec<crate::resources::Allocation>){
