@@ -1,0 +1,212 @@
+//! dashiRTX: conservative primary-ray support and persistent observer.
+//! Integer predicates, floating output depth. No shadows, indirect transport,
+//! camera rotation or physical GPU admission. Dense comparator is not runtime input.
+use std::collections::BTreeMap;
+
+const MAX: i64 = 1_000_000;
+const TILE: usize = 8;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Camera {
+    pub origin: [i64; 3], pub focal: i64,
+    pub cx: i64, pub cy: i64, pub width: usize, pub height: usize,
+}
+impl Camera {
+    fn valid(self) -> bool {
+        (1..=4096).contains(&self.width) && (1..=4096).contains(&self.height)
+        && (1..=4096).contains(&self.focal)
+        && (0..=4096).contains(&self.cx) && (0..=4096).contains(&self.cy)
+        && self.origin.iter().all(|v| (-MAX..=MAX).contains(v))
+    }
+    fn ray(self, x: usize, y: usize) -> [i128; 3] {
+        [x as i128-self.cx as i128, y as i128-self.cy as i128,self.focal as i128]
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sphere {
+    pub id: u32, pub center: [i64;3], pub radius: i64, pub rgb: [u8;3],
+}
+impl Sphere {
+    fn relative(self, c: Camera) -> [i128;3] {
+        std::array::from_fn(|i|self.center[i] as i128-c.origin[i] as i128)
+    }
+    fn valid(self)->bool {
+        (1..=MAX).contains(&self.radius) && self.center.iter().all(|v|(-MAX..=MAX).contains(v))
+    }
+}
+#[derive(Clone, Debug, Default)]
+pub struct Scene(BTreeMap<u32,Sphere>);
+impl Scene {
+    pub fn new(spheres: impl IntoIterator<Item=Sphere>)->Result<Self,&'static str>{
+        let mut out=BTreeMap::new();
+        for s in spheres {
+            if !s.valid() || out.insert(s.id,s).is_some() || out.len()>4096 {return Err("invalid sphere or scene");}
+        }
+        Ok(Self(out))
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {pub id:u32, pub axial_depth:f64, pub rgb:[u8;3]}
+type Pixel=Option<Hit>;
+fn dot(a:[i128;3],b:[i128;3])->i128 { (0..3).map(|i|a[i]*b[i]).sum() }
+fn intersect(c:Camera,x:usize,y:usize,s:Sphere)->Pixel {
+    let d=c.ray(x,y);let p=s.relative(c);
+    let a=dot(d,d);let b=dot(d,p);let k=dot(p,p)-(s.radius as i128).pow(2);
+    let disc=b*b-a*k;
+    // Positive roots only. k>0 with b<=0 means both roots nonpositive.
+    if disc<0 || (k>=0 && b<=0) {return None;}
+    let q=b as f64+(disc as f64).sqrt();
+    // For interior or surface origins use the exit root; avoid cancellation
+    // for a near-boundary interior ray directed away from the centre.
+    let t=if k>0 {k as f64/q}
+        else if k<0 && b<0 {(-k) as f64/((disc as f64).sqrt()-b as f64)}
+        else {q/a as f64};
+    Some(Hit{id:s.id,axial_depth:t*c.focal as f64,rgb:s.rgb})
+}
+#[derive(Clone,Copy,Debug)]
+struct Rect{x0:usize,x1:usize,y0:usize,y1:usize}
+impl Rect {
+    fn full(c:Camera)->Self{Self{x0:0,x1:c.width,y0:0,y1:c.height}}
+    fn leaf(self)->bool{self.x1-self.x0<=TILE && self.y1-self.y0<=TILE}
+    fn children(self)->impl Iterator<Item=Self>{
+        let mx=self.x0+(self.x1-self.x0)/2;let my=self.y0+(self.y1-self.y0)/2;
+        [(self.x0,mx,self.y0,my),(mx,self.x1,self.y0,my),
+         (self.x0,mx,my,self.y1),(mx,self.x1,my,self.y1)].into_iter()
+         .filter(|&(a,b,c,d)|a<b&&c<d).map(|(x0,x1,y0,y1)|Self{x0,x1,y0,y1})
+    }
+}
+/// Exact necessary condition for a positive ray/sphere intersection in rect.
+/// A sphere is contained in its AABB; positive z allows division-free
+/// cone-plane tests. Near-plane crossing conservatively reopens all directions.
+fn support(c:Camera,r:Rect,s:Sphere)->bool {
+    let p=s.relative(c);let rad=s.radius as i128;
+    let zl=p[2]-rad;let zh=p[2]+rad;
+    if zh<=0{return false;} if zl<=0{return true;}
+    let f=c.focal as i128;
+    let overlaps=|axis:usize,lo:i128,hi:i128|{
+        let min_l=(lo*zl).min(lo*zh);
+        let max_h=(hi*zl).max(hi*zh);
+        f*(p[axis]+rad)>=min_l && f*(p[axis]-rad)<=max_h
+    };
+    overlaps(0,r.x0 as i128-c.cx as i128,r.x1 as i128-1-c.cx as i128)
+    && overlaps(1,r.y0 as i128-c.cy as i128,r.y1 as i128-1-c.cy as i128)
+}
+#[derive(Clone,Copy,Debug,Default)]
+pub struct Work {
+    pub scene_records:u64,pub nodes:u64,pub support_tests:u64,
+    pub ray_tests:u64,pub pixel_writes:u64,pub dirty_leaves:u64,
+}
+fn nearest(c:Camera,x:usize,y:usize,ss:&[&Sphere],w:&mut Work)->Pixel{
+    let mut best:Pixel=None;
+    for &s in ss {
+        w.ray_tests+=1;
+        if let Some(h)=intersect(c,x,y,*s) {
+            if best.map_or(true,|b|h.axial_depth<b.axial_depth ||
+                (h.axial_depth==b.axial_depth && h.id<b.id)){best=Some(h);}
+        }
+    }
+    best
+}
+fn filtered<'a>(c:Camera,r:Rect,ss:&[&'a Sphere],w:&mut Work)->Vec<&'a Sphere>{
+    ss.iter().copied().filter(|s|{w.support_tests+=1;support(c,r,**s)}).collect()
+}
+fn render(c:Camera,r:Rect,all:&[&Sphere],dirty:&[&Sphere],full:bool,pixels:&mut[Pixel],w:&mut Work){
+    w.nodes+=1;
+    let changed=if full{Vec::new()}else{filtered(c,r,dirty,w)};
+    if !full && changed.is_empty(){return;}
+    let candidates=filtered(c,r,all,w);
+    if candidates.is_empty() || r.leaf(){
+        w.dirty_leaves+=1;
+        for y in r.y0..r.y1 {for x in r.x0..r.x1 {
+            pixels[y*c.width+x]=nearest(c,x,y,&candidates,w);w.pixel_writes+=1;
+        }}
+    }else{
+        for child in r.children(){render(c,child,&candidates,&changed,full,pixels,w);}
+    }
+}
+/// Scene ownership is local. Update compares complete old/new records rather
+/// than trusting an externally supplied dirty mask. Pixel output is resident.
+pub struct Frame{camera:Camera,scene:Scene,pixels:Vec<Pixel>}
+impl Frame{
+    pub fn new(camera:Camera,scene:Scene)->Result<(Self,Work),&'static str>{
+        if !camera.valid(){return Err("invalid camera");}
+        let n=camera.width*camera.height;
+        let mut pixels=Vec::new();pixels.try_reserve_exact(n).map_err(|_|"frame allocation")?;
+        pixels.resize(n,None);
+        let mut w=Work{scene_records:scene.0.len() as u64,..Work::default()};
+        let all:Vec<_>=scene.0.values().collect();
+        render(camera,Rect::full(camera),&all,&[],true,&mut pixels,&mut w);
+        Ok((Self{camera,scene,pixels},w))
+    }
+    pub fn pixels(&self)->&[Pixel]{&self.pixels}
+    pub fn update(&mut self,camera:Camera,scene:Scene)->Result<Work,&'static str>{
+        if !camera.valid() || camera.width!=self.camera.width || camera.height!=self.camera.height{
+            return Err("invalid camera or extent change; create new frame");
+        }
+        let mut w=Work{scene_records:(self.scene.0.len()+scene.0.len()) as u64,..Work::default()};
+        let full=self.camera!=camera;
+        let mut dirty=Vec::new();
+        if !full {
+            for (id,s) in &self.scene.0 {if scene.0.get(id)!=Some(s){dirty.push(s);}}
+            for (id,s) in &scene.0 {if self.scene.0.get(id)!=Some(s){dirty.push(s);}}
+        }
+        if full || !dirty.is_empty(){
+            let all:Vec<_>=scene.0.values().collect();
+            render(camera,Rect::full(camera),&all,&dirty,full,&mut self.pixels,&mut w);
+        }
+        self.camera=camera;self.scene=scene;Ok(w)
+    }
+}
+/// Matched all-primitives/all-pixels comparator; same finite arithmetic and
+/// tie semantics. Not invoked by Frame::new/update.
+pub fn dense(c:Camera,s:&Scene)->Result<(Vec<Pixel>,Work),&'static str>{
+    if !c.valid(){return Err("invalid camera");}
+    let all:Vec<_>=s.0.values().collect();
+    let mut out=Vec::new();out.try_reserve_exact(c.width*c.height).map_err(|_|"allocation")?;
+    let mut w=Work{scene_records:s.0.len() as u64,..Work::default()};
+    for y in 0..c.height {for x in 0..c.width{
+        out.push(nearest(c,x,y,&all,&mut w));w.pixel_writes+=1;
+    }}
+    Ok((out,w))
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn cam()->Camera{Camera{origin:[0;3],focal:64,cx:36,cy:25,width:73,height:51}}
+    fn sphere(id:u32,x:i64,y:i64,z:i64,radius:i64)->Sphere{Sphere{id,center:[x,y,z],radius,rgb:[id as u8,23,91]}}
+    #[test]fn support_never_drops_a_hit(){
+        let c=cam();let r=Rect::full(c);
+        for z in [-12,-1,0,1,4,17,80] {for x in [-20,-3,0,3,20] {for y in [-8,0,9] {
+            for rad in [1,3,10] {
+                let s=sphere(0,x,y,z,rad);
+                for j in 0..c.height {for i in 0..c.width {
+                    if intersect(c,i,j,s).is_some(){
+                        assert!(support(c,r,s));
+                        assert!(support(c,Rect{x0:i,x1:i+1,y0:j,y1:j+1},s));
+                    }
+                }}
+            }
+        }}}
+    }
+    #[test]fn old_new_support_and_camera_reopening(){
+        let mut c=cam();
+        let back=sphere(1,0,0,80,24);let mut front=sphere(2,-8,0,30,3);
+        let mut s=Scene::new([back,front]).unwrap();let(mut f,w)=Frame::new(c,s.clone()).unwrap();
+        let (d,dw)=dense(c,&s).unwrap();assert_eq!(f.pixels(),d.as_slice());assert!(w.ray_tests<dw.ray_tests);
+        let w=f.update(c,s.clone()).unwrap();assert_eq!(w.ray_tests,0);assert_eq!(w.pixel_writes,0);
+        for x in -8..=8 {
+            front.center[0]=x;front.rgb=[x as u8,2,3];s=Scene::new([back,front]).unwrap();
+            let w=f.update(c,s.clone()).unwrap();assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
+            assert!(w.pixel_writes<(c.width*c.height) as u64);
+        }
+        for ss in [vec![back],vec![],vec![sphere(9,0,0,0,2)],vec![back,front]]{
+            s=Scene::new(ss).unwrap();f.update(c,s.clone()).unwrap();assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
+        }
+        c.origin[0]=3;f.update(c,s.clone()).unwrap();assert_eq!(f.pixels(),dense(c,&s).unwrap().0.as_slice());
+    }
+    #[test]fn finite_root_and_axial_depth(){
+        let c=cam();let s=sphere(3,0,0,10,2);
+        assert_eq!(intersect(c,36,25,s).unwrap().axial_depth,8.0);
+        let inside=sphere(3,0,0,-1,2);assert_eq!(intersect(c,36,25,inside).unwrap().axial_depth,1.0);
+        assert!(intersect(c,36,25,sphere(3,0,0,-10,2)).is_none());
+    }
+}
