@@ -51,31 +51,44 @@ fn enumerate(t:&Topology,s:&Residual,mask:u128,chosen:&mut Vec<usize>,
     }
     let _=q;Some(())
 }
-fn join(tables:&[Table],full:u128,left:&mut u64,w:&mut Work)->Option<Witnesses>{
-    if tables.iter().any(Table::is_empty){return Some(vec![]);}
+// One join traversal is shared by the count and all-support consumers.
+// Returning false stops only a consumer whose result is already complete.
+fn compatible<F>(tables:&[Table],full:u128,left:&mut u64,w:&mut Work,mut accept:F)->Option<()>
+where F:FnMut(&[(usize,u128)])->bool{
+    if tables.iter().any(Table::is_empty){return Some(());}
     let mut order:Vec<usize>=(0..tables.len()).collect();
     order.sort_by_key(|&i|tables[i].len());
-    let mut out=Vec::new();
     match order.len(){
-        1=>{if let Some(v)=tables[order[0]].get(&full){out=v.clone();}}
-        2=>for (&a,x) in &tables[order[0]]{
+        1=>{
+            pay(left,w)?;w.band_join_checks+=1;
+            if tables[order[0]].contains_key(&full){accept(&[(order[0],full)]);}
+        },
+        2=>for &a in tables[order[0]].keys(){
             pay(left,w)?;w.band_join_checks+=1;
             if a&!full!=0{continue;}
-            if let Some(y)=tables[order[1]].get(&(full^a)){plus(&mut out,times(x,y));}
-            if out.len()==2{break;}
+            let b=full^a;
+            if tables[order[1]].contains_key(&b)&&!accept(&[(order[0],a),(order[1],b)]){break;}
         },
-        3=>for (&a,x) in &tables[order[0]]{
-            for (&b,y) in &tables[order[1]]{
+        3=>for &a in tables[order[0]].keys(){
+            for &b in tables[order[1]].keys(){
                 pay(left,w)?;w.band_join_checks+=1;
                 if a&b!=0||(a|b)&!full!=0{continue;}
-                if let Some(z)=tables[order[2]].get(&(full^(a|b))){
-                    plus(&mut out,times(&times(x,y),z));
-                }
-                if out.len()==2{return Some(out);}
+                let c=full^(a|b);
+                if tables[order[2]].contains_key(&c)&&
+                    !accept(&[(order[0],a),(order[1],b),(order[2],c)]){return Some(());}
             }
         },
         _=>return None,
     }
+    Some(())
+}
+fn join(tables:&[Table],full:u128,left:&mut u64,w:&mut Work)->Option<Witnesses>{
+    let mut out=Vec::new();
+    compatible(tables,full,left,w,|keys|{
+        let mut ws=vec![vec![]];
+        for &(b,key) in keys{ws=times(&ws,&tables[b][&key]);}
+        plus(&mut out,ws);out.len()<2
+    })?;
     Some(out)
 }
 pub(super) fn produce(t:&Topology,s:&Residual,order:usize,left:&mut u64,w:&mut Work)
@@ -145,9 +158,113 @@ pub(super) fn replay(t:&Topology,s:&Residual,order:usize,p:&BandProof,left:&mut 
     join(&p.tables,boundary(t,s),left,w)
 }
 
+// The capped-count payload is NOT an all-support payload. Reopen only
+// globally productive keys whose local count saturated at two.
+fn reopen_cells(t:&Topology,s:&Residual,cells:&[usize],at:usize,used:&mut [bool],
+                mask:u128,chosen:&mut Vec<usize>,needed:&std::collections::BTreeSet<u128>,
+                support:&mut [bool],left:&mut u64,w:&mut Work)->Option<()>{
+    pay(left,w)?;w.band_reopen_visits+=1;
+    let mut possible=false;
+    for &key in needed{
+        pay(left,w)?;w.band_reopen_signature_checks+=1;
+        if mask&!key==0{possible=true;break;}
+    }
+    if !possible{return Some(());}
+    if at==cells.len(){
+        if needed.contains(&mask)&&s.uncovered.iter().enumerate().all(|(q,&v)|!v||used[q]){
+            for &i in chosen.iter(){support[i]=true;w.band_support_slots+=1;}
+        }
+        return Some(());
+    }
+    for &i in &t.rows[cells[at]]{
+        w.fibre_slots+=1;
+        if !s.live[i]||t.cols[i].iter().any(|&q|used[q]){continue;}
+        for q in t.cols[i]{used[q]=true;}
+        chosen.push(i);
+        reopen_cells(t,s,cells,at+1,used,mask|bit(t,i),chosen,needed,support,left,w)?;
+        chosen.pop();for q in t.cols[i]{used[q]=false;}
+    }
+    Some(())
+}
+
+fn support(t:&Topology,s:&Residual,order:usize,p:&BandProof,left:&mut u64,w:&mut Work)->Option<Vec<bool>>{
+    use std::collections::BTreeSet;
+    let mut productive:Vec<BTreeSet<u128>>=(0..order).map(|_|BTreeSet::new()).collect();
+    compatible(&p.tables,boundary(t,s),left,w,|keys|{
+        for &(b,key) in keys{productive[b].insert(key);}
+        true // all compatible keys are necessary, even after finding two boards
+    })?;
+    let mut out=vec![false;t.cols.len()];
+    for b in 0..order{
+        let mut needed=BTreeSet::new();
+        w.band_productive_keys+=productive[b].len() as u64;
+        for &key in &productive[b]{
+            let ws=&p.tables[b][&key];
+            if ws.len()==1{
+                for &i in &ws[0]{out[i]=true;w.band_support_slots+=1;}
+            }else{needed.insert(key);}
+        }
+        if needed.is_empty(){continue;}
+        let local=sub(t,s,order,b);
+        let mut cells:Vec<usize>=(0..t.side*t.side).filter(|&q|local.uncovered[q]).collect();
+        cells.sort_by_key(|&q|t.rows[q].iter().filter(|&&i|local.live[i]).count());
+        reopen_cells(t,&local,&cells,0,&mut vec![false;t.rows.len()],0,&mut Vec::new(),
+                     &needed,&mut out,left,w)?;
+    }
+    Some(out)
+}
+
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct SupportReport {
+    pub status:Status,
+    /// Full original candidate support, including clues and forced prefix.
+    pub support:Vec<bool>,
+    pub witnesses:Vec<Vec<usize>>,
+    pub work:Work,
+}
+
+/// Whole-board support consumer, not just capped counting. Uses the same
+/// boundary producer and independent table receiver. Every unreturned
+/// support bit is false only after complete productive-key reopening.
+/// None is budget/engineering refusal; it never asserts exclusion.
+pub fn analyze_support(order:usize,clues:&[usize],mut budget:u64)
+    ->Result<Option<SupportReport>,InputError>{
+    let m=side_for(order)?;validate(m,clues)?;
+    if order>3{return Err(InputError::UnsupportedOrder);}
+    let t=Topology::new(order)?;let mut w=Work::default();
+    let Some((mut s,mut fixed))=clues_root(&t,clues,&mut w)else{
+        return Ok(Some(SupportReport{status:Status::Unsatisfiable,support:vec![false;t.cols.len()],witnesses:vec![],work:w}));
+    };
+    loop{
+        let Some((_,v))=s.best(&t,&mut w)else{break;};
+        if v.is_empty(){return Ok(Some(SupportReport{status:Status::Unsatisfiable,support:vec![false;t.cols.len()],witnesses:vec![],work:w}));}
+        if v.len()!=1{break;}
+        if budget==0{return Ok(None);}budget-=1;
+        fixed.push(v[0]);s=s.choose(&t,v[0],&mut w).expect("singleton");
+    }
+    let Some((p,_))=produce(&t,&s,order,&mut budget,&mut w)else{return Ok(None);};
+    let Some(ws)=replay(&t,&s,order,&p,&mut budget,&mut w)else{return Ok(None);};
+    let Some(mut bits)=support(&t,&s,order,&p,&mut budget,&mut w)else{return Ok(None);};
+    let witnesses=boards(order,clues,&fixed,ws).expect("verified joined witnesses");
+    if !witnesses.is_empty(){for i in fixed{bits[i]=true;}}
+    Ok(Some(SupportReport{status:status(&witnesses),support:bits,witnesses,work:w}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn complete_support_is_not_two_witness_support(){
+        let r=analyze_support(2,&[0;16],10_000_000).unwrap().unwrap();
+        assert_eq!(r.status,Status::Multiple);
+        assert!(r.support.iter().all(|&v|v)); // every candidate occurs in some empty-grid solution
+        assert!(r.work.band_reopen_visits>0);
+        let t=Topology::new(2).unwrap();
+        let mut naive=vec![false;t.cols.len()];
+        for b in &r.witnesses{for (cell,&d) in b.iter().enumerate(){naive[cell*4+d-1]=true;}}
+        assert_ne!(naive,r.support);
+        assert!(analyze_support(2,&[0;16],0).unwrap().is_none());
+    }
     #[test]
     fn hard_band_geometry(){
         let t=Topology::new(3).unwrap();let mut w=Work::default();
