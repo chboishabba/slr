@@ -2,6 +2,7 @@
 //! capped counting, and replayable proof DAG. No heuristic may assert UNSAT.
 use super::{Topology, InputError, Status, validate, side_for, verify};
 use std::collections::BTreeMap;
+pub mod band;
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub enum Node {
@@ -10,6 +11,7 @@ pub enum Node {
     Branch { fibre:usize, edges:Vec<(usize,usize)> },
     Split { parts:Vec<(Vec<usize>,usize)> },
     Contract { certificate:super::conditional::LiteralCertificate, child:usize },
+    Band(band::BandProof),
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct Proof { pub nodes:Vec<Node>, pub root:usize }
@@ -17,6 +19,7 @@ pub struct Proof { pub nodes:Vec<Node>, pub root:usize }
 pub struct Work {
     pub visits:u64,pub mask_slots:u64,pub fibre_slots:u64,pub incidence_slots:u64,
     pub component_slots:u64,pub memo_hits:u64,pub proof_nodes:u64,
+    pub band_visits:u64,pub band_keys:u64,pub band_witnesses:u64,pub band_join_checks:u64,
     pub conditional:super::conditional::ConditionalWork,
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
@@ -106,7 +109,7 @@ fn times(a:&Witnesses,b:&Witnesses)->Witnesses{
     out
 }
 struct Producer<'a>{
-    t:&'a Topology,order:usize,left:u64,conditional_left:u64,
+    t:&'a Topology,order:usize,left:u64,conditional_left:u64,band_left:u64,band_attempted:bool,
     work:Work,nodes:Vec<Node>,memo:BTreeMap<Residual,(usize,Witnesses)>,
 }
 impl<'a> Producer<'a>{
@@ -115,7 +118,7 @@ impl<'a> Producer<'a>{
         self.memo.insert(s,(i,ws.clone()));(i,ws)
     }
     fn visit(&mut self,s:Residual,depth:usize)->Option<(usize,Witnesses)>{
-        if depth>512{return None;}
+        if depth>512||self.nodes.len()>=MAX_NODES{return None;}
         if self.left==0{return None;}self.left-=1;self.work.visits+=1;
         if let Some(v)=self.memo.get(&s){self.work.memo_hits+=1;return Some(v.clone());}
         let Some((q,choices))=s.best(self.t,&mut self.work)else{
@@ -136,6 +139,14 @@ impl<'a> Producer<'a>{
                     if ws.is_empty(){break;}
                 }
                 return Some(self.emit(s,Node::Split{parts:edges},ws));
+            }
+            // One whole-region boundary acquisition before fine branching.
+            // Partial tables are discarded on budget exhaustion.
+            if !self.band_attempted&&self.band_left>0&&self.order<=3{
+                self.band_attempted=true;
+                if let Some((proof,ws))=band::produce(self.t,&s,self.order,&mut self.band_left,&mut self.work){
+                    return Some(self.emit(s,Node::Band(proof),ws));
+                }
             }
             // Retain an actual conditional certificate, not a claim that
             // the hypothesis failed to find a witness. Budget is global.
@@ -192,6 +203,14 @@ fn status(ws:&[Vec<usize>])->Status{
 /// Visit/conditional budgets are not a full machine clock.
 pub fn solve_certified(order:usize,clues:&[usize],visits:u64,conditional_budget:u64)
     ->Result<CertifiedReport,InputError>{
+    solve_certified_banded(order,clues,visits,conditional_budget,0)
+}
+
+/// Same terminal, with a bounded whole-board band acquisition before
+/// fine branches. Band budget counts local visits and join pair checks.
+pub fn solve_certified_banded(order:usize,clues:&[usize],visits:u64,
+                              conditional_budget:u64,band_budget:u64)
+    ->Result<CertifiedReport,InputError>{
     let m=side_for(order)?;validate(m,clues)?;
     if order>4{return Err(InputError::UnsupportedOrder);}
     let t=Topology::new(order)?;let mut w=Work::default();
@@ -200,7 +219,7 @@ pub fn solve_certified(order:usize,clues:&[usize],visits:u64,conditional_budget:
         return Ok(CertifiedReport{status:Status::Unsatisfiable,witnesses:vec![],
             proof:Some(Proof{nodes:vec![],root:0}),work:w});
     };
-    let mut p=Producer{t:&t,order,left:visits,conditional_left:conditional_budget,work:w,nodes:vec![],memo:BTreeMap::new()};
+    let mut p=Producer{t:&t,order,left:visits,conditional_left:conditional_budget,band_left:band_budget,band_attempted:false,work:w,nodes:vec![],memo:BTreeMap::new()};
     let Some((root,ws))=p.visit(s,0)else{
         return Ok(CertifiedReport{status:Status::BudgetExhausted,witnesses:vec![],proof:None,work:p.work});
     };
@@ -214,7 +233,7 @@ pub fn solve_certified(order:usize,clues:&[usize],visits:u64,conditional_budget:
 // with the authoritative incidence. DAG sharing is admitted only at the
 // exact same residual mask, and every child ID is strictly earlier.
 struct Receiver<'a>{
-    t:&'a Topology,p:&'a Proof,left:u64,work:Work,
+    t:&'a Topology,p:&'a Proof,left:u64,work:Work,order:usize,
     cache:BTreeMap<usize,(Residual,Witnesses)>,
 }
 impl Receiver<'_>{
@@ -267,6 +286,7 @@ impl Receiver<'_>{
                 if !out.is_empty()&&used!=s.uncovered{return None;}
                 out
             },
+            Node::Band(p)=>band::replay(self.t,&s,self.order,&p,&mut self.left,&mut self.work)?,
             Node::Contract{certificate,child}=>{
                 if child>=id||!super::conditional::replay(self.t,&s.live,&s.uncovered,&certificate,&mut self.work.conditional){return None;}
                 if certificate.assumed{
@@ -289,8 +309,8 @@ pub fn verify_proof(order:usize,clues:&[usize],p:&Proof,visits:u64)
     let Some((s,fixed))=clues_root(&t,clues,&mut w)else{
         return (p.nodes.is_empty()&&p.root==0).then_some((Status::Unsatisfiable,vec![]));
     };
-    if p.nodes.is_empty()||p.root!=p.nodes.len()-1{return None;}
-    let mut r=Receiver{t:&t,p,left:visits,work:w,cache:BTreeMap::new()};
+    if p.nodes.is_empty()||p.nodes.len()>MAX_NODES||p.root!=p.nodes.len()-1{return None;}
+    let mut r=Receiver{t:&t,p,left:visits,work:w,order,cache:BTreeMap::new()};
     let ws=r.visit(p.root,s,0)?;
     if r.cache.len()!=p.nodes.len(){return None;}
     let b=boards(order,clues,&fixed,ws)?;Some((status(&b),b))
@@ -299,7 +319,7 @@ pub fn verify_proof(order:usize,clues:&[usize],p:&Proof,visits:u64)
 // Wire v1: explicit bounded lengths, original coordinates, earlier-child
 // indices, and exact signed coefficients. No serialized status is trusted.
 const MAX_WIRE:usize=64*1024*1024;
-const MAX_NODES:usize=1_000_000;
+const MAX_NODES:usize=32768;
 fn put(out:&mut Vec<u8>,v:usize)->Option<()>{
     out.extend_from_slice(&u32::try_from(v).ok()?.to_le_bytes());Some(())
 }
@@ -331,6 +351,16 @@ impl Proof{
                 Node::Split{parts}=>{
                     out.push(3);put(&mut out,parts.len())?;
                     for (qs,c) in parts{put(&mut out,qs.len())?;for &q in qs{put(&mut out,q)?;}put(&mut out,*c)?;}
+                }
+                Node::Band(p)=>{
+                    out.push(5);put(&mut out,p.tables.len())?;
+                    for table in &p.tables{
+                        put(&mut out,table.len())?;
+                        for (&key,ws) in table{
+                            out.extend_from_slice(&key.to_le_bytes());put(&mut out,ws.len())?;
+                            for v in ws{put(&mut out,v.len())?;for &i in v{put(&mut out,i)?;}}
+                        }
+                    }
                 }
                 Node::Contract{certificate:c,child}=>{
                     out.push(4);put(&mut out,*child)?;put(&mut out,c.candidate)?;
@@ -369,6 +399,24 @@ impl Proof{
                         let c=r.u()?;if c>=id{return None;}parts.push((qs,c));
                     }
                     Node::Split{parts}
+                }
+                5=>{
+                    let n=r.len(3,4)?;let mut tables=Vec::with_capacity(n);
+                    for _ in 0..n{
+                        let k=r.len(100_000,20)?;let mut table=band::Table::new();
+                        for _ in 0..k{
+                            let key=u128::from_le_bytes(r.take(16)?.try_into().ok()?);
+                            let m=r.len(2,4)?;if m==0{return None;}
+                            let mut ws=Vec::with_capacity(m);
+                            for _ in 0..m{
+                                let len=r.len(27,4)?;let mut v=Vec::with_capacity(len);
+                                for _ in 0..len{v.push(r.u()?);}ws.push(v);
+                            }
+                            if table.insert(key,ws).is_some(){return None;}
+                        }
+                        tables.push(table);
+                    }
+                    Node::Band(band::BandProof{tables})
                 }
                 4=>{
                     let child=r.u()?;if child>=id{return None;}
@@ -411,6 +459,17 @@ mod tests{
             }
         }
         assert_eq!(solve_certified(2,&vec![0;16],0,0).unwrap().status,Status::BudgetExhausted);
+    }
+    #[test]
+    fn hard_banded_wire(){
+        let clues:Vec<usize>=b"100007090030020008009600500005300900010080002600004000300000010040000007007000300".iter().map(|&v|(v-b'0') as usize).collect();
+        let r=solve_certified_banded(3,&clues,100_000,0,1_000_000).unwrap();
+        assert_eq!(r.status,Status::Unique);
+        let p=r.proof.unwrap();
+        assert!(p.nodes.iter().any(|v|matches!(v,Node::Band(_))));
+        let bytes=p.encode().unwrap();
+        let copy=Proof::decode(&bytes).unwrap();
+        assert_eq!(verify_proof(3,&clues,&copy,10_000_000),Some((r.status,r.witnesses)));
     }
     #[test]
     fn oracle_against_original(){
