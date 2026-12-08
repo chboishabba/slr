@@ -1,15 +1,20 @@
 //! Persistent exact repetition-count dictionary.
-//! AVL path copying shares untouched subtrees. Equality and hashing are
-//! extensional (ordered entries), never insertion-order or pointer identity.
+//! AVL path copying shares untouched subtrees. Hash is a cached commutative digest, never authoritative identity.
+//! Equality still compares ordered entries exactly on digest match.
 use crate::history::PositionKey;
 use std::{cmp::Ordering,hash::{Hash,Hasher},sync::Arc};
 type Link=Option<Arc<Node>>;
 #[derive(Debug)]
-struct Node{key:PositionKey,count:u32,left:Link,right:Link,height:u16,len:usize}
+struct Node{key:PositionKey,count:u32,left:Link,right:Link,height:u16,len:usize,digest:u64}
 fn h(t:&Link)->u16{t.as_ref().map_or(0,|n|n.height)}
 fn len(t:&Link)->usize{t.as_ref().map_or(0,|n|n.len)}
+fn digest(t:&Link)->u64{t.as_ref().map_or(0,|n|n.digest)}
+fn entry_digest(key:&PositionKey,count:u32)->u64{
+    let mut h=std::collections::hash_map::DefaultHasher::new();key.hash(&mut h);count.hash(&mut h);h.finish()
+}
 fn make(key:PositionKey,count:u32,left:Link,right:Link)->Arc<Node>{
-    Arc::new(Node{key,count,height:1+h(&left).max(h(&right)),
+    let digest=entry_digest(&key,count)^digest(&left)^digest(&right);
+    Arc::new(Node{key,count,digest,height:1+h(&left).max(h(&right)),
         len:1+len(&left)+len(&right),left,right})
 }
 fn balanced(key:PositionKey,count:u32,left:Link,right:Link)->Arc<Node>{
@@ -90,13 +95,13 @@ impl Counts{
 impl PartialEq for Counts{
     fn eq(&self,b:&Self)->bool{
         if let (Some(a),Some(b))=(&self.0,&b.0){if Arc::ptr_eq(a,b){return true;}}
-        len(&self.0)==len(&b.0)&&self.entries().eq(b.entries())
+        len(&self.0)==len(&b.0)&&digest(&self.0)==digest(&b.0)&&self.entries().eq(b.entries())
     }
 }
 impl Eq for Counts{}
 impl Hash for Counts{
     fn hash<H:Hasher>(&self,h:&mut H){
-        len(&self.0).hash(h);for e in self.entries(){e.hash(h);}
+        len(&self.0).hash(h);digest(&self.0).hash(h);
     }
 }
 #[cfg(test)]
@@ -110,6 +115,7 @@ mod tests{
             assert!(h(&n.left).abs_diff(h(&n.right))<=1);
             assert_eq!(n.height,1+h(&n.left).max(h(&n.right)));
             assert_eq!(n.len,1+len(&n.left)+len(&n.right));
+            assert_eq!(n.digest,entry_digest(&n.key,n.count)^digest(&n.left)^digest(&n.right));
             check(&n.left,min,Some(&n.key));check(&n.right,Some(&n.key),max);
         }
     }
