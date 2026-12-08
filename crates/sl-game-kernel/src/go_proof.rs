@@ -7,7 +7,7 @@ const MAX_LOG:usize=16384;
 const MAX_NODES:usize=100000;
 const MAX_DEPTH:u16=12;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum ProofMode{Full,Quotient}
+pub enum ProofMode{Full,Quotient,LifeQuotient}
 #[derive(Clone,Debug)]
 pub struct GoProof{
     pub mode:ProofMode,pub size:usize,pub komi2:i32,pub target:usize,
@@ -70,17 +70,18 @@ impl GoProof{
         let Some(q)=self.query()else{return false;};
         match self.mode{
             ProofMode::Full=>q.verify(self.depth,self.value,&self.tree,MAX_NODES),
-            ProofMode::Quotient=>CaptureQuotient::new(q,self.depth).verify(self.value,&self.tree,MAX_NODES)
+            ProofMode::Quotient=>CaptureQuotient::legacy(q,self.depth).verify(self.value,&self.tree,MAX_NODES),
+            ProofMode::LifeQuotient=>CaptureQuotient::new(q,self.depth).verify(self.value,&self.tree,MAX_NODES)
         }
     }
     pub fn verify_independent(&self,work_limit:usize)->crate::go_oracle::Audit{
         if !self.valid_header(){return crate::go_oracle::Audit::Rejected;}
         crate::go_oracle::verify(self.size,self.komi2,&self.log,self.target,self.depth,self.value,
-            &self.tree,self.mode==ProofMode::Quotient,work_limit)
+            &self.tree,self.mode!=ProofMode::Full,self.mode==ProofMode::LifeQuotient,work_limit)
     }
     pub fn write<W:Write>(&self,w:&mut W)->io::Result<()>{
         if !self.valid_header(){return Err(invalid("proof header"));}
-        w.write_all(b"DGP1")?;w.write_all(&[match self.mode{ProofMode::Full=>0,ProofMode::Quotient=>1},self.size as u8])?;
+        w.write_all(b"DGP1")?;w.write_all(&[match self.mode{ProofMode::Full=>0,ProofMode::Quotient=>1,ProofMode::LifeQuotient=>2},self.size as u8])?;
         w.write_all(&self.komi2.to_le_bytes())?;w.write_all(&(self.target as u16).to_le_bytes())?;
         w.write_all(&self.depth.to_le_bytes())?;w.write_all(&[self.value as u8])?;
         w.write_all(&(self.log.len()as u32).to_le_bytes())?;
@@ -89,7 +90,7 @@ impl GoProof{
     }
     pub fn read<R:Read>(r:&mut R)->io::Result<Self>{
         if bytes::<4,_>(r)?!=*b"DGP1"{return Err(invalid("proof version"));}
-        let flags=bytes::<2,_>(r)?;let mode=match flags[0]{0=>ProofMode::Full,1=>ProofMode::Quotient,_=>return Err(invalid("proof mode"))};
+        let flags=bytes::<2,_>(r)?;let mode=match flags[0]{0=>ProofMode::Full,1=>ProofMode::Quotient,2=>ProofMode::LifeQuotient,_=>return Err(invalid("proof mode"))};
         let size=flags[1]as usize;let komi2=i32::from_le_bytes(bytes(r)?);let target=u16::from_le_bytes(bytes(r)?)as usize;
         let depth=u16::from_le_bytes(bytes(r)?);let value=bytes::<1,_>(r)?[0]as i32;
         let count=u32::from_le_bytes(bytes(r)?)as usize;
@@ -109,8 +110,9 @@ impl GoProof{
                 let mut d=Dag::with_resources(q,depth,limits,resources)?;
                 d.configure_scratch(scratch);d.enable_geometry_order();d.refine(steps);d.binary_proof(MAX_NODES)
             }
-            ProofMode::Quotient=>{
-                let mut d=Dag::with_resources(CaptureQuotient::new(q,depth),depth,limits,resources)?;
+            ProofMode::Quotient|ProofMode::LifeQuotient=>{
+                let state=if mode==ProofMode::LifeQuotient{CaptureQuotient::new(q,depth)}else{CaptureQuotient::legacy(q,depth)};
+                let mut d=Dag::with_resources(state,depth,limits,resources)?;
                 d.configure_scratch(scratch);d.enable_geometry_order();d.refine(steps);d.binary_proof(MAX_NODES)
             }
         };
