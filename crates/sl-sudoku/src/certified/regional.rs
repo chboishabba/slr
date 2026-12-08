@@ -176,6 +176,65 @@ pub(super) fn replay(t:&Topology,s:&Residual,order:usize,p:&band::BandProof,left
     }
     transfer::evaluate(t,s,&rs,&p.tables,left,w)
 }
+// Exact factor key, independent of the rest of the puzzle. Local
+// live IDs already encode exclusion by external clues. Cache only
+// unfiltered relations: a semijoin exclusion must never survive rollback.
+#[derive(PartialEq,Eq)]
+struct BoxKey {cells:Vec<usize>,required:Vec<usize>,live:Vec<usize>}
+struct Entry{key:BoxKey,relation:std::sync::Arc<BoxRelation>}
+pub struct RegionalSession{order:usize,entries:Vec<Vec<Entry>>}
+impl RegionalSession{
+    pub fn new(order:usize)->Result<Self,InputError>{
+        if !(1..=3).contains(&order){return Err(InputError::UnsupportedOrder);}
+        Ok(Self{order,entries:(0..order*order).map(|_|Vec::new()).collect()})
+    }
+    pub fn solve(&mut self,clues:&[usize],budget:u64)->Result<TransferReport,InputError>{
+        let order=self.order;
+        transfer::solve_terminal(order,clues,budget,|t,s,left,w|{
+            let mut boxes=Vec::new();
+            for b in 0..order*order{
+                let (cells,required)=masks(t,s,order,b,false);
+                let mut live=Vec::new();
+                for &q in &cells{for &i in &t.rows[q]{
+                    transfer::charge(left)?;w.regional_cache_slots+=1;
+                    if s.live[i]{live.push(i);}
+                }}
+                let key=BoxKey{cells,required,live};
+                let entries=&mut self.entries[b];
+                let mut hit=None;
+                for (j,e) in entries.iter().enumerate(){
+                    let cost=(key.cells.len()+key.required.len()+key.live.len()) as u64;
+                    *left=left.checked_sub(cost)?;w.regional_cache_slots+=cost;
+                    if e.key==key{hit=Some(j);break;}
+                }
+                let relation=if let Some(j)=hit{
+                    let e=entries.remove(j);let r=e.relation.clone();entries.push(e);
+                    w.regional_cache_hits+=1;r
+                }else{
+                    w.regional_cache_misses+=1;
+                    let a=box_relation(t,s,order,b,false,left,w)?;
+                    let z=box_relation(t,s,order,b,true,left,w)?;
+                    if a.len()!=z.len(){return None;}
+                    for (k,v) in &a{
+                        transfer::charge(left)?;w.transfer_replay_keys+=1;
+                        let other=z.get(k)?;
+                        if v.ws.len()!=other.ws.len()||v.support!=other.support{return None;}
+                    }
+                    let r=std::sync::Arc::new(a);
+                    if entries.len()==2{entries.remove(0);w.regional_cache_evictions+=1;}
+                    entries.push(Entry{key,relation:r.clone()});r
+                };
+                *left=left.checked_sub(relation.len() as u64)?;
+                w.regional_cache_slots+=relation.len() as u64;
+                boxes.push(relation.as_ref().clone());
+            }
+            semijoin(t,s,order,&mut boxes,left,w)?;
+            let rs=bands(t,s,order,&boxes,left,w)?;
+            let (p,ws,bits)=finish(t,s,&rs,left,w)?;
+            Some((Node::Regional(p),ws,bits))
+        })
+    }
+}
 pub fn solve_regional(order:usize,clues:&[usize],budget:u64)->Result<TransferReport,InputError>{
     transfer::solve_terminal(order,clues,budget,|t,s,left,w|{
         let rs=compile(t,s,order,false,left,w)?;
@@ -198,6 +257,20 @@ mod tests{
         let p=r.proof.unwrap();let bytes=p.encode().unwrap();
         let copy=Proof::decode(&bytes).unwrap();
         assert_eq!(transfer::verify_transfer_support(3,&clues,&copy,10_000_000),Some((r.status,r.witnesses,r.support)));
+    }
+    #[test]
+    fn box_session_reopens_original_unfiltered_factors(){
+        let mut session=RegionalSession::new(2).unwrap();
+        let a=[0;16];let mut b=a;b[0]=1;
+        let original=session.solve(&a,1_000_000).unwrap();
+        let warm=session.solve(&a,1_000_000).unwrap();
+        assert_eq!(warm.work.regional_cache_hits,4);
+        assert_eq!(warm.work.transfer_transitions,0);
+        let changed=session.solve(&b,1_000_000).unwrap();
+        assert_eq!(changed.support,solve_regional(2,&b,1_000_000).unwrap().support);
+        let restored=session.solve(&a,1_000_000).unwrap();
+        assert_eq!(restored.work.regional_cache_hits,4);assert_eq!(restored.support,original.support);
+        assert_eq!(transfer::verify_transfer_support(2,&a,&restored.proof.unwrap(),1_000_000),Some((restored.status,restored.witnesses,restored.support)));
     }
     #[test]
     fn empty_four_and_collision(){
