@@ -89,6 +89,7 @@ impl<G:DagGame> Dag<G>{
     /// Expensive diagnostic: rebuild ownership from actual live state payloads.
     /// No call in the hot acquisition path.
     pub fn audit_payload(&self)->Result<(),&'static str>{
+        self.ledger.audit_roots(self.nodes.iter().flatten().flat_map(|n|n.roots.iter().copied()))?;
         let mut audit=GraphLedger::new(self.ledger.cap(),self.payload().reserved)?;
         let mut union=std::collections::BTreeMap::new();let mut edges=0usize;
         for n in self.nodes.iter().flatten(){
@@ -638,6 +639,7 @@ impl<G:DagGame> Dag<G> where G::Move:Eq{
                     if let Some(c)=e.child{
                         let child=self.nodes.get(c).and_then(Option::as_ref).ok_or("dangling child")?;
                         if child.depth.checked_add(1)!=Some(n.depth){return Err("child horizon mismatch");}
+                        if child.state.score_range()!=range{return Err("child score range mismatch");}
                         if a.transition_checks>=max_checks{return Err("audit transition budget");}
                         a.transition_checks+=1;
                         if n.state.successor(&e.action).action_key()!=child.state.action_key(){
@@ -645,7 +647,10 @@ impl<G:DagGame> Dag<G> where G::Move:Eq{
                         }
                         if !incoming[c].contains(&id){incoming[c].push(id);}
                         a.attached+=1;
-                    }else if e.retained.is_exact(){a.detached_exact+=1;}
+                    }else if e.retained.is_exact(){
+                        if e.retained.lower()<range.lower()||e.retained.upper()>range.upper(){return Err("retained value outside range");}
+                        a.detached_exact+=1;
+                    }
                     else if e.retained!=range{return Err("detached partial interval");}
                     let b=self.edge_bounds(e);
                     aggregate=Some(match aggregate{None=>b,Some(old)=>old.join(b,n.state.maximizing())});
@@ -700,6 +705,12 @@ mod tests{
         fn action_key(&self)->Self::Key{(self.0,self.1,self.2)}
         fn allocations(&self)->Vec<Allocation>{vec![]}
     fn resource_roots(&self)->Vec<&dyn ResourceNode>{vec![]}
+    }
+    #[test]fn graph_audit_rejects_missing_reverse_incidence(){
+        let mut d=Dag::new(Diamond(0,1,2),2);d.refine(2);
+        let id=d.n(d.root).children.as_ref().unwrap().iter().find_map(|e|e.child).unwrap();
+        d.audit_graph(10).unwrap();d.nmut(id).parents.clear();
+        assert_eq!(d.audit_graph(10),Err("reverse incidence mismatch"));
     }
     #[test]fn signed_value_replay_and_graph_audit(){
         for a in -3..=3{for b in -3..=3{
