@@ -32,7 +32,7 @@ fn parse_go(words:&[&str],white:bool)->Result<Go,String>{
     }
     Ok(g)
 }
-fn position(words:&[&str])->Result<HistoryChess,String>{
+pub fn position(words:&[&str])->Result<HistoryChess,String>{
     let (mut s,mut i)=match words.first().copied(){
         Some("startpos")=>(HistoryChess::start(),1),
         Some("fen") if words.len()>=7=>(HistoryChess::from_fen(&words[1..7].join(" "))?,7),
