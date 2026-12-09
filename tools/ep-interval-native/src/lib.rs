@@ -3,6 +3,8 @@
 //! Original mathematics: Ernvall-Hytonen--Palojarvi, DOI 10.1090/MCOM/3691.
 //! Private Section construction is the in-process numerical admission boundary.
 //! No external cached summary may enter the fast composition path.
+pub mod weighted;
+
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_rational::BigRational;
