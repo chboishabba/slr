@@ -1,6 +1,8 @@
 """Original wire fixture; native parity when a built replay-journal binary is supplied."""
 import argparse, hashlib, json, subprocess, sys
 from pathlib import Path
+from math import gcd
+from tempfile import TemporaryDirectory
 
 def u32(n): return n.to_bytes(4,'big')
 def nat(n):
@@ -20,7 +22,7 @@ def frame(b): return u32(len(b))+b
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('dashi',type=Path);p.add_argument('--binary',type=Path)
+    p.add_argument('dashi',type=Path);p.add_argument('--binary',type=Path);p.add_argument('--resident',type=Path)
     a=p.parse_args();ref=a.dashi/'scripts/reference'
     for name,sha in [('check_grh_ep_wide_handoff.py','4104eaf6f253a68f56e493cc79d0849c5141b379'),('grh_ep_interval.py','3772aca09b47ecf09deab3ccf078a3803a60abdf')]:
         data=(ref/name).read_bytes();assert hashlib.sha1(f'blob {len(data)}'.encode()+b'\0'+data).hexdigest()==sha
@@ -69,7 +71,7 @@ def main():
         assert direct==[len(census(q,a,l,h)) for a in range(q)]
         return direct
 
-    hist_controls=mode_controls=0
+    hist_controls=mode_controls=projection_controls=0
     for q,p,z in [(1,17,1),(2,17,16),(3,7,2),(4,17,4),(6,7,3),(8,17,2)]:
         # Tiny fixed-field reference only; no V3 admission inference.
         assert pow(z,q,p)==1 and all(pow(z,k,p)!=1 for k in range(1,q))
@@ -83,7 +85,43 @@ def main():
                 read=lambda b:sum(x*pow(z,k*a,p) for a,x in enumerate(b))%p
                 assert (read(left)+read(right))%p==read(whole)
                 mode_controls+=1
-    print(f'PASS exhausted histogram squares={hist_controls} same-chart mode squares={mode_controls}')
+            for d in range(1,q+1):
+                if q%d:continue
+                for a0 in range(d):
+                    def fold(b):return sum(x for i,x in enumerate(b) if i%d==a0)
+                    def unit(b):return sum(x for i,x in enumerate(b) if i%d==a0 and gcd(i,q)==1)
+                    def sideband(b):return sum(x for i,x in enumerate(b) if i%d==a0 and gcd(i,q)!=1)
+                    assert fold(whole)==fold(left)+fold(right)==unit(whole)+sideband(whole)==unit(left)+unit(right)+sideband(left)+sideband(right)
+                    assert fold(whole)<p and fold(whole)%p==fold(whole)
+                    projection_controls+=1
+    print(f'PASS exhausted histogram squares={hist_controls} same-chart mode squares={mode_controls} divisor/sideband coordinates={projection_controls}')
+    if a.resident:
+        # Same bounded original-wire decisions. Explicitly mix snapshot
+        # and journal, require exhausted scope and compare fresh whole.
+        first=snapshot((1,0,1,3),small_nodes,small_decisions[:2])
+        last=b'DPJ1'+frame(snapshot((1,0,3,5),[],[]))
+        last+=frame(snapshot((1,0,3,4),[],[(2,4,2)]))
+        last+=frame(snapshot((1,0,4,5),small_nodes,[(1,5,2)]))
+        assert independent_replay(first,1,0,1,3)==(2,[2,3],True,[1,1])
+        assert independent_journal_replay(last,1,0,3,5)==(2,[5],True,[2,1])
+        with TemporaryDirectory() as td:
+            root=Path(td);f=root/'first.dpr1';l=root/'last.dpj1'
+            f.write_bytes(first);l.write_bytes(last)
+            bad=root/'torn.dpj1';bad.write_bytes(last[:-1])
+            def cli(q,bound,end,tail):
+                return subprocess.run([str(a.resident.resolve()),str(q),str(bound),'1',str(end),
+                    '0' if q<=2 else '0,1',str(q),'dpr1','3',str(f),'dpj1','5',str(tail)],
+                    capture_output=True,text=True,timeout=90)
+            for q in [1,2,8,49,121]:
+                result=cli(q,8,5,l)
+                assert result.returncode==0,result.stderr
+                assert 'generation=0 interval=(1,3]' in result.stdout
+                assert 'generation=1 interval=(1,5]' in result.stdout
+                assert 'PASS original signed V3 replay and fresh whole-interval parity' in result.stdout
+            for bound,end,tail in [(2,5,l),(8,6,l),(8,5,bad)]:
+                result=cli(8,bound,end,tail)
+                assert result.returncode!=0 and not result.stdout
+        print('PASS resident native CLI: 5 complete mixed-wire cases, 3 refusals')
     print('PASS original independent journal/snapshot parity,',len(data)+1-len(bounds),'torn-prefix refusals,',len(bounds),'valid boundaries; native executed:',bool(a.binary))
 
 if __name__=='__main__':main()
