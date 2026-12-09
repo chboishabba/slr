@@ -4,6 +4,7 @@
 //! Private Section construction is the in-process numerical admission boundary.
 //! No external cached summary may enter the fast composition path.
 pub mod weighted;
+pub mod journal;
 
 use num_bigint::BigInt;
 use num_integer::Integer;
