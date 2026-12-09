@@ -52,6 +52,38 @@ def main():
             assert n.returncode==0,n.stderr
             obj=json.loads(n.stdout);assert obj['primes']==[7,11] and obj['exact_count']==2 and obj['checked']==3
             if mode=='dpj1':assert obj['reused_nodes']==1 and obj['compact_bytes']==len(compact)
+    # Exhausted original wire fixtures, including nonunit residues,
+    # empty intervals, and seams immediately before/after a prime.
+    small_nodes=[(2,[]),(3,[(0,1,2)]),(5,[(0,2,2)])]
+    small_decisions=[(1,2,0),(1,3,1),(2,4,2),(1,5,2)]
+    def census(q,a,l,h):
+        scope=(q,a,l,h)
+        ds=[d for d in small_decisions if l<d[1]<=h and d[1]%q==a]
+        result=independent_replay(snapshot(scope,small_nodes,ds),*scope)
+        assert result[2] and result[0]==len(ds)
+        return result[1]
+
+    def bins(q,l,h):
+        direct=[0]*q
+        for n in census(1,0,l,h):direct[n%q]+=1
+        assert direct==[len(census(q,a,l,h)) for a in range(q)]
+        return direct
+
+    hist_controls=mode_controls=0
+    for q,p,z in [(1,17,1),(2,17,16),(3,7,2),(4,17,4),(6,7,3),(8,17,2)]:
+        # Tiny fixed-field reference only; no V3 admission inference.
+        assert pow(z,q,p)==1 and all(pow(z,k,p)!=1 for k in range(1,q))
+        whole=bins(q,1,5)
+        assert sum(whole)==3
+        for m in range(1,6):
+            left,right=bins(q,1,m),bins(q,m,5)
+            assert [x+y for x,y in zip(left,right)]==whole
+            hist_controls+=1
+            for k in range(q):
+                read=lambda b:sum(x*pow(z,k*a,p) for a,x in enumerate(b))%p
+                assert (read(left)+read(right))%p==read(whole)
+                mode_controls+=1
+    print(f'PASS exhausted histogram squares={hist_controls} same-chart mode squares={mode_controls}')
     print('PASS original independent journal/snapshot parity,',len(data)+1-len(bounds),'torn-prefix refusals,',len(bounds),'valid boundaries; native executed:',bool(a.binary))
 
 if __name__=='__main__':main()
