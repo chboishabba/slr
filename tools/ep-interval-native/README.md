@@ -166,3 +166,32 @@ checked the literal 7,9,11 fixture: 287 torn prefixes refused, four valid
 boundaries, 290 journal bytes and 165 compact snapshot bytes, same two
 actual primes and exact exhaustion. Full pinned checker and Rust native
 parity remain to be run; these are not native measurements.
+
+
+### EP3 and exact-census commuting squares
+
+The actual EP3 Section readout now uses a private Ledger
+(numerator, power budget, final log bracket). The diagnostic lower
+path combines the two child ledgers by W1+W2+2E(m), B1+B2, retaining
+the right child's log bracket. Both paths observe the sign afresh.
+The corrected merge is test-only, never a new receipt admission API.
+The existing weighted reference checker was extended and exact blob
+c2258fc07747ba79498ce032bafcc2cc6fe44ca1 executed reference-only:
+8 direct/corrected squares, 3 negative-child/positive-join cases,
+11 full vectors, 36 independent power controls and 5 parenthesizations.
+Using either the left endpoint log or a negative-child denominator
+after the positive join produces a different rational result.
+The original 0+0 -> 7345 fixture is preserved. This does not make
+projected analytical counts additive, and does not establish an
+end-to-end speedup: the canonical single EP3 query can be evaluated
+directly without splitting.
+
+For exhausted actual-prime histograms (not EP bounds), adjacent
+same-modulus sections compose by exact checked bin addition. Scope
+is checked independently at chain readout; overlaps, gaps and modulus
+changes refuse. The producer's underlying proof bytes remain separate
+from this private admitted census. New native tests compare a
+literal complete census to two replayed child censuses and fixed-field
+linear readouts modulo 17, not an actual V3 FFT. No new prime producer,
+field admission or transform implementation. Rust compilation,
+native parity and integrated Fourier qualification remain pending.

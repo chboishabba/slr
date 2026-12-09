@@ -42,6 +42,29 @@ impl Histogram {
         }
         Ok(h)
     }
+    /// Exact adjacent-interval census, not addition of EP lower counts.
+    /// Both operands were independently exhausted before admission.
+    /// No prime or Fourier evaluation during this composition.
+    pub fn compose(&self,right:&Self)->Result<Self,ReplayError>{
+        if self.modulus!=right.modulus || self.hi!=right.lo{
+            return Err(ReplayError::Scope);
+        }
+        let bins=self.bins.iter().zip(&right.bins).map(|(a,b)|
+            a.checked_add(*b).ok_or(ReplayError::Budget))
+            .collect::<Result<Vec<_>,_>>()?;
+        Ok(Self{modulus:self.modulus,lo:self.lo.clone(),hi:right.hi.clone(),bins})
+    }
+    /// Compare a complete fold against independent caller scope.
+    pub fn compose_chain(modulus:usize,lo:&Int,hi:&Int,sections:&[Self])
+        ->Result<Self,ReplayError>{
+        let mut it=sections.iter();
+        let first=it.next().ok_or(ReplayError::Scope)?.clone();
+        let result=it.try_fold(first,|a,b|a.compose(b))?;
+        if result.modulus!=modulus || &result.lo!=lo || &result.hi!=hi{
+            return Err(ReplayError::Scope);
+        }
+        Ok(result)
+    }
     pub fn modulus(&self)->usize{self.modulus}
     pub fn interval(&self)->(&Int,&Int){(&self.lo,&self.hi)}
     pub fn bins(&self)->&[u64]{&self.bins}

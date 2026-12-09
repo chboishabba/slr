@@ -431,6 +431,23 @@ mod tests{
             ps.push(replay_snapshot(&encode_snapshot(&s,&nodes,&subset).unwrap(),&s,2).unwrap().0);
         }
         assert_eq!(Histogram::residues(2,all.lo(),all.hi(),&ps).unwrap(),h);
+        // Actual exhausted subintervals, not fabricated bin summaries.
+        let sa=scope(1,0,1,3);let sb=scope(1,0,3,5);
+        let pa=replay_snapshot(&encode_snapshot(&sa,&nodes,&ds[..2]).unwrap(),&sa,2).unwrap().0;
+        let pb=replay_snapshot(&encode_snapshot(&sb,&nodes,&ds[2..]).unwrap(),&sb,2).unwrap().0;
+        let ha=Histogram::unrestricted(2,sa.lo(),sa.hi(),&pa).unwrap();
+        let hb=Histogram::unrestricted(2,sb.lo(),sb.hi(),&pb).unwrap();
+        assert_eq!(ha.compose(&hb).unwrap(),h);
+        assert_eq!(Histogram::compose_chain(2,all.lo(),all.hi(),&[ha.clone(),hb.clone()]).unwrap(),h);
+        assert!(ha.compose(&ha).is_err());
+        assert!(hb.compose(&ha).is_err());
+        assert!(ha.compose(&Histogram::unrestricted(3,sb.lo(),sb.hi(),&pb).unwrap()).is_err());
+        assert!(Histogram::compose_chain(2,sa.lo(),sa.hi(),&[ha.clone(),hb.clone()]).is_err());
+        // Every same-chart linear readout preserves the exact bin sum.
+        for weights in [[0u64,1u64],[1,1],[1,16],[16,1]]{
+            let read=|x:&Histogram|x.bins().iter().zip(weights).map(|(v,w)|*v*w%17).sum::<u64>()%17;
+            assert_eq!(read(&h),(read(&ha)+read(&hb))%17);
+        }
         assert!(Histogram::residues(2,all.lo(),all.hi(),&[ps[0].clone(),ps[0].clone()]).is_err());
         assert!(Histogram::residues(2,all.lo(),all.hi(),&ps[..1]).is_err());
         assert!(Histogram::unrestricted(2,&Int::from(0),all.hi(),&p).is_err());
