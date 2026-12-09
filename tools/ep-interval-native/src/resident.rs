@@ -1,0 +1,107 @@
+//! Proof-scoped local consumer of the existing DASHI V3 reference.
+//! The backend selects/adopts its field once, and owns all graph roots.
+//! Only private exhausted Histograms enter this safe Rust API. No raw
+//! receipt, arbitrary field, serialized spectrum or claimed cursor admitted.
+use crate::{Int,histogram::Histogram,journal::ReplayError};
+use std::{ffi::{c_int,c_uint,c_void},ptr::NonNull,marker::PhantomData,rc::Rc};
+
+extern "C" {
+    fn dashi_resident_open(q:c_uint,bound:u64,bins:*const u64,n:usize)->*mut c_void;
+    fn dashi_resident_close(h:*mut c_void);
+    fn dashi_resident_info(h:*const c_void,p:*mut u64,order:*mut c_uint,
+        root:*mut u64,modes:*mut c_uint,generation:*mut usize)->c_int;
+    fn dashi_resident_append(h:*mut c_void,bins:*const u64,n:usize)->c_int;
+    fn dashi_resident_modes(h:*mut c_void,ks:*const c_uint,n:usize,
+        out:*mut u64,cells:*mut usize,compiled:*mut usize,external:c_int)->c_int;
+    fn dashi_resident_project(h:*mut c_void,q:c_uint,out:*mut u64,n:usize)->c_int;
+}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub enum Error{Scope,Mass,Backend,Parity,Resource}
+impl From<ReplayError> for Error{
+    fn from(e:ReplayError)->Self{if e==ReplayError::Budget{Self::Resource}else{Self::Scope}}
+}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct Chart{
+    pub modulus:usize,pub prime:u64,pub phase_order:u32,pub phase_root:u64,pub modes:u32,
+}
+/// Immutable observation; old results do not silently acquire new scope.
+/// Not an external proof token, and no cross-handle coefficient merge API.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct Observation{
+    pub chart:Chart,pub lo:Int,pub hi:Int,pub generation:usize,
+    pub modes:Vec<u32>,pub values:Vec<u64>,
+    pub newly_paid_cells:usize,pub compiled_cells:usize,
+    pub local_signed_replay:bool,
+}
+pub struct Resident{
+    handle:NonNull<c_void>,chart:Chart,bound:u64,
+    histogram:Histogram,generation:usize,
+    // Backend retained state is single-threaded.
+    _local:PhantomData<Rc<()>>,
+}
+impl Drop for Resident{
+    fn drop(&mut self){unsafe{dashi_resident_close(self.handle.as_ptr());}}
+}
+fn mass(h:&Histogram,bound:u64)->Result<(),Error>{
+    let sum=h.bins().iter().try_fold(0u64,|a,&b|a.checked_add(b)).ok_or(Error::Mass)?;
+    if sum>bound{Err(Error::Mass)}else{Ok(())}
+}
+impl Resident{
+    pub fn open(h:Histogram,bound:u64)->Result<Self,Error>{
+        mass(&h,bound)?;
+        // SAFETY: owned immutable bins; C copies them before returning.
+        let handle=NonNull::new(unsafe{dashi_resident_open(h.modulus() as u32,bound,h.bins().as_ptr(),h.bins().len())}).ok_or(Error::Backend)?;
+        let(mut p,mut order,mut z,mut modes,mut gen)=(0,0,0,0,0);
+        let ok=unsafe{dashi_resident_info(handle.as_ptr(),&mut p,&mut order,&mut z,&mut modes,&mut gen)};
+        if ok!=1||p<=bound||p<3||order==0||order>4096||z==0||z>=p||
+            modes==0||modes as usize>h.modulus()||gen!=0{
+            unsafe{dashi_resident_close(handle.as_ptr());}
+            return Err(Error::Backend);
+        }
+        let chart=Chart{modulus:h.modulus(),prime:p,phase_order:order,phase_root:z,modes};
+        Ok(Self{handle,chart,bound,histogram:h,generation:0,_local:PhantomData})
+    }
+    pub fn chart(&self)->Chart{self.chart}
+    pub fn histogram(&self)->&Histogram{&self.histogram}
+    pub fn generation(&self)->usize{self.generation}
+    /// Stage the exact scope/mass first. Backend append is transactional
+    /// for histogram publication. Never select a fresh field on overflow.
+    pub fn append(&mut self,right:&Histogram)->Result<(),Error>{
+        if self.generation>=32{return Err(Error::Resource);}
+        let next=self.histogram.compose(right)?;
+        mass(&next,self.bound)?;
+        let ok=unsafe{dashi_resident_append(self.handle.as_ptr(),right.bins().as_ptr(),right.bins().len())};
+        if ok!=1{return Err(Error::Backend);}
+        self.histogram=next;self.generation+=1;Ok(())
+    }
+    /// Only the previously unpaid graph closure is evaluated. Optional
+    /// exact V3 signed replay binds the compiled bytes and selected roots
+    /// independently inside the original backend; no standalone semantic
+    /// DFT certificate is claimed from the returned scalars.
+    pub fn modes(&mut self,ks:&[u32],signed_replay:bool)->Result<Observation,Error>{
+        if ks.is_empty()||ks.len()>4096||ks.iter().any(|&k|k>=self.chart.modes){
+            return Err(Error::Scope);
+        }
+        let mut values=vec![0u64;ks.len()];let(mut cells,mut compiled)=(0,0);
+        let ok=unsafe{dashi_resident_modes(self.handle.as_ptr(),ks.as_ptr(),ks.len(),
+            values.as_mut_ptr(),&mut cells,&mut compiled,if signed_replay{1}else{0})};
+        if ok!=1||values.iter().any(|&v|v>=self.chart.prime){return Err(Error::Backend);}
+        let (lo,hi)=self.histogram.interval();
+        Ok(Observation{chart:self.chart,lo:lo.clone(),hi:hi.clone(),generation:self.generation,
+            modes:ks.to_vec(),values,newly_paid_cells:cells,compiled_cells:compiled,local_signed_replay:signed_replay})
+    }
+    /// Original conductor projection plus separately retained nonunit bins.
+    /// Compare the actual returned integers to independently folded bins.
+    pub fn project(&mut self,q:usize)->Result<Vec<u64>,Error>{
+        if q==0||self.chart.modulus%q!=0{return Err(Error::Scope);}
+        let mut result=vec![0u64;q];
+        let ok=unsafe{dashi_resident_project(self.handle.as_ptr(),q as u32,result.as_mut_ptr(),q)};
+        if ok!=1{return Err(Error::Backend);}
+        let mut expected=vec![0u64;q];
+        for (a,&n) in self.histogram.bins().iter().enumerate(){
+            expected[a%q]=expected[a%q].checked_add(n).ok_or(Error::Mass)?;
+        }
+        if result!=expected{return Err(Error::Parity);}
+        Ok(result)
+    }
+}

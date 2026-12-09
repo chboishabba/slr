@@ -6,6 +6,8 @@
 pub mod weighted;
 pub mod journal;
 pub mod histogram;
+#[cfg(feature="v3-resident")]
+pub mod resident;
 
 use num_bigint::BigInt;
 use num_integer::Integer;

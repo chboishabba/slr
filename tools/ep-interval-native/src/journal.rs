@@ -454,6 +454,49 @@ mod tests{
         let incomplete=replay_snapshot(&encode_snapshot(&all,&nodes,&ds[..3]).unwrap(),&all,3).unwrap().0;
         assert!(Histogram::unrestricted(2,all.lo(),all.hi(),&incomplete).is_err());
     }
+    #[cfg(feature="v3-resident")]
+    #[test]
+    fn resident_v3_original_wire_sections(){
+        use crate::{histogram::Histogram,resident::{Resident,Error}};
+        let nodes=[node(2,&[]),node(3,&[(2,1,2)]),node(5,&[(2,2,2)])];
+        let ds=[decision(2,Evidence::Prime),decision(3,Evidence::Prime),
+            decision(4,Evidence::Divisor(2.into())),decision(5,Evidence::Prime)];
+        let to_hist=|q:usize,l:i64,h:i64,ds:&[Decision]|{
+            let s=scope(1,0,l,h);
+            let p=replay_snapshot(&encode_snapshot(&s,&nodes,ds).unwrap(),&s,ds.len()).unwrap().0;
+            Histogram::unrestricted(q,s.lo(),s.hi(),&p).unwrap()
+        };
+        for q in [1usize,2,8,49,121]{
+            let a=to_hist(q,1,3,&ds[..2]);let b=to_hist(q,3,5,&ds[2..]);
+            let whole=to_hist(q,1,5,&ds);
+            let mut g=Resident::open(a.clone(),8).unwrap();
+            let chart=g.chart();let ks=[0,chart.modes-1,chart.modes/2];
+            let old=g.modes(&ks,true).unwrap();
+            assert_eq!(g.modes(&ks,false).unwrap().newly_paid_cells,0);
+            assert!(g.append(&a).is_err());assert_eq!(g.generation(),0);
+            g.append(&b).unwrap();
+            let joined=g.modes(&ks,true).unwrap();
+            assert_eq!(g.chart(),chart);assert_eq!(g.histogram(),&whole);
+            assert_eq!(old.generation,0);assert_eq!(joined.generation,1);
+            assert_eq!(old.hi,Int::from(3));assert_eq!(joined.hi,Int::from(5));
+            assert_eq!(g.modes(&ks,false).unwrap().newly_paid_cells,0);
+            let mut direct=Resident::open(whole.clone(),8).unwrap();
+            assert_eq!(direct.chart(),chart);
+            assert_eq!(direct.modes(&ks,true).unwrap().values,joined.values);
+            let mut right=Resident::open(b.clone(),8).unwrap();assert_eq!(right.chart(),chart);
+            let tail=right.modes(&ks,true).unwrap();
+            for ((x,y),z) in old.values.iter().zip(tail.values.iter()).zip(joined.values.iter()){
+                assert_eq!((u128::from(*x)+u128::from(*y))%u128::from(chart.prime),u128::from(*z));
+            }
+            for d in 1..=q{if q%d==0{assert_eq!(g.project(d).unwrap(),direct.project(d).unwrap());}}
+            let mut small=Resident::open(a,2).unwrap();
+            let before=small.chart();
+            assert_eq!(small.append(&b),Err(Error::Mass));
+            assert_eq!(small.chart(),before);assert_eq!(small.generation(),0);
+            assert_eq!(small.project(1).unwrap(),vec![2]);
+            assert!(g.modes(&[chart.modes],false).is_err());
+        }
+    }
     #[test]
     fn malformed_and_false_evidence(){
         let s=scope(2,1,6,7);
