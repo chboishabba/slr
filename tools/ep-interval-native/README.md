@@ -100,3 +100,37 @@ Cargo.lock v3 was constructed from exact published crates.io index
 records for the selected versions (all non-yanked); only enabled default
 feature dependencies are listed. It is a candidate, not Cargo-generated
 evidence. Run cargo --locked to verify dependency resolution.
+
+
+## EP3 weighted interval lane
+
+Use the same arithmetic engine and original EP3 reference, not EP1
+with a widened scope. The `weighted` module has its own query and
+receipt type (permits lo < q), the original three R1 branches, five
+weighted endpoint terms, exact integer kth-root brackets, and the
+sign-dependent log division. Source-specific proof owner in DASHI
+PR #1559: GRHEPLocalPowerBudgetExact.powerBudget_potential and
+powerBudget_glue. Endpoint potential P(x)=sum_{k>=2}(iroot(x,k)-1)/k,
+with every omitted exponent contributing zero. The private section
+retains outer caps, potentials and right log bracket; composition
+adds the main term, checks both seam coordinates, and retains only
+outer endpoints. The power budget is P(hi)-P(lo). No root/cap/log
+evaluation or projected-count addition during composition.
+
+    cargo test --release --locked --manifest-path tools/ep-interval-native/Cargo.toml
+    cargo build --release --locked --manifest-path tools/ep-interval-native/Cargo.toml
+    python tools/ep-interval-native/check_weighted_reference.py /path/to/dashi_agda tools/ep-interval-native/target/release/ep3
+
+Source-written native qualification. The exact pinned original EP1
+and EP3 Python scheduler blobs were locally reconstructed and EP3
+original self-test passed 108 root brackets, 44 power intervals, 28
+endpoint comparisons, 7 schedules, 42 mutations, 2 bounded census,
+4 domain refusals. New reference checker blob
+15517bcc4f2e06021d12a2ac8d7d11445287de65 passed --reference-only:
+36 independent all-integer-power controls, 11 full rational vectors
+(5 negative and 6 nonnegative weighted numerators), 5 parenthesizations,
+3 seam refusals. Includes all R1 branch boundaries and 4096-bit high
+endpoint. Both two- and four-zero children recover 7345 on (3,786435]
+for q=3,a=1. Exact conditional/adopted-route numerical lower bound,
+not an actual prime enumeration. Native Rust parity/benchmark,
+toolchain and formal kernel acceptance remain outstanding.
