@@ -60,3 +60,20 @@ complete Section. Initial admission and formal/prime acceptance are
 outside timing. Reports timings and exact number of replayed rectangles.
 These are source-written test and benchmark commands; Rust/Cargo are
 not available in the current working runtime. No measurements yet.
+
+
+## Exact pinned vectors
+
+The local reference checker validates the exact Git blob identity of
+the scheduler (3772aca09b47ecf09deab3ccf078a3803a60abdf), and SHA256 of
+six canonical full JSON vectors. The two-zero fixture also embeds the
+exact 340-digit numerator / 335-digit denominator in the Rust unit test.
+Reference-only regeneration is deliberately a distinct command:
+    
+    python tools/ep-interval-native/check_reference.py /path/to/dashi_agda --reference-only
+
+This cannot be reported as native execution. To consume the actual
+fixed-width acquisition plan, use the original audited native receiver
+with the six values from Query::fixed_width_handoff. The wide journal
+is not silently converted to a fixed-width query. It remains separate
+original native acquisition authority.
