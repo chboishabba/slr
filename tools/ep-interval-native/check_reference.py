@@ -31,7 +31,7 @@ def main():
     exe=Path(sys.argv[2])
     source=ref/'scripts/reference/grh_ep_interval.py'
     data=source.read_bytes()
-    blob=hashlib.sha1(f'blob {len(data)}\\0'.encode()+data).hexdigest()
+    blob=hashlib.sha1(f'blob {len(data)}'.encode()+bytes([0])+data).hexdigest()
     assert blob==REFERENCE_BLOB, 'reference scheduler blob mismatch'
     sys.path.insert(0,str(source.parent))
     ep=importlib.import_module('grh_ep_interval')
