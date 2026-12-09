@@ -481,9 +481,9 @@ mod tests{
             assert_eq!(old.hi,Int::from(3));assert_eq!(joined.hi,Int::from(5));
             assert_eq!(g.modes(&ks,false).unwrap().newly_paid_cells,0);
             let mut direct=Resident::open(whole.clone(),8).unwrap();
-            assert_eq!(direct.chart(),chart);
+            assert!(direct.same_chart(&g));
             assert_eq!(direct.modes(&ks,true).unwrap().values,joined.values);
-            let mut right=Resident::open(b.clone(),8).unwrap();assert_eq!(right.chart(),chart);
+            let mut right=Resident::open(b.clone(),8).unwrap();assert!(right.same_chart(&g));
             let tail=right.modes(&ks,true).unwrap();
             for ((x,y),z) in old.values.iter().zip(tail.values.iter()).zip(joined.values.iter()){
                 assert_eq!((u128::from(*x)+u128::from(*y))%u128::from(chart.prime),u128::from(*z));

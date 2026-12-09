@@ -60,7 +60,7 @@ fn run()->Result<(),String>{
     // A fresh whole-interval transform, same pinned backend and authority,
     // checks the resident result without assuming raw spectra are portable.
     let mut direct=Resident::open(expected,bound).map_err(|e|format!("{e:?}"))?;
-    if direct.chart()!=chart{return Err("different direct chart".into());}
+    if !direct.same_chart(&resident){return Err("different direct chart".into());}
     let final_read=direct.modes(&modes,true).map_err(|e|format!("{e:?}"))?;
     let (last,last_fold)=results.last().ok_or("no observation")?;
     if last.values!=final_read.values||*last_fold!=direct.project(project).map_err(|e|format!("{e:?}"))?{

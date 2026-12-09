@@ -77,6 +77,10 @@ impl Resident{
         Ok(Self{handle,chart,bound,histogram:h,generation:0,witness,_local:PhantomData})
     }
     pub fn chart(&self)->Chart{self.chart}
+    /// Equality of the full ordered chart, not just prime/root metadata.
+    pub fn same_chart(&self,other:&Self)->bool{
+        self.chart==other.chart&&self.witness==other.witness
+    }
     pub fn histogram(&self)->&Histogram{&self.histogram}
     pub fn generation(&self)->usize{self.generation}
     /// Stage the exact scope/mass first. Backend append is transactional
