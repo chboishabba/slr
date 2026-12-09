@@ -3,7 +3,7 @@
 // unverified external archive, are bound before compiling the include graph.
 use std::{env,path::PathBuf,process::Command};
 const PINS:&[(&str,&str)]=&[
-    ("fracdash-impl/native/modular_hyperfabric_dynamic.cpp","a08c7aec2a55219b5406723fdc84c335449b490b"),
+    ("fracdash-impl/native/modular_hyperfabric_dynamic.cpp","ec755453cdb887bca19e3e910cc1331f39b1b5bf"),
     ("fracdash-impl/native/modular_hyperfabric_field.cpp","a78cbf916da002408d5d6f96826e3fcf4901733c"),
     ("fracdash-impl/native/modular_hyperfabric_operations.cpp","822a6f75d265e7aa4bdcf8f9df14a1eae172e3bd"),
     ("fracdash-impl/native/modular_hyperfabric_wire.cpp","0405ce5aef8b52ac76137a5d1a156cced7dc231a"),

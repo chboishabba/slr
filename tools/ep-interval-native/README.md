@@ -253,3 +253,19 @@ These exercise actual CT/Paid/ResidentModes and original ConvolutionRows
 on bounded independently constructed field/DFT fixtures, not the full
 GMP-backed DynamicGraph, Rust link, Pocklington source or signed V3 wire.
 No native end-to-end timing claim.
+
+### Independent character qualification
+
+The original resident adapter at DASHI fd251ae3 exports its actual
+mixed-radix axes, generators and ordered unit residues. SLR's private
+character_witness validates exact phase order, generator closure, full
+unit enumeration and exact chart ordering. Signed replay additionally
+compares each selected coefficient to the literal character sum over the
+independently exhausted histogram, using u128 modular products. This
+is not a second FFT or field selector. Field primality remains the
+original certificate authority. Nonunits are retained for divisor
+projection, not inserted into unit-character coefficients. Direct
+qualification is opt-in through the existing signed replay flag, not
+charged as paid graph work. Ordinary resident reads still use V3 only.
+The direct checker has standalone Rust tests, but Rust/Cargo and the
+full V3 include closure were unavailable in the editing environment.

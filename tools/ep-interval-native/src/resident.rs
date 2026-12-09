@@ -2,7 +2,7 @@
 //! The backend selects/adopts its field once, and owns all graph roots.
 //! Only private exhausted Histograms enter this safe Rust API. No raw
 //! receipt, arbitrary field, serialized spectrum or claimed cursor admitted.
-use crate::{Int,histogram::Histogram,journal::ReplayError};
+use crate::{Int,histogram::Histogram,journal::ReplayError,character_witness::Witness};
 use std::{ffi::{c_int,c_uint,c_void},ptr::NonNull,marker::PhantomData,rc::Rc};
 
 extern "C" {
@@ -10,6 +10,8 @@ extern "C" {
     fn dashi_resident_close(h:*mut c_void);
     fn dashi_resident_info(h:*const c_void,p:*mut u64,order:*mut c_uint,
         root:*mut u64,modes:*mut c_uint,generation:*mut usize)->c_int;
+    fn dashi_resident_chart(h:*const c_void,axes:*mut c_uint,radix:*mut c_uint,
+        generators:*mut c_uint,cap:usize,residues:*mut c_uint,n:usize)->c_int;
     fn dashi_resident_append(h:*mut c_void,bins:*const u64,n:usize)->c_int;
     fn dashi_resident_modes(h:*mut c_void,ks:*const c_uint,n:usize,
         out:*mut u64,cells:*mut usize,compiled:*mut usize,external:c_int)->c_int;
@@ -32,10 +34,11 @@ pub struct Observation{
     pub modes:Vec<u32>,pub values:Vec<u64>,
     pub newly_paid_cells:usize,pub compiled_cells:usize,
     pub local_signed_replay:bool,
+    pub direct_character_checked:bool,
 }
 pub struct Resident{
     handle:NonNull<c_void>,chart:Chart,bound:u64,
-    histogram:Histogram,generation:usize,
+    histogram:Histogram,generation:usize,witness:Witness,
     // Backend retained state is single-threaded.
     _local:PhantomData<Rc<()>>,
 }
@@ -59,7 +62,19 @@ impl Resident{
             return Err(Error::Backend);
         }
         let chart=Chart{modulus:h.modulus(),prime:p,phase_order:order,phase_root:z,modes};
-        Ok(Self{handle,chart,bound,histogram:h,generation:0,_local:PhantomData})
+        let(mut axes,mut radix,mut generators)=(0u32,[0u32;16],[0u32;16]);
+        let mut residues=vec![0u32;modes as usize];
+        let copied=unsafe{dashi_resident_chart(handle.as_ptr(),&mut axes,radix.as_mut_ptr(),
+            generators.as_mut_ptr(),16,residues.as_mut_ptr(),residues.len())};
+        let witness=if copied==1&&axes<=16{
+            Witness::new(h.modulus(),p,order,z,radix[..axes as usize].to_vec(),
+                generators[..axes as usize].to_vec(),residues)
+        }else{None};
+        let Some(witness)=witness else{
+            unsafe{dashi_resident_close(handle.as_ptr());}
+            return Err(Error::Parity);
+        };
+        Ok(Self{handle,chart,bound,histogram:h,generation:0,witness,_local:PhantomData})
     }
     pub fn chart(&self)->Chart{self.chart}
     pub fn histogram(&self)->&Histogram{&self.histogram}
@@ -77,7 +92,8 @@ impl Resident{
     /// Only the previously unpaid graph closure is evaluated. Optional
     /// exact V3 signed replay binds the compiled bytes and selected roots
     /// independently inside the original backend; no standalone semantic
-    /// DFT certificate is claimed from the returned scalars.
+    /// DFT certificate is claimed from the returned scalars. Signed replay
+    /// also compares every requested mode to an independent literal sum.
     pub fn modes(&mut self,ks:&[u32],signed_replay:bool)->Result<Observation,Error>{
         if ks.is_empty()||ks.len()>4096||ks.iter().any(|&k|k>=self.chart.modes){
             return Err(Error::Scope);
@@ -86,9 +102,12 @@ impl Resident{
         let ok=unsafe{dashi_resident_modes(self.handle.as_ptr(),ks.as_ptr(),ks.len(),
             values.as_mut_ptr(),&mut cells,&mut compiled,if signed_replay{1}else{0})};
         if ok!=1||values.iter().any(|&v|v>=self.chart.prime){return Err(Error::Backend);}
+        if signed_replay&&ks.iter().zip(&values).any(|(&k,&v)|self.witness.direct(self.histogram.bins(),k)!=Some(v)){
+            return Err(Error::Parity);
+        }
         let (lo,hi)=self.histogram.interval();
         Ok(Observation{chart:self.chart,lo:lo.clone(),hi:hi.clone(),generation:self.generation,
-            modes:ks.to_vec(),values,newly_paid_cells:cells,compiled_cells:compiled,local_signed_replay:signed_replay})
+            modes:ks.to_vec(),values,newly_paid_cells:cells,compiled_cells:compiled,local_signed_replay:signed_replay,direct_character_checked:signed_replay})
     }
     /// Original conductor projection plus separately retained nonunit bins.
     /// Compare the actual returned integers to independently folded bins.

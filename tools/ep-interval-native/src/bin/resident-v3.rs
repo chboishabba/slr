@@ -45,7 +45,7 @@ fn run()->Result<(),String>{
     loop{
         let a=pending.take().ok_or("missing observation")?;
         let repeated=resident.modes(&modes,false).map_err(|e|format!("{e:?}"))?;
-        if repeated.newly_paid_cells!=0||a.values!=repeated.values||a.chart!=chart{return Err("resident replay mismatch".into());}
+        if repeated.newly_paid_cells!=0||a.values!=repeated.values||a.chart!=chart||!a.direct_character_checked{return Err("resident replay mismatch".into());}
         let folded=resident.project(project).map_err(|e|format!("{e:?}"))?;
         results.push((a,folded));
         match it.next(){
@@ -72,7 +72,7 @@ fn run()->Result<(),String>{
         println!("generation={} interval=({},{}] p={} order={} root={} modes={:?} values={:?} newly_paid={} compiled={} projection_q={} bins={:?}",
             a.generation,a.lo,a.hi,a.chart.prime,a.chart.phase_order,a.chart.phase_root,a.modes,a.values,a.newly_paid_cells,a.compiled_cells,project,fold);
     }
-    println!("PASS original signed V3 replay and fresh whole-interval parity; no formal kernel or timing claim");
+    println!("PASS original signed V3 replay and fresh whole-interval parity; independent direct character sums checked; no formal kernel or timing claim");
     Ok(())
 }
 fn main()->ExitCode{match run(){Ok(())=>ExitCode::SUCCESS,Err(e)=>{eprintln!("REFUSED: {e}");ExitCode::FAILURE}}}
