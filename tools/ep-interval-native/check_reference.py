@@ -10,6 +10,7 @@ import subprocess
 import sys
 from dataclasses import asdict
 from functools import reduce
+from math import gcd
 
 def main():
     ref,exe=map(Path,sys.argv[1:])
@@ -33,6 +34,7 @@ def main():
         args+= [','.join(map(str,ep.partition_points(x))) for x in leaves]
         got=json.loads(subprocess.check_output(args,text=True,timeout=90))
         assert got==want, (q,'exact receipt mismatch')
+        assert got['lower'][1]>0 and gcd(*got['lower'])==1
         print('PASS exact receipt parity',q,result.pieces,result.count.bit_length())
     for args in [['3','1','3','100','3,5,4,100'],
                  ['3','1','3','100','3,10','11,100'],

@@ -40,3 +40,23 @@ the existing receipt JSON, and stderr reports arithmetic work counts.
 For subsequent formal acceptance feed the output to the existing
 specialist check_grh_ep_unconditional.py with all expected query fields.
 No local proof or kernel acceptance is claimed by this crate.
+
+## Boundaries and matched-work benchmark
+
+External typed receipts are refused if the rational denominator is not
+positive or the numerator/denominator are not reduced. This is needed
+because a caller can construct a raw Ratio. Admission also checks the
+partition length before cloning it. The port includes the original
+bounded geometric search as Engine::search. Query::fixed_width_handoff
+returns only the original six arguments for the existing fixed-width
+consumer and refuses out-of-width queries, zero target or over-budget
+inputs. It does not execute or independently certify the consumer.
+
+    timeout 90 cargo test --release --locked --manifest-path tools/ep-interval-native/Cargo.toml matched_fold_benchmark -- --ignored --nocapture
+
+Warm recomputation versus retained fold is measured on the same
+16-rectangle partition; both results are checked against the same
+complete Section. Initial admission and formal/prime acceptance are
+outside timing. Reports timings and exact number of replayed rectangles.
+These are source-written test and benchmark commands; Rust/Cargo are
+not available in the current working runtime. No measurements yet.

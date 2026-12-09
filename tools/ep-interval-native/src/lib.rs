@@ -49,6 +49,17 @@ impl Query {
     pub fn residue(&self) -> &Int { &self.a }
     pub fn lo(&self) -> &Int { &self.lo }
     pub fn hi(&self) -> &Int { &self.hi }
+
+    /// Original fixed-width acquisition receiver consumes only this query,
+    /// caller's independent target and candidate budget. Never a count claim.
+    /// Wide queries are refused here; use the existing wide receipt owner.
+    pub fn fixed_width_handoff(&self,target:u64,budget:u64)->Result<[u64;6],Error>{
+        if target==0 || budget>1_000_000 { return Err(Error::Budget); }
+        Ok([self.q.to_u64().ok_or(Error::Scope)?,
+            self.a.to_u64().ok_or(Error::Scope)?,
+            self.lo.to_u64().ok_or(Error::Scope)?,
+            self.hi.to_u64().ok_or(Error::Scope)?,target,budget])
+    }
 }
 
 /// Untrusted, replayable interchange record. This is not a Section.
@@ -160,8 +171,10 @@ fn log_uncached(x: &Rat, log2: &(Rat,Rat)) -> Result<(Rat,Rat), Error> {
     let k = Rat::from_integer(Int::from(k));
     let s = scale();
     let sr = int(&s);
-    Ok((Rat::new(floor(&(&k*&log2.0+lo)*&sr),s.clone()),
-        Rat::new(ceil(&(&k*&log2.1+hi)*&sr),s)))
+    let scaled_lo = (&k*&log2.0+lo)*&sr;
+    let scaled_hi = (&k*&log2.1+hi)*&sr;
+    Ok((Rat::new(floor(&scaled_lo),s.clone()),
+        Rat::new(ceil(&scaled_hi),s)))
 }
 
 // Integer Newton root, no floats and no width narrowing.
@@ -271,11 +284,39 @@ impl Engine {
         self.certify(query,points)
     }
 
+    /// Existing reference geometric endpoint scheduler. A result is a
+    /// numerical planning section, not actual prime existence or minimality.
+    pub fn search(&mut self,scope:&Query,min_count:&Int,attempts:usize,pieces:usize)
+        -> Result<Option<Section>,Error>
+    {
+        if min_count<=&Int::zero() || !(1..=64).contains(&attempts) ||
+            !(1..=MAX_PIECES).contains(&pieces) { return Err(Error::Budget); }
+        let width=scope.hi()-scope.lo();
+        let mut span=scope.modulus().clone().min(width.clone());
+        for _ in 0..attempts {
+            let hi=scope.lo()+&span;
+            let candidate=Query::new(scope.q.clone(),scope.a.clone(),scope.lo.clone(),hi)?;
+            let section=self.equal_grid(&candidate,pieces)?;
+            if &section.receipt().count>=min_count { return Ok(Some(section)); }
+            if span==width { break; }
+            span=(span*Int::from(2)).min(width.clone());
+        }
+        Ok(None)
+    }
+
     /// External callers must supply expected query independently.
     /// Recompute exact canonical receipt before handing out a private Section.
     pub fn admit(&mut self,expected: &Query,receipt: &Receipt) -> Result<Section,Error> {
         if &receipt.query!=expected { return Err(Error::QueryMismatch); }
-        if receipt.source!=SOURCE { return Err(Error::ReceiptMismatch); }
+        if receipt.source!=SOURCE ||
+            receipt.lower.denom()<=&Int::zero() ||
+            receipt.lower.numer().gcd(receipt.lower.denom())!=Int::one() ||
+            receipt.count<Int::zero() {
+            return Err(Error::ReceiptMismatch);
+        }
+        if receipt.points.len()<2 || receipt.points.len()>MAX_PIECES+1 {
+            return Err(Error::Budget);
+        }
         let actual=self.certify(expected,receipt.points.clone())?;
         if actual.receipt()!=*receipt { return Err(Error::ReceiptMismatch); }
         Ok(actual)
@@ -337,6 +378,10 @@ mod tests {
         assert_eq!(e.admit(a.query(),&m),Err(Error::ReceiptMismatch));
         let mut m=r.clone(); m.lower+=ri(1);
         assert_eq!(e.admit(a.query(),&m),Err(Error::ReceiptMismatch));
+        let mut m=r.clone(); m.lower=Rat::new_raw(r.lower.numer()*Int::from(2),r.lower.denom()*Int::from(2));
+        assert_eq!(e.admit(a.query(),&m),Err(Error::ReceiptMismatch));
+        let mut m=r.clone(); m.lower=Rat::new_raw(Int::one(),Int::zero());
+        assert_eq!(e.admit(a.query(),&m),Err(Error::ReceiptMismatch));
         let mut m=r.clone(); m.points.swap(0,1);
         assert_eq!(e.admit(a.query(),&m),Err(Error::Partition));
         assert_eq!(e.admit(other.query(),&r),Err(Error::QueryMismatch));
@@ -359,5 +404,51 @@ mod tests {
         assert!(s.receipt().count>Int::zero());
         assert_eq!(e.admit(&wide,&s.receipt()).unwrap(),s);
         assert!(Query::new(3.into(),1.into(),3.into(),Int::one()<<4096usize).is_err());
+        assert_eq!(wide.fixed_width_handoff(1,1),Err(Error::Scope));
+    }
+    #[test]
+    fn original_search_and_query_only_handoff(){
+        let mut e=Engine::new();
+        let s=e.search(&q(3,1,3,10000000),&Int::from(3),64,4).unwrap().unwrap();
+        assert_eq!(s.query().hi(),&Int::from(6291459));
+        assert_eq!(s.receipt().count,Int::from(52782));
+        assert_eq!(s.query().fixed_width_handoff(3,10000).unwrap(),[3,1,3,6291459,3,10000]);
+        assert_eq!(s.query().fixed_width_handoff(0,10000),Err(Error::Budget));
+        assert_eq!(s.query().fixed_width_handoff(3,1000001),Err(Error::Budget));
+        assert_eq!(e.search(&q(3,1,3,4),&Int::one(),64,4).unwrap(),None);
+    }
+
+    #[test]
+    #[ignore = "local matched-work timing; use --ignored --nocapture"]
+    fn matched_fold_benchmark(){
+        use std::{hint::black_box,time::Instant};
+        let mut e=Engine::new();
+        let cuts=[3,1000,100000,3145731,6291459];
+        let leaves=cuts.windows(2).map(|w|e.equal_grid(&q(3,1,w[0],w[1]),4).unwrap()).collect::<Vec<_>>();
+        let expected=q(3,1,3,6291459);
+        let sample=compose_chain(&expected,leaves.clone()).unwrap();
+        let points=sample.receipt().points;
+        // Same warm engine and same full partition. Neither path performs
+        // final independent acceptance within the timed interval.
+        assert_eq!(e.certify(&expected,points.clone()).unwrap(),sample);
+        let before=e.work();
+        let repetitions=128u64;
+        let start=Instant::now();
+        for _ in 0..repetitions {
+            let result=compose_chain(black_box(&expected),black_box(leaves.clone())).unwrap();
+            assert_eq!(black_box(result),sample);
+        }
+        let fold=start.elapsed();
+        assert_eq!(e.work(),before);
+        let start=Instant::now();
+        for _ in 0..repetitions {
+            let result=e.certify(black_box(&expected),black_box(points.clone())).unwrap();
+            assert_eq!(black_box(result),sample);
+        }
+        let replay=start.elapsed();
+        let after=e.work();
+        assert_eq!(after.rectangles-before.rectangles,repetitions*sample.pieces() as u64);
+        println!("matched warm sections={} repetitions={repetitions} fold_ns={} replay_ns={} replay_rectangles={} fold_rectangles=0",
+            sample.pieces(),fold.as_nanos(),replay.as_nanos(),after.rectangles-before.rectangles);
     }
 }
