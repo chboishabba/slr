@@ -23,15 +23,14 @@ arithmetic and point copying; no measured speedup is claimed.
 
 From SLR repository root, with Rust/Cargo available:
 
-    cargo generate-lockfile --manifest-path tools/ep-interval-native/Cargo.toml
     cargo test --release --locked --manifest-path tools/ep-interval-native/Cargo.toml
     cargo build --release --locked --manifest-path tools/ep-interval-native/Cargo.toml
     python tools/ep-interval-native/check_reference.py /path/to/dashi_agda tools/ep-interval-native/target/release/slr-ep-interval
 
 Use the exact specialist revision above for parity. The offline Python
 check is test-only, never production execution. Direct dependencies are
-exact version pins; generated Cargo.lock and actual transitive
-dependency/build acceptance are pending. The crate is isolated from
+exact version pins. Cargo.lock is a registry-index-derived candidate
+(including autocfg 1.5.0) and actual cargo --locked acceptance remains pending. The crate is isolated from
 the main SLR workspace until its qualification, avoiding unrelated
 Cargo.lock changes. Native CLI accepts independent expected q,a,lo,hi
 followed by explicit comma-separated leaf partitions. Its stdout is
@@ -77,3 +76,27 @@ fixed-width acquisition plan, use the original audited native receiver
 with the six values from Query::fixed_width_handoff. The wide journal
 is not silently converted to a fixed-width query. It remains separate
 original native acquisition authority.
+
+
+## Existing actual-prime consumer qualification
+
+Use already-existing DASHI receiver sources, not a new primality or
+coverage solver. Build the original receivers in the pinned DASHI
+checkout with their original documented commands (GMP required).
+Run the native-to-consumer regression:
+
+    python tools/ep-interval-native/check_consumer.py /path/to/dashi_agda tools/ep-interval-native/target/release/slr-ep-interval /path/to/ep-handoff /path/to/ep-wide-handoff
+
+It obtains receipts from the native CLI, independently replays them
+with the existing reference receiver, and passes only original query,
+independent target and budget to the existing fixed and wide programs.
+Uses original independent fixed-width and DPR1/DPJ1 proof replay
+checkers. Tests INCOMPLETE/FOUND/EXHAUSTED, zero analytic count not
+equal to exhaustion, journal resume, zero witness budget, and explicit
+wide scope. New harness is source-written; not yet executed against
+native binaries. No fabricated receipt or caller-supplied proof flag.
+
+Cargo.lock v3 was constructed from exact published crates.io index
+records for the selected versions (all non-yanked); only enabled default
+feature dependencies are listed. It is a candidate, not Cargo-generated
+evidence. Run cargo --locked to verify dependency resolution.
