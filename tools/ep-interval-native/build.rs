@@ -3,14 +3,14 @@
 // unverified external archive, are bound before compiling the include graph.
 use std::{env,path::PathBuf,process::Command};
 const PINS:&[(&str,&str)]=&[
-    ("fracdash-impl/native/modular_hyperfabric_dynamic.cpp","e62bef549c698e8d0638667affb02dfba48af7fa"),
+    ("fracdash-impl/native/modular_hyperfabric_dynamic.cpp","a08c7aec2a55219b5406723fdc84c335449b490b"),
     ("fracdash-impl/native/modular_hyperfabric_field.cpp","a78cbf916da002408d5d6f96826e3fcf4901733c"),
     ("fracdash-impl/native/modular_hyperfabric_operations.cpp","822a6f75d265e7aa4bdcf8f9df14a1eae172e3bd"),
     ("fracdash-impl/native/modular_hyperfabric_wire.cpp","0405ce5aef8b52ac76137a5d1a156cced7dc231a"),
     ("scripts/reference/grh_character_crt_exact.c","2574e737dea530523ac579bd47714c5122efac78"),
     ("scripts/reference/grh_pocklington_gmp.c","8abd498a94ebb5787baff4238203b76af8e97488"),
     ("fracdash-impl/native/modular_hyperfabric_convolution_demand.hpp","8c14508f720b9d614c3978edf4f4c637f13caca5"),
-    ("fracdash-impl/native/modular_hyperfabric_demand.hpp","3e28f86433648ba8902a96a6c739af1df773db87"),
+    ("fracdash-impl/native/modular_hyperfabric_demand.hpp","e399bae00c2413574faaa418c97c07f5c8785a9c"),
     ("scripts/reference/grh_character_graph_bridge.c","5188bac47d38617ac8aed147b11e54d24082efee"),
     ("scripts/reference/grh_character_joint_exact.c","a850baa730060f89a188c1b5e69df3bc97577b34"),
     ("scripts/reference/grh_fourier_convolution_exact.c","2f0842f80f0384197ce0e3512630af7ca2821d24"),

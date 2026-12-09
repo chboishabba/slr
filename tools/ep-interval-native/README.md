@@ -195,3 +195,61 @@ literal complete census to two replayed child censuses and fixed-field
 linear readouts modulo 17, not an actual V3 FFT. No new prime producer,
 field admission or transform implementation. Rust compilation,
 native parity and integrated Fourier qualification remain pending.
+
+
+### Resident exact census -> original V3 (opt-in)
+
+DASHI specialist reference backend at ae1ccaf2a6e4a1a50a53acd1c8042180df2bc469:
+the original DynamicGraph now retains immutable section-local CT inputs,
+one certified field/chart, shared convolution kernels, original append-only
+signed builder and Paid table. ResidentModes caches each coordinate's root
+and generation, requests only its missing suffix, and uses existing plus
+edges. Old copied root IDs remain valid; a borrow of forwardRoots' vector
+does not survive append. Divisor projection has the same fold with separate
+immutable inverse CT plans per section, original inflated modes and
+separately retained nonunit bins. No stale inverse-cache inputs. Current
+total integer mass must be <= the initial bound < field prime; refuses
+rather than silently reselecting the field. At most 32 appended sections;
+cell/table/trit guards of original V3 remain in force. Refusal during
+lazy graph compilation may retain valid compiled subnodes, but publishes
+no claimed readout; admitted histogram scope remains current.
+
+The Rust `resident` owner is gated by `v3-resident`, not enabled by
+default. Safe construction consumes only independently exhausted private
+Histogram. Append independently checks same modulus, adjacency, checked
+bin sum and total mass before local ABI publication. Observation owns
+interval/generation/chart/mode values; no public foreign spectrum merge.
+Projection compares actual original V3 reconstruction against exact
+Rust bin folding. Optional signed replay invokes original ScopedDynamicRead
+on the actual selected graph bytes/roots; returned scalars are not a
+portable semantic certificate. All 15 actual C/C++ source blobs are
+checked by build.rs (no fetch), separate C11/C++20 objects linked with
+GMP and stdc++. Linux LP64 host-only local feature. No Cargo dependency
+additions. The existing full V3 and Rust wrapper tests remain unexecuted
+here. New local qualification CLI `resident-v3` accepts explicitly
+scoped exhausted DPR1/DPJ1 files and compares each resident read and
+projection to the fresh whole-interval backend in the same chart.
+
+```sh
+# DASHI checkout containing the pinned source blobs, SLR PR #91 checkout.
+export DASHI_V3_ROOT=/path/to/dashi_agda
+cargo test --locked --release --manifest-path tools/ep-interval-native/Cargo.toml --features v3-resident
+cargo build --locked --release --manifest-path tools/ep-interval-native/Cargo.toml --features v3-resident
+# Q bound lo hi mode-list projection-q, followed by triples:
+# wire format, independently supplied upper endpoint, proof filename.
+tools/ep-interval-native/target/release/resident-v3 49 500 1 500 0,1,41 7 \
+  dpr1 100 prefix.dpr1 dpj1 500 suffix.dpj1
+```
+
+The example assumes actual exhausted modulus-one proofs for (1,100]
+and (100,500]; no proof files fabricated. For the two focused standalone
+C++ tests (committed blobs e399bae0, 8c14508f, 7592783f, 0ea364cd
+all byte-exact local), optimized and UBSan executed:
+```
+PASS modes=172 repeated=120 suffix=32 refusals=16 evaluated_cells=3025
+PASS comparisons=1102 selected_cells=29345 full_cells=49386 repeat_batches=32 kernel_loads=16 resident_modes=48 resident_repeats=16
+```
+These exercise actual CT/Paid/ResidentModes and original ConvolutionRows
+on bounded independently constructed field/DFT fixtures, not the full
+GMP-backed DynamicGraph, Rust link, Pocklington source or signed V3 wire.
+No native end-to-end timing claim.

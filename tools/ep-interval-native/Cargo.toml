@@ -17,3 +17,8 @@ num-bigint = "=0.4.6"
 num-rational = "=0.4.2"
 num-integer = "=0.1.46"
 num-traits = "=0.2.19"
+
+[[bin]]
+name = "resident-v3"
+path = "src/bin/resident-v3.rs"
+required-features = ["v3-resident"]
