@@ -134,3 +134,35 @@ endpoint. Both two- and four-zero children recover 7345 on (3,786435]
 for q=3,a=1. Exact conditional/adopted-route numerical lower bound,
 not an actual prime enumeration. Native Rust parity/benchmark,
 toolchain and formal kernel acceptance remain outstanding.
+
+### Ordered public proof replay and Fourier input admission
+
+`replay-journal dpr1|dpj1 q a lo hi min_checked < proof` independently
+checks immutable original DASHI bytes. It never publishes a journal.
+Complete count is available only at exhaustion. Cached Pocklington
+descriptors include prime labels, exponents and witnesses; local child
+references are still checked. Compaction to original DPR1 is optional,
+bounded by its original limits, and independently replayed before return.
+This is semantic proof preservation, not byte identity, crash recovery
+or measured acceleration. The C durable writer remains the persistence
+owner. The rollback floor is an independent caller obligation.
+
+`histogram::Histogram` admits an exhausted modulus-one interval or
+one exhausted prefix for every distinct residue of the independently
+specified modulus (including nonunits). Its modulus cap is 4096.
+It is not a V3 field/FFT certificate. The original Fourier owner must
+still verify field/order/phase and transform correspondence.
+
+Local commands after obtaining the pinned DASHI checkout:
+```sh
+cargo build --locked --release --manifest-path tools/ep-interval-native/Cargo.toml
+cargo test --locked --release --manifest-path tools/ep-interval-native/Cargo.toml
+python tools/ep-interval-native/check_journal_reference.py /path/to/dashi \
+  --binary tools/ep-interval-native/target/release/replay-journal
+```
+
+A reference diagnostic of the extracted original Python replay functions
+checked the literal 7,9,11 fixture: 287 torn prefixes refused, four valid
+boundaries, 290 journal bytes and 165 compact snapshot bytes, same two
+actual primes and exact exhaustion. Full pinned checker and Rust native
+parity remain to be run; these are not native measurements.
