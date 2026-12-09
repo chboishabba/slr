@@ -1,7 +1,7 @@
 """Original wire fixture; native parity when a built replay-journal binary is supplied."""
-import argparse, hashlib, json, subprocess, sys
+import argparse, hashlib, json, re, subprocess, sys
 from pathlib import Path
-from math import gcd
+from math import gcd, prod
 from tempfile import TemporaryDirectory
 
 def u32(n): return n.to_bytes(4,'big')
@@ -20,10 +20,90 @@ def snapshot(scope,nodes,decisions):
 
 def frame(b): return u32(len(b))+b
 
+def check_resident_output(stdout,q,bound,requested,projection,epochs):
+    """Independent literal arithmetic on the actual exported unit chart.
+    Epoch prime lists come from the original independent wire replay, not
+    from the native CLI. This is not a separate field primality proof.
+    """
+    lines=stdout.splitlines()
+    assert len(lines)==len(epochs)+2
+    m=re.fullmatch(r'chart radix=(\[[^\]]*\]) generators=(\[[^\]]*\]) residues=(\[[^\]]*\])',lines[0])
+    assert m is not None
+    radix,generators,residues=map(json.loads,m.groups())
+    assert len(radix)==len(generators)<=16
+    assert all(type(x) is int and x>=2 for x in radix)
+    assert prod(radix)==len(residues) and 1<=len(residues)<=q
+    assert sorted(residues)==[a for a in range(q) if gcd(a,q)==1]
+    for m,g in zip(radix,generators):
+        assert 0<=g<q and gcd(g,q)==1 and pow(g,m,q)==1
+    for i,a in enumerate(residues):
+        value=1%q;j=i
+        for m,g in zip(radix,generators):
+            value=value*pow(g,j%m,q)%q;j//=m
+        assert j==0 and value==a
+    positions={a:i for i,a in enumerate(residues)}
+    chart=None;prev_compiled=0
+    for e,(line,(lo,hi,primes)) in enumerate(zip(lines[1:-1],epochs)):
+        m=re.fullmatch(r'generation=(\d+) interval=\((\d+),(\d+)\] p=(\d+) order=(\d+) root=(\d+) modes=(\[[^\]]*\]) values=(\[[^\]]*\]) newly_paid=(\d+) compiled=(\d+) projection_q=(\d+) bins=(\[[^\]]*\])',line)
+        assert m is not None
+        gen,l,h,p,order,root,ks,vs,paid,compiled,d,fold=m.groups()
+        gen,l,h,p,order,root,paid,compiled,d=map(int,(gen,l,h,p,order,root,paid,compiled,d))
+        ks,vs,fold=map(json.loads,(ks,vs,fold))
+        assert (gen,l,h,d)==(e,lo,hi,projection)
+        assert ks==requested and len(vs)==len(ks)
+        assert 0<=paid<=compiled and compiled>=prev_compiled
+        prev_compiled=compiled
+        assert 0<=len(primes)<=bound<p and 0<root<p and 1<=order<=4096
+        if chart is None:
+            chart=(p,order,root)
+            assert (p-1)%order==0 and pow(root,order,p)==1
+            assert all(pow(root,j,p)!=1 for j in range(1,order))
+            assert all(order%m==0 for m in radix)
+        assert chart==(p,order,root)
+        for k,v in zip(ks,vs):
+            assert 0<=k<len(residues) and 0<=v<p
+            direct=0
+            for n in primes:
+                a=n%q
+                if a not in positions:continue
+                j,f=positions[a],k
+                exponent=0
+                for m in radix:
+                    exponent+=(order//m)*(j%m)*(f%m)
+                    j//=m;f//=m
+                direct=(direct+pow(root,exponent%order,p))%p
+            assert v==direct
+        assert fold==[sum(n%projection==a for n in primes) for a in range(projection)]
+    assert lines[-1].startswith('PASS original signed V3 replay and fresh whole-interval parity; independent direct character sums checked')
+
+
+def check_output_fixture():
+    # Synthetic scalar output is only a test of the external comparator.
+    # Real native output is checked separately when --resident is supplied.
+    raw=('chart radix=[2, 2] generators=[7, 5] residues=[1, 7, 5, 3]\n'
+         'generation=0 interval=(1,3] p=17 order=2 root=16 modes=[0, 1] values=[1, 16] newly_paid=3 compiled=3 projection_q=2 bins=[1, 1]\n'
+         'generation=1 interval=(1,5] p=17 order=2 root=16 modes=[0, 1] values=[2, 0] newly_paid=2 compiled=5 projection_q=2 bins=[1, 2]\n'
+         'PASS original signed V3 replay and fresh whole-interval parity; independent direct character sums checked; no formal kernel or timing claim\n')
+    args=(8,8,[0,1],2,[(1,3,[2,3]),(1,5,[2,3,5])])
+    check_resident_output(raw,*args)
+    controls=(('[1, 7, 5, 3]','[1, 5, 7, 3]'),
+              ('root=16','root=1'),
+              ('values=[1, 16]','values=[1, 15]'),
+              ('bins=[1, 2]','bins=[0, 3]'),
+              ('interval=(1,5]','interval=(1,6]'),
+              ('generation=1','generation=2'))
+    for old,new in controls:
+        try:check_resident_output(raw.replace(old,new,1),*args)
+        except AssertionError:pass
+        else:raise AssertionError('accepted invalid external observation: '+old)
+    print('PASS independent output-comparator fixture, 6 mutation refusals; not native output')
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('dashi',type=Path);p.add_argument('--binary',type=Path);p.add_argument('--resident',type=Path)
     a=p.parse_args();ref=a.dashi/'scripts/reference'
+    check_output_fixture()
     for name,sha in [('check_grh_ep_wide_handoff.py','4104eaf6f253a68f56e493cc79d0849c5141b379'),('grh_ep_interval.py','3772aca09b47ecf09deab3ccf078a3803a60abdf')]:
         data=(ref/name).read_bytes();assert hashlib.sha1(f'blob {len(data)}'.encode()+b'\0'+data).hexdigest()==sha
     sys.path.insert(0,str(ref))
@@ -115,9 +195,8 @@ def main():
             for q in [1,2,8,49,121]:
                 result=cli(q,8,5,l)
                 assert result.returncode==0,result.stderr
-                assert 'generation=0 interval=(1,3]' in result.stdout
-                assert 'generation=1 interval=(1,5]' in result.stdout
-                assert 'PASS original signed V3 replay and fresh whole-interval parity' in result.stdout
+                check_resident_output(result.stdout,q,8,[0] if q<=2 else [0,1],q,
+                    [(1,3,[2,3]),(1,5,[2,3,5])])
             for bound,end,tail in [(2,5,l),(8,6,l),(8,5,bad)]:
                 result=cli(8,bound,end,tail)
                 assert result.returncode!=0 and not result.stdout

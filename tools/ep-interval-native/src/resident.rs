@@ -81,6 +81,8 @@ impl Resident{
     pub fn same_chart(&self,other:&Self)->bool{
         self.chart==other.chart&&self.witness==other.witness
     }
+    /// Immutable actual mixed-radix chart, for independent qualification.
+    pub fn character_coordinates(&self)->(&[u32],&[u32],&[u32]){self.witness.coordinates()}
     pub fn histogram(&self)->&Histogram{&self.histogram}
     pub fn generation(&self)->usize{self.generation}
     /// Stage the exact scope/mass first. Backend append is transactional

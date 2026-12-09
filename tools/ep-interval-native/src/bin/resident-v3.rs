@@ -68,6 +68,8 @@ fn run()->Result<(),String>{
     }
     // Publish only after every scope, repeated read, projection and fresh
     // whole-interval comparator has passed. Counts are scoped diagnostics.
+    let (radix,generators,residues)=resident.character_coordinates();
+    println!("chart radix={:?} generators={:?} residues={:?}",radix,generators,residues);
     for (a,fold) in results{
         println!("generation={} interval=({},{}] p={} order={} root={} modes={:?} values={:?} newly_paid={} compiled={} projection_q={} bins={:?}",
             a.generation,a.lo,a.hi,a.chart.prime,a.chart.phase_order,a.chart.phase_root,a.modes,a.values,a.newly_paid_cells,a.compiled_cells,project,fold);

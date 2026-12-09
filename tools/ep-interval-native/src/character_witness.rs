@@ -51,6 +51,9 @@ impl Witness{
         if (0..q).any(|a|seen[a]!=(gcd(a,q)==1)){return None;}
         Some(Self{q,p,order,root,radix,generators,residues,powers})
     }
+    pub(crate) fn coordinates(&self)->(&[u32],&[u32],&[u32]){
+        (&self.radix,&self.generators,&self.residues)
+    }
     pub(crate) fn direct(&self,bins:&[u64],mode:u32)->Option<u64>{
         if bins.len()!=self.q||mode as usize>=self.residues.len()||
             bins.iter().any(|&v|v>=self.p){return None;}
