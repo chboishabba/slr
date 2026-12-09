@@ -81,6 +81,26 @@ fn root_potential(x:&Int)->Rat{
     p
 }
 
+/// Intermediate exact readout. This is not an independently admissible
+/// section: it lacks the query and endpoint seam identity.
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct Ledger {
+    numerator:Rat,powers:Rat,hi_logs:(Rat,Rat),
+}
+impl Ledger {
+    fn margin(&self)->Rat {
+        let log=if self.numerator>=Rat::zero(){&self.hi_logs.1}else{&self.hi_logs.0};
+        &self.numerator/log-&self.powers
+    }
+    // The lower path of the commuting square is a diagnostic, not a
+    // second public admission path. Its seam is supplied by actual sections.
+    #[cfg(test)]
+    fn corrected_merge(&self,right:&Self,seam:&Rat)->Self{
+        Self{numerator:&self.numerator+&right.numerator+ri(2)*seam,
+            powers:&self.powers+&right.powers,hi_logs:right.hi_logs.clone()}
+    }
+}
+
 /// The full retained carrier. The weighted numerator and power residual
 /// are never rounded or divided by a child's log before composition.
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -90,14 +110,16 @@ pub struct Section {
 }
 impl Section {
     pub fn query(&self)->&Query{&self.query}
+    fn ledger(&self)->Ledger{
+        Ledger{numerator:&self.main-&self.left_cap-&self.right_cap,
+            powers:&self.right_power-&self.left_power,hi_logs:self.hi_logs.clone()}
+    }
     pub fn receipt(&self)->Receipt{
-        let w=&self.main-&self.left_cap-&self.right_cap;
-        let p=&self.right_power-&self.left_power;
-        let log=if w>=Rat::zero(){&self.hi_logs.1}else{&self.hi_logs.0};
-        let lower=&w/log-&p;
+        let ledger=self.ledger();
+        let lower=ledger.margin();
         let count=(floor(&lower)+Int::one()).max(Int::zero());
         Receipt{source:SOURCE.into(),query:self.query.clone(),
-            weighted_lower:w,power_budget:p,lower,count}
+            weighted_lower:ledger.numerator,power_budget:ledger.powers,lower,count}
     }
     pub fn compose(&self,right:&Self)->Result<Self,Error>{
         if self.query.q!=right.query.q || self.query.a!=right.query.a ||
@@ -217,6 +239,36 @@ mod tests{
     use super::*;
     fn q(q:i64,a:i64,l:i64,h:i64)->Query{
         Query::new(q.into(),a.into(),l.into(),h.into()).unwrap()
+    }
+    #[test]
+    fn indexed_ledger_square_fresh_sign_and_endpoint(){
+        let mut e=WeightedEngine::new();
+        for (modulus,residue,lo,mid,hi) in [
+            (3,1,3,393219,786435),(3,1,2,3,4),(49,2,2,63,1000),
+            (7,-4,100,100000,100000000),(4097,1,4097,1000000,10000000000),
+        ]{
+            let a=e.certify(&q(modulus,residue,lo,mid)).unwrap();
+            let b=e.certify(&q(modulus,residue,mid,hi)).unwrap();
+            let before=e.work();
+            let glued=a.compose(&b).unwrap();
+            let fine=a.ledger().corrected_merge(&b.ledger(),&a.right_cap);
+            assert_eq!(glued.ledger(),fine);
+            assert_eq!(glued.receipt().lower,fine.margin());
+            assert_eq!(glued.ledger().hi_logs,b.ledger().hi_logs);
+            assert_eq!(before,e.work());
+            let direct=e.certify(glued.query()).unwrap();
+            assert_eq!(glued,direct);
+            if hi==786435{
+                assert!(a.ledger().numerator<Rat::zero() && b.ledger().numerator<Rat::zero());
+                assert!(fine.numerator>Rat::zero());
+                assert_eq!(a.receipt().count+b.receipt().count,Int::zero());
+                assert_eq!(glued.receipt().count,Int::from(7345));
+                // Applying either child log to the merged positive numerator
+                // is incorrect if that endpoint differs from the final one.
+                assert_ne!(&fine.numerator/&a.hi_logs.1-&fine.powers,fine.margin());
+                assert_ne!(&fine.numerator/&b.hi_logs.0-&fine.powers,fine.margin());
+            }
+        }
     }
     #[test]
     fn root_potential_and_direct_brackets(){

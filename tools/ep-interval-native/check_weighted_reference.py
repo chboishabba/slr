@@ -79,6 +79,39 @@ def main():
             assert ep.power_budget(l,h)==ep.power_budget(l,m)+ep.power_budget(m,h)
             controls+=1
 
+    # The second path reads child ledgers independently, corrects the
+    # shared unsigned cap, and telescopes the signed power coordinate.
+    # It does not apply signed log division or count projection to a child.
+    def ledger(S):
+        q,a,l,h,M,e0,e1,p0,p1,L=S
+        return M-e0-e1,p1-p0,L
+
+    def corrected(A,B):
+        q,a,l,m,_,_,em,_,pm,_=A
+        qb,ab,mb,h,_,emb,_,pmb,_,_=B
+        if (q,a,m,em,pm)!=(qb,ab,mb,emb,pmb):
+            raise ValueError('incompatible weighted seam')
+        w,p,_=ledger(A)
+        v,s,L=ledger(B)
+        return w+v+2*em,p+s,L
+
+    square_controls=sign_switches=0
+    for q,a,cuts,_ in CASES:
+        for m in cuts[1:-1]:
+            A,B=leaf(q,a,cuts[0],m),leaf(q,a,m,cuts[-1])
+            fine=corrected(A,B)
+            assert ledger(join(A,B))==fine
+            w,p,(l,L)=fine
+            direct=ep.certify(q,a,cuts[0],cuts[-1])
+            assert (w,p,w/(L if w>=0 else l)-p)==(direct.weighted_lower,direct.power_budget,direct.lower)
+            if ledger(A)[0]<0 and ledger(B)[0]<0 and w>0:
+                sign_switches+=1
+                assert w/ledger(A)[2][1]-p != direct.lower
+                assert w/l-p != direct.lower
+            square_controls+=1
+    assert sign_switches>0
+    print(f'PASS corrected ledger square={square_controls} negative-child/positive-join={sign_switches}')
+
     negatives=positives=0
     for q,a,cuts,digest in CASES:
         want=ep.certify(q,a,cuts[0],cuts[-1])
