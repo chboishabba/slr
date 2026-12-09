@@ -7,7 +7,7 @@ fn number(s:&str)->Result<Int,String>{
 }
 fn run()->Result<(),String>{
     let args=env::args().skip(1).collect::<Vec<_>>();
-    if args.len()<4 || args.len()>3+MAX_PIECES+1{
+    if args.len()<4 || args.len()>3+MAX_PIECES{
         return Err("usage: ep3 q a lo hi [interior cuts in increasing order]".into());
     }
     let q=number(&args[0])?;let a=number(&args[1])?;

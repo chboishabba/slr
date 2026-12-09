@@ -13,7 +13,8 @@ import sys
 
 PINS={
     'grh_ep_interval.py':'3772aca09b47ecf09deab3ccf078a3803a60abdf',
-    'grh_ep_receipt_lean.py':'266ffd8e53360faed8b2a5e6f41fc0f5d566776d',
+    'grh_ep_weighted_interval.py':'25d4da4a63c40fbde2b99c0acb3185afad46f8f7',
+    'grh_ep_receipt_lean.py':'5d98807dcc88e8691f7b39184f99000230168a9c',
     'check_grh_ep_native_handoff.py':'b334ff3904005e11aaf4edaf1e73321847c55789',
     'check_grh_ep_wide_handoff.py':'4104eaf6f253a68f56e493cc79d0849c5141b379',
 }

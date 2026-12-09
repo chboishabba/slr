@@ -210,7 +210,7 @@ impl Prefix{
         Self{scope:scope.clone(),next:scope.first(),decisions:Vec::new(),prime_count:0}
     }
     fn step(&mut self,d:Decision){
-        self.prime_count+=usize::from(d.is_prime());
+        if d.is_prime(){self.prime_count+=1;}
         self.next+=&self.scope.q;self.decisions.push(d);
     }
     pub fn scope(&self)->&Scope{&self.scope}
@@ -335,7 +335,7 @@ impl Journal{
 
 fn put32(out:&mut Vec<u8>,n:u32){out.extend(n.to_be_bytes());}
 fn put_nat(out:&mut Vec<u8>,n:&Int)->Result<(),ReplayError>{
-    if n<Int::zero()||n.bits()>MAX_BITS{return Err(ReplayError::Budget);}
+    if n<&Int::zero()||n.bits()>MAX_BITS{return Err(ReplayError::Budget);}
     let b=if n.is_zero(){Vec::new()}else{n.to_bytes_be().1};
     put32(out,b.len() as u32);out.extend(b);
     if out.len()>MAX_FRAME{return Err(ReplayError::CompactionUnavailable);}
@@ -400,7 +400,7 @@ mod tests{
             if i<3{assert!(matches!(Journal::replay(&bytes[..b],&s,i+1),Err(ReplayError::Rollback)));}
         }
         let j=Journal::replay(&bytes,&s,3).unwrap();
-        assert_eq!(j.prefix().primes().cloned().collect::<Vec<_>>(),vec![7.into(),11.into()]);
+        assert_eq!(j.prefix().primes().cloned().collect::<Vec<_>>(),vec![Int::from(7),Int::from(11)]);
         assert_eq!(j.work().reused_nodes,1);
         assert_eq!(j.work().verified_nodes,5);
         let mut j=Journal::replay(&bytes[..bounds[0]],&s,0).unwrap();
@@ -413,6 +413,29 @@ mod tests{
         j.extend_verified_frame(&f11).unwrap();
         assert_eq!(j.prefix().exact_count(),Some(2));
         assert!(j.extend_verified_frame(&f11).is_err());
+    }
+    #[test]
+    fn histogram_requires_complete_scope_and_all_residues(){
+        use crate::histogram::Histogram;
+        let all=scope(1,0,1,5);
+        let nodes=[node(2,&[]),node(3,&[(2,1,2)]),node(5,&[(2,2,2)])];
+        let ds=[decision(2,Evidence::Prime),decision(3,Evidence::Prime),
+            decision(4,Evidence::Divisor(2.into())),decision(5,Evidence::Prime)];
+        let p=replay_snapshot(&encode_snapshot(&all,&nodes,&ds).unwrap(),&all,4).unwrap().0;
+        let h=Histogram::unrestricted(2,all.lo(),all.hi(),&p).unwrap();
+        assert_eq!(h.bins(),&[1,2]);
+        let mut ps=Vec::new();
+        for a in 0..2{
+            let s=scope(2,a,1,5);
+            let subset=ds.iter().filter(|d|d.n.mod_floor(&Int::from(2))==Int::from(a)).cloned().collect::<Vec<_>>();
+            ps.push(replay_snapshot(&encode_snapshot(&s,&nodes,&subset).unwrap(),&s,2).unwrap().0);
+        }
+        assert_eq!(Histogram::residues(2,all.lo(),all.hi(),&ps).unwrap(),h);
+        assert!(Histogram::residues(2,all.lo(),all.hi(),&[ps[0].clone(),ps[0].clone()]).is_err());
+        assert!(Histogram::residues(2,all.lo(),all.hi(),&ps[..1]).is_err());
+        assert!(Histogram::unrestricted(2,&Int::from(0),all.hi(),&p).is_err());
+        let incomplete=replay_snapshot(&encode_snapshot(&all,&nodes,&ds[..3]).unwrap(),&all,3).unwrap().0;
+        assert!(Histogram::unrestricted(2,all.lo(),all.hi(),&incomplete).is_err());
     }
     #[test]
     fn malformed_and_false_evidence(){
