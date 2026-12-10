@@ -492,7 +492,7 @@ mod tests{
             let p=replay_snapshot(&encode_snapshot(&s,&nodes,ds).unwrap(),&s,ds.len()).unwrap().0;
             Histogram::unrestricted(q,s.lo(),s.hi(),&p).unwrap()
         };
-        for q in [1usize,2,8,49,121]{
+        for q in [1usize,2,8,49,63,121]{
             let a=to_hist(q,1,3,&ds[..2]);let b=to_hist(q,3,5,&ds[2..]);
             let whole=to_hist(q,1,5,&ds);
             let mut g=Resident::open(a.clone(),8).unwrap();
@@ -533,6 +533,38 @@ mod tests{
                 assert_ne!(inverse,k);
                 assert!(g.evaluate_cubic(k,&full.conjugate()).is_err());
                 assert_eq!(g.evaluate_cubic(inverse,&full.conjugate()).unwrap(),g.modes(&[inverse],true).unwrap().values[0]);
+            }
+            if q==63{
+                // Original unrestricted wire receipts, actual independent
+                // characters, not synthetic bins. Rechart all GL2(F3).
+                let mut candidates=Vec::new();
+                for k in 0..chart.modes{
+                    if g.cubic_section(k).is_ok(){candidates.push(k);}
+                }
+                let mut pairs=Vec::new();
+                for &k in &candidates{for &t in &candidates{
+                    if let Ok(section)=g.joint_cubic_section(k,t){pairs.push((k,t,section));}
+                }}
+                assert_eq!(pairs.len(),48);
+                let (k,t,full)=&pairs[0];
+                let left=Resident::open(a.clone(),8).unwrap();
+                assert_eq!(left.joint_cubic_section(*k,*t).unwrap().compose(
+                    &right.joint_cubic_section(*k,*t).unwrap()).unwrap(),*full);
+                assert!(full.metric_e8_coordinates().is_some());
+                for actor in 0..3{
+                    assert_eq!(full.normalizer_observation(actor,false).unwrap().iter().sum::<i128>(),27);
+                }
+                let mut n=0;
+                for a in 0..3{for b in 0..3{for c in 0..3{for d in 0..3{
+                    let Ok(recharted)=full.rechart([[a,b],[c,d]]) else{continue};
+                    let (u,v,target)=pairs.iter().find(|(_,_,p)|p==&recharted).unwrap();
+                    assert_eq!(recharted,*target);
+                    assert_eq!(g.evaluate_joint_cubic(*u,*v,&recharted,1,0).unwrap(),
+                        g.modes(&[*u],true).unwrap().values[0]);
+                    n+=1;
+                }}}}
+                assert_eq!(n,48);
+                assert!(full.rechart([[1,1],[2,2]]).is_err());
             }
             let mut small=Resident::open(a,2).unwrap();
             let before=small.chart();

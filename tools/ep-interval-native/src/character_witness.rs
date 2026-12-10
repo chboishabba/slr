@@ -132,6 +132,20 @@ impl JointLedger{
         if c[2]!=(c[0]+c[1])%3||c[3]!=(c[0]+2*c[1])%3{return None;}
         Some(out)
     }
+    /// Metric-compatible original E8 root-basis coordinates.
+    /// K=3 P D^-2. The tetracode/ramification admission is retained.
+    pub(crate) fn metric_e8_coordinates(self)->Option<[i128;8]>{
+        self.ramified_blocks()?;
+        const K:[[i8;8];8]=[[-2,2,1,-1,-1,1,0,0],[-4,4,1,-2,-1,1,-1,1],[-5,6,2,-4,-1,1,-1,1],[-4,5,1,-3,-1,1,0,1],[-3,4,0,-2,-1,1,0,0],[-2,3,0,-1,0,1,0,0],[-1,2,0,0,0,0,0,0],[-2,3,1,-2,-1,1,-1,1]];
+        let mut f=[0i128;8];
+        for l in 0..4{let [u,v]=self.blocks[l];f[2*l]=v;f[2*l+1]=v-u;}
+        let mut out=[0i128;8];
+        for i in 0..8{
+            let n=(0..8).map(|j|i128::from(K[i][j])*f[j]).sum::<i128>();
+            if n%3!=0{return None;}out[i]=n/3;
+        }
+        Some(out)
+    }
     pub(crate) fn e8_coordinates(self)->[i128;8]{
         let mut x=[0;8];
         for l in 0..4{let [u,v]=self.blocks[l];x[2*l]=v;x[2*l+1]=v-u;}
@@ -314,6 +328,10 @@ mod tests{
         let l=JointLedger::from_counts(h).unwrap();
         assert_eq!(l.counts(),h);
         assert!(l.ramified_blocks().is_some());
+        assert!(l.metric_e8_coordinates().is_some());
+        let z=JointLedger::from_counts([3,0,0,0,0,0,0,0,0,0]).unwrap().metric_e8_coordinates().unwrap();
+        let norm=2*z.iter().map(|a|a*a).sum::<i128>()-2*[(0,1),(1,2),(2,3),(3,4),(4,5),(5,6),(2,7)].iter().map(|&(a,b)|z[a]*z[b]).sum::<i128>();
+        assert_eq!(norm,8);
         assert!(JointLedger::from_counts([1,0,0,0,0,0,0,0,0,0]).unwrap().ramified_blocks().is_none());
         let w=Witness::new(63,73,6,9,vec![6,6],vec![29,10],
             (0..36).map(|i|mul(pow(29,i%6,63),pow(10,i/6,63),63) as u32).collect()).unwrap();

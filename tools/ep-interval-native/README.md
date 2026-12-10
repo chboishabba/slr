@@ -359,3 +359,32 @@ executed locally: 19683 joint round trips, 36 field checks, 32 seam
 squares, 9 codewords, 240 roots, determinant 2187, Smith diagonal
 1,1,1,3,3,3,3,3,9. SymPy reference only; native Rust and Lean/Agda
 kernel still pending. Full histogram retained for other consumers.
+
+
+### Original E8 metric and normalizer crosswalk
+
+The earlier literal decodeZ map is an integral module chart but
+not the census metric or tetracode intertwiner. Repaired using the
+actual original E8 Gram and four orthogonal root/phase pairs P,
+as in check_joint_normalizer_reference.py. D=I-W, C=P D^-1
+maps the ramified tetracode lattice isometrically and bijectively
+to the original simple-root basis (C^T Q C=G/3).
+K=3P D^-2 maps raw Fourier coefficient F to original coordinates
+K F/3; metric_e8_coordinates checks the existing M=0 mod3 glue
+admission before returning that integer coordinate vector. Old
+e8_coordinates remains the explicitly non-isometric module chart.
+Exact original phase equivariance; actual A/B/N and inverse
+actors preserve the glued metric lattice. Their signed rational
+population transport U has denominator dividing 9 and can be
+negative/fractional even at mass 3. normalizer_observation returns
+nine numerators of denominator 9, NEVER a new admitted census.
+Inverse uses transpose of orthogonal U. GL2(F3) rechart instead
+permutes actual phase labels and bins together, so it remains an
+admitted consumer of the same original source. New actual-wire
+Q=63 native tests all 48 independent pairs and basis changes,
+same seam, character parity and metric guard; uncompiled.
+Reference script f4d545ab7fc324ff9b89e7166977425d294f96c8
+executed 240 actual donor root images, six actors with root set,
+glue, metric, phase and no-census checks, all 432 affine relabels.
+Only linear relabels are implemented as character basis changes.
+No new ABI/pins/dependencies or actual Rust/Lean/Agda execution.

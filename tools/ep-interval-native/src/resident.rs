@@ -72,6 +72,8 @@ impl JointCubicSection{
     pub fn e8_coordinates(&self)->[i128;8]{self.ledger.e8_coordinates()}
     /// Exact lambda-division and tetracode check on unit mass 0 mod 3.
     pub fn ramified_blocks(&self)->Option<[[i128;2];4]>{self.ledger.ramified_blocks()}
+    /// Isometric original root-basis coordinates on the admitted glue fibre.
+    pub fn metric_e8_coordinates(&self)->Option<[i128;8]>{self.ledger.metric_e8_coordinates()}
     /// Signed rational algebraic observation, denominator 9, on the
     /// original metric E8 crosswalk. 0=A,1=B,2=reversing normalizer.
     /// Not admissible prime populations, even if entries happen to be
