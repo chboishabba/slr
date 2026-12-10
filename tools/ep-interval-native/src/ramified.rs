@@ -110,3 +110,106 @@ mod tests{
         }
     }
 }
+
+
+// Literal all-augmentation crosswalk. z=3*metric root, not a new metric.
+// A=K F_coeff; B=3 F_full^-1[:,1:] J^-1 (old exact metric crosswalk).
+// BA=9I-11^T, AB=9I, A1=0, 1^T B=0.
+const CENSUS_A:[[i8;9];8]=[[-2,-2,-2,4,1,1,1,-2,1],[-5,-5,-2,7,1,4,1,-2,1],[-5,-8,-2,10,1,7,1,-5,1],[-4,-7,-1,8,2,5,-1,-4,2],[-4,-4,-1,5,2,5,-1,-4,2],[-2,-2,-2,4,1,4,-2,-2,1],[-1,-1,-1,2,2,2,-1,-1,-1],[-3,-3,0,6,0,3,0,-3,0]];
+const CENSUS_B:[[i8;8];9]=[[1,-3,2,1,-2,1,0,-1],[1,0,-1,-2,1,1,0,2],[-2,0,-1,1,1,-2,0,2],[1,0,-1,1,-2,1,0,2],[1,0,-1,1,1,-2,3,-1],[-2,0,2,-2,1,1,0,-1],[1,0,2,-2,1,-2,0,-1],[-2,3,-1,1,-2,1,0,-1],[1,0,-1,1,1,1,-3,-1]];
+fn population_numerators(mass:u64,z:RootVector)->Option<[i128;9]>{
+    let mut n=[i128::from(mass);9];
+    for i in 0..9{for j in 0..8{
+        n[i]=n[i].checked_add(z[j].checked_mul(i128::from(CENSUS_B[i][j]))?)?;
+    }}
+    Some(n)
+}
+/// Which original root scale is carried by a quotient prefix.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum CensusScale{IntegralRoot,TripleRoot}
+/// A prefix decides only integer compatibility, not nonnegativity or
+/// original prime evidence. Integral roots need two digits per block;
+/// triple roots need four. Short or malformed prefixes are refused.
+pub fn census_prefix_integral(mass:u64,scale:CensusScale,digits:&[Digit])->Option<bool>{
+    let n=match scale{CensusScale::IntegralRoot=>2,CensusScale::TripleRoot=>4};
+    if digits.len()<n||digits.len()>MAX_DEPTH||digits.iter().flatten().any(|&d|d>=3){return None;}
+    let p=RamifiedHistory{digits:digits[..n].to_vec(),tail:[0;8]};
+    let mut z=p.root_coordinates()?;
+    if scale==CensusScale::IntegralRoot{
+        for x in &mut z{*x=x.checked_mul(3)?;}
+    }
+    Some(population_numerators(mass,z)?.iter().all(|x|x%9==0))
+}
+/// Exact algebraic view of an admitted source, at every augmentation.
+/// The private constructor is used by the original scoped section.
+/// Signed actor outputs are observations, never new admitted sections.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct ScaledCensusObservation{mass:u64,nonunit:u64,history:RamifiedHistory}
+impl ScaledCensusObservation{
+    pub(crate) fn from_counts(h:[u64;10],depth:usize)->Option<Self>{
+        let mass=h[..9].iter().try_fold(0u64,|a,&b|a.checked_add(b))?;
+        mass.checked_add(h[9])?;
+        let mut z=[0i128;8];
+        for i in 0..8{for j in 0..9{
+            z[i]=z[i].checked_add(i128::from(CENSUS_A[i][j]).checked_mul(i128::from(h[j]))?)?;
+        }}
+        let history=RamifiedHistory::from_root(z,depth)?;
+        Some(Self{mass,nonunit:h[9],history})
+    }
+    pub fn mass(&self)->u64{self.mass}
+    pub fn nonunit_mass(&self)->u64{self.nonunit}
+    /// This history is of THREE TIMES the original metric root.
+    pub fn history(&self)->&RamifiedHistory{&self.history}
+    pub fn numerators(&self)->Option<[i128;9]>{
+        population_numerators(self.mass,self.history.root_coordinates()?)
+    }
+    /// Algebraic bins only. Neither these nor integer compatibility
+    /// provide an exhausted prime receipt or authority to relabel source.
+    pub fn nonnegative_bins(&self)->Option<[u64;10]>{
+        let n=self.numerators()?;
+        let mut h=[0u64;10];h[9]=self.nonunit;
+        for i in 0..9{if n[i]%9!=0{return None;}h[i]=u64::try_from(n[i]/9).ok()?;}
+        if h[..9].iter().try_fold(0u64,|a,&b|a.checked_add(b))?!=self.mass{return None;}
+        Some(h)
+    }
+    pub fn transport(&self,a:Actor)->Option<Self>{
+        Some(Self{mass:self.mass,nonunit:self.nonunit,history:self.history.transport(a)?})
+    }
+}
+#[cfg(test)]
+mod census_tests{
+    use super::*;
+    use crate::character_witness::{JointLedger,normalizer_numerators};
+    #[test]fn all_mass_inverse_and_old_actor_parity(){
+        let actors=[Actor::CentralA,Actor::CentralB,Actor::Normalizer,Actor::InverseA,Actor::InverseB,Actor::InverseN];
+        for i in 0..9{for mass in 0..=9{
+            let mut h=[0u64;10];h[i]=mass;h[9]=2;
+            let v=ScaledCensusObservation::from_counts(h,4).unwrap();
+            assert_eq!(v.nonnegative_bins(),Some(h));
+            assert_eq!(census_prefix_integral(mass,CensusScale::TripleRoot,v.history().digits()),Some(true));
+            let z=v.history().root_coordinates().unwrap();
+            let ledger=JointLedger::from_counts(h).unwrap();
+            if mass%3==0{assert_eq!(Some(z.map(|x|x/3)),ledger.metric_e8_coordinates());}
+            else{assert!(ledger.metric_e8_coordinates().is_none());assert!(z.iter().any(|x|x%3!=0));}
+            for (j,&a) in actors.iter().enumerate(){
+                let y=v.transport(a).unwrap();
+                let n=y.numerators().unwrap();
+                assert_eq!(Some(n),normalizer_numerators(h,j%3,j>=3));
+                assert_eq!(y.transport(a.inverse()).unwrap(),v);
+                assert_eq!(census_prefix_integral(mass,CensusScale::TripleRoot,y.history().digits()),Some(n.iter().all(|x|x%9==0)));
+            }
+        }}
+    }
+    #[test]fn prefix_depth_is_sharp(){
+        let zero=RamifiedHistory::from_root([0;8],4).unwrap();
+        let r=RamifiedHistory::from_root([2,1,2,1,1,1,0,1],4).unwrap();
+        let z=RamifiedHistory::from_root([3,6,12,6,6,6,0,6],4).unwrap();
+        assert_eq!(r.digits()[..1],zero.digits()[..1]);
+        assert_eq!(z.digits()[..3],zero.digits()[..3]);
+        assert_eq!(census_prefix_integral(0,CensusScale::IntegralRoot,&r.digits()[..1]),None);
+        assert_eq!(census_prefix_integral(0,CensusScale::IntegralRoot,r.digits()),Some(false));
+        assert_eq!(census_prefix_integral(0,CensusScale::TripleRoot,&z.digits()[..3]),None);
+        assert_eq!(census_prefix_integral(0,CensusScale::TripleRoot,z.digits()),Some(false));
+        assert_eq!(census_prefix_integral(0,CensusScale::TripleRoot,zero.digits()),Some(true));
+    }
+}
