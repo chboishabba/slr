@@ -454,6 +454,32 @@ mod tests{
         let incomplete=replay_snapshot(&encode_snapshot(&all,&nodes,&ds[..3]).unwrap(),&all,3).unwrap().0;
         assert!(Histogram::unrestricted(2,all.lo(),all.hi(),&incomplete).is_err());
     }
+    #[test]
+    fn exhausted_integer_divisor_rechart(){
+        use crate::histogram::Histogram;
+        let nodes=[node(2,&[]),node(3,&[(2,1,2)]),node(5,&[(2,2,2)])];
+        let ds=[decision(2,Evidence::Prime),decision(3,Evidence::Prime),
+            decision(4,Evidence::Divisor(2.into())),decision(5,Evidence::Prime)];
+        let get=|l:i64,h:i64,ds:&[Decision]|{
+            let s=scope(1,0,l,h);
+            replay_snapshot(&encode_snapshot(&s,&nodes,ds).unwrap(),&s,ds.len()).unwrap().0
+        };
+        let a=get(1,3,&ds[..2]);let b=get(3,5,&ds[2..]);let whole=get(1,5,&ds);
+        for q in [1usize,6,8,49,121,360]{
+            let make=|q,p:&Prefix|Histogram::unrestricted(q,p.scope().lo(),p.scope().hi(),p).unwrap();
+            let x=make(q,&a);let y=make(q,&b);let z=make(q,&whole);
+            for d in 1..=q{if q%d==0{
+                let direct=make(d,&whole);
+                assert_eq!(z.coarsen(d).unwrap(),direct);
+                assert_eq!(x.compose(&y).unwrap().coarsen(d).unwrap(),
+                    x.coarsen(d).unwrap().compose(&y.coarsen(d).unwrap()).unwrap());
+                for e in 1..=d{if d%e==0{
+                    assert_eq!(z.coarsen(d).unwrap().coarsen(e).unwrap(),z.coarsen(e).unwrap());
+                }}
+            }}
+            assert!(z.coarsen(0).is_err());assert!(z.coarsen(q*2).is_err());
+        }
+    }
     #[cfg(feature="v3-resident")]
     #[test]
     fn resident_v3_original_wire_sections(){
@@ -494,6 +520,28 @@ mod tests{
             assert_eq!(small.append(&b),Err(Error::Mass));
             assert_eq!(small.chart(),before);assert_eq!(small.generation(),0);
             assert_eq!(small.project(1).unwrap(),vec![2]);
+            // Renewal is explicit, and uses the same retained exact census.
+            // Failed staging must leave the old paid graph intact.
+            let old_small=small.modes(&[0],true).unwrap();
+            assert!(small.reopen_with(&b,q,2,&[0]).is_err());
+            assert!(small.reopen_with(&b,q,8,&[u32::MAX]).is_err());
+            assert!(small.reopen_with(&b,0,8,&[0]).is_err());
+            assert!(small.reopen_with(&b,q*2,8,&[0]).is_err());
+            let (mut renewed,obs)=small.reopen_with(&b,q,8,&ks).unwrap();
+            assert_eq!(renewed.generation(),0);assert_eq!(renewed.histogram(),&whole);
+            assert!(renewed.same_chart(&direct));
+            assert!(obs.local_signed_replay&&obs.direct_character_checked);
+            assert_eq!(obs.values,joined.values);
+            assert_eq!(renewed.modes(&ks,false).unwrap().newly_paid_cells,0);
+            assert_eq!(small.generation(),0);assert_eq!(small.chart(),before);
+            assert_eq!(small.modes(&[0],false).unwrap().values,old_small.values);
+            assert_eq!(small.modes(&[0],false).unwrap().newly_paid_cells,0);
+            for d in 1..=q{if q%d==0{
+                let (mut coarse,read)=g.reopen(d,8,&[0]).unwrap();
+                assert_eq!(coarse.histogram(),&whole.coarsen(d).unwrap());
+                assert_eq!(coarse.project(d).unwrap(),g.project(d).unwrap());
+                assert_eq!(read.generation,0);
+            }}
             assert!(g.modes(&[chart.modes],false).is_err());
         }
     }

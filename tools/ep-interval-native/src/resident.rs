@@ -95,6 +95,30 @@ impl Resident{
         if ok!=1{return Err(Error::Backend);}
         self.histogram=next;self.generation+=1;Ok(())
     }
+    /// Explicitly reopen on the retained exact census. This is a NEW
+    /// graph/field admission, not a transfer of old field coefficients.
+    /// The old handle, roots and observations remain untouched on either
+    /// success or failure. Local generation restarts at zero.
+    /// Caller specifies target divisor, mass bound and TARGET-chart modes.
+    pub fn reopen(&self,q:usize,bound:u64,ks:&[u32])->Result<(Self,Observation),Error>{
+        Self::reopen_census(self.histogram.coarsen(q)?,bound,ks)
+    }
+    /// Explicit capacity/epoch renewal with an adjacent exhausted section.
+    /// Compose at the original modulus before any divisor rechart.
+    /// Ordinary append still refuses at the original mass/epoch limit.
+    pub fn reopen_with(&self,right:&Histogram,q:usize,bound:u64,ks:&[u32])
+        ->Result<(Self,Observation),Error>{
+        let next=self.histogram.compose(right)?.coarsen(q)?;
+        Self::reopen_census(next,bound,ks)
+    }
+    fn reopen_census(h:Histogram,bound:u64,ks:&[u32])->Result<(Self,Observation),Error>{
+        // No old field, scalar or root enters the new backend.
+        let mut next=Self::open(h,bound)?;
+        let read=next.modes(ks,true)?;
+        // Exact total mass includes the nonunit sideband.
+        next.project(1)?;
+        Ok((next,read))
+    }
     /// Only the previously unpaid graph closure is evaluated. Optional
     /// exact V3 signed replay binds the compiled bytes and selected roots
     /// independently inside the original backend; no standalone semantic

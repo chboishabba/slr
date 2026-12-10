@@ -65,6 +65,18 @@ impl Histogram {
         }
         Ok(result)
     }
+    /// Exact divisor rechart from admitted INTEGER bins, not from a
+    /// field coefficient or a unit-only spectrum. Scope is unchanged.
+    /// A finer or unrelated modulus cannot be recovered from this carrier.
+    pub fn coarsen(&self,q:usize)->Result<Self,ReplayError>{
+        if q==0||self.modulus%q!=0{return Err(ReplayError::Scope);}
+        let mut out=Self::empty(q,&self.lo,&self.hi)?;
+        for (a,&n) in self.bins.iter().enumerate(){
+            let i=a%q;
+            out.bins[i]=out.bins[i].checked_add(n).ok_or(ReplayError::Budget)?;
+        }
+        Ok(out)
+    }
     pub fn modulus(&self)->usize{self.modulus}
     pub fn interval(&self)->(&Int,&Int){(&self.lo,&self.hi)}
     pub fn bins(&self)->&[u64]{&self.bins}

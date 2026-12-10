@@ -269,3 +269,25 @@ qualification is opt-in through the existing signed replay flag, not
 charged as paid graph work. Ordinary resident reads still use V3 only.
 The direct checker has standalone Rust tests, but Rust/Cargo and the
 full V3 include closure were unavailable in the editing environment.
+
+
+### Explicit capacity renewal and divisor rechart
+
+Inspired by DASHI #1590 source-preserving rechart and trace
+non-descent (not a claim that its Eisenstein action is this CRT
+chart). Histogram::coarsen folds all admitted integer bins at a
+divisor, retaining nonunits and interval identity; rejects finer or
+unrelated moduli. Resident::reopen and reopen_with stage a NEW
+backend from this exact integer carrier, optionally after adjacent
+composition at the old modulus. The caller explicitly chooses target
+divisor, bound and target-chart modes. Before returning the new
+handle, signed replay and independent character comparison qualify
+the requested modes, and original projection(1) verifies total
+integer mass. The old handle is untouched even on failure; the new
+handle begins at local generation zero. No paid roots, old modular
+coefficients or cross-field cache authority transferred. Ordinary
+append and original capacity/32-delta refusal unchanged. A full
+new-field/chart admission and re-evaluation is charged, not claimed
+free. Native regression covers exact divisor fold, nested fold, seam
+commutation, failed renewal and old paid-state survival. Rust/V3
+compilation remains pending.
