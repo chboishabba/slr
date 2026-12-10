@@ -330,3 +330,32 @@ three auxiliary fields 37,73,109 and bounded independent prime
 census through 101. Counterexamples: diagonal mass non-descent,
 old-field scalar collision, and nonunit mass not sufficient to
 distinguish prime 3 from prime 7 modulo 21. Reference only.
+
+
+### Joint rank-two cubic carrier / 369 to E8
+
+Two genuinely independent order-three characters (surjectivity onto
+all nine labels checked even if some bins are empty) give the exact
+joint quotient. JointLedger retains mass, four oriented pleccative
+pairs and nonunit mass. Four projective lines (1,0),(0,1),(1,1),(1,2)
+recover the nine joint bins by line inversion: sum of the four
+incident line populations = mass + 3 times the bin. Composition
+reconstructs and checks the bounded nine-bin carrier; same literal
+residue labels and adjacent interval required. Any of nine characters
+evaluates at an independently admitted target root; no original graph
+receipt or arbitrary character sufficiency claimed.
+
+The actual original E8 module decodeZ from T5E8DirectionalLatticeExact
+at 50fbcea2 is used on the four coefficient pairs (v,v-u). This is an
+integral coordinate bridge, not yet metric equality to that donor.
+ramified_blocks is guarded by mass=0 mod 3 and exact divisibility by
+1-w, then checks the actual ternary tetracode (s,t,s+t,s+2t) residues.
+No forced ramification on incompatible masses. The mathematical
+zero-mean A8 plus index-three glue construction has the induced
+metric (2/3) sum |F/(1-w)|^2; reference verifies all 240 norm-two
+vectors, separate from native prime count and signed graph admission.
+check_joint_cubic_reference.py blob 87f353da35628af1c46e3d417dedfa534099e9de
+executed locally: 19683 joint round trips, 36 field checks, 32 seam
+squares, 9 codewords, 240 roots, determinant 2187, Smith diagonal
+1,1,1,3,3,3,3,3,9. SymPy reference only; native Rust and Lean/Agda
+kernel still pending. Full histogram retained for other consumers.

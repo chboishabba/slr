@@ -68,7 +68,10 @@ pub struct JointCubicSection{modulus:usize,lo:Int,hi:Int,labels:Vec<u8>,ledger:J
 impl JointCubicSection{
     pub fn coordinates(&self)->(u64,[[i128;2];4],u64){self.ledger.coordinates()}
     pub fn phase_counts(&self)->[u64;10]{self.ledger.counts()}
+    /// Original E8 module basis coordinates; not a metric isometry.
     pub fn e8_coordinates(&self)->[i128;8]{self.ledger.e8_coordinates()}
+    /// Exact lambda-division and tetracode check on unit mass 0 mod 3.
+    pub fn ramified_blocks(&self)->Option<[[i128;2];4]>{self.ledger.ramified_blocks()}
     pub fn labels(&self)->&[u8]{&self.labels}
     pub fn interval(&self)->(&Int,&Int){(&self.lo,&self.hi)}
     pub fn compose(&self,r:&Self)->Result<Self,Error>{

@@ -117,6 +117,21 @@ impl JointLedger{
     // Coefficient chart of original E8 donor: four (a,b) pairs
     // with a=v,b=v-u. Literal decodeZ from pinned 50fbcea2,
     // T5E8DirectionalLatticeExact. Coordinate bridge, not an isometry.
+    /// Divide the four Eisenstein coefficients by lambda=1-w only
+    /// on the genuine mass-zero mod 3 fibre. This gives the ternary
+    /// tetracode coordinates, not an unqualified E8 isometry.
+    pub(crate) fn ramified_blocks(self)->Option<[[i128;2];4]>{
+        if self.mass%3!=0{return None;}
+        let mut out=[[0;2];4];
+        for l in 0..4{
+            let [u,v]=self.blocks[l];let a=v;let b=v-u;
+            if (2*a-b)%3!=0||(a+b)%3!=0{return None;}
+            out[l]=[(2*a-b)/3,(a+b)/3];
+        }
+        let c=out.map(|[a,b]|(a+b).rem_euclid(3));
+        if c[2]!=(c[0]+c[1])%3||c[3]!=(c[0]+2*c[1])%3{return None;}
+        Some(out)
+    }
     pub(crate) fn e8_coordinates(self)->[i128;8]{
         let mut x=[0;8];
         for l in 0..4{let [u,v]=self.blocks[l];x[2*l]=v;x[2*l+1]=v-u;}
@@ -285,6 +300,8 @@ mod tests{
         let h=[1,2,3,4,5,6,7,8,9,10];
         let l=JointLedger::from_counts(h).unwrap();
         assert_eq!(l.counts(),h);
+        assert!(l.ramified_blocks().is_some());
+        assert!(JointLedger::from_counts([1,0,0,0,0,0,0,0,0,0]).unwrap().ramified_blocks().is_none());
         let w=Witness::new(63,73,6,9,vec![6,6],vec![29,10],
             (0..36).map(|i|mul(pow(29,i%6,63),pow(10,i/6,63),63) as u32).collect()).unwrap();
         assert!(w.joint_labels(2,4).is_none());
