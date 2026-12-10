@@ -484,3 +484,62 @@ Q91 (unit mass3, nonunit0); tests fresh, composed, renewed,
 all six signed actors, integral/scaled history and source retention.
 Rust/Cargo unavailable here: these native test bodies are not
 compiled or executed. No CI, merge or performance claim.
+
+
+### Exact source anchor and restart boundary (10 December)
+
+See [anchored store](src/journal_store.rs), [native regression](src/journal.rs),
+and [independent publication reference](check_anchored_journal_reference.py).
+
+The original DPJ1 format remains unchanged. A decision-count rollback
+floor is not exact proof identity: two valid original frames for 9
+can use strong rejection by 2 or divisor 3. Both yield the same
+composite bit and public count, but differ in the proof bytes.
+
+AnchoredJournal::attach replays the independently supplied exact
+DPJ1 anchor at the expected scope and floor, checks the current
+regular file begins with the same bytes, and replays that file.
+Only complete unrestricted coverage can create a Histogram.
+A compacted DPR1 export has separately verified semantics but
+cannot replace an anchored DPJ1 byte history.
+
+append_many stages a nonempty batch of original DPR1 frames,
+checks all record/byte caps and that the live path still matches
+the attached image, independently replays the entire candidate
+DPJ1 image, then writes a same-directory create-new pending file,
+syncs it, atomically renames, and syncs the parent directory.
+append delegates to the one-frame batch. No valid earlier frame
+is published if a later frame fails. Stale handles refuse.
+A pre-existing pending file is never removed automatically.
+A post-rename directory-sync error is PublicationUncertain:
+reattach against the independent anchor; do not blindly retry.
+
+Preconditions: local Unix filesystem with the required rename
+and sync semantics, trusted directory, externally serialized
+writer, independent caller-owned anchor. Not an authentication
+protocol, hostile-directory defense, concurrent writer lock or
+power-loss certification. Anchor advancement/durability is an
+external responsibility. Full bytes are replayed and written once
+per batch: O(image bytes) I/O and original certificate replay cost.
+Repeated singleton appends may have quadratic total I/O; batching
+reduces publication frequency, not the asymptotic cost of a full
+rewrite. No measured native speedup or durable cached field claim.
+
+Native source tests cover valid/invalid append, exact source
+substitution, stale handles, pending file refusal, every torn
+final-frame byte, independent floor, scope, batch equivalence
+and compacted snapshot separation. An unrestricted DPJ1 (1,5]
+restart reconstructs exact histograms and, with the existing V3
+feature, compares fresh chart, all modes and all 48 independent
+joint cubic pairs at Q63/Q91, plus all six signed E8 actors.
+This recomputes derived state; it does not persist paid graph cells.
+
+Independent Python/SymPy reference blob
+6aa9e8aa6ce0e8f08f6e0135ac0b291022116280 executed locally:
+1164 anchor/truncation comparisons (four anchors × 291 cuts),
+valid same-count substitution rejected, six actual child-process
+stop stages in a real temporary filesystem, 40/140/190/290-byte
+frame boundaries. Before rename the old image remained visible;
+after rename the new image did. Not physical power interruption.
+Rust/Cargo and Lean/Agda unavailable; native and kernel tests
+remain unexecuted. No CI, merge or compliance certification.
