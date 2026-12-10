@@ -492,7 +492,7 @@ mod tests{
             let p=replay_snapshot(&encode_snapshot(&s,&nodes,ds).unwrap(),&s,ds.len()).unwrap().0;
             Histogram::unrestricted(q,s.lo(),s.hi(),&p).unwrap()
         };
-        for q in [1usize,2,8,49,63,121]{
+        for q in [1usize,2,8,49,63,91,121]{
             let a=to_hist(q,1,3,&ds[..2]);let b=to_hist(q,3,5,&ds[2..]);
             let whole=to_hist(q,1,5,&ds);
             let mut g=Resident::open(a.clone(),8).unwrap();
@@ -534,7 +534,7 @@ mod tests{
                 assert!(g.evaluate_cubic(k,&full.conjugate()).is_err());
                 assert_eq!(g.evaluate_cubic(inverse,&full.conjugate()).unwrap(),g.modes(&[inverse],true).unwrap().values[0]);
             }
-            if q==63{
+            if q==63||q==91{
                 // Original unrestricted wire receipts, actual independent
                 // characters, not synthetic bins. Rechart all GL2(F3).
                 let mut candidates=Vec::new();
@@ -550,13 +550,46 @@ mod tests{
                 let left=Resident::open(a.clone(),8).unwrap();
                 assert_eq!(left.joint_cubic_section(*k,*t).unwrap().compose(
                     &right.joint_cubic_section(*k,*t).unwrap()).unwrap(),*full);
-                // Prime 3 is a nonunit modulo 63; unit mass is TWO.
-                assert_eq!(full.coordinates().0,2);
-                assert_eq!(full.coordinates().2,1);
-                assert!(full.metric_e8_coordinates().is_none());
-                for actor in 0..3{
-                    assert_eq!(full.normalizer_observation(actor,false).unwrap().iter().sum::<i128>(),18);
+                // Same literal exhausted wire, two independent actual
+                // CRT charts: Q63 has unit mass2/nonunit1, Q91 mass3/nonunit0.
+                use crate::ramified::{Actor,CensusScale,census_prefix_integral};
+                let mass=if q==63{2}else{3};
+                assert_eq!(full.coordinates().0,mass);
+                assert_eq!(full.coordinates().2,3-mass);
+                assert_eq!(full.metric_e8_coordinates().is_some(),q==91);
+                let source_counts=full.phase_counts();
+                let history=full.scaled_ramified_observation(4).unwrap();
+                assert_eq!(history.nonnegative_bins(),Some(source_counts));
+                assert_eq!(history.nonunit_mass(),3-mass);
+                let original=full.ramified_history(2);
+                assert_eq!(original.is_some(),q==91);
+                let actors=[Actor::CentralA,Actor::CentralB,Actor::Normalizer,
+                    Actor::InverseA,Actor::InverseB,Actor::InverseN];
+                for (i,&actor) in actors.iter().enumerate(){
+                    let n=full.normalizer_observation(i%3,i>=3).unwrap();
+                    assert_eq!(n.iter().sum::<i128>(),9*i128::from(mass));
+                    let signed=history.transport(actor).unwrap();
+                    assert_eq!(signed.numerators(),Some(n));
+                    assert_eq!(signed.transport(actor.inverse()).unwrap(),history);
+                    let integral=n.iter().all(|v|v%9==0);
+                    assert_eq!(full.normalizer_integer_compatible(actor),Some(integral));
+                    assert_eq!(census_prefix_integral(mass,CensusScale::TripleRoot,
+                        signed.history().digits()),Some(integral));
+                    if let Some(h)=&original{
+                        let transformed=h.transport(actor).unwrap();
+                        assert_eq!(census_prefix_integral(mass,CensusScale::IntegralRoot,
+                            transformed.digits()),Some(integral));
+                    }else{assert!(!integral);}
                 }
+                // Same literal source and label partition survive renewal.
+                // A signed observation is never used to open a new resident.
+                let (mut renewed,_)=g.reopen(q,100_000,&[*k,*t]).unwrap();
+                let renewed_full=renewed.joint_cubic_section(*k,*t).unwrap();
+                assert_eq!(renewed_full, *full);
+                assert_eq!(renewed_full.scaled_ramified_observation(4),Some(history));
+                assert_eq!(renewed.evaluate_joint_cubic(*k,*t,&renewed_full,1,0).unwrap(),
+                    renewed.modes(&[*k],true).unwrap().values[0]);
+                assert_eq!(full.phase_counts(),source_counts);
                 let mut n=0;
                 for a in 0..3{for b in 0..3{for c in 0..3{for d in 0..3{
                     let Ok(recharted)=full.rechart([[a,b],[c,d]]) else{continue};
