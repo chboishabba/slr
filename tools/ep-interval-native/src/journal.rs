@@ -442,6 +442,16 @@ mod tests{
         assert_eq!(fs::read(&path).unwrap(),j7.source_bytes());
         fs::remove_file(&pending).unwrap();
         let j9=j7.append(&f9).unwrap();let j11=j9.append(&f11).unwrap();
+        let batch_path=dir.0.join("batch.dpj1");
+        fs::write(&batch_path,j7.source_bytes()).unwrap();
+        let batch=AnchoredJournal::attach(&batch_path,&s,j7.source_bytes(),1).unwrap();
+        assert!(batch.append_many(&[]).is_err());
+        assert!(batch.append_many(&[&f9,&f7]).is_err());
+        assert_eq!(fs::read(&batch_path).unwrap(),j7.source_bytes());
+        let batched=batch.append_many(&[&f9,&f11]).unwrap();
+        assert_eq!(batched.source_bytes(),j11.source_bytes());
+        assert_eq!(batched.prefix(),j11.prefix());
+
         assert_eq!(j11.prefix().exact_count(),Some(2));
         assert!(!pending.exists());
         let reopened=AnchoredJournal::attach(&path,&s,j9.source_bytes(),2).unwrap();
