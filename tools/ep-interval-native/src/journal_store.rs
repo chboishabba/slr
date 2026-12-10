@@ -84,23 +84,33 @@ impl AnchoredJournal{
     pub fn compact_snapshot(&self)->Result<Vec<u8>,StoreError>{
         Ok(self.journal.compact_snapshot()?)
     }
-    /// Stage one exact original DPR1 frame, independently replay the new
-    /// complete DPJ1 image, then publish. No in-memory state changes on
-    /// rejection. Replaying/writing the entire bounded image is deliberate
-    /// here; no incremental disk performance claim. A successful return
-    /// owns the new image; an old handle refuses further publication.
+    /// Stage one exact original DPR1 frame.
     pub fn append(&self,frame:&[u8])->Result<Self,StoreError>{
-        if frame.is_empty()||frame.len()>MAX_FRAME{return Err(StoreError::Budget);}
-        let len=self.bytes.len().checked_add(4).and_then(|n|n.checked_add(frame.len()))
-            .ok_or(StoreError::Budget)?;
-        if len>MAX_JOURNAL{return Err(StoreError::Budget);}
+        self.append_many(&[frame])
+    }
+    /// Verify and atomically publish a nonempty batch of original frames.
+    /// The entire bounded image is replayed/written ONCE per batch.
+    /// No earlier valid frame escapes if a later frame is invalid.
+    /// Old handles refuse further publication after a successful append.
+    pub fn append_many(&self,frames:&[&[u8]])->Result<Self,StoreError>{
+        use crate::journal::MAX_RECORDS;
+        let target=self.prefix().checked().checked_add(frames.len()).ok_or(StoreError::Budget)?;
+        if frames.is_empty()||target>MAX_RECORDS{return Err(StoreError::Budget);}
+        let mut len=self.bytes.len();
+        for frame in frames{
+            if frame.is_empty()||frame.len()>MAX_FRAME{return Err(StoreError::Budget);}
+            len=len.checked_add(4).and_then(|n|n.checked_add(frame.len())).ok_or(StoreError::Budget)?;
+            if len>MAX_JOURNAL{return Err(StoreError::Budget);}
+        }
         if read_regular(&self.path)?!=self.bytes{return Err(StoreError::StaleSource);}
         let mut bytes=Vec::with_capacity(len);
         bytes.extend_from_slice(&self.bytes);
-        bytes.extend_from_slice(&(frame.len() as u32).to_be_bytes());
-        bytes.extend_from_slice(frame);
-        let journal=Journal::replay(&bytes,&self.scope,self.prefix().checked())?;
-        if journal.prefix().checked()!=self.prefix().checked()+1{
+        for frame in frames{
+            bytes.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(frame);
+        }
+        let journal=Journal::replay(&bytes,&self.scope,target)?;
+        if journal.prefix().checked()!=target{
             return Err(StoreError::Replay(ReplayError::Sequence));
         }
         publish(&self.path,&bytes)?;
