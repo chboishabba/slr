@@ -366,6 +366,36 @@ mod tests{
         }
     }
     #[test]
+    fn metric_history_intertwines_signed_population(){
+        use crate::ramified::{Actor,RamifiedHistory};
+        let actors=[Actor::CentralA,Actor::CentralB,Actor::Normalizer,Actor::InverseA,Actor::InverseB,Actor::InverseN];
+        // K=3PD^-2, independently applied to signed denominator-nine
+        // populations. This checks the old signed path vs the new root path,
+        // without attempting to re-admit the rational population.
+        const K:[[i8;8];8]=[[-2,2,1,-1,-1,1,0,0],[-4,4,1,-2,-1,1,-1,1],[-5,6,2,-4,-1,1,-1,1],[-4,5,1,-3,-1,1,0,1],[-3,4,0,-2,-1,1,0,0],[-2,3,0,-1,0,1,0,0],[-1,2,0,0,0,0,0,0],[-2,3,1,-2,-1,1,-1,1]];
+        for i in 0..9{
+            let mut h=[0u64;10];h[i]=3;h[9]=7;
+            let ledger=JointLedger::from_counts(h).unwrap();
+            let root=ledger.metric_e8_coordinates().unwrap();
+            let hist=RamifiedHistory::from_root(root,12).unwrap();
+            for (j,&actor) in actors.iter().enumerate(){
+                let y=normalizer_numerators(h,j%3,j>=3).unwrap();
+                let mut f=[0i128;8];
+                for l in 0..4{
+                    let mut b=[0i128;3];
+                    for x in 0..9{b[line_phase(l,x/3,x%3)]+=y[x];}
+                    f[2*l]=b[0]-b[2];f[2*l+1]=b[1]-b[2];
+                }
+                let expected=hist.transport(actor).unwrap().root_coordinates().unwrap();
+                for k in 0..8{
+                    let n=(0..8).map(|l|i128::from(K[k][l])*f[l]).sum::<i128>();
+                    assert_eq!(n,27*expected[k]);
+                }
+            }
+            assert_eq!(ledger.counts(),h);
+        }
+    }
+    #[test]
     fn trivial_chart_and_wide_modular_product(){
         let w=Witness::new(1,17,1,1,vec![],vec![],vec![0]).unwrap();
         assert_eq!(w.direct(&[16],0),Some(16));
