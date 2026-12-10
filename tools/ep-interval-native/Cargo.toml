@@ -1,0 +1,24 @@
+[package]
+name = "slr-ep-interval"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.78"
+license = "AGPL-3.0-or-later"
+
+# Isolated pending dependency-lock/native qualification; no change to root workspace.
+[workspace]
+
+[features]
+# Local, explicitly pinned existing DASHI V3 backend; no default native dependency.
+v3-resident = []
+
+[dependencies]
+num-bigint = "=0.4.6"
+num-rational = "=0.4.2"
+num-integer = "=0.1.46"
+num-traits = "=0.2.19"
+
+[[bin]]
+name = "resident-v3"
+path = "src/bin/resident-v3.rs"
+required-features = ["v3-resident"]
