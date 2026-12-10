@@ -6,6 +6,7 @@
 pub mod weighted;
 pub mod journal;
 pub mod histogram;
+pub mod ramified;
 #[cfg(any(test,feature="v3-resident"))]
 mod character_witness;
 #[cfg(feature="v3-resident")]
