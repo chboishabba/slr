@@ -291,3 +291,42 @@ new-field/chart admission and re-evaluation is charged, not claimed
 free. Native regression covers exact divisor fold, nested fold, seam
 commutation, failed renewal and old paid-state survival. Rust/V3
 compilation remains pending.
+
+
+### Selected cubic character: field-independent pleccative carrier
+
+Reuse the same-source synthesisChart and conjugateSwaps in DASHI
+#1590 PleccativeTrialecticDivisionExact (50fbcea2), not its
+Eisenstein lattice/path identity. A validated actual mixed-radix
+unit character of exact order three induces residue-indexed phase
+labels 0,1,2 and nonunit label 3. CubicSection retains interval,
+modulus, literal labels and the checked integer ledger
+(M,u,v,N)=(b0+b1+b2,b0-b1,b0-b2,b3). Reconstruction uses
+b0=(M+u+v)/3, b1=b0-u, b2=b0-v. Integer divisibility,
+nonnegative bins and total u64 capacity enforced at construction
+and composition. Conjugation swaps u,v and labels 1,2. Adjacent
+sections require identical labels and modulus. Target readout
+v+(v-u)*z mod p uses the target's already certified order-three
+root and exact same residue partition; inverse character uses
+explicit conjugation. No assumption mode indices survive rechart.
+The target handle's exact interval and modulus must match.
+No serialized admission, new field authority or V3 graph receipt
+claimed by evaluate_cubic. Initial acquisition scans histogram
+and chart; target matching currently scans labels, so only the
+scalar arithmetic is constant-size. No measured speedup. This
+carrier cannot recover within-fibre detail, arbitrary characters
+or individual nonunit residue bins; preserve the full source for
+those consumers. Existing native ABI, pins and dependency graph
+unchanged. Source tests cover integer limits, invalid coordinates,
+same-field and target-field comparison, conjugation, seam and
+original exhausted receipts. Rust/V3 compilation pending.
+
+Independent check_cubic_reference.py blob
+e09df99189b09cb52f6ffee9ace42f56d33fc115 executed under timeout90:
+6561 coordinate round trips, 48 field observations, 384 seam
+squares, 16 conjugates, 16 chart transports, 56 noncubic
+refusals. Actual finite unit-group charts Q=7,9,13,21,63,
+three auxiliary fields 37,73,109 and bounded independent prime
+census through 101. Counterexamples: diagonal mass non-descent,
+old-field scalar collision, and nonunit mass not sufficient to
+distinguish prime 3 from prime 7 modulo 21. Reference only.
