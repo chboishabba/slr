@@ -2,7 +2,7 @@
 //! The backend selects/adopts its field once, and owns all graph roots.
 //! Only private exhausted Histograms enter this safe Rust API. No raw
 //! receipt, arbitrary field, serialized spectrum or claimed cursor admitted.
-use crate::{Int,histogram::Histogram,journal::ReplayError,character_witness::Witness};
+use crate::{Int,histogram::Histogram,journal::ReplayError,character_witness::{Witness,CubicLedger}};
 use std::{ffi::{c_int,c_uint,c_void},ptr::NonNull,marker::PhantomData,rc::Rc};
 
 extern "C" {
@@ -35,6 +35,31 @@ pub struct Observation{
     pub newly_paid_cells:usize,pub compiled_cells:usize,
     pub local_signed_replay:bool,
     pub direct_character_checked:bool,
+}
+/// Consumer-specific, field-independent selected C3 fibre. Private
+/// admission through an exhausted Histogram; not portable proof bytes.
+/// Nonunit mass is retained, but its individual residue bins are not.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct CubicSection{modulus:usize,lo:Int,hi:Int,labels:Vec<u8>,ledger:CubicLedger}
+impl CubicSection{
+    pub fn modulus(&self)->usize{self.modulus}
+    pub fn interval(&self)->(&Int,&Int){(&self.lo,&self.hi)}
+    /// (unit mass, p-n, p-t, nonunit mass).
+    pub fn coordinates(&self)->(u64,i128,i128,u64){self.ledger.coordinates()}
+    pub fn phase_counts(&self)->[u64;4]{self.ledger.counts()}
+    /// Residue-indexed 0,1,2 phase labels; 3 denotes nonunits.
+    pub fn labels(&self)->&[u8]{&self.labels}
+    pub fn compose(&self,right:&Self)->Result<Self,Error>{
+        if self.modulus!=right.modulus||self.hi!=right.lo||self.labels!=right.labels{return Err(Error::Scope);}
+        let ledger=self.ledger.compose(right.ledger).ok_or(Error::Mass)?;
+        Ok(Self{modulus:self.modulus,lo:self.lo.clone(),hi:right.hi.clone(),
+            labels:self.labels.clone(),ledger})
+    }
+    pub fn conjugate(&self)->Self{
+        Self{modulus:self.modulus,lo:self.lo.clone(),hi:self.hi.clone(),
+            labels:self.labels.iter().map(|&x|match x{1=>2,2=>1,_=>x}).collect(),
+            ledger:self.ledger.conjugate()}
+    }
 }
 pub struct Resident{
     handle:NonNull<c_void>,chart:Chart,bound:u64,
@@ -118,6 +143,23 @@ impl Resident{
         // Exact total mass includes the nonunit sideband.
         next.project(1)?;
         Ok((next,read))
+    }
+    /// Retain the exact three phase fibres of the requested cubic
+    /// character, with no modular coefficient or backend root retained.
+    pub fn cubic_section(&self,mode:u32)->Result<CubicSection,Error>{
+        let (labels,ledger)=self.witness.cubic_ledger(self.histogram.bins(),mode).ok_or(Error::Scope)?;
+        let (lo,hi)=self.histogram.interval();
+        Ok(CubicSection{modulus:self.chart.modulus,lo:lo.clone(),hi:hi.clone(),labels,ledger})
+    }
+    /// Reobserve a scoped cubic section in this already admitted field.
+    /// Match literal phase labels, not numeric mode IDs or merely order.
+    /// This is exact arithmetic, not a signed V3 operation-graph receipt.
+    pub fn evaluate_cubic(&self,mode:u32,section:&CubicSection)->Result<u64,Error>{
+        let (lo,hi)=self.histogram.interval();
+        if section.modulus!=self.chart.modulus||&section.lo!=lo||&section.hi!=hi{
+            return Err(Error::Scope);
+        }
+        self.witness.cubic_evaluate(mode,&section.labels,section.ledger).ok_or(Error::Scope)
     }
     /// Only the previously unpaid graph closure is evaluated. Optional
     /// exact V3 signed replay binds the compiled bytes and selected roots

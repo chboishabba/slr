@@ -515,6 +515,25 @@ mod tests{
                 assert_eq!((u128::from(*x)+u128::from(*y))%u128::from(chart.prime),u128::from(*z));
             }
             for d in 1..=q{if q%d==0{assert_eq!(g.project(d).unwrap(),direct.project(d).unwrap());}}
+            // Actual CRT chart order-three modes only. Mode labels
+            // are never inferred from the numerical mode index.
+            for k in 0..chart.modes{
+                let Ok(full)=g.cubic_section(k) else{continue};
+                let left=Resident::open(a.clone(),8).unwrap();
+                let lhs=left.cubic_section(k).unwrap();
+                let rhs=right.cubic_section(k).unwrap();
+                assert_eq!(lhs.compose(&rhs).unwrap(),full);
+                assert!(lhs.compose(&lhs).is_err());
+                assert!(g.evaluate_cubic(k,&lhs).is_err());
+                assert_eq!(full.conjugate().conjugate(),full);
+                assert_eq!(g.evaluate_cubic(k,&full).unwrap(),g.modes(&[k],true).unwrap().values[0]);
+                let (mut target,_)=g.reopen(q,100_000,&[k]).unwrap();
+                assert_eq!(target.evaluate_cubic(k,&full).unwrap(),target.modes(&[k],true).unwrap().values[0]);
+                let inverse=(0..chart.modes).find(|&j|g.cubic_section(j).ok().as_ref()==Some(&full.conjugate())).unwrap();
+                assert_ne!(inverse,k);
+                assert!(g.evaluate_cubic(k,&full.conjugate()).is_err());
+                assert_eq!(g.evaluate_cubic(inverse,&full.conjugate()).unwrap(),g.modes(&[inverse],true).unwrap().values[0]);
+            }
             let mut small=Resident::open(a,2).unwrap();
             let before=small.chart();
             assert_eq!(small.append(&b),Err(Error::Mass));
