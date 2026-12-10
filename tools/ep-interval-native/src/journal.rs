@@ -542,6 +542,21 @@ mod tests{
                 assert_eq!(coarse.project(d).unwrap(),g.project(d).unwrap());
                 assert_eq!(read.generation,0);
             }}
+            // The finite resident epoch cap is a separate reason to
+            // renew, even when mass has not changed. Empty exhausted
+            // adjacent sections are real receipts, not fabricated bins.
+            if q==1{
+                let empty=to_hist(1,5,5,&[]);
+                for _ in 1..32{g.append(&empty).unwrap();}
+                assert_eq!(g.generation(),32);
+                assert_eq!(g.append(&empty),Err(Error::Resource));
+                let (mut new,read)=g.reopen_with(&empty,1,8,&[0]).unwrap();
+                assert_eq!(new.generation(),0);
+                assert_eq!(new.histogram(),&whole);
+                assert_eq!(new.project(1).unwrap(),vec![3]);
+                assert_eq!(read.values,vec![3]);
+                assert_eq!(g.generation(),32);
+            }
             assert!(g.modes(&[chart.modes],false).is_err());
         }
     }
