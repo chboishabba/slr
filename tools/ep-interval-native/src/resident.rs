@@ -85,6 +85,12 @@ impl JointCubicSection{
     pub fn scaled_ramified_observation(&self,depth:usize)->Option<crate::ramified::ScaledCensusObservation>{
         crate::ramified::ScaledCensusObservation::from_counts(self.ledger.counts(),depth)
     }
+    /// Integer compatibility for one original actor on this admitted
+    /// source. Does not establish nonnegative bins or prime provenance.
+    pub fn normalizer_integer_compatible(&self,actor:crate::ramified::Actor)->Option<bool>{
+        let (mass,_,_)=self.ledger.coordinates();
+        crate::ramified::source_actor_integral(mass,self.metric_e8_coordinates(),actor)
+    }
     /// Signed rational algebraic observation, denominator 9, on the
     /// original metric E8 crosswalk. 0=A,1=B,2=reversing normalizer.
     /// Not admissible prime populations, even if entries happen to be
