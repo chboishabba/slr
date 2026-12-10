@@ -415,6 +415,62 @@ mod tests{
         assert!(j.extend_verified_frame(&f11).is_err());
     }
     #[test]
+    fn anchored_original_journal_publication(){
+        use crate::journal_store::{AnchoredJournal,StoreError};
+        use std::{fs,path::PathBuf,sync::atomic::{AtomicU64,Ordering}};
+        static SERIAL:AtomicU64=AtomicU64::new(0);
+        struct Temp(PathBuf);
+        impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let dir=std::env::temp_dir().join(format!("slr-dpj1-{}-{}",
+            std::process::id(),SERIAL.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&dir).unwrap();let dir=Temp(dir);
+        let path=dir.0.join("source.dpj1");let pending=dir.0.join("source.dpj1.pending");
+        let s=scope(2,1,6,11);
+        let f7=encode_snapshot(&scope(2,1,6,7),&[node(2,&[]),node(3,&[(2,1,2)]),node(7,&[(3,1,2)])],&[decision(7,Evidence::Prime)]).unwrap();
+        let f9=encode_snapshot(&scope(2,1,8,9),&[],&[decision(9,Evidence::StrongReject(2.into()))]).unwrap();
+        let alternative=encode_snapshot(&scope(2,1,8,9),&[],&[decision(9,Evidence::Divisor(3.into()))]).unwrap();
+        let f11=encode_snapshot(&scope(2,1,10,11),&[node(2,&[]),node(5,&[(2,2,2)]),node(11,&[(5,1,2)])],&[decision(11,Evidence::Prime)]).unwrap();
+        let mut header=b"DPJ1".to_vec();append(&mut header,&encode_snapshot(&s,&[],&[]).unwrap());
+        fs::write(&path,&header).unwrap();
+        let j=AnchoredJournal::attach(&path,&s,&header,0).unwrap();
+        assert!(j.append(&f11).is_err());assert_eq!(fs::read(&path).unwrap(),header);
+        let j7=j.append(&f7).unwrap();
+        assert!(matches!(j.append(&f7),Err(StoreError::StaleSource)));
+        fs::write(&pending,b"unresolved pending file").unwrap();
+        assert!(j7.append(&f9).is_err());
+        assert_eq!(fs::read(&pending).unwrap(),b"unresolved pending file");
+        assert_eq!(fs::read(&path).unwrap(),j7.source_bytes());
+        fs::remove_file(&pending).unwrap();
+        let j9=j7.append(&f9).unwrap();let j11=j9.append(&f11).unwrap();
+        assert_eq!(j11.prefix().exact_count(),Some(2));
+        assert!(!pending.exists());
+        let reopened=AnchoredJournal::attach(&path,&s,j9.source_bytes(),2).unwrap();
+        assert_eq!(reopened.prefix(),j11.prefix());
+        assert_eq!(reopened.source_bytes(),j11.source_bytes());
+        assert_eq!(replay_snapshot(&reopened.compact_snapshot().unwrap(),&s,3).unwrap().0,*reopened.prefix());
+        assert_eq!(fs::read(&path).unwrap(),j11.source_bytes());
+        // Same decision count and prime labels, different valid evidence.
+        let mut alternate=j7.source_bytes().to_vec();append(&mut alternate,&alternative);append(&mut alternate,&f11);
+        fs::write(&path,&alternate).unwrap();
+        assert!(Journal::replay(&alternate,&s,3).is_ok());
+        assert!(matches!(AnchoredJournal::attach(&path,&s,j9.source_bytes(),2),Err(StoreError::AnchorMismatch)));
+        // Every torn byte of the final frame is refused; complete old
+        // boundary is valid only if independent anchor permits it.
+        for n in j9.source_bytes().len()..j11.source_bytes().len(){
+            fs::write(&path,&j11.source_bytes()[..n]).unwrap();
+            assert!(AnchoredJournal::attach(&path,&s,j11.source_bytes(),3).is_err());
+            if n>j9.source_bytes().len(){
+                assert!(AnchoredJournal::attach(&path,&s,j9.source_bytes(),2).is_err());
+            }
+        }
+        fs::write(&path,j11.source_bytes()).unwrap();
+        assert!(AnchoredJournal::attach(&path,&s,j9.source_bytes(),3).is_err());
+        assert!(AnchoredJournal::attach(&path,&scope(2,1,6,13),&header,0).is_err());
+        // The unrestricted admission path cannot use an incomplete
+        // journal or a proof of only one residue class as a histogram.
+        assert!(j7.histogram(63).is_err());assert!(j11.histogram(63).is_err());
+    }
+    #[test]
     fn histogram_requires_complete_scope_and_all_residues(){
         use crate::histogram::Histogram;
         let all=scope(1,0,1,5);
