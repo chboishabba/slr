@@ -471,6 +471,73 @@ mod tests{
         assert!(j7.histogram(63).is_err());assert!(j11.histogram(63).is_err());
     }
     #[test]
+    fn anchored_unrestricted_restart(){
+        use crate::journal_store::AnchoredJournal;
+        use std::{fs,path::PathBuf,sync::atomic::{AtomicU64,Ordering}};
+        static SERIAL:AtomicU64=AtomicU64::new(0);
+        struct Temp(PathBuf);
+        impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let dir=std::env::temp_dir().join(format!("slr-unrestricted-dpj1-{}-{}",
+            std::process::id(),SERIAL.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&dir).unwrap();let dir=Temp(dir);
+        let path=dir.0.join("source.dpj1");
+        let s=scope(1,0,1,5);
+        let mut header=b"DPJ1".to_vec();append(&mut header,&encode_snapshot(&s,&[],&[]).unwrap());
+        fs::write(&path,&header).unwrap();
+        let frames=[
+            encode_snapshot(&scope(1,0,1,2),&[node(2,&[])],&[decision(2,Evidence::Prime)]).unwrap(),
+            encode_snapshot(&scope(1,0,2,3),&[node(2,&[]),node(3,&[(2,1,2)])],&[decision(3,Evidence::Prime)]).unwrap(),
+            encode_snapshot(&scope(1,0,3,4),&[],&[decision(4,Evidence::Divisor(2.into()))]).unwrap(),
+            encode_snapshot(&scope(1,0,4,5),&[node(2,&[]),node(5,&[(2,2,2)])],&[decision(5,Evidence::Prime)]).unwrap(),
+        ];
+        let mut j=AnchoredJournal::attach(&path,&s,&header,0).unwrap();
+        for (i,frame) in frames.iter().enumerate(){
+            assert!(j.histogram(63).is_err());
+            j=j.append(frame).unwrap();
+            assert_eq!(j.prefix().checked(),i+1);
+        }
+        let admitted=j.source_bytes().to_vec();
+        let snapshot=j.compact_snapshot().unwrap();
+        let p=replay_snapshot(&snapshot,&s,4).unwrap().0;
+        let live63=j.histogram(63).unwrap();
+        let live91=j.histogram(91).unwrap();
+        drop(j);
+        let restored=AnchoredJournal::attach(&path,&s,&admitted,4).unwrap();
+        assert_eq!(restored.prefix(),&p);
+        for q in [63usize,91]{
+            let h=restored.histogram(q).unwrap();
+            assert_eq!(h,if q==63{live63.clone()}else{live91.clone()});
+            assert_eq!(h.bins().iter().sum::<u64>(),3);
+            for n in [2usize,3,5]{assert_eq!(h.bins()[n],1);}
+            #[cfg(feature="v3-resident")]
+            {
+                use crate::resident::Resident;
+                use crate::ramified::Actor;
+                let mut g=Resident::open(h.clone(),8).unwrap();
+                let mut fresh=Resident::open(if q==63{live63.clone()}else{live91.clone()},8).unwrap();
+                assert!(g.same_chart(&fresh));
+                let ks=(0..g.chart().modes).collect::<Vec<_>>();
+                assert_eq!(g.modes(&ks,true).unwrap().values,fresh.modes(&ks,true).unwrap().values);
+                let mut pairs=0;
+                for k in 0..g.chart().modes{for t in 0..g.chart().modes{
+                    let Ok(section)=g.joint_cubic_section(k,t) else{continue};
+                    let baseline=fresh.joint_cubic_section(k,t).unwrap();
+                    assert_eq!(section,baseline);
+                    let history=section.scaled_ramified_observation(4).unwrap();
+                    assert_eq!(history,baseline.scaled_ramified_observation(4).unwrap());
+                    for a in [Actor::CentralA,Actor::CentralB,Actor::Normalizer,Actor::InverseA,Actor::InverseB,Actor::InverseN]{
+                        let moved=history.transport(a).unwrap();
+                        assert_eq!(moved.transport(a.inverse()).unwrap(),history);
+                        assert_eq!(moved,baseline.scaled_ramified_observation(4).unwrap().transport(a).unwrap());
+                    }
+                    pairs+=1;
+                }}
+                assert_eq!(pairs,48);
+            }
+        }
+        assert_eq!(fs::read(&path).unwrap(),admitted);
+    }
+    #[test]
     fn histogram_requires_complete_scope_and_all_residues(){
         use crate::histogram::Histogram;
         let all=scope(1,0,1,5);
