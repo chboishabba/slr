@@ -74,6 +74,12 @@ impl JointCubicSection{
     pub fn ramified_blocks(&self)->Option<[[i128;2];4]>{self.ledger.ramified_blocks()}
     /// Isometric original root-basis coordinates on the admitted glue fibre.
     pub fn metric_e8_coordinates(&self)->Option<[i128;8]>{self.ledger.metric_e8_coordinates()}
+    /// Signed original E8 history on the admitted metric glue fibre.
+    /// Scope, augmentation, labels and nonunit mass remain on this source
+    /// section; the returned history cannot admit another census.
+    pub fn ramified_history(&self,depth:usize)->Option<crate::ramified::RamifiedHistory>{
+        crate::ramified::RamifiedHistory::from_root(self.metric_e8_coordinates()?,depth)
+    }
     /// Signed rational algebraic observation, denominator 9, on the
     /// original metric E8 crosswalk. 0=A,1=B,2=reversing normalizer.
     /// Not admissible prime populations, even if entries happen to be
