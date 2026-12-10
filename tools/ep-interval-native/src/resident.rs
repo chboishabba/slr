@@ -2,7 +2,7 @@
 //! The backend selects/adopts its field once, and owns all graph roots.
 //! Only private exhausted Histograms enter this safe Rust API. No raw
 //! receipt, arbitrary field, serialized spectrum or claimed cursor admitted.
-use crate::{Int,histogram::Histogram,journal::ReplayError,character_witness::{Witness,CubicLedger}};
+use crate::{Int,histogram::Histogram,journal::ReplayError,character_witness::{Witness,CubicLedger,JointLedger}};
 use std::{ffi::{c_int,c_uint,c_void},ptr::NonNull,marker::PhantomData,rc::Rc};
 
 extern "C" {
@@ -59,6 +59,22 @@ impl CubicSection{
         Self{modulus:self.modulus,lo:self.lo.clone(),hi:self.hi.clone(),
             labels:self.labels.iter().map(|&x|match x{1=>2,2=>1,_=>x}).collect(),
             ledger:self.ledger.conjugate()}
+    }
+}
+/// Exact selected rank-two cubic quotient. All nine joint modes,
+/// one augmentation and four oriented Eisenstein blocks; no history.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct JointCubicSection{modulus:usize,lo:Int,hi:Int,labels:Vec<u8>,ledger:JointLedger}
+impl JointCubicSection{
+    pub fn coordinates(&self)->(u64,[[i128;2];4],u64){self.ledger.coordinates()}
+    pub fn phase_counts(&self)->[u64;10]{self.ledger.counts()}
+    pub fn e8_coordinates(&self)->[i128;8]{self.ledger.e8_coordinates()}
+    pub fn labels(&self)->&[u8]{&self.labels}
+    pub fn interval(&self)->(&Int,&Int){(&self.lo,&self.hi)}
+    pub fn compose(&self,r:&Self)->Result<Self,Error>{
+        if self.modulus!=r.modulus||self.hi!=r.lo||self.labels!=r.labels{return Err(Error::Scope);}
+        Ok(Self{modulus:self.modulus,lo:self.lo.clone(),hi:r.hi.clone(),labels:self.labels.clone(),
+            ledger:self.ledger.compose(r.ledger).ok_or(Error::Mass)?})
     }
 }
 pub struct Resident{
@@ -160,6 +176,16 @@ impl Resident{
             return Err(Error::Scope);
         }
         self.witness.cubic_evaluate(mode,&section.labels,section.ledger).ok_or(Error::Scope)
+    }
+    pub fn joint_cubic_section(&self,k:u32,t:u32)->Result<JointCubicSection,Error>{
+        let (labels,ledger)=self.witness.joint_ledger(self.histogram.bins(),k,t).ok_or(Error::Scope)?;
+        let (lo,hi)=self.histogram.interval();
+        Ok(JointCubicSection{modulus:self.chart.modulus,lo:lo.clone(),hi:hi.clone(),labels,ledger})
+    }
+    pub fn evaluate_joint_cubic(&self,k:u32,t:u32,section:&JointCubicSection,a:usize,b:usize)->Result<u64,Error>{
+        let (lo,hi)=self.histogram.interval();
+        if section.modulus!=self.chart.modulus||&section.lo!=lo||&section.hi!=hi{return Err(Error::Scope);}
+        self.witness.joint_evaluate(k,t,&section.labels,section.ledger,a,b).ok_or(Error::Scope)
     }
     /// Only the previously unpaid graph closure is evaluated. Optional
     /// exact V3 signed replay binds the compiled bytes and selected roots

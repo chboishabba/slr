@@ -58,6 +58,73 @@ impl CubicLedger{
         ((u128::from(a)+u128::from(mul(b,z,p as u64)))%p as u128) as u64
     }
 }
+// Four projective lines in the dual of F3^2, one representative
+// per conjugate pair. Row-major joint phase label 3*i+j.
+pub(crate) const LINES:[(usize,usize);4]=[(1,0),(0,1),(1,1),(1,2)];
+fn line_phase(l:usize,i:usize,j:usize)->usize{
+    (LINES[l].0*i+LINES[l].1*j)%3
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct JointLedger{mass:u64,blocks:[[i128;2];4],nonunit:u64}
+impl JointLedger{
+    pub(crate) fn from_counts(h:[u64;10])->Option<Self>{
+        let mass=h[..9].iter().try_fold(0u64,|a,&b|a.checked_add(b))?;
+        mass.checked_add(h[9])?;
+        let mut blocks=[[0;2];4];
+        for l in 0..4{
+            let mut b=[0u64;3];
+            for i in 0..3{for j in 0..3{b[line_phase(l,i,j)]+=h[3*i+j];}}
+            blocks[l]=[i128::from(b[0])-i128::from(b[1]),i128::from(b[0])-i128::from(b[2])];
+        }
+        let ledger=Self{mass,blocks,nonunit:h[9]};
+        if ledger.recover()?!=h{return None;}Some(ledger)
+    }
+    fn recover(self)->Option<[u64;10]>{
+        self.mass.checked_add(self.nonunit)?;
+        let mut b=[[0u64;4];4];
+        for l in 0..4{
+            b[l]=CubicLedger::from_coordinates(self.mass,self.blocks[l][0],self.blocks[l][1],self.nonunit)?.counts();
+        }
+        let mut h=[0u64;10];h[9]=self.nonunit;
+        for i in 0..3{for j in 0..3{
+            let sum=(0..4).map(|l|i128::from(b[l][line_phase(l,i,j)])).sum::<i128>();
+            let n=sum-i128::from(self.mass);
+            if n%3!=0{return None;}
+            h[3*i+j]=u64::try_from(n/3).ok()?;
+        }}
+        if h[..9].iter().try_fold(0u64,|a,&b|a.checked_add(b))?!=self.mass{return None;}
+        Some(h)
+    }
+    pub(crate) fn counts(self)->[u64;10]{self.recover().expect("private admitted joint ledger")}
+    pub(crate) fn coordinates(self)->(u64,[[i128;2];4],u64){(self.mass,self.blocks,self.nonunit)}
+    pub(crate) fn compose(self,r:Self)->Option<Self>{
+        let a=self.counts();let b=r.counts();let mut h=[0;10];
+        for i in 0..10{h[i]=a[i].checked_add(b[i])?;}
+        Self::from_counts(h)
+    }
+    // Re-evaluate any of the nine joint characters at a certified root.
+    pub(crate) fn evaluate(self,k:usize,t:usize,p:u64,z:u64)->Option<u64>{
+        if k>=3||t>=3{return None;}
+        if k==0&&t==0{return Some(self.mass%p);}
+        for (l,&(a,b)) in LINES.iter().enumerate(){
+            for sign in 1..=2{if (a*sign%3,b*sign%3)==(k,t){
+                let [u,v]=self.blocks[l];
+                let c=CubicLedger::from_coordinates(self.mass,u,v,self.nonunit)?;
+                return Some((if sign==1{c}else{c.conjugate()}).evaluate(p,z));
+            }}
+        }None
+    }
+    // Coefficient chart of original E8 donor: four (a,b) pairs
+    // with a=v,b=v-u. Literal decodeZ from pinned 50fbcea2,
+    // T5E8DirectionalLatticeExact. Coordinate bridge, not an isometry.
+    pub(crate) fn e8_coordinates(self)->[i128;8]{
+        let mut x=[0;8];
+        for l in 0..4{let [u,v]=self.blocks[l];x[2*l]=v;x[2*l+1]=v-u;}
+        let [a,b,c,d,e,f,g,h]=x;
+        [a-b-d,-b+c-2*d-f+h,-2*b-2*d+e-2*f+h,-b-2*d-f+g,
+         -b-d-f,-b-d,-d,-b-d-f+h]
+    }
+}
 impl Witness{
     pub(crate) fn new(q:usize,p:u64,order:u32,root:u64,radix:Vec<u32>,
         generators:Vec<u32>,residues:Vec<u32>)->Option<Self>{
@@ -119,6 +186,28 @@ impl Witness{
             nontrivial|=phase!=0;labels[a as usize]=phase;
         }
         nontrivial.then_some(labels)
+    }
+    pub(crate) fn joint_labels(&self,k:u32,t:u32)->Option<Vec<u8>>{
+        let a=self.cubic_labels(k)?;let b=self.cubic_labels(t)?;
+        let mut seen=[false;9];let mut labels=Vec::with_capacity(self.q);
+        for (i,j) in a.into_iter().zip(b){
+            if i==3&&j==3{labels.push(9);}
+            else if i<3&&j<3{let l=3*i+j;seen[l as usize]=true;labels.push(l);}
+            else{return None;}
+        }
+        // Surjectivity excludes dependent pairs, even for empty bins.
+        seen.into_iter().all(|x|x).then_some(labels)
+    }
+    pub(crate) fn joint_ledger(&self,bins:&[u64],k:u32,t:u32)->Option<(Vec<u8>,JointLedger)>{
+        if bins.len()!=self.q{return None;}
+        let labels=self.joint_labels(k,t)?;
+        let mut h=[0u64;10];
+        for (&l,&n) in labels.iter().zip(bins){h[l as usize]=h[l as usize].checked_add(n)?;}
+        Some((labels,JointLedger::from_counts(h)?))
+    }
+    pub(crate) fn joint_evaluate(&self,k:u32,t:u32,labels:&[u8],ledger:JointLedger,a:usize,b:usize)->Option<u64>{
+        if self.joint_labels(k,t)?.as_slice()!=labels{return None;}
+        ledger.evaluate(a,b,self.p,self.powers[(self.order/3) as usize])
     }
     pub(crate) fn cubic_ledger(&self,bins:&[u64],mode:u32)->Option<(Vec<u8>,CubicLedger)>{
         if bins.len()!=self.q{return None;}
@@ -190,6 +279,25 @@ mod tests{
         assert!(old.cubic_labels(0).is_none());assert!(old.cubic_labels(1).is_none());
         let conjugate=labels.iter().map(|&x|match x{1=>2,2=>1,_=>x}).collect::<Vec<_>>();
         assert_eq!(new.cubic_evaluate(4,&conjugate,ledger.conjugate()),new.direct(&h,4));
+    }
+    #[test]
+    fn joint_four_blocks_and_dependent_refusal(){
+        let h=[1,2,3,4,5,6,7,8,9,10];
+        let l=JointLedger::from_counts(h).unwrap();
+        assert_eq!(l.counts(),h);
+        let w=Witness::new(63,73,6,9,vec![6,6],vec![29,10],
+            (0..36).map(|i|mul(pow(29,i%6,63),pow(10,i/6,63),63) as u32).collect()).unwrap();
+        assert!(w.joint_labels(2,4).is_none());
+        let bins=(0..63).map(|i|i as u64%2).collect::<Vec<_>>();
+        let (labels,j)=w.joint_ledger(&bins,2,12).unwrap();
+        for a in 0..3{for b in 0..3{
+            assert_eq!(w.joint_evaluate(2,12,&labels,j,a,b),w.direct(&bins,(2*a+12*b) as u32));
+        }}
+        assert_eq!(j.compose(j).unwrap().counts(),j.counts().map(|x|2*x));
+        let [a,b,c,d,e,f,g,h]=l.e8_coordinates();
+        let encoded=[a-f,-f+g,b-g-h,-g,c-e-h,-e+f,d-e-g,-e+h];
+        let (_,blocks,_)=l.coordinates();
+        for i in 0..4{assert_eq!([encoded[2*i],encoded[2*i+1]],[blocks[i][1],blocks[i][1]-blocks[i][0]]);}
     }
     #[test]
     fn trivial_chart_and_wide_modular_product(){
