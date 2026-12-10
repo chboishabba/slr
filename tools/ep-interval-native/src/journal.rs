@@ -550,9 +550,12 @@ mod tests{
                 let left=Resident::open(a.clone(),8).unwrap();
                 assert_eq!(left.joint_cubic_section(*k,*t).unwrap().compose(
                     &right.joint_cubic_section(*k,*t).unwrap()).unwrap(),*full);
-                assert!(full.metric_e8_coordinates().is_some());
+                // Prime 3 is a nonunit modulo 63; unit mass is TWO.
+                assert_eq!(full.coordinates().0,2);
+                assert_eq!(full.coordinates().2,1);
+                assert!(full.metric_e8_coordinates().is_none());
                 for actor in 0..3{
-                    assert_eq!(full.normalizer_observation(actor,false).unwrap().iter().sum::<i128>(),27);
+                    assert_eq!(full.normalizer_observation(actor,false).unwrap().iter().sum::<i128>(),18);
                 }
                 let mut n=0;
                 for a in 0..3{for b in 0..3{for c in 0..3{for d in 0..3{
