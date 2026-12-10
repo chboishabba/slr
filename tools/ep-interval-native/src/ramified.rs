@@ -140,6 +140,17 @@ pub fn census_prefix_integral(mass:u64,scale:CensusScale,digits:&[Digit])->Optio
     }
     Some(population_numerators(mass,z)?.iter().all(|x|x%9==0))
 }
+/// A SINGLE original actor on a source-admitted nine-bin census.
+/// All six numerator matrices are 1 mod 3 entrywise. For incompatible
+/// masses no integer output exists. For M=0 mod 3, the original
+/// integral metric root's first two layers suffice. This shortcut
+/// is NOT valid on an arbitrary already-transformed signed observation.
+pub(crate) fn source_actor_integral(mass:u64,root:Option<RootVector>,a:Actor)->Option<bool>{
+    if mass%3!=0{return Some(false);}
+    let h=RamifiedHistory::from_root(root?,2)?;
+    let d=transport_prefix(a,h.digits())?;
+    census_prefix_integral(mass,CensusScale::IntegralRoot,&d)
+}
 /// Exact algebraic view of an admitted source, at every augmentation.
 /// The private constructor is used by the original scoped section.
 /// Signed actor outputs are observations, never new admitted sections.
@@ -195,10 +206,25 @@ mod census_tests{
                 let y=v.transport(a).unwrap();
                 let n=y.numerators().unwrap();
                 assert_eq!(Some(n),normalizer_numerators(h,j%3,j>=3));
+                assert_eq!(source_actor_integral(mass,ledger.metric_e8_coordinates(),a),Some(n.iter().all(|x|x%9==0)));
                 assert_eq!(y.transport(a.inverse()).unwrap(),v);
                 assert_eq!(census_prefix_integral(mass,CensusScale::TripleRoot,y.history().digits()),Some(n.iter().all(|x|x%9==0)));
             }
         }}
+    }
+    #[test]fn same_mass_source_prefix_collision(){
+        let h0=[1,1,1,1,1,1,1,1,1,0];
+        let h1=[1,0,2,0,2,1,2,1,0,0];
+        let r0=JointLedger::from_counts(h0).unwrap().metric_e8_coordinates();
+        let r1=JointLedger::from_counts(h1).unwrap().metric_e8_coordinates();
+        assert_eq!(r0,Some([0;8]));
+        assert_eq!(r1,Some([-1,-1,-1,-1,-1,-2,0,-1]));
+        let d0=RamifiedHistory::from_root(r0.unwrap(),1).unwrap();
+        let d1=RamifiedHistory::from_root(r1.unwrap(),1).unwrap();
+        assert_eq!(d0.digits(),d1.digits());
+        assert_eq!(source_actor_integral(9,r0,Actor::CentralA),Some(true));
+        assert_eq!(source_actor_integral(9,r1,Actor::CentralA),Some(false));
+        assert_eq!(normalizer_numerators(h1,0,false),Some([12,3,12,12,12,3,12,21,-6]));
     }
     #[test]fn prefix_depth_is_sharp(){
         let zero=RamifiedHistory::from_root([0;8],4).unwrap();
