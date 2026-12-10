@@ -80,6 +80,11 @@ impl JointCubicSection{
     pub fn ramified_history(&self,depth:usize)->Option<crate::ramified::RamifiedHistory>{
         crate::ramified::RamifiedHistory::from_root(self.metric_e8_coordinates()?,depth)
     }
+    /// All-mass signed observation through three times the original metric
+    /// root. No modulus, interval or label authority leaves this section.
+    pub fn scaled_ramified_observation(&self,depth:usize)->Option<crate::ramified::ScaledCensusObservation>{
+        crate::ramified::ScaledCensusObservation::from_counts(self.ledger.counts(),depth)
+    }
     /// Signed rational algebraic observation, denominator 9, on the
     /// original metric E8 crosswalk. 0=A,1=B,2=reversing normalizer.
     /// Not admissible prime populations, even if entries happen to be
