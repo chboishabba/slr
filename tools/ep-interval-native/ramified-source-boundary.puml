@@ -1,0 +1,31 @@
+@startuml
+title E8 signed observation — source authority boundary
+skinparam componentStyle rectangle
+skinparam shadowing false
+skinparam defaultTextAlignment left
+left to right direction
+component "Original DPR1 / DPJ1\nexhausted prime evidence" as wire
+component "Histogram and actual\nCRT chart" as census
+component "Joint cubic section\n9 bins, scope, labels, nonunits" as joint
+component "Genuine GL(2,F3)\nsource-preserving rechart" as rechart
+component "Scaled root observation\nz = A h, mass M" as root
+component "Ramified digit prefix\nand retained signed tail" as hist
+component "Original E8 actor\ncarry-aware transport" as actor
+component "Integer compatibility\n(M + B z) divisible by 9" as guard
+component "Signed algebraic bins\nnot prime authority" as obs
+wire --> census : independently replay
+census --> joint : actual partition
+joint --> rechart : permute bins and labels
+rechart --> joint : same admitted source
+joint --> root : borrow source
+root --> hist : reversible chart
+hist --> actor : signed action
+actor --> guard : depth 2 or 4
+actor --> obs : retain full tail
+guard --> obs : integrality only
+note bottom of obs
+  Even integer nonnegative output cannot
+  admit a new census or prove any prime.
+  Original source remains on the joint section.
+end note
+@enduml
