@@ -2,7 +2,7 @@
 //! The backend selects/adopts its field once, and owns all graph roots.
 //! Only private exhausted Histograms enter this safe Rust API. No raw
 //! receipt, arbitrary field, serialized spectrum or claimed cursor admitted.
-use crate::{Int,histogram::Histogram,journal::ReplayError,character_witness::{Witness,CubicLedger,JointLedger}};
+use crate::{Int,histogram::Histogram,journal::ReplayError,character_witness::{Witness,CubicLedger,JointLedger,normalizer_numerators}};
 use std::{ffi::{c_int,c_uint,c_void},ptr::NonNull,marker::PhantomData,rc::Rc};
 
 extern "C" {
@@ -72,6 +72,29 @@ impl JointCubicSection{
     pub fn e8_coordinates(&self)->[i128;8]{self.ledger.e8_coordinates()}
     /// Exact lambda-division and tetracode check on unit mass 0 mod 3.
     pub fn ramified_blocks(&self)->Option<[[i128;2];4]>{self.ledger.ramified_blocks()}
+    /// Signed rational algebraic observation, denominator 9, on the
+    /// original metric E8 crosswalk. 0=A,1=B,2=reversing normalizer.
+    /// Not admissible prime populations, even if entries happen to be
+    /// nonnegative integers. The original scoped section remains intact.
+    pub fn normalizer_observation(&self,actor:usize,inverse:bool)->Result<[i128;9],Error>{
+        normalizer_numerators(self.ledger.counts(),actor,inverse).ok_or(Error::Scope)
+    }
+    /// Genuine linear change of basis on the two selected characters.
+    /// Updates both the literal phase labels and corresponding counts.
+    pub fn rechart(&self,m:[[u8;2];2])->Result<Self,Error>{
+        if m.iter().flatten().any(|&x|x>=3)||
+           (i16::from(m[0][0])*i16::from(m[1][1])-i16::from(m[0][1])*i16::from(m[1][0])).rem_euclid(3)==0{return Err(Error::Scope);}
+        let map=|l:u8|->u8{
+            if l==9{return 9;}
+            let (x,y)=(l/3,l%3);
+            3*((m[0][0]*x+m[0][1]*y)%3)+(m[1][0]*x+m[1][1]*y)%3
+        };
+        let old=self.ledger.counts();let mut h=[0u64;10];
+        for i in 0..10{h[map(i as u8) as usize]=old[i];}
+        Ok(Self{modulus:self.modulus,lo:self.lo.clone(),hi:self.hi.clone(),
+            labels:self.labels.iter().map(|&l|map(l)).collect(),
+            ledger:JointLedger::from_counts(h).ok_or(Error::Mass)?})
+    }
     pub fn labels(&self)->&[u8]{&self.labels}
     pub fn interval(&self)->(&Int,&Int){(&self.lo,&self.hi)}
     pub fn compose(&self,r:&Self)->Result<Self,Error>{

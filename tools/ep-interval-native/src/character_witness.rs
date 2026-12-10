@@ -140,6 +140,19 @@ impl JointLedger{
          -b-d-f,-b-d,-d,-b-d-f+h]
     }
 }
+// Exact numerator matrices 9U on the corrected metric crosswalk.
+// Generated from the pinned original donor by check_joint_normalizer_reference.py.
+// NOT a histogram admission or an action on prime labels.
+pub(crate) const NORMALIZER_NUM:[[[i8;9];9];3]=[[[-2,4,7,1,-2,1,1,1,-2],[7,4,-2,1,-2,1,1,1,-2],[4,1,4,-2,4,-2,-2,-2,4],[1,-2,1,4,1,4,4,-5,1],[-2,4,-2,1,7,1,1,1,-2],[1,-2,1,4,1,4,-5,4,1],[1,-2,1,4,1,-5,4,4,1],[1,-2,1,-5,1,4,4,4,1],[-2,4,-2,1,-2,1,1,1,7]],[[-2,4,4,1,4,-5,1,1,1],[4,1,1,-2,1,1,-2,7,-2],[4,1,1,-2,1,1,-2,-2,7],[-2,-5,4,1,4,4,1,1,1],[-2,4,4,1,-5,4,1,1,1],[4,1,1,7,1,1,-2,-2,-2],[1,-2,-2,4,-2,-2,4,4,4],[4,1,1,-2,1,1,7,-2,-2],[-2,4,-5,1,4,4,1,1,1]],[[-2,1,1,-2,4,1,1,7,-2],[1,4,4,1,-2,-5,4,1,1],[1,4,-5,1,-2,4,4,1,1],[-2,1,1,7,4,1,1,-2,-2],[4,-2,-2,4,1,-2,-2,4,4],[1,-5,4,1,-2,4,4,1,1],[1,4,4,1,-2,4,-5,1,1],[7,1,1,-2,4,1,1,-2,-2],[-2,1,1,-2,4,1,1,-2,7]]];
+pub(crate) fn normalizer_numerators(h:[u64;10],actor:usize,inverse:bool)->Option<[i128;9]>{
+    let m=NORMALIZER_NUM.get(actor)?;
+    let mut out=[0i128;9];
+    for i in 0..9{for j in 0..9{
+        let k=if inverse{m[j][i]}else{m[i][j]};
+        out[i]+=i128::from(k)*i128::from(h[j]);
+    }}
+    Some(out)
+}
 impl Witness{
     pub(crate) fn new(q:usize,p:u64,order:u32,root:u64,radix:Vec<u32>,
         generators:Vec<u32>,residues:Vec<u32>)->Option<Self>{
@@ -315,6 +328,24 @@ mod tests{
         let encoded=[a-f,-f+g,b-g-h,-g,c-e-h,-e+f,d-e-g,-e+h];
         let (_,blocks,_)=l.coordinates();
         for i in 0..4{assert_eq!([encoded[2*i],encoded[2*i+1]],[blocks[i][1],blocks[i][1]-blocks[i][0]]);}
+    }
+    #[test]
+    fn normalizer_signed_not_census(){
+        for (a,m) in NORMALIZER_NUM.iter().enumerate(){
+            for i in 0..9{
+                assert_eq!(m[i].iter().map(|&x|i32::from(x)).sum::<i32>(),9);
+                for j in 0..9{
+                    assert_eq!((0..9).map(|k|i32::from(m[i][k])*i32::from(m[j][k])).sum::<i32>(),if i==j{81}else{0});
+                }
+            }
+            let h=[3,0,0,0,0,0,0,0,0,0];
+            let y=normalizer_numerators(h,a,false).unwrap();
+            assert_eq!(y.iter().sum::<i128>(),27);
+            assert!(y.iter().any(|&x|x<0));
+            assert!(y.iter().any(|&x|x%9!=0));
+            let z=normalizer_numerators([1;10],a,true).unwrap();
+            assert_eq!(z,[9;9]);
+        }
     }
     #[test]
     fn trivial_chart_and_wide_modular_product(){
