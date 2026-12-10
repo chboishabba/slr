@@ -429,3 +429,58 @@ Next priority is a locked local build, actual V3 resident parity,
 proof-byte refinement, crash recovery and measured cost. This
 history is not ordered prime history, no signed observation is
 promoted to census, no RH/GRH proof or speedup claim.
+
+
+### All augmentation fibres and sharp compatibility depth (10 December)
+
+See [source-boundary component diagram](ramified-source-boundary.puml),
+[reference checker](check_scaled_census_reference.py),
+[native history](src/ramified.rs), and [literal-wire regression](src/journal.rs).
+
+The original integer-root condition M=0 mod 3 remains correct.
+But scale root coordinates by three to obtain a complete integer
+chart for every mass: z=A h, M=sum h, h=(M*1+B*z)/9. Here A=3J F_coeff,
+B=3 F_full^-1[:,1:] J^-1 from the already repaired metric frame.
+AB=9I8, BA=9I9-11^T, A1=0, 1^TB=0. All columns of A agree
+mod3 at a nonzero vector, so z divisible by3 iff source mass
+divisible by3. The inverse on arbitrary signed candidates requires
+all nine numerators divisible by9. Nonnegative bins require the
+additional sign/capacity test; neither supplies a prime receipt.
+
+D^2=-3W0 and D^4=9W0^2. An integral root r uses z=3r:
+compatibility is constant on D^2 cosets and not D cosets.
+For arbitrary scaled root z it is constant on D^4 cosets, not
+D^3 cosets. These sharp bounds are on unrestricted signed
+candidates; do not claim nonnegativity from a prefix without a
+separate bound or tail. For one original actor on an admitted
+source, every entry of its old 9U numerator is 1 mod3. Mass
+not divisible by3 therefore refuses immediately; otherwise use
+the integral root's first two layers. Do not apply the one-actor
+shortcut to an already transformed signed observation or arbitrary
+actor word (an actor followed by its inverse recovers the source).
+
+Same-mass nonnegative abstract fixtures (1,1,1,1,1,1,1,1,1) and
+(1,0,2,0,2,1,2,1,0) have equal depth-one root prefix, but actor A
+returns numerator vectors (9,...,9) and (12,3,12,12,12,3,12,21,-6).
+Not asserted to be literal realizations on the same prime interval.
+
+ScaledCensusObservation keeps mass, nonunit mass, and the full
+scaled signed history, with private source constructor, inverse
+numerators, algebraic nonnegative bins and reversible actor
+transport. JointCubicSection retains source scope and labels;
+normalizer_integer_compatible is the source-only shortcut.
+census_prefix_integral refuses short/malformed prefixes. No new
+field, graph or census authority, no dependencies or ABI changes.
+
+Exact independent reference script blob
+1728f24a9ae18bbfa28de2f29d3bdaca133f5c80 executed locally under
+timeout90; 19683 roundtrips, 118098 actor congruences, 96 literal
+source CRT basis pairs, 864 field readouts and sharp depth controls.
+Native source matrix literals separately compared with the old
+signed numerator and original Smith actor paths for all six actors.
+Native V3 journal regression extends the original exhausted
+interval (1,5] (primes 2,3,5) at Q63 (unit mass2, nonunit1) and
+Q91 (unit mass3, nonunit0); tests fresh, composed, renewed,
+all six signed actors, integral/scaled history and source retention.
+Rust/Cargo unavailable here: these native test bodies are not
+compiled or executed. No CI, merge or performance claim.
