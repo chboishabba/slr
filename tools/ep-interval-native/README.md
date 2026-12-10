@@ -388,3 +388,44 @@ executed 240 actual donor root images, six actors with root set,
 glue, metric, phase and no-census checks, all 432 affine relabels.
 Only linear relabels are implemented as character basis changes.
 No new ABI/pins/dependencies or actual Rust/Lean/Agda execution.
+
+
+### Original E8 Smith history and carry-aware normalizer (10 December)
+
+Consume metric_e8_coordinates only on the admitted M=0 mod 3 fibre.
+The original unimodular Smith chart S and inverse are taken from
+T5E8RamifiedHistoryExact 88b4128f, and actors from
+T5E8NormalizerHistoryExact 2990316f. In that chart L=S D S^-1 is
+four copies of [[0,1],[-3,3]]. Digit split uses the original
+GeometricFourierRamifiedDigitInductionExact cb1d0586 convention:
+t=y mod 3, tail=(x-t-floor(y/3), x-t), lift=(t,t).
+Every depth retains four ternary digits and a signed integer tail;
+81^n is quotient cardinality, NOT prime count or physical history.
+
+For a central actor X, X L=L X; for a reversing actor X,
+X L=L T X where T=2I-L, T^6=I. At level i apply X_i=T^i X
+(for central actors X_i=X). Starting with carry 0, split
+carry_i+X_i lift(digit_i) to obtain the next transformed digit and
+carry. At depth n the new tail is carry_n+X_n tail. This gives
+prefix equivariance and exact signed reconstruction without
+enumerating the quotient. transport_prefix omits the tail and
+cannot reopen the original lattice point. The signed history API
+is deliberately separate from any histogram or receipt admission.
+
+Native source commits cd0bc7fb, b095bc06, df8250e4, 4161d2b1.
+ramified is independent of the V3 feature; JointCubicSection
+ramified_history borrows the source and uses the guarded metric
+crosswalk. Scope, augmentation and nonunit mass remain on source.
+Fixed depth cap 64, checked i128 arithmetic, no new dependency.
+Source tests include all six actors, inverse and prefix checks,
+81-state image permutations, malformed digit and overflow
+refusals, and direct comparison to the previous signed 9U path.
+Local independent SymPy/Python reference checked the literal
+Smith matrices, twist and phase identities; 486 depth-one images
+and 1536 signed carry/roundtrip/inverse/prefix cases through depth64.
+The local reference was not a Rust compile or kernel run.
+
+Next priority is a locked local build, actual V3 resident parity,
+proof-byte refinement, crash recovery and measured cost. This
+history is not ordered prime history, no signed observation is
+promoted to census, no RH/GRH proof or speedup claim.
