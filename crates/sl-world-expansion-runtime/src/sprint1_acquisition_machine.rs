@@ -264,13 +264,27 @@ fn transport_digest(
     peak: usize,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"slr-sprint1-physical-transport:v1\0");
+    hasher.update(b"slr-sprint1-physical-transport:v2\0");
     for request in &plan.logical_requests {
         for value in [request.request_ref.as_str(), request.semantic_target_ref.as_str()] {
             hasher.update((value.len() as u64).to_be_bytes());
             hasher.update(value.as_bytes());
         }
         hasher.update([request.producer as u8]);
+    }
+    // A physical object set alone does not identify which demand it serves.
+    // Bind the complete ordered logical-to-physical relation into the receipt.
+    hasher.update((plan.bindings.len() as u64).to_be_bytes());
+    for binding in &plan.bindings {
+        for value in [
+            binding.request_ref.as_str(),
+            binding.semantic_target_ref.as_str(),
+            binding.resolved_node_ref.as_str(),
+            binding.physical_object_ref.as_str(),
+        ] {
+            hasher.update((value.len() as u64).to_be_bytes());
+            hasher.update(value.as_bytes());
+        }
     }
     for object in &plan.unique_objects {
         for value in [
@@ -282,6 +296,12 @@ fn transport_digest(
             hasher.update((value.len() as u64).to_be_bytes());
             hasher.update(value.as_bytes());
         }
+        hasher.update([match object.acquisition_path {
+            AcquisitionPath::SpecializedP31P279Slice => 0,
+            AcquisitionPath::RouteAwareGeneralSnapshot => 1,
+            AcquisitionPath::PersistedExactRevision => 2,
+            AcquisitionPath::GovernedLiveFallback => 3,
+        }]);
         if let Some((start, end)) = object.source_range {
             hasher.update([1]);
             hasher.update(start.to_be_bytes());

@@ -404,3 +404,26 @@ fn conflicting_request_identity_is_not_silently_deduplicated() {
     assert!(matches!(plan_physical_acquisition(&requests, &mut planner),
         Err(Sprint1AcquisitionError::ConflictingLogicalRequest(_))));
 }
+
+#[test]
+fn receipt_binds_logical_physical_assignment_not_just_object_set() {
+    let a = object("a", AcquisitionPath::PersistedExactRevision);
+    let b = object("b", AcquisitionPath::PersistedExactRevision);
+    let requests = [
+        request("r1", "Q1", ProducerFamily::ClassificationEvidence),
+        request("r2", "Q2", ProducerFamily::ClassificationEvidence),
+    ];
+    let mut first = FixturePlanner::default();
+    first.rows.insert("Q1".into(), vec![a.clone()]);
+    first.rows.insert("Q2".into(), vec![b.clone()]);
+    let mut second = FixturePlanner::default();
+    second.rows.insert("Q1".into(), vec![b]);
+    second.rows.insert("Q2".into(), vec![a]);
+    let plan_a = plan_physical_acquisition(&requests, &mut first).unwrap();
+    let plan_b = plan_physical_acquisition(&requests, &mut second).unwrap();
+    assert_eq!(plan_a.unique_objects, plan_b.unique_objects);
+    assert_ne!(plan_a.bindings, plan_b.bindings);
+    let (_, receipt_a) = execute_physical_acquisition(&plan_a, &mut FixtureTransport::default()).unwrap();
+    let (_, receipt_b) = execute_physical_acquisition(&plan_b, &mut FixtureTransport::default()).unwrap();
+    assert_ne!(receipt_a.receipt_sha256, receipt_b.receipt_sha256);
+}

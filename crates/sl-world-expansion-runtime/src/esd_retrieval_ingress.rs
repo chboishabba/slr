@@ -1,7 +1,7 @@
 //! Digital ESD legacy retrieval residual ingress into the existing World
 //! physical acquisition machine. No screening, access grant, transport or
 //! evidence promotion is performed here. Candidate URLs are discovery hints.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use sensiblaw_route_selector::ProducerFamily;
 use thiserror::Error;
@@ -112,8 +112,9 @@ pub fn plan_esd_retrieval(
     resolutions: &BTreeMap<String, ResolvedPhysicalObjects>,
 ) -> Result<EsdWorldAcquisitionBatch, EsdRetrievalError> {
     let residuals = read_esd_retrieval_residuals(jsonl)?;
+    let retained_refs = residuals.iter().map(|row| row.retrieval_residual_reference.as_str()).collect::<BTreeSet<_>>();
     for key in resolutions.keys() {
-        if !residuals.iter().any(|row| &row.retrieval_residual_reference == key) {
+        if !retained_refs.contains(key.as_str()) {
             return Err(EsdRetrievalError::UnexpectedResolution(key.clone()));
         }
     }

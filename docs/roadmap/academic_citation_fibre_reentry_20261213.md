@@ -46,3 +46,13 @@ transport to this ingress, attach canonical materialisation/PNF and citation
 re-entry, migrate the ESD orchestration caller, and run native DB acceptance.
 The ingress does not grant access or validate a provider's authority receipt.
 Rust tests are source-written; no native execution or certification claimed.
+
+### Replay integrity refinement
+
+Transport digest v2 binds the ordered logical-to-physical relation and acquisition
+path, not merely the set of requests, physical objects and fetches. Swapping the
+targets of two demands while retaining the same object set changes the receipt.
+Historical v1 digests are not rewritten or claimed equivalent to v2. Consumers
+must retain the original historical receipt; new receipts use v2. The ESD
+resolution-owner lookup now builds one ordered set instead of scanning the
+retained corpus for every resolution. Native regression tests remain unrun.
