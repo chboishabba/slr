@@ -393,3 +393,14 @@ fn selected_route_lowers_without_reinterpreting_producer_family() {
     assert_eq!(plan.producer, ProducerFamily::AuthoritySource);
     assert_eq!(plan.target_ref, "[2026] HCA 19");
 }
+
+#[test]
+fn conflicting_request_identity_is_not_silently_deduplicated() {
+    let mut planner = FixturePlanner::default();
+    let requests = [
+        request("same", "Q1", ProducerFamily::ClassificationEvidence),
+        request("same", "Q2", ProducerFamily::ClassificationEvidence),
+    ];
+    assert!(matches!(plan_physical_acquisition(&requests, &mut planner),
+        Err(Sprint1AcquisitionError::ConflictingLogicalRequest(_))));
+}

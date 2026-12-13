@@ -23,3 +23,26 @@ Next: run exact native unit tests and existing DB-native long-document/re-entry 
 ## Attribution
 
 Johl Brown/DASHI/SLR owns this adapter; source attribution policy applies. NISO JATS 1.4 (ANSI/NISO Z39.96-2024) [ref-type](https://jats.nlm.nih.gov/archiving/tag-library/1.4/attribute/ref-type.html) and [ref-list](https://jats.nlm.nih.gov/publishing/tag-library/1.4/element/ref-list.html); GROBID [PDF coordinates](https://grobid.readthedocs.io/en/latest/Coordinates-in-PDF/); Crossref [reference matching](https://www.crossref.org/blog/reference-matching-for-real-this-time/). These are structural precedents, not a claim of full standards conformance or parser accuracy.
+
+## ESD migration: native World ingress
+
+The legacy residual exporter in DASHI emits one candidate-only missing-fulltext
+row per retained source. The native [ESD ingress](../../crates/sl-world-expansion-runtime/src/esd_retrieval_ingress.rs)
+reads that contract directly, rejects contradictory replay and promotion, and
+projects resolved rows into the existing [physical acquisition machine](../../crates/sl-world-expansion-runtime/src/sprint1_acquisition_machine.rs).
+Unresolved rows (including rows without URLs) survive. A candidate URL is not
+access permission. The persisted REL investigation queue is not an appropriate
+prerequisite for initial document acquisition: its database owner requires an
+existing persisted comparison. Retain the original screening and metadata
+ledger separately.
+
+The shared machine previously silently retained the first record for conflicting
+logical/physical identifiers. It now rejects conflicting descriptors before
+coalescing; identical requests remain idempotent. This preserves separate
+logical bindings when multiple demands share the same physical object.
+
+Remaining: connect governed provider/route resolution and bounded scholarly
+transport to this ingress, attach canonical materialisation/PNF and citation
+re-entry, migrate the ESD orchestration caller, and run native DB acceptance.
+The ingress does not grant access or validate a provider's authority receipt.
+Rust tests are source-written; no native execution or certification claimed.

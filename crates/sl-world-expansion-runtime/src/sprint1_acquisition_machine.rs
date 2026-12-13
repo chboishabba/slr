@@ -126,6 +126,10 @@ pub enum Sprint1AcquisitionError {
     EmptyCoordinate(&'static str),
     #[error("logical request resolved to no physical objects: {0}")]
     UnresolvedLogicalRequest(String),
+    #[error("conflicting logical acquisition identity: {0}")]
+    ConflictingLogicalRequest(String),
+    #[error("conflicting physical acquisition identity: {0}")]
+    ConflictingPhysicalObject(String),
     #[error("planner returned an empty physical object coordinate")]
     EmptyPhysicalObject,
     #[error("cold transport batch exceeded five physical objects: {0}")]
@@ -176,7 +180,12 @@ pub fn plan_physical_acquisition<P: LogicalToPhysicalPlanner>(
 ) -> Result<PhysicalAcquisitionPlan, Sprint1AcquisitionError> {
     let mut logical_requests = requests.to_vec();
     logical_requests.sort_by(|a, b| a.request_ref.cmp(&b.request_ref));
-    logical_requests.dedup_by(|a, b| a.request_ref == b.request_ref);
+    for pair in logical_requests.windows(2) {
+        if pair[0].request_ref == pair[1].request_ref && pair[0] != pair[1] {
+            return Err(Sprint1AcquisitionError::ConflictingLogicalRequest(pair[0].request_ref.clone()));
+        }
+    }
+    logical_requests.dedup();
 
     let mut bindings = Vec::new();
     let mut unique = BTreeMap::<String, PlannedPhysicalObject>::new();
@@ -213,9 +222,13 @@ pub fn plan_physical_acquisition<P: LogicalToPhysicalPlanner>(
                 resolved_node_ref: resolved.resolved_node_ref.clone(),
                 physical_object_ref: object.physical_object_ref.clone(),
             });
-            unique
-                .entry(object.physical_object_ref.clone())
-                .or_insert(object);
+            if let Some(previous) = unique.get(&object.physical_object_ref) {
+                if previous != &object {
+                    return Err(Sprint1AcquisitionError::ConflictingPhysicalObject(object.physical_object_ref.clone()));
+                }
+            } else {
+                unique.insert(object.physical_object_ref.clone(), object);
+            }
         }
     }
 
