@@ -4,7 +4,7 @@
 //! author/year aliases. Other groups remain unclassified; narrative, numeric,
 //! and nested citation grammars need their own provider observations.
 use std::collections::{BTreeMap, BTreeSet};
-use sensiblaw_core::{canonical_evidence::{EvidenceObservation, EvidenceSpan},
+use sensiblaw_core::{canonical_evidence::{EvidenceObservation, EvidenceSpan, EvidenceSpanKind},
     source_ingest::{DocumentRegion, DocumentRegionKind, LongDocumentSource}};
 use sha2::{Digest, Sha256};
 use crate::{DatabaseConfig, DbNativeParserSnapshot, ExactSourceSpan,
@@ -16,8 +16,14 @@ pub struct BibliographyAlias {
     pub alias: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CitationLinkOrigin {
+    LexicalAlias,
+    StructuredProvider { receipt_ref: String },
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CitationOccurrence {
     pub observation: EvidenceObservation,
+    pub origin: CitationLinkOrigin,
     pub body_region_ref: String,
     pub group_start: u64,
     pub group_end: u64,
@@ -47,6 +53,10 @@ pub enum AcademicCitationError {
     Store(#[from] crate::GenericSourceContentStoreError),
     #[error("checked PNF reentry: {0}")]
     Reentry(#[from] crate::DbStatementPnfCheckedError),
+    #[error("statement persistence: {0}")]
+    StatementStore(#[from] crate::StatementTraceStoreError),
+    #[error("candidate persistence: {0}")]
+    CandidateStore(#[from] crate::CandidatePnfStoreError),
 }
 fn digest(text: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(text.as_bytes()))
@@ -140,21 +150,8 @@ pub fn scan_academic_citations(
                         let matches = index.get(&normalize(&literal));
                         group_matched |= matches.is_some();
                         let candidate_entry_refs = matches.map(|m| m.iter().cloned().collect()).unwrap_or_default();
-                        let revision = &doc.ingest.source_revision_ref;
-                        let span_id = key(&["academic-citation-span:v1",revision,&a.to_string(),&b.to_string()]);
-                        let span = EvidenceSpan::text(revision.clone(),span_id.clone(),a as u64,b as u64)
-                            .map_err(|e| AcademicCitationError::InvalidSource(format!("{e:?}")))?;
-                        let observation = EvidenceObservation {
-                            observation_ref: key(&["academic-parenthetical-item:v1",&span_id]),
-                            source_revision_ref: revision.clone(), span,
-                            predicate_ref: "candidate:academic-parenthetical-item".into(),
-                            value_ref: key(&["literal:v1",&literal]),
-                            candidate_only:true, creates_semantic_authority:false,
-                            applicability_promoted:false, claim_truth_promoted:false,
-                        };
-                        observation.validate().map_err(|e| AcademicCitationError::InvalidSource(format!("{e:?}")))?;
-                        scan.occurrences.push(CitationOccurrence { observation, body_region_ref:id.clone(),
-                            group_start:opening as u64, group_end:(i+1) as u64, literal,candidate_entry_refs });
+                        scan.occurrences.push(make_occurrence(doc, id, (opening,i+1), (a,b),
+                            literal, candidate_entry_refs, CitationLinkOrigin::LexicalAlias)?);
                     }
                     if !group_matched { scan.unclassified_groups+=1; }
                 }
@@ -164,6 +161,137 @@ pub fn scan_academic_citations(
         if depth != 0 || incomplete { scan.incomplete_regions.push(id.clone()); }
     }
     Ok(scan)
+}
+
+fn make_occurrence(doc: &LongDocumentSource, body_ref: &str,
+    group: (usize,usize), item: (usize,usize), literal: String,
+    candidate_entry_refs: Vec<String>, origin: CitationLinkOrigin,
+) -> Result<CitationOccurrence, AcademicCitationError> {
+    let revision = &doc.ingest.source_revision_ref;
+    let span_id = key(&["academic-citation-span:v1",&doc.ingest.source_ref,revision,
+        &doc.ingest.content_digest_ref,&item.0.to_string(),&item.1.to_string()]);
+    let span = EvidenceSpan::text(revision.clone(),span_id.clone(),item.0 as u64,item.1 as u64)
+        .map_err(|e| AcademicCitationError::InvalidSource(format!("{e:?}")))?;
+    let observation = EvidenceObservation {
+        observation_ref: key(&["academic-parenthetical-item:v1",&span_id]),
+        source_revision_ref: revision.clone(), span,
+        predicate_ref: "candidate:academic-citation-marker".into(),
+        value_ref: key(&["literal:v1",&literal]),
+        candidate_only:true, creates_semantic_authority:false,
+        applicability_promoted:false, claim_truth_promoted:false,
+    };
+    observation.validate().map_err(|e| AcademicCitationError::InvalidSource(format!("{e:?}")))?;
+    Ok(CitationOccurrence { observation, origin, body_region_ref:body_ref.into(),
+        group_start:group.0 as u64,group_end:group.1 as u64,literal,candidate_entry_refs })
+}
+
+/// Structured providers (e.g. JATS bibr xref or TEI bibl ref) retain the
+/// originating marker, bibliographic anchors and provider receipt. A provider
+/// adapter must first map its own coordinates onto the exact canonical text;
+/// this function validates those coordinates, not the provider's semantics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderCitationAnchor {
+    pub body_region_ref: String,
+    pub start_char: u64,
+    pub end_char: u64,
+    pub group_start: u64,
+    pub group_end: u64,
+    pub entry_region_refs: Vec<String>,
+    pub provider_receipt_ref: String,
+}
+pub fn bind_provider_citations(doc: &LongDocumentSource, canonical_text: &str,
+    anchors: &[ProviderCitationAnchor],
+) -> Result<Vec<CitationOccurrence>, AcademicCitationError> {
+    let chars = checked_text(doc,canonical_text)?;
+    let mut out = Vec::with_capacity(anchors.len());
+    for anchor in anchors {
+        let body = range(find_region(doc,&anchor.body_region_ref)?,&chars)?;
+        let a=usize::try_from(anchor.start_char).map_err(|_| AcademicCitationError::InvalidSelection)?;
+        let b=usize::try_from(anchor.end_char).map_err(|_| AcademicCitationError::InvalidSelection)?;
+        let ga=usize::try_from(anchor.group_start).map_err(|_| AcademicCitationError::InvalidSelection)?;
+        let gb=usize::try_from(anchor.group_end).map_err(|_| AcademicCitationError::InvalidSelection)?;
+        if !(body.0 <= ga && ga <= a && a < b && b <= gb && gb <= body.1)
+            || anchor.provider_receipt_ref.trim().is_empty() {
+            return Err(AcademicCitationError::InvalidSelection);
+        }
+        let mut entries=BTreeSet::new();
+        for entry in &anchor.entry_region_refs {
+            if overlaps(body,range(find_region(doc,entry)?,&chars)?) {
+                return Err(AcademicCitationError::OverlappingRegions);
+            }
+            entries.insert(entry.clone());
+        }
+        out.push(make_occurrence(doc,&anchor.body_region_ref,(ga,gb),(a,b),
+            chars[a..b].iter().collect(),entries.into_iter().collect(),
+            CitationLinkOrigin::StructuredProvider { receipt_ref:anchor.provider_receipt_ref.clone() })?);
+    }
+    Ok(out)
+}
+
+/// Candidate statement attachment is based on full group containment, not
+/// a nearest-sentence heuristic. Zero or multiple candidates remain explicit.
+/// Reusing the canonical statement identity avoids duplicate intake/reentry
+/// statements. Attachment never asserts the intended evidential obligation.
+pub fn candidate_citing_statements(doc: &LongDocumentSource, canonical_text: &str,
+    document_ref: &str, occurrence: &CitationOccurrence,
+) -> Result<Vec<SourceStatementEnvelope>, AcademicCitationError> {
+    let chars=checked_text(doc,canonical_text)?;
+    let bounds=range(find_region(doc,&occurrence.body_region_ref)?,&chars)?;
+    occurrence.observation.validate()
+        .map_err(|e| AcademicCitationError::InvalidSource(format!("{e:?}")))?;
+    let (a,b)=match &occurrence.observation.span.kind {
+        EvidenceSpanKind::TextRange { start_char,end_char } =>
+            (usize::try_from(*start_char).map_err(|_| AcademicCitationError::InvalidSelection)?,
+             usize::try_from(*end_char).map_err(|_| AcademicCitationError::InvalidSelection)?),
+        _=>return Err(AcademicCitationError::InvalidSelection),
+    };
+    let ga=usize::try_from(occurrence.group_start).map_err(|_| AcademicCitationError::InvalidSelection)?;
+    let gb=usize::try_from(occurrence.group_end).map_err(|_| AcademicCitationError::InvalidSelection)?;
+    if document_ref.trim().is_empty()
+        || occurrence.observation.source_revision_ref != doc.ingest.source_revision_ref
+        || !(bounds.0 <= ga && ga <= a && a < b && b <= gb && gb <= bounds.1)
+        || chars[a..b].iter().collect::<String>() != occurrence.literal {
+        return Err(AcademicCitationError::InvalidSelection);
+    }
+    let canonical=make_occurrence(doc,&occurrence.body_region_ref,(ga,gb),(a,b),
+        occurrence.literal.clone(),occurrence.candidate_entry_refs.clone(),occurrence.origin.clone())?;
+    if canonical.observation != occurrence.observation {
+        return Err(AcademicCitationError::InvalidSelection);
+    }
+    for entry in &occurrence.candidate_entry_refs {
+        if overlaps(bounds,range(find_region(doc,entry)?,&chars)?) {
+            return Err(AcademicCitationError::OverlappingRegions);
+        }
+    }
+    let mut out=Vec::new();
+    for region in doc.regions.iter().filter(|r| r.kind==DocumentRegionKind::Sentence) {
+        let (i,j)=range(region,&chars)?;
+        if bounds.0 <= i && i <= ga && gb <= j && j <= bounds.1 {
+            out.push(statement_for_region(doc,document_ref,region,&chars,StatementOrigin::InitialIntake)?);
+        }
+    }
+    Ok(out)
+}
+
+fn statement_for_region(doc: &LongDocumentSource, document_ref: &str,
+    region: &DocumentRegion, chars: &[char], origin: StatementOrigin,
+) -> Result<SourceStatementEnvelope, AcademicCitationError> {
+    if region.kind != DocumentRegionKind::Sentence || document_ref.trim().is_empty() {
+        return Err(AcademicCitationError::InvalidRegion(region.region_ref.clone()));
+    }
+    let (a,b)=range(region,chars)?;
+    let mut statement=SourceStatementEnvelope {
+        statement_ref:String::new(),document_ref:document_ref.into(),
+        source_revision_ref:doc.ingest.source_revision_ref.clone(),
+        span:ExactSourceSpan { span_ref:region.region_ref.clone(),
+            start_char:u32::try_from(a).map_err(|_| AcademicCitationError::InvalidRegion(region.region_ref.clone()))?,
+            end_char:u32::try_from(b).map_err(|_| AcademicCitationError::InvalidRegion(region.region_ref.clone()))? },
+        literal_text:chars[a..b].iter().collect(),origin,
+        candidate_only:true,creates_semantic_authority:false,
+        applicability_promoted:false,claim_truth_promoted:false,
+    };
+    statement.statement_ref=crate::canonical_statement_ref(&statement);
+    Ok(statement)
 }
 
 /// Candidate research re-entry from a *selected* target sentence. The target
@@ -182,23 +310,21 @@ pub fn compile_academic_reentry_checked(
     }
     let chars = checked_text(target,&text)?;
     let region = find_region(target,target_region_ref)?;
-    if region.kind != DocumentRegionKind::Sentence {
-        return Err(AcademicCitationError::InvalidRegion(target_region_ref.into()));
-    }
-    let (a,b) = range(region,&chars)?;
-    let mut statement = SourceStatementEnvelope {
-        statement_ref:String::new(), document_ref:stored.document_ref,
-        source_revision_ref:stored.source_revision_ref,
-        span:ExactSourceSpan { span_ref:region.region_ref.clone(),
-            start_char:u32::try_from(a).map_err(|_| AcademicCitationError::InvalidRegion(target_region_ref.into()))?,
-            end_char:u32::try_from(b).map_err(|_| AcademicCitationError::InvalidRegion(target_region_ref.into()))? },
-        literal_text:chars[a..b].iter().collect(), origin:StatementOrigin::ResearchReentry,
-        candidate_only:true, creates_semantic_authority:false,
-        applicability_promoted:false, claim_truth_promoted:false,
-    };
-    statement.statement_ref=crate::canonical_statement_ref(&statement);
+    let statement=statement_for_region(target,&stored.document_ref,region,&chars,StatementOrigin::ResearchReentry)?;
     let (compiled,_) = crate::compile_db_statement_pnf_checked(config,snapshot,statement)?;
     Ok(compiled)
+}
+
+/// Persist checked target re-entry through the existing immutable statement and
+/// candidate batch stores. A failed second stage leaves at most the candidate
+/// statement (safe to resume), never a support receipt. No network acquisition.
+pub fn persist_academic_reentry_checked(
+    config: &DatabaseConfig, snapshot: &DbNativeParserSnapshot,
+    target: &LongDocumentSource, target_region_ref: &str,
+) -> Result<crate::PersistedCandidatePnfBatch, AcademicCitationError> {
+    let compiled=compile_academic_reentry_checked(config,snapshot,target,target_region_ref)?;
+    crate::persist_source_statement(config,&compiled.statement)?;
+    Ok(crate::persist_statement_candidate_pnf(config,&compiled)?)
 }
 
 #[cfg(test)]
@@ -250,5 +376,29 @@ mod tests {
         let scan=scan_academic_citations(&doc,&text,&["body".into()],&aliases).unwrap();
         assert_eq!(scan.incomplete_regions,vec!["body".to_owned()]);
         assert_eq!(scan.occurrences[0].candidate_entry_refs.len(),2);
+    }
+
+    #[test]
+    fn provider_link_and_statement_scope_are_separate() {
+        let body="One claim [1,2]. Another.";
+        let text=format!("{body}\nReference");
+        let mut doc=fixture(&text,body.chars().count());
+        let mut sentence=doc.regions[0].clone();
+        sentence.region_ref="sentence1".into();
+        sentence.kind=DocumentRegionKind::Sentence;
+        sentence.end_char=16;
+        doc.regions.push(sentence);
+        let anchor=ProviderCitationAnchor {body_region_ref:"body".into(),start_char:10,end_char:15,
+            group_start:10,group_end:15,entry_region_refs:vec!["ref".into()],
+            provider_receipt_ref:"tei-fixture".into()};
+        let rows=bind_provider_citations(&doc,&text,&[anchor.clone()]).unwrap();
+        assert_eq!(rows[0].literal,"[1,2]");
+        let candidates=candidate_citing_statements(&doc,&text,"doc:test",&rows[0]).unwrap();
+        assert_eq!(candidates.len(),1);
+        assert_eq!(candidates[0].span.span_ref,"sentence1");
+        let mut broken=anchor; broken.end_char=100;
+        assert!(bind_provider_citations(&doc,&text,&[broken]).is_err());
+        let mut altered=rows[0].clone(); altered.literal="changed".into();
+        assert!(candidate_citing_statements(&doc,&text,"doc:test",&altered).is_err());
     }
 }
