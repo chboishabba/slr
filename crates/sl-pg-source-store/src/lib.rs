@@ -52,7 +52,7 @@ mod numeric_pnf_endpoint_replay;
 pub use numeric_pnf_endpoint_replay::{prepare_native_endpoint_replay,NativeEndpointReplaySession,NativeEndpointReplayError};
 mod statement_pnf_spine;
 mod academic_citation;
-pub use academic_citation::{scan_academic_citations, compile_academic_reentry_checked, BibliographyAlias, CitationOccurrence, CitationScan, AcademicCitationError};
+pub use academic_citation::{scan_academic_citations, bind_provider_citations, candidate_citing_statements, compile_academic_reentry_checked, persist_academic_reentry_checked, BibliographyAlias, CitationLinkOrigin, CitationOccurrence, CitationScan, ProviderCitationAnchor, AcademicCitationError};
 mod generic_source_compiler;
 mod source_candidate_persistence;
 mod whisperx_source_adapter;
