@@ -327,6 +327,61 @@ pub fn persist_academic_reentry_checked(
     Ok(crate::persist_statement_candidate_pnf(config,&compiled)?)
 }
 
+/// A demand retains its own citation use and obligation. Its target selection
+/// reference is a candidate selection, not a support or authority receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcademicReentryDemand {
+    pub citing_occurrence_ref: String,
+    pub citing_statement_ref: String,
+    pub bibliography_entry_ref: String,
+    pub obligation_ref: String,
+    pub target_source_revision_ref: String,
+    pub target_region_ref: String,
+    pub selection_ref: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcademicReentryUse {
+    pub demand: AcademicReentryDemand,
+    pub target_statement_ref: String,
+    pub target_candidate_batch_ref: String,
+}
+
+/// For one pinned source and parser run, share target compilation/persistence,
+/// without coalescing the demands. A failure is returned, not turned into
+/// negative support. Existing immutable store receipts allow safe retry.
+/// No review or truth promotion is possible from the returned candidate use.
+pub fn persist_academic_reentry_uses_checked(
+    config: &DatabaseConfig, snapshot: &DbNativeParserSnapshot,
+    target: &LongDocumentSource, demands: &[AcademicReentryDemand],
+) -> Result<Vec<AcademicReentryUse>, AcademicCitationError> {
+    // Validate all demand coordinates before any write.
+    target.validate().map_err(|e| AcademicCitationError::InvalidSource(format!("{e:?}")))?;
+    for d in demands {
+        if [&d.citing_occurrence_ref,&d.citing_statement_ref,&d.bibliography_entry_ref,
+            &d.obligation_ref,&d.target_region_ref,&d.selection_ref]
+            .iter().any(|value| value.trim().is_empty())
+            || d.target_source_revision_ref != target.ingest.source_revision_ref
+            || find_region(target,&d.target_region_ref)?.kind != DocumentRegionKind::Sentence {
+            return Err(AcademicCitationError::InvalidSelection);
+        }
+    }
+    let mut shared: BTreeMap<String,(String,String)>=BTreeMap::new();
+    let mut uses=Vec::with_capacity(demands.len());
+    for d in demands {
+        let refs=if let Some(refs)=shared.get(&d.target_region_ref) {
+            refs.clone()
+        } else {
+            let p=persist_academic_reentry_checked(config,snapshot,target,&d.target_region_ref)?;
+            let refs=(p.statement_ref,p.batch_ref);
+            shared.insert(d.target_region_ref.clone(),refs.clone());
+            refs
+        };
+        uses.push(AcademicReentryUse { demand:d.clone(),target_statement_ref:refs.0,
+            target_candidate_batch_ref:refs.1 });
+    }
+    Ok(uses)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
