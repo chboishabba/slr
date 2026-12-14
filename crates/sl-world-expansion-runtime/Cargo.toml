@@ -6,6 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+postgres = "0.19"
+sensiblaw-formal-proof-bridge = { path = "../sl-formal-proof-bridge" }
 sensiblaw-core = { path = "../sl-core" }
 sensiblaw-consumer-residual = { path = "../sl-consumer-residual" }
 sensiblaw-governed-legal-provider = { path = "../sl-governed-legal-provider" }

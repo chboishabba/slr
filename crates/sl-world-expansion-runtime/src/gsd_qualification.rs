@@ -1,0 +1,302 @@
+//! Source-bound GSD candidate admission through the existing factory ports.
+//!
+//! The formal referee verifies a declared procedure/current-consumer binding,
+//! not execution success. The original factory still owns durable CAS,
+//! admission, dispatch, reconciliation and fresh outcome verification.
+//! This adapter creates no proof, publication or external-action authority.
+
+use sensiblaw_formal_proof_bridge::{
+    reopen_authenticated_formal_evidence_tx, read_source_bound_referee_receipt,
+    FormalEvidencePayment, RefereeReceiptLocator,
+};
+use sensiblaw_proof_search_loop::{
+    factory_cycle::{AttemptKey, Campaign, ContextSlice, EffectResult, FactoryPorts,
+        Observation, OperationBinding, Phase, Prepared, ScopedCheck, WorkProposal},
+    gsd_skill::{BoundSkillAssessment, Observations, PinnedOrchestrator, SkillRoute},
+};
+use postgres::{Client, NoTls};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{fs::File, io::Read, path::{Path, PathBuf}};
+
+const MAX_SKILL_BYTES: u64 = 1024 * 1024;
+const BINDING_SCHEMA: &str = "slr-gsd-skill-current-consumer-v1";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefereeLocatorConfig {
+    pub repo: String,
+    pub sha: String,
+    pub path: String,
+    pub canonical_thread_id: String,
+}
+impl RefereeLocatorConfig {
+    fn native(&self) -> RefereeReceiptLocator {
+        RefereeReceiptLocator { repo:self.repo.clone(), sha:self.sha.clone(),
+            path:self.path.clone(), canonical_thread_id:self.canonical_thread_id.clone() }
+    }
+}
+
+/// Protected local configuration, not an actor's self-asserted qualification.
+/// The independently issued exact binding is mandatory even for warm reuse.
+/// This first adapter supports one declared residual/move per campaign run.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GsdQualificationConfig {
+    pub objective_ref: String,
+    pub residual_ref: String,
+    pub project_revision_ref: String,
+    pub context_ref: String,
+    pub scope_ref: String,
+    pub move_ref: String,
+    pub observations: Observations,
+    pub original_skill_path: PathBuf,
+    pub procedure_path: PathBuf,
+    pub procedure_revision_ref: String,
+    pub demand_ref: String,
+    pub obligation_ref: String,
+    pub evidence_ref: String,
+    pub statement_digest: String,
+    pub locator: RefereeLocatorConfig,
+}
+
+fn nonempty(s:&str)->bool { !s.trim().is_empty() }
+
+fn read_source(path:&Path)->Result<Vec<u8>,String>{
+    if !path.is_absolute() || !path.is_file(){return Err("absolute regular skill source required".into());}
+    let mut bytes=Vec::new();
+    File::open(path).map_err(|_|"skill source unavailable")?
+        .take(MAX_SKILL_BYTES+1).read_to_end(&mut bytes).map_err(|_|"skill read failed")?;
+    if bytes.is_empty() || bytes.len() as u64>MAX_SKILL_BYTES {
+        return Err("empty or oversized skill source".into());
+    }
+    Ok(bytes)
+}
+
+fn has_ref(refs:&[String],v:&str)->bool { refs.iter().any(|r|r==v) }
+
+fn payment_matches(payment:&FormalEvidencePayment, cfg:&GsdQualificationConfig)->bool{
+    payment.demand_ref==cfg.demand_ref && payment.obligation_ref==cfg.obligation_ref
+        && payment.evidence_ref==cfg.evidence_ref && payment.statement_digest==cfg.statement_digest
+        && payment.formal_premise_paid && !payment.creates_legal_authority
+        && !payment.applicability_promoted && !payment.claim_truth_promoted
+}
+
+fn binding_matches(raw:&Value,expected:&Value)->bool{
+    raw.get("slr_gsd_skill_binding")==Some(expected)
+}
+
+/// One exact source-derived routing decision plus exact procedure bytes.
+/// Neither the caller's Boolean observations nor the revision string are
+/// authenticated merely by this construction.
+struct CandidateInput {
+    assessment: BoundSkillAssessment,
+    companion: &'static str,
+    artifact_ref: String,
+}
+
+impl GsdQualificationConfig {
+    fn candidate(&self,state:&Campaign)->Result<Option<CandidateInput>,String>{
+        if !matches!(&state.phase,Phase::Ready) || state.objective_ref!=self.objective_ref
+            || state.frontier.authority!="experimental_candidate_only"
+            || [&self.objective_ref,&self.residual_ref,&self.project_revision_ref,&self.context_ref,
+                &self.scope_ref,&self.move_ref,&self.procedure_revision_ref,&self.demand_ref,
+                &self.obligation_ref,&self.evidence_ref,&self.statement_digest,&state.policy_ref]
+                .iter().any(|s|!nonempty(s)){
+            return Err("foreign or invalid GSD qualification scope".into());
+        }
+        // A closed/non-open target is not a reason to launch a new procedure.
+        let mut targets=state.frontier.residuals.iter().filter(|r|r.residual_ref==self.residual_ref);
+        let Some(target)=targets.next() else {return Err("GSD residual absent".into())};
+        if targets.next().is_some(){return Err("ambiguous GSD residual".into());}
+        if target.status!=sensiblaw_proof_search_loop::frontier::ResidualStatus::Open{
+            return Ok(None);
+        }
+        let original=read_source(&self.original_skill_path)?;
+        let pinned=PinnedOrchestrator::admit(&original).map_err(|_|"unrecognized original GSD source")?;
+        let assessment=pinned.assess_residual(&state.frontier,&self.residual_ref,
+            &self.project_revision_ref,&self.context_ref,&state.policy_ref,&self.observations)
+            .map_err(|_|"invalid live GSD assessment")?;
+        let companion=match &assessment.analysis.route {
+            SkillRoute::Candidate(c)=>c.name(),
+            // The rule set is unknown, conflicting or empty. Do not consult
+            // the orientation provider or invent precedence/completion.
+            _=>return Ok(None),
+        };
+        let procedure=read_source(&self.procedure_path)?;
+        let artifact_ref=format!("sha256:{:x}",Sha256::digest(&procedure));
+        Ok(Some(CandidateInput{assessment,companion,artifact_ref}))
+    }
+
+    fn exact_binding(&self,state:&Campaign,input:&CandidateInput,proposal:&WorkProposal)
+        ->Result<(WorkProposal,Value),String>{
+        let a=&input.assessment;
+        let m=&proposal.candidate.move_;
+        let c:&ContextSlice=&proposal.context;
+        if m.move_ref!=self.move_ref || m.provider_operation_ref!=format!("gsd:{}",input.companion)
+            || m.source_ref.as_deref()!=Some(self.procedure_revision_ref.as_str())
+            || !m.admissible || proposal.candidate.target_residual_refs.as_slice()!=[self.residual_ref.clone()]
+            || proposal.scope_ref!=self.scope_ref || proposal.input_artifact_ref!=input.artifact_ref
+            || c.context_ref!=a.context_ref
+            || !has_ref(&c.source_refs,&a.project_revision_ref)
+            || !has_ref(&c.source_refs,&self.procedure_revision_ref)
+            || !has_ref(&c.source_refs,a.source_revision)
+            || !has_ref(&c.retained_residual_refs,&a.residual_ref)
+            || !(c.proof_refs.is_empty() || c.proof_refs.as_slice()==[self.evidence_ref.clone()]) {
+            return Err("GSD proposal differs from the source-bound candidate".into());
+        }
+        // This exact proof reference may enter the journal only after the
+        // independent referee is reopened by qualify. Inspection is candidate-only.
+        let mut normalized=proposal.clone();
+        normalized.context.proof_refs=vec![self.evidence_ref.clone()];
+        let binding=json!({
+            "schema":BINDING_SCHEMA,
+            "objective_ref":state.objective_ref,"frontier_ref":a.frontier_ref,
+            "consumer_ref":a.consumer_ref,"residual_ref":a.residual_ref,
+            "proposition_ref":a.proposition_ref,"producer_class_ref":a.producer_class_ref,
+            "jurisdiction_ref":a.jurisdiction_ref,"authority_requirement_ref":a.authority_requirement_ref,
+            "dependency_refs":a.dependency_refs,"project_revision_ref":a.project_revision_ref,
+            "context_ref":a.context_ref,"policy_ref":a.policy_ref,"observations":a.observations,
+            "orchestrator_revision":a.source_revision,"orchestrator_path":a.source_path,
+            "orchestrator_sha256":a.source_sha256,"companion":input.companion,
+            "procedure_revision_ref":self.procedure_revision_ref,"procedure_artifact_ref":input.artifact_ref,
+            "formal_demand_ref":self.demand_ref,"obligation_ref":self.obligation_ref,
+            "evidence_ref":self.evidence_ref,"statement_digest":self.statement_digest,
+            "proposal":normalized,
+        });
+        Ok((normalized,binding))
+    }
+
+    /// Candidate-only request for independent issuance. The returned normalized
+    /// proposal is not dispatchable merely because it has a proof coordinate.
+    pub fn inspect_binding(&self,state:&Campaign,proposal:&WorkProposal)->Result<Value,String>{
+        let input=self.candidate(state)?.ok_or("GSD decision is not uniquely applicable")?;
+        let (normalized,binding)=self.exact_binding(state,&input,proposal)?;
+        Ok(json!({"schema":"slr.gsd_qualification_request.v1","candidate_only":true,
+            "dispatch_authorized":false,"formal_premise_authenticated":false,
+            "proposal":normalized,"slr_gsd_skill_binding":binding}))
+    }
+
+    fn qualify(&self,url:&str,state:&Campaign,proposal:&WorkProposal)->Result<WorkProposal,String>{
+        let input=self.candidate(state)?.ok_or("GSD decision is not uniquely applicable")?;
+        let (normalized,expected)=self.exact_binding(state,&input,proposal)?;
+        // Same snapshot for immutable payment, current obligation/PNF,
+        // independent referee authentication and domain-specific binding.
+        // This is not the factory's effect transaction or a lease.
+        let mut client=Client::connect(url,NoTls).map_err(|_|"qualification DB unavailable")?;
+        let mut tx=client.transaction().map_err(|_|"qualification transaction unavailable")?;
+        tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='90000ms'")
+            .map_err(|_|"qualification transaction setup failed")?;
+        let locator=self.locator.native();
+        let auth=reopen_authenticated_formal_evidence_tx(&mut tx,&self.evidence_ref,&locator)
+            .map_err(|_|"formal qualification not current")?;
+        let raw=read_source_bound_referee_receipt(&mut tx,&locator)
+            .map_err(|_|"independent qualification absent")?;
+        let receipt:Value=serde_json::from_str(&raw).map_err(|_|"invalid independent qualification")?;
+        if !payment_matches(auth.payment(),self) || !binding_matches(&receipt,&expected) {
+            return Err("independent GSD qualification scope mismatch".into());
+        }
+        tx.commit().map_err(|_|"qualification snapshot commit failed")?;
+        Ok(normalized)
+    }
+
+    /// Read-only probe. A qualified formal premise is not execution authority.
+    pub fn inspect_qualified(&self,url:&str,state:&Campaign,proposal:&WorkProposal)->Result<Value,String>{
+        let normalized=self.qualify(url,state,proposal)?;
+        Ok(json!({"schema":"slr.gsd_qualified_candidate.v1","candidate_only":true,
+            "dispatch_authorized":false,"formal_premise_authenticated":true,
+            "execution_outcome_paid":false,"proposal":normalized}))
+    }
+}
+
+/// Thin adapter over the existing FactoryPorts. No alternate journal, scheduler
+/// or effect implementation. The native factory's fresh Pending CAS remains
+/// the only dispatch edge. Pending/Held recovery never reuses an admission.
+pub struct GsdQualifiedPorts<P> {
+    inner:P,
+    cfg:GsdQualificationConfig,
+    url:String,
+    ready:Option<Campaign>,
+    admitted:Option<(AttemptKey,WorkProposal,String)>,
+}
+impl<P> GsdQualifiedPorts<P> {
+    pub fn new(inner:P,cfg:GsdQualificationConfig,url:String)->Self{
+        Self{inner,cfg,url,ready:None,admitted:None}
+    }
+}
+
+impl<P:FactoryPorts> FactoryPorts for GsdQualifiedPorts<P>{
+    fn orient(&mut self,state:&Campaign)->Result<Vec<WorkProposal>,String>{
+        self.ready=None;
+        self.admitted=None;
+        if self.cfg.candidate(state)?.is_none(){return Ok(vec![]);}
+        let proposals=self.inner.orient(state)?;
+        let mut matches=proposals.into_iter().filter(|p|p.candidate.move_.move_ref==self.cfg.move_ref);
+        let Some(proposal)=matches.next() else{return Ok(vec![])};
+        if matches.next().is_some(){return Err("ambiguous declared GSD move".into());}
+        let qualified=self.cfg.qualify(&self.url,state,&proposal)?;
+        self.ready=Some(state.clone());
+        Ok(vec![qualified])
+    }
+    fn admit(&mut self,key:&AttemptKey,proposal:&WorkProposal)->Result<String,String>{
+        self.admitted=None;
+        let state=self.ready.as_ref().ok_or("GSD orientation missing")?;
+        if key.objective!=state.objective_ref || key.frontier!=state.frontier.frontier_ref
+            || key.context!=proposal.context.context_ref || key.action!=proposal.candidate.move_.move_ref
+            || key.policy!=state.policy_ref || !nonempty(&key.attempt){
+            return Err("GSD attempt coordinate mismatch".into());
+        }
+        if self.cfg.qualify(&self.url,state,proposal)?!=*proposal{
+            return Err("GSD qualification changed".into());
+        }
+        let admission=self.inner.admit(key,proposal)?;
+        if !nonempty(&admission){return Err("factory admission absent".into());}
+        self.admitted=Some((key.clone(),proposal.clone(),admission.clone()));
+        Ok(admission)
+    }
+    fn dispatch(&mut self,p:&Prepared)->EffectResult{
+        // Consume this in-memory admission once. A restart has no such token,
+        // and the original factory recovers Pending via reconcile only.
+        let Some((key,proposal,admission))=self.admitted.take() else{
+            return EffectResult::Unknown("GSD admission absent; no new effect".into());
+        };
+        let Some(state)=self.ready.take() else{
+            return EffectResult::Unknown("GSD ready snapshot absent; no new effect".into());
+        };
+        if key!=p.key || proposal!=p.proposal || admission!=p.admission_ref ||
+            self.cfg.qualify(&self.url,&state,&proposal).ok().as_ref()!=Some(&proposal){
+            return EffectResult::Unknown("GSD qualification changed; no new effect".into());
+        }
+        // Qualification does not replace the separately configured admission.
+        // It cannot guarantee revocation atomicity across an external effect.
+        self.inner.dispatch(p)
+    }
+    fn reconcile(&mut self,p:&Prepared,operation:Option<&OperationBinding>)->EffectResult{
+        // Existing attempt can require reconciliation even after a qualification
+        // is withdrawn; this is the original read-only reconciliation edge.
+        self.inner.reconcile(p,operation)
+    }
+    fn verify(&mut self,p:&Prepared,o:&Observation)->Result<ScopedCheck,String>{
+        // Procedure correctness never manufactures a successful task outcome.
+        self.inner.verify(p,o)
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn exact_referee_extension_rejects_missing_or_changed_scope(){
+        let expected=json!({"schema":BINDING_SCHEMA,"consumer_ref":"a","observations":[true,null],
+            "procedure_artifact_ref":"sha256:one","proposal":{"actor":"worker","acceptance":"test"}});
+        assert!(!binding_matches(&json!({}),&expected));
+        assert!(binding_matches(&json!({"slr_gsd_skill_binding":expected}),&expected));
+        for (k,v) in [("consumer_ref",json!("b")),("observations",json!([true,false])),
+            ("procedure_artifact_ref",json!("sha256:two")),("proposal",json!({"actor":"worker"}))]{
+            let mut other=expected.clone();
+            other[k]=v;
+            assert!(!binding_matches(&json!({"slr_gsd_skill_binding":other}),&expected));
+        }
+    }
+}

@@ -1290,6 +1290,7 @@ name = "sensiblaw-proof-search-scheduler"
 version = "0.1.0"
 dependencies = [
  "sensiblaw-legal-follow-plan",
+ "serde",
 ]
 
 [[package]]
@@ -1397,8 +1398,10 @@ dependencies = [
 name = "sensiblaw-world-expansion-runtime"
 version = "0.1.0"
 dependencies = [
+ "postgres",
  "sensiblaw-consumer-residual",
  "sensiblaw-core",
+ "sensiblaw-formal-proof-bridge",
  "sensiblaw-governed-legal-provider",
  "sensiblaw-legal-runtime",
  "sensiblaw-pg-source-store",
