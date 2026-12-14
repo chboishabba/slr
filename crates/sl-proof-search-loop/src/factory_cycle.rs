@@ -266,6 +266,26 @@ fn same_coordinates(state: &Campaign, p: &Prepared) -> bool {
         && nonempty(&p.admission_ref)
 }
 
+/// Exact Pending snapshot for the original fresh-attempt edge. Reuse this
+/// same constructor at a transaction-local currentness gate rather than
+/// independently predicting what the journal should have stored. This
+/// constructs a candidate snapshot; only a successful journal CAS commits it.
+pub fn pending_snapshot(state:&Campaign,p:&Prepared)->Result<Campaign,FactoryError>{
+    let sequence=state.sequence.checked_add(1).ok_or(FactoryError::Invalid("sequence overflow"))?;
+    if !matches!(&state.phase,Phase::Ready) || state.used_attempts.contains(&p.key.attempt)
+        || p.key.attempt!=format!("attempt:{sequence}") || !valid_proposal(state,&p.proposal){
+        return Err(FactoryError::Invalid("invalid fresh pending snapshot"));
+    }
+    let mut next=state.clone();
+    next.sequence=sequence;
+    next.used_attempts.insert(p.key.attempt.clone());
+    next.phase=Phase::Pending(p.clone());
+    if !same_coordinates(&next,p){
+        return Err(FactoryError::Invalid("pending coordinate mismatch"));
+    }
+    Ok(next)
+}
+
 /// One transition. In Ready the CAS winner alone calls dispatch. A loaded
 /// Pending means crash window / unknown commit and is *never* resubmitted.
 /// Held attempts may only reconcile. A failed post-dispatch CAS similarly
@@ -307,9 +327,7 @@ pub fn step<J: FactoryJournal, P: FactoryPorts>(journal: &mut J, ports: &mut P)
             let admission_ref = ports.admit(&key,&proposal).map_err(FactoryError::Port)?;
             if !nonempty(&admission_ref) { return Err(FactoryError::Invalid("admission missing")); }
             let p = Prepared { key, proposal, admission_ref };
-            let mut next = state.clone();
-            next.used_attempts.insert(p.key.attempt.clone());
-            next.phase = Phase::Pending(p.clone());
+            let next = pending_snapshot(&state,&p)?;
             let prepared_state = commit(journal,&state,next)?;
             // No effect before the successful durable fresh edge above.
             let effect = ports.dispatch(&p);
@@ -457,6 +475,20 @@ mod tests {
         fn default()->Self{Self{calls:0,reconciles:0,fail_first:false,unknown:false,
             wrong_artifact:false,self_check:false,incomplete_context:false,feedback_seen:false,
             async_launch:false,wrong_operation:false,reconcile_unknown:false,no_payment:false}}
+    }
+    #[test]
+    fn canonical_pending_snapshot_matches_fresh_cas_and_refuses_replay(){
+        let mut j=initial(1);
+        let ready=j.state.clone();
+        let mut ports=Ports::default();
+        step(&mut j,&mut ports).unwrap();
+        let persisted=&j.history[0];
+        let Phase::Pending(p)=&persisted.phase else {panic!("expected durable Pending")};
+        assert_eq!(pending_snapshot(&ready,p).unwrap(),*persisted);
+        assert!(pending_snapshot(persisted,p).is_err());
+        let mut foreign=p.clone();
+        foreign.key.policy="foreign".into();
+        assert!(pending_snapshot(&ready,&foreign).is_err());
     }
     fn observe(p:&Prepared)->Observation {
         Observation{operation:None,key:p.key.clone(),artifact_ref:"mesh-or-code:revision".into(),

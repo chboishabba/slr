@@ -84,7 +84,9 @@ fn execute()->Result<(),String>{
             let mut ports:CommandPorts=serde_json::from_slice(&read_bounded(File::open(profile)
                 .map_err(|_|"port profile unavailable")?)?).map_err(|_|"invalid port profile")?;
             let disposition=if mode=="run-gsd" {
-                let mut qualified=GsdQualifiedPorts::new(ports,gsd_config()?,config.database_url().to_owned());
+                let cfg=gsd_config()?;
+                if cfg.objective_ref!=*objective{return Err("foreign GSD objective".into());}
+                let mut qualified=GsdQualifiedPorts::new(ports,cfg,config.database_url().to_owned());
                 run(&mut journal,&mut qualified,steps)
             } else if mode=="run-poll" {
                 run_poll_known(&mut journal,&mut ports,steps,std::time::Duration::from_secs(2))

@@ -11,10 +11,12 @@ use sensiblaw_formal_proof_bridge::{
 };
 use sensiblaw_proof_search_loop::{
     factory_cycle::{AttemptKey, Campaign, ContextSlice, EffectResult, FactoryPorts,
-        Observation, OperationBinding, Phase, Prepared, ScopedCheck, WorkProposal},
+        Observation, OperationBinding, Phase, Prepared, ScopedCheck, WorkProposal, pending_snapshot},
     gsd_skill::{BoundSkillAssessment, Observations, PinnedOrchestrator, SkillRoute},
 };
 use postgres::{Client, NoTls};
+use sensiblaw_world_store::factory_journal::load_factory_campaign_tx;
+use crate::factory_runtime::decode;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -180,7 +182,12 @@ impl GsdQualificationConfig {
 
     fn qualify(&self,url:&str,state:&Campaign,proposal:&WorkProposal)->Result<WorkProposal,String>{
         let input=self.candidate(state)?.ok_or("GSD decision is not uniquely applicable")?;
-        let (normalized,expected)=self.exact_binding(state,&input,proposal)?;
+        self.qualify_input(url,state,&input,proposal,None)
+    }
+
+    fn qualify_input(&self,url:&str,state:&Campaign,input:&CandidateInput,proposal:&WorkProposal,
+        prepared:Option<&Prepared>)->Result<WorkProposal,String>{
+        let (normalized,expected)=self.exact_binding(state,input,proposal)?;
         // Same snapshot for immutable payment, current obligation/PNF,
         // independent referee authentication and domain-specific binding.
         // This is not the factory's effect transaction or a lease.
@@ -188,6 +195,16 @@ impl GsdQualificationConfig {
         let mut tx=client.transaction().map_err(|_|"qualification transaction unavailable")?;
         tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='90000ms'")
             .map_err(|_|"qualification transaction setup failed")?;
+        let expected_campaign=match prepared{
+            Some(p)=>pending_snapshot(state,p).map_err(|_|"invalid fresh pending qualification")?,
+            None=>state.clone(),
+        };
+        let (sequence,bytes)=load_factory_campaign_tx(&mut tx,&state.objective_ref)
+            .map_err(|_|"current factory snapshot unavailable")?.ok_or("factory campaign not initialized")?;
+        let actual=decode(&state.objective_ref,sequence,&bytes)?;
+        if actual!=expected_campaign{
+            return Err("factory campaign advanced; qualification must reopen".into());
+        }
         let locator=self.locator.native();
         let auth=reopen_authenticated_formal_evidence_tx(&mut tx,&self.evidence_ref,&locator)
             .map_err(|_|"formal qualification not current")?;
@@ -230,12 +247,12 @@ impl<P:FactoryPorts> FactoryPorts for GsdQualifiedPorts<P>{
     fn orient(&mut self,state:&Campaign)->Result<Vec<WorkProposal>,String>{
         self.ready=None;
         self.admitted=None;
-        if self.cfg.candidate(state)?.is_none(){return Ok(vec![]);}
+        let Some(input)=self.cfg.candidate(state)? else{return Ok(vec![])};
         let proposals=self.inner.orient(state)?;
         let mut matches=proposals.into_iter().filter(|p|p.candidate.move_.move_ref==self.cfg.move_ref);
         let Some(proposal)=matches.next() else{return Ok(vec![])};
         if matches.next().is_some(){return Err("ambiguous declared GSD move".into());}
-        let qualified=self.cfg.qualify(&self.url,state,&proposal)?;
+        let qualified=self.cfg.qualify_input(&self.url,state,&input,&proposal,None)?;
         self.ready=Some(state.clone());
         Ok(vec![qualified])
     }
@@ -264,9 +281,15 @@ impl<P:FactoryPorts> FactoryPorts for GsdQualifiedPorts<P>{
         let Some(state)=self.ready.take() else{
             return EffectResult::Unknown("GSD ready snapshot absent; no new effect".into());
         };
-        if key!=p.key || proposal!=p.proposal || admission!=p.admission_ref ||
-            self.cfg.qualify(&self.url,&state,&proposal).ok().as_ref()!=Some(&proposal){
-            return EffectResult::Unknown("GSD qualification changed; no new effect".into());
+        if key!=p.key || proposal!=p.proposal || admission!=p.admission_ref{
+            return EffectResult::Unknown("GSD admission changed; no new effect".into());
+        }
+        let input=match self.cfg.candidate(&state){
+            Ok(Some(input))=>input,
+            _=>return EffectResult::Unknown("GSD source or decision changed; no new effect".into()),
+        };
+        if self.cfg.qualify_input(&self.url,&state,&input,&proposal,Some(p)).ok().as_ref()!=Some(&proposal){
+            return EffectResult::Unknown("GSD qualification or pending snapshot changed; no new effect".into());
         }
         // Qualification does not replace the separately configured admission.
         // It cannot guarantee revocation atomicity across an external effect.

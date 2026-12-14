@@ -29,6 +29,30 @@ fn validate(ref_: &str, snapshot: &[u8]) -> Result<(), WorldStoreError> {
     Ok(())
 }
 
+fn read_factory_campaign(client:&mut impl postgres::GenericClient,objective:&str)
+    ->Result<Option<(i64,Vec<u8>)>,WorldStoreError>{
+    let row=client.query_opt(
+        "SELECT sequence,snapshot FROM slr_factory_campaign WHERE objective_ref=$1",
+        &[&objective])?;
+    match row {
+        Some(row)=>{
+            let sequence:i64=row.get(0);
+            let snapshot:Vec<u8>=row.get(1);
+            validate(objective,&snapshot)?;
+            Ok(Some((sequence,snapshot)))
+        },
+        None=>Ok(None),
+    }
+}
+
+/// Reuse the canonical current snapshot read in a caller-owned transaction.
+/// No new schema, migration or write. The caller supplies its isolation and
+/// independently checks the exact campaign/consumer coordinates.
+pub fn load_factory_campaign_tx(tx:&mut postgres::Transaction<'_>,objective:&str)
+    ->Result<Option<(i64,Vec<u8>)>,WorldStoreError>{
+    read_factory_campaign(tx,objective)
+}
+
 impl WorldStore {
     /// Explicit migration entrypoint. Do not call this from an actor or read.
     pub fn ensure_factory_journal_schema(&mut self) -> Result<(), WorldStoreError> {
@@ -55,18 +79,7 @@ impl WorldStore {
 
     pub fn load_factory_campaign(&mut self, objective:&str)
         -> Result<Option<(i64,Vec<u8>)>,WorldStoreError> {
-        let row=self.client.query_opt(
-            "SELECT sequence,snapshot FROM slr_factory_campaign WHERE objective_ref=$1",
-            &[&objective])?;
-        match row {
-            Some(row) => {
-                let sequence:i64=row.get(0);
-                let snapshot:Vec<u8>=row.get(1);
-                validate(objective,&snapshot)?;
-                Ok(Some((sequence,snapshot)))
-            }
-            None=>Ok(None)
-        }
+        read_factory_campaign(&mut self.client,objective)
     }
 
     /// Exact version AND byte snapshot CAS. Updating the projection and

@@ -17,7 +17,7 @@ fn encode(state:&Campaign)->Result<Vec<u8>,String>{
     serde_json::to_vec(&Snapshot{schema:SNAPSHOT_SCHEMA.into(),campaign:state.clone()})
         .map_err(|e|e.to_string())
 }
-fn decode(objective:&str,sequence:i64,bytes:&[u8])->Result<Campaign,String>{
+pub(crate) fn decode(objective:&str,sequence:i64,bytes:&[u8])->Result<Campaign,String>{
     let snapshot:Snapshot=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
     let state=snapshot.campaign;
     if snapshot.schema!=SNAPSHOT_SCHEMA || state.objective_ref!=objective
