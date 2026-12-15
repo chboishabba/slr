@@ -1144,6 +1144,30 @@ pub fn run(args:&[String])->Result<(),String>{
 mod tests {
     use super::*;
     #[test]
+    fn future_support_panel_reads_only_fit_prefix_and_checks_source_digest(){
+        use sha2::{Digest,Sha256};
+        let row=|a:i32,b:i32|{
+            let mut v=vec![2,0,1];v.extend([0;65]);v.extend([1,2]);
+            for value in [a,b]{v.extend([value,1,value,0,1]);}
+            v.extend([0;55]);
+            v.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
+        };
+        let raw=format!("X369PARALLEL2 3 80 3\n{}\n{}\n{}\n",row(0,0),row(1,1),row(0,1));
+        let path=std::env::temp_dir().join(format!("slr-future-panel-{}-{}.tokens",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::write(&path,&raw).unwrap();
+        let digest=format!("{:x}",Sha256::digest(raw.as_bytes()));
+        let name=path.to_str().unwrap();
+        let p=observed_future_support_panel(name,&digest,2,1,13,0).unwrap();
+        assert_eq!(p["selected_mask"].as_u64(),Some(1));
+        let q=observed_future_support_panel(name,&digest,3,1,13,0).unwrap();
+        assert_eq!(q["selected_mask"].as_u64(),Some(3));
+        assert!(observed_future_support_panel(name,&digest,3,1,1,0).is_err());
+        assert!(observed_future_support_panel(name,&"0".repeat(64),2,1,13,0).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn incomplete_or_wrong_commit_command_never_runs() {
         assert!(run(&["compile".into()]).is_err());
         assert!(run(&["compile-prefix","rev","run","0","65","--commit"].map(str::to_owned)).is_err());
