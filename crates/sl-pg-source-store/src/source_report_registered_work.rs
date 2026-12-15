@@ -422,7 +422,15 @@ fn check_nomination_scope(n:&Value,w:&Value)->Result<(),String>{
 pub fn read_registered_factory_work_tx(
     tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,targets:&[(String,String)],
 )->Result<Vec<(String,sensiblaw_formal_proof_bridge::FormalProofDemand)>,String>{
-    if [c,g,op].iter().any(|s|s.trim().is_empty())||targets.len()>4096||
+    read_registered_factory_campaign_work_tx(tx,c,g,Some(op),targets)
+}
+
+/// Explicit campaign-wide scope when operation is None. No second queue;
+/// the original sealed-view incidence is reopened on each factory gate.
+pub fn read_registered_factory_campaign_work_tx(
+    tx:&mut Transaction<'_>,c:&str,g:&str,operation:Option<&str>,targets:&[(String,String)],
+)->Result<Vec<(String,sensiblaw_formal_proof_bridge::FormalProofDemand)>,String>{
+    if [c,g].iter().any(|s|s.trim().is_empty())||operation.is_some_and(|s|s.trim().is_empty())||targets.len()>4096||
         targets.iter().any(|(r,p)|r.trim().is_empty()||p.trim().is_empty())||
         targets.iter().map(|(r,_)|r).collect::<std::collections::BTreeSet<_>>().len()!=targets.len(){
         return Err("invalid registered factory scope".into());
@@ -432,22 +440,29 @@ pub fn read_registered_factory_work_tx(
     if isolation!="serializable"||readonly!="on"{return Err("registered factory scope needs serializable read-only snapshot".into());}
     if targets.is_empty(){return Ok(Vec::new());}
     let (residuals,propositions):(Vec<String>,Vec<String>)=targets.iter().cloned().unzip();
-    let rows=tx.query("SELECT w.work_ref,w.demand_ref
+    let rows=tx.query("SELECT w.work_ref,w.demand_ref,w.operation_ref
       FROM execution.slr_source_report_registered_work_sealed w
       JOIN formal_bridge.demand d ON d.demand_ref=w.demand_ref
       JOIN legal_controversy.proof_obligation o ON o.obligation_ref=d.obligation_ref
       JOIN unnest($4::text[],$5::text[]) AS target(residual_ref,proposition_ref)
         ON d.residual_ref=target.residual_ref AND d.proposition_ref=target.proposition_ref
       WHERE w.consumer_ref=$1 AND d.consumer_ref=$1 AND w.campaign_ref=$2
-        AND w.operation_ref=$3 AND o.is_open
+        AND ($3::text IS NULL OR w.operation_ref=$3) AND o.is_open
       ORDER BY w.work_ref COLLATE \"C\" LIMIT 4097",
-      &[&c,&g,&op,&residuals,&propositions]).map_err(pg)?;
+      &[&c,&g,&operation,&residuals,&propositions]).map_err(pg)?;
     if rows.len()>4096{return Err("registered factory work exceeds bound".into());}
-    let ids=rows.iter().map(|r|r.get::<_,String>(1)).collect::<Vec<_>>();
-    let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(tx,&ids).map_err(|e|e.to_string())?;
-    let mut result=Vec::with_capacity(demands.len());
-    for (row,d) in rows.into_iter().zip(demands){
+    // One demand can have several independent original nominations across
+    // operations. Deduplicate only the demand lookup, not the work relation.
+    let ids=rows.iter().map(|r|r.get::<_,String>(1)).collect::<std::collections::BTreeSet<_>>()
+        .into_iter().collect::<Vec<_>>();
+    let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(tx,&ids).map_err(|e|e.to_string())?
+        .into_iter().map(|d|(d.demand_ref.clone(),d)).collect::<std::collections::BTreeMap<_,_>>();
+    let mut result=Vec::with_capacity(rows.len());
+    for row in rows{
         let work:String=row.get(0);
+        let demand:String=row.get(1);
+        let op:String=row.get(2);
+        let d=demands.get(&demand).ok_or("missing original factory demand")?;
         let n=reopen_sealed_registered_work_on_tx(tx,c,g,&work)?;
         let scope=json!({"consumer_ref":d.consumer_ref,"demand_ref":d.demand_ref,
             "obligation_ref":d.obligation_ref,"pnf_revision_ref":d.pnf_revision_ref,
@@ -455,11 +470,11 @@ pub fn read_registered_factory_work_tx(
             "statement_digest":d.statement_digest,"source_revision_refs":d.source_revision_refs,
             "dependent_refs":d.dependent_refs});
         check_nomination_scope(&n,&scope)?;
-        if d.consumer_ref!=c||n["operation_ref"]!=op||
+        if d.consumer_ref!=c||n["operation_ref"]!=op||operation.is_some_and(|s|s!=op.as_str())||
             !targets.iter().any(|(r,p)|r==&d.residual_ref&&d.proposition_ref.as_ref()==Some(p)){
             return Err("foreign registered factory work".into());
         }
-        result.push((work,d));
+        result.push((work,d.clone()));
     }
     Ok(result)
 }

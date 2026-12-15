@@ -213,7 +213,11 @@ mod tests {
 pub struct RegisteredWorkContextConfig {
     pub consumer_ref:String,
     pub source_campaign_ref:String,
-    pub operation_ref:String,
+    // Exactly one of a pinned operation or explicit whole-campaign scope.
+    #[serde(default)]
+    pub operation_ref:Option<String>,
+    #[serde(default)]
+    pub campaign_wide:bool,
 }
 
 pub(crate) struct RegisteredWorkContext {
@@ -225,8 +229,9 @@ pub(crate) struct RegisteredWorkContext {
 impl RegisteredWorkContextConfig {
     pub(crate) fn read(&self,objective:&str,expected:Option<&Campaign>,
         attempt:Option<(&AttemptKey,&WorkProposal,Option<&str>)>)->Result<RegisteredWorkContext,String>{
-        if [objective,&self.consumer_ref,&self.source_campaign_ref,&self.operation_ref]
-            .iter().any(|s|s.trim().is_empty())||expected.is_some()==attempt.is_some(){
+        if [objective,self.consumer_ref.as_str(),self.source_campaign_ref.as_str()]
+            .iter().any(|s|s.trim().is_empty())||self.operation_ref.as_ref().is_some_and(|s|s.trim().is_empty())
+            ||self.campaign_wide==self.operation_ref.is_some()||expected.is_some()==attempt.is_some(){
             return Err("invalid registered context gate".into());
         }
         let cfg=sensiblaw_world_store::load_database_config(None).map_err(|_|"PG configuration unavailable")?;
@@ -258,8 +263,8 @@ impl RegisteredWorkContextConfig {
             }
         }
         let targets=state.frontier.open_residuals().map(|r|(r.residual_ref.clone(),r.proposition_ref.clone())).collect::<Vec<_>>();
-        let rows=sensiblaw_pg_source_store::read_registered_factory_work_tx(
-            &mut tx,&self.consumer_ref,&self.source_campaign_ref,&self.operation_ref,&targets)?;
+        let rows=sensiblaw_pg_source_store::read_registered_factory_campaign_work_tx(
+            &mut tx,&self.consumer_ref,&self.source_campaign_ref,self.operation_ref.as_deref(),&targets)?;
         let projected=self.project(&state,&rows)?;
         tx.commit().map_err(|_|"registered context snapshot commit failed")?;
         Ok(projected)
@@ -320,7 +325,7 @@ mod registered_context_tests {
     use super::*;
     use sensiblaw_proof_search_loop::frontier::{ProofFrontier,ProofResidual,ResidualStatus};
     fn cfg()->RegisteredWorkContextConfig{
-        RegisteredWorkContextConfig{consumer_ref:"consumer".into(),source_campaign_ref:"source-campaign".into(),operation_ref:"operation".into()}
+        RegisteredWorkContextConfig{consumer_ref:"consumer".into(),source_campaign_ref:"source-campaign".into(),operation_ref:Some("operation".into()),campaign_wide:false}
     }
     fn residual(r:&str,p:&str,status:ResidualStatus)->ProofResidual{
         ProofResidual{residual_ref:r.into(),proposition_ref:p.into(),producer_class_ref:"producer".into(),
@@ -361,6 +366,14 @@ mod registered_context_tests {
         let mut foreign=a.clone();foreign.1.consumer_ref="other".into();
         assert!(cfg.project(&state,&[foreign]).is_err());
         assert!(cfg.project(&state,&[a.clone(),a.clone()]).is_err());
+        // Repeated demand incidence across operations preserves both work IDs.
+        let repeated=("c".repeat(64),a.1.clone());
+        let multiple=cfg.project(&state,&[a.clone(),repeated]).unwrap();
+        assert_eq!(multiple.work.len(),2);
+        assert_eq!(multiple.eligible_residuals,one.eligible_residuals);
+        assert_ne!(multiple.context.context_ref,one.context.context_ref);
+        let mut campaign=cfg.clone();campaign.campaign_wide=true;campaign.operation_ref=None;
+        assert_ne!(campaign.project(&state,&[a.clone()]).unwrap().context.context_ref,one.context.context_ref);
         let mut next=state.clone();next.sequence+=1;
         assert_eq!(one.context,cfg.project(&next,&[a.clone()]).unwrap().context);
         next.frontier.frontier_ref="new-frontier".into();
