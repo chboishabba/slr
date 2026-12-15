@@ -8,7 +8,8 @@
 use sensiblaw_formal_proof_bridge::{
     reopen_authenticated_formal_evidence_tx_with_receipt,
     FormalEvidencePayment, RefereeReceiptLocator, RetainedProofPage,
-    discover_retained_proof_tx,
+    discover_retained_proof_tx, discover_authenticated_formal_evidence_tx_with_receipt,
+    persisted_formal_evidence_pair_exists_tx, persist_authenticated_formal_evidence_tx,
 };
 use sensiblaw_proof_search_loop::{
     factory_cycle::{AttemptKey, Campaign, ContextSlice, EffectResult, FactoryPorts,
@@ -211,7 +212,7 @@ impl GsdQualificationConfig {
 
     fn qualify_input(&self,url:&str,state:&Campaign,input:&CandidateInput,proposal:&WorkProposal,
         prepared:Option<&Prepared>)->Result<WorkProposal,String>{
-        self.qualify_snapshot(url,state,input,Some(proposal),prepared)
+        self.qualify_snapshot(url,state,input,Some(proposal),prepared,false)
     }
 
     /// An orientation preflight may reconstruct its candidate directly from
@@ -220,14 +221,23 @@ impl GsdQualificationConfig {
     /// or later admission checks. Historical catalogue donors cannot enter
     /// this path without a current exact binding.
     fn qualify_snapshot(&self,url:&str,state:&Campaign,input:&CandidateInput,
-        proposal:Option<&WorkProposal>,prepared:Option<&Prepared>)->Result<WorkProposal,String>{
+        proposal:Option<&WorkProposal>,prepared:Option<&Prepared>,admit_issued:bool)->Result<WorkProposal,String>{
         // Same snapshot for immutable payment, current obligation/PNF,
         // independent referee authentication and domain-specific binding.
         // This is not the factory's effect transaction or a lease.
         let mut client=Client::connect(url,NoTls).map_err(|_|"qualification DB unavailable")?;
         let mut tx=client.transaction().map_err(|_|"qualification transaction unavailable")?;
-        tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='90000ms'")
-            .map_err(|_|"qualification transaction setup failed")?;
+        // Only the fresh orientation edge may admit an already independently
+        // issued current qualification. Inspection/admission/pre-dispatch are
+        // read-only; a historical donor or a missing receipt never triggers a write.
+        if admit_issued && (proposal.is_some() || prepared.is_some()) {
+            return Err("issued qualification admission is fresh-orientation only".into());
+        }
+        tx.batch_execute(if admit_issued {
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL statement_timeout='90000ms'"
+        } else {
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='90000ms'"
+        }).map_err(|_|"qualification transaction setup failed")?;
         let expected_campaign=match prepared{
             Some(p)=>pending_snapshot(state,p).map_err(|_|"invalid fresh pending qualification")?,
             None=>state.clone(),
@@ -239,13 +249,41 @@ impl GsdQualificationConfig {
             return Err("factory campaign advanced; qualification must reopen".into());
         }
         let locator=self.locator.native();
-        let (auth,raw)=reopen_authenticated_formal_evidence_tx_with_receipt(&mut tx,&self.evidence_ref,&locator)
-            .map_err(|_|"formal qualification not current")?;
-        let receipt:Value=serde_json::from_str(&raw).map_err(|_|"invalid independent qualification")?;
-        let retained=retained_current_proposal(&receipt)?;
-        let (normalized,expected)=self.exact_binding(state,input,proposal.unwrap_or(&retained))?;
-        if !payment_matches(auth.payment(),self) || !binding_matches(&receipt,&expected) {
-            return Err("independent GSD qualification scope mismatch".into());
+        let present=persisted_formal_evidence_pair_exists_tx(&mut tx,&self.evidence_ref)
+            .map_err(|_|"formal qualification pair inconsistent")?;
+        let (normalized,auth)=if present {
+            let (auth,raw)=reopen_authenticated_formal_evidence_tx_with_receipt(&mut tx,&self.evidence_ref,&locator)
+                .map_err(|_|"formal qualification not current")?;
+            let receipt:Value=serde_json::from_str(&raw).map_err(|_|"invalid independent qualification")?;
+            let retained=retained_current_proposal(&receipt)?;
+            let (normalized,expected)=self.exact_binding(state,input,proposal.unwrap_or(&retained))?;
+            if !binding_matches(&receipt,&expected) {
+                return Err("independent GSD qualification scope mismatch".into());
+            }
+            (normalized,auth)
+        } else {
+            if !admit_issued{return Err("current qualification has not been admitted".into());}
+            let (evidence,issued_locator,raw)=discover_authenticated_formal_evidence_tx_with_receipt(&mut tx,&self.demand_ref)
+                .map_err(|_|"independent current issuance unavailable")?
+                .ok_or("independent current issuance absent")?;
+            if issued_locator!=locator || evidence.evidence_ref!=self.evidence_ref
+                || evidence.obligation_ref!=self.obligation_ref || evidence.statement_digest!=self.statement_digest {
+                return Err("foreign independent issuance".into());
+            }
+            let receipt:Value=serde_json::from_str(&raw).map_err(|_|"invalid independent qualification")?;
+            let retained=retained_current_proposal(&receipt)?;
+            let (normalized,expected)=self.exact_binding(state,input,&retained)?;
+            if !binding_matches(&receipt,&expected) {
+                return Err("independent GSD qualification scope mismatch".into());
+            }
+            // Domain validation precedes the existing strict payment receiver,
+            // in the same serializable transaction. Any error rolls back.
+            let auth=persist_authenticated_formal_evidence_tx(&mut tx,&evidence,&issued_locator)
+                .map_err(|_|"current issued qualification admission failed")?;
+            (normalized,auth)
+        };
+        if !payment_matches(auth.payment(),self) {
+            return Err("independent GSD qualification payment mismatch".into());
         }
         tx.commit().map_err(|_|"qualification snapshot commit failed")?;
         Ok(normalized)
@@ -444,7 +482,7 @@ impl<P:FactoryPorts> FactoryPorts for GsdQualifiedPorts<P>{
         // Do not ask the provider to reconstruct work whose current
         // independent qualification is absent. Retained proof discovery and
         // binding inspection remain available separately without effects.
-        let qualified=self.cfg.qualify_snapshot(&self.url,state,&input,None,None)?;
+        let qualified=self.cfg.qualify_snapshot(&self.url,state,&input,None,None,true)?;
         let proposals=self.inner.orient(state)?;
         let mut matches=proposals.into_iter().filter(|p|p.candidate.move_.move_ref==self.cfg.move_ref);
         let Some(proposal)=matches.next() else{return Ok(vec![])};
