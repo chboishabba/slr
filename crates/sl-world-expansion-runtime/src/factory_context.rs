@@ -218,12 +218,24 @@ pub struct RegisteredWorkContextConfig {
     pub operation_ref:Option<String>,
     #[serde(default)]
     pub campaign_wide:bool,
+    /// Optional strict reviewed single-selection context. Historical
+    /// comparison demands need a different explicit domain receiver.
+    #[serde(default)]
+    pub selected_scope:Option<RegisteredSelectionScope>,
+}
+
+#[derive(Debug,Clone,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisteredSelectionScope{
+    pub query_ref:String,
+    pub policy_ref:String,
 }
 
 pub(crate) struct RegisteredWorkContext {
     pub context:ContextSlice,
     pub eligible_residuals:BTreeSet<String>,
     pub work:Vec<(String,String)>,
+    pub selection_observations:Value,
 }
 
 impl RegisteredWorkContextConfig {
@@ -265,7 +277,20 @@ impl RegisteredWorkContextConfig {
         let targets=state.frontier.open_residuals().map(|r|(r.residual_ref.clone(),r.proposition_ref.clone())).collect::<Vec<_>>();
         let rows=sensiblaw_pg_source_store::read_registered_factory_campaign_work_tx(
             &mut tx,&self.consumer_ref,&self.source_campaign_ref,self.operation_ref.as_deref(),&targets)?;
-        let projected=self.project(&state,&rows)?;
+        // Same original snapshot as campaign and incidence. Observe each
+        // distinct revision once, retaining explicit negative observations.
+        let mut observations=BTreeMap::new();
+        if let Some(scope)=&self.selected_scope{
+            if scope.query_ref.trim().is_empty(){return Err("missing strict selection query".into());}
+            for revision in rows.iter().flat_map(|(_,d)|d.source_revision_refs.iter()){
+                if !observations.contains_key(revision){
+                    let value=sensiblaw_pg_source_store::observe_scoped_source_selection_tx(
+                        &mut tx,&self.consumer_ref,&scope.query_ref,&scope.policy_ref,revision)?;
+                    observations.insert(revision.clone(),value);
+                }
+            }
+        }
+        let projected=self.project_with_selections(&state,&rows,&observations)?;
         tx.commit().map_err(|_|"registered context snapshot commit failed")?;
         Ok(projected)
     }
@@ -273,7 +298,12 @@ impl RegisteredWorkContextConfig {
     /// The context identity binds the whole candidate frontier and the exact
     /// selected original work refs. Ready -> exact Pending keeps this identity
     /// only when the original frontier and work incidence are unchanged.
+    #[cfg(test)]
     fn project(&self,state:&Campaign,rows:&[(String,FormalProofDemand)])->Result<RegisteredWorkContext,String>{
+        self.project_with_selections(state,rows,&BTreeMap::new())
+    }
+    fn project_with_selections(&self,state:&Campaign,rows:&[(String,FormalProofDemand)],
+        observations:&BTreeMap<String,Value>)->Result<RegisteredWorkContext,String>{
         if state.frontier.consumer_ref!=self.consumer_ref||state.frontier.authority!="experimental_candidate_only"{
             return Err("foreign registered context frontier".into());
         }
@@ -283,6 +313,8 @@ impl RegisteredWorkContextConfig {
         let mut reopen=BTreeSet::new();
         let mut work=BTreeSet::new();
         let mut work_ids=BTreeSet::new();
+        let mut all_work=BTreeSet::new();
+        let mut held_work=BTreeSet::new();
         for r in &state.frontier.residuals{
             if r.residual_ref.trim().is_empty()||!residuals.insert(r.residual_ref.clone()){
                 return Err("ambiguous registered context residual".into());
@@ -297,25 +329,50 @@ impl RegisteredWorkContextConfig {
                     &&d.proposition_ref.as_deref()==Some(r.proposition_ref.as_str())){
                 return Err("foreign registered work projection".into());
             }
-            if !work_ids.insert(id.clone())||!work.insert((id.clone(),d.demand_ref.clone())){
+            if !work_ids.insert(id.clone())||!all_work.insert((id.clone(),d.demand_ref.clone())){
                 return Err("duplicate registered work".into());
             }
+            if let Some(scope)=&self.selected_scope{
+                let mut current=true;
+                for revision in &d.source_revision_refs{
+                    let o=observations.get(revision).ok_or("missing strict selection observation")?;
+                    if o["schema"]!="slr.scoped-source-selection-observation.v1"
+                        ||o["requested_revision_ref"]!=*revision||o["consumer_ref"]!=self.consumer_ref
+                        ||o["query_ref"]!=scope.query_ref||o["policy_ref"]!=scope.policy_ref{
+                        return Err("foreign strict selection observation".into());
+                    }
+                    current &= o["current"]==true && o["status"]=="current";
+                }
+                if !current{held_work.insert((id.clone(),d.demand_ref.clone()));continue;}
+            }
+            work.insert((id.clone(),d.demand_ref.clone()));
             eligible.insert(d.residual_ref.clone());
             sources.extend(d.source_revision_refs.iter().cloned());
             reopen.insert(format!("registered-source-work:{id}"));
             reopen.insert(d.demand_ref.clone());
         }
         let work:Vec<_>=work.into_iter().collect();
-        let stamp=json!({"objective_ref":state.objective_ref,"policy_ref":state.policy_ref,
+        let mut stamp=json!({"objective_ref":state.objective_ref,"policy_ref":state.policy_ref,
             "frontier":state.frontier,"consumer_ref":self.consumer_ref,
             "source_campaign_ref":self.source_campaign_ref,"operation_ref":self.operation_ref,
             "work":work});
+        let selection_observations=if let Some(scope)=&self.selected_scope{
+            // All observed candidates, including held ones, are committed.
+            // Arrival, replacement, absence and review revocation therefore
+            // invalidate this exact input rather than rewriting old attempts.
+            json!({"query_ref":scope.query_ref,"policy_ref":scope.policy_ref,
+                "all_work":all_work,"held_work":held_work,"observations":observations})
+        }else{
+            if !observations.is_empty(){return Err("unexpected strict selection observations".into());}
+            Value::Null
+        };
+        if self.selected_scope.is_some(){stamp["selection_observations"]=selection_observations.clone();}
         let context=ContextSlice{
             context_ref:format!("registered-work-context:{}",digest("slr.factory.registered-context.v1",&stamp)?),
             source_refs:sources.into_iter().collect(),proof_refs:vec![],
             retained_residual_refs:residuals.into_iter().collect(),reopening_refs:reopen.into_iter().collect(),
         };
-        Ok(RegisteredWorkContext{context,eligible_residuals:eligible,work})
+        Ok(RegisteredWorkContext{context,eligible_residuals:eligible,work,selection_observations})
     }
 }
 
@@ -325,7 +382,7 @@ mod registered_context_tests {
     use super::*;
     use sensiblaw_proof_search_loop::frontier::{ProofFrontier,ProofResidual,ResidualStatus};
     fn cfg()->RegisteredWorkContextConfig{
-        RegisteredWorkContextConfig{consumer_ref:"consumer".into(),source_campaign_ref:"source-campaign".into(),operation_ref:Some("operation".into()),campaign_wide:false}
+        RegisteredWorkContextConfig{consumer_ref:"consumer".into(),source_campaign_ref:"source-campaign".into(),operation_ref:Some("operation".into()),campaign_wide:false,selected_scope:None}
     }
     fn residual(r:&str,p:&str,status:ResidualStatus)->ProofResidual{
         ProofResidual{residual_ref:r.into(),proposition_ref:p.into(),producer_class_ref:"producer".into(),
@@ -347,6 +404,30 @@ mod registered_context_tests {
             da51_address:None,source_revision_refs:vec!["source".into()],requested_result_kind:"formal-proof".into(),
             dependent_refs:vec![],candidate_only:true,creates_semantic_authority:false,creates_legal_authority:false,
             applicability_promoted:false,claim_truth_promoted:false}
+    }
+    #[test]
+    fn strict_source_selection_holds_missing_replaced_and_revoked_work(){
+        let mut cfg=cfg();cfg.selected_scope=Some(RegisteredSelectionScope{query_ref:"q".into(),policy_ref:"policy".into()});
+        let state=state();let a=("a".repeat(64),demand("d1","r1","p1"));
+        let mut o=json!({"schema":"slr.scoped-source-selection-observation.v1","consumer_ref":"consumer",
+            "query_ref":"q","policy_ref":"policy","requested_revision_ref":"source",
+            "current":true,"status":"current","transition_ref":"first"});
+        let observe=|v:&Value| BTreeMap::from([("source".into(),v.clone())]);
+        let first=cfg.project_with_selections(&state,&[a.clone()],&observe(&o)).unwrap();
+        assert_eq!(first.work.len(),1);
+        o["transition_ref"]=json!("second");
+        let later=cfg.project_with_selections(&state,&[a.clone()],&observe(&o)).unwrap();
+        assert_ne!(first.context.context_ref,later.context.context_ref);
+        for status in ["head_absent","revision_replaced","review_not_current","owner_unavailable","revision_untracked"]{
+            o["status"]=json!(status);o["current"]=json!(false);
+            let held=cfg.project_with_selections(&state,&[a.clone()],&observe(&o)).unwrap();
+            assert!(held.work.is_empty());assert!(held.eligible_residuals.is_empty());
+            assert_ne!(held.context.context_ref,first.context.context_ref);
+            assert_eq!(held.context.retained_residual_refs,first.context.retained_residual_refs);
+        }
+        assert!(cfg.project_with_selections(&state,&[a.clone()],&BTreeMap::new()).is_err());
+        o["consumer_ref"]=json!("foreign");
+        assert!(cfg.project_with_selections(&state,&[a],&observe(&o)).is_err());
     }
     #[test]
     fn exact_scope_retains_whole_frontier_without_promoting_nominations(){

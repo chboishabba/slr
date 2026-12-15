@@ -908,29 +908,78 @@ mod signed_formal_incidence_tests{
     }
 }
 
+/// Observe a specific reviewed generic-source selection, including an
+/// absent owner/head or a revoked review. This is a snapshot observation,
+/// not proof of global source absence, equivalence, or durable validity.
+pub fn observe_scoped_source_selection_tx(tx:&mut postgres::Transaction<'_>,
+    consumer:&str,query:&str,policy:&str,revision:&str)->Result<serde_json::Value,String>{
+    use serde_json::json;
+    if [consumer,query,revision].iter().any(|s|s.trim().is_empty()){
+        return Err("missing selection observation coordinate".into());
+    }
+    let base=json!({"schema":"slr.scoped-source-selection-observation.v1",
+        "consumer_ref":consumer,"query_ref":query,"policy_ref":policy,
+        "requested_revision_ref":revision,"current":false});
+    let mut out=base;
+    let installed:bool=tx.query_one("SELECT to_regclass('ingest.generic_source_selection_transition') IS NOT NULL",&[])
+        .map_err(selection_pg)?.get(0);
+    if !installed{out["status"]=json!("owner_unavailable");return Ok(out);}
+    let Some(origin)=tx.query_opt("SELECT source_ref,provider_ref FROM ingest.generic_source_revision
+        WHERE source_revision_ref=$1",&[&revision]).map_err(selection_pg)? else{
+        out["status"]=json!("revision_untracked");return Ok(out);
+    };
+    let source:String=origin.get(0);let provider:String=origin.get(1);
+    let scope=selection_hash("generic-source-selection-scope:v1",&[&source,&provider,consumer,query,policy]);
+    out["scope_ref"]=json!(scope);
+    // Never fall back to an older reviewed row if the latest head has lost
+    // its review. The head is selected before examining review currentness.
+    let Some(head)=tx.query_opt("SELECT t.transition_ref,t.sequence,t.after_revision_ref,t.review_command_ref,
+          t.receipt,i.current_status_ref,
+          COALESCE(r.semantic_ref=t.transition_ref AND r.action_ref='accept'
+            AND r.effect_ref='status_changed' AND r.effect_value_ref='accepted'
+            AND r.successor_status_ref='accepted' AND r.candidate_only
+            AND NOT r.creates_semantic_authority AND NOT r.applicability_promoted
+            AND NOT r.claim_truth_promoted,false)
+        FROM ingest.generic_source_selection_transition t
+        LEFT JOIN semantic.review_receipt r ON r.command_ref=t.review_command_ref
+        LEFT JOIN semantic.review_item i ON i.review_item_ref=r.review_item_ref
+        WHERE t.scope_ref=$1 ORDER BY t.sequence DESC LIMIT 1",&[&scope]).map_err(selection_pg)? else{
+        out["status"]=json!("head_absent");return Ok(out);
+    };
+    let transition:String=head.get(0);let sequence:i64=head.get(1);
+    let selected:String=head.get(2);let command:String=head.get(3);
+    let receipt:serde_json::Value=head.get(4);
+    let status:Option<String>=head.get(5);let review_bound:bool=head.get(6);
+    if receipt["scope_ref"]!=scope||receipt["transition_ref"]!=transition||
+        receipt["sequence"]!=sequence||receipt["after_revision_ref"]!=selected||
+        receipt["review_command_ref"]!=command||receipt["request"]["consumer_ref"]!=consumer||
+        receipt["request"]["query_ref"]!=query||receipt["request"]["policy_ref"]!=policy||
+        receipt["request"]["source_ref"]!=source||receipt["request"]["provider_ref"]!=provider{
+        return Err("selection observation inverse mismatch".into());
+    }
+    let current=review_bound&&status.as_deref()==Some("accepted")&&selected==revision;
+    out["transition_ref"]=json!(transition);out["sequence"]=json!(sequence);
+    out["selected_revision_ref"]=json!(selected);out["review_command_ref"]=json!(command);
+    out["review_status"]=json!(status);out["review_binding_present"]=json!(review_bound);
+    out["current"]=json!(current);
+    out["status"]=json!(if !review_bound||status.as_deref()!=Some("accepted"){"review_not_current"}
+        else if current{"current"}else{"revision_replaced"});
+    Ok(out)
+}
+
 /// The existing guarded numeric licence owner calls this within its own
 /// serializable snapshot. Only explicitly selected generic source scopes
 /// are covered; other provider/legal owners retain their current contracts.
 /// A revoked selection review is not a licence to fall back to an old head.
 pub(crate) fn check_scoped_source_selection_tx(tx:&mut postgres::Transaction<'_>,
     consumer:&str,query:&str,policy:&str,revision:&str)->Result<(),String>{
-    let installed:bool=tx.query_one("SELECT to_regclass('ingest.generic_source_selection_transition') IS NOT NULL",&[])
-        .map_err(selection_pg)?.get(0);
-    if !installed{return Ok(());}
-    let Some(origin)=tx.query_opt("SELECT source_ref,provider_ref FROM ingest.generic_source_revision
-        WHERE source_revision_ref=$1",&[&revision]).map_err(selection_pg)? else {return Ok(());};
-    let source:String=origin.get(0);let provider:String=origin.get(1);
-    let scope=selection_hash("generic-source-selection-scope:v1",&[&source,&provider,consumer,query,policy]);
-    let Some(head)=tx.query_opt("SELECT t.after_revision_ref,i.current_status_ref
-        FROM ingest.generic_source_selection_transition t
-        JOIN semantic.review_receipt r ON r.command_ref=t.review_command_ref
-        JOIN semantic.review_item i ON i.review_item_ref=r.review_item_ref
-        WHERE t.scope_ref=$1 ORDER BY t.sequence DESC LIMIT 1",&[&scope]).map_err(selection_pg)?
-        else{return Ok(());};
-    if head.get::<_,String>(0)!=revision||head.get::<_,String>(1)!="accepted"{
-        return Err("guarded query source selection no longer current".into());
+    let observation=observe_scoped_source_selection_tx(tx,consumer,query,policy,revision)?;
+    // Preserve the existing optional generic-selection owner contract.
+    // The stricter factory gate separately holds on these unknown states.
+    match observation["status"].as_str(){
+        Some("owner_unavailable"|"revision_untracked"|"head_absent"|"current")=>Ok(()),
+        _=>Err("guarded query source selection no longer current".into()),
     }
-    Ok(())
 }
 
 

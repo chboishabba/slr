@@ -134,6 +134,7 @@ impl LeadConfig {
         let context=self.read_registered_context(Some(state),None)?.ok_or("protected registered context not configured")?;
         Ok(json!({"schema":"slr.factory_registered_context.v1","context":context.context,
             "eligible_residual_refs":context.eligible_residuals,"original_work_demand_refs":context.work,
+            "strict_selection_observations":context.selection_observations,
             "candidate_only":true,"dispatch_authorized":false,"proof_payment_created":false,
             "current_source_authority_paid":false,"whole_frontier_coverage_paid":false}))
     }
