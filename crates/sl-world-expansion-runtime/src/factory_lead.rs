@@ -123,7 +123,7 @@ impl LeadConfig {
             serde_json::from_value(receipt["context"].clone()).map_err(|_|"invalid native context slice".into())
         }).transpose()
     }
-    fn read_registered_context(&self,state:Option<&Campaign>,attempt:Option<(&AttemptKey,&WorkProposal)>)
+    fn read_registered_context(&self,state:Option<&Campaign>,attempt:Option<(&AttemptKey,&WorkProposal,Option<&str>)>)
         ->Result<Option<crate::factory_context::RegisteredWorkContext>,String>{
         if self.native_context.is_some()&&self.registered_context.is_some(){
             return Err("native context owners require an explicit compatible join".into());
@@ -155,7 +155,7 @@ impl LeadConfig {
         let native=self.read_native_context()?;
         plan.proposals.into_iter().map(|p|self.materialize(p,&revision,&base,native.as_ref(),registered.as_ref())).collect()
     }
-    fn exact_contract(&self,key:&AttemptKey,p:&WorkProposal)->Result<String,String>{
+    fn exact_contract(&self,key:&AttemptKey,p:&WorkProposal,pending_admission:Option<&str>)->Result<String,String>{
         if key.objective!=self.objective_ref||key.policy!=self.policy_ref||
             key.action!=p.candidate.move_.move_ref||key.context!=p.context.context_ref {
             return Err("attempt/contract coordinate mismatch".into());
@@ -171,7 +171,7 @@ impl LeadConfig {
         if plan.frontier_ref!=key.frontier {return Err("stale plan frontier".into());}
         let mut matches=plan.proposals.into_iter().filter(|q|q.candidate.move_.move_ref==key.action);
         let q=matches.next().ok_or("task missing from committed plan")?;
-        let registered=self.read_registered_context(None,Some((key,p)))?;
+        let registered=self.read_registered_context(None,Some((key,p,pending_admission)))?;
         let native=self.read_native_context()?;
         if matches.next().is_some()||self.materialize(q,&c.plan_revision,&base,native.as_ref(),registered.as_ref())?!=*p {
             return Err("ambiguous or altered lead contract".into());
@@ -180,14 +180,14 @@ impl LeadConfig {
         Ok(format!("lead-contract-sha256:{}",digest(&bytes)))
     }
     pub fn admit(&self,key:&AttemptKey,p:&WorkProposal)->Result<String,String>{
-        self.exact_contract(key,p)
+        self.exact_contract(key,p,None)
     }
     fn branch(&self,key:&AttemptKey)->Result<String,String>{
         let bytes=serde_json::to_vec(key).map_err(|_|"attempt encoding failed")?;
         Ok(format!("factory/{}",digest(&bytes)))
     }
     fn launch(&self,p:&Prepared)->Result<OperationBinding,String>{
-        if self.exact_contract(&p.key,&p.proposal)?!=p.admission_ref{
+        if self.exact_contract(&p.key,&p.proposal,Some(&p.admission_ref))?!=p.admission_ref{
             return Err("admission mismatch".into());
         }
         if !safe_id(&self.project_id)||!safe_id(&self.provider)||!safe_id(&self.model){

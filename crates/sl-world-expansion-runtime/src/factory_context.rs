@@ -224,7 +224,7 @@ pub(crate) struct RegisteredWorkContext {
 
 impl RegisteredWorkContextConfig {
     pub(crate) fn read(&self,objective:&str,expected:Option<&Campaign>,
-        attempt:Option<(&AttemptKey,&WorkProposal)>)->Result<RegisteredWorkContext,String>{
+        attempt:Option<(&AttemptKey,&WorkProposal,Option<&str>)>)->Result<RegisteredWorkContext,String>{
         if [objective,&self.consumer_ref,&self.source_campaign_ref,&self.operation_ref]
             .iter().any(|s|s.trim().is_empty())||expected.is_some()==attempt.is_some(){
             return Err("invalid registered context gate".into());
@@ -245,14 +245,15 @@ impl RegisteredWorkContextConfig {
                 return Err("registered context orientation snapshot changed".into());
             }
         }
-        if let Some((key,proposal))=attempt{
+        if let Some((key,proposal,pending_admission))=attempt{
             if key.objective!=state.objective_ref||key.frontier!=state.frontier.frontier_ref||key.policy!=state.policy_ref||
                 key.context!=proposal.context.context_ref||key.action!=proposal.candidate.move_.move_ref{
                 return Err("registered context attempt mismatch".into());
             }
             match &state.phase{
-                Phase::Ready=>{},
-                Phase::Pending(p) if &p.key==key&&&p.proposal==proposal=>{},
+                Phase::Ready if pending_admission.is_none()=>{},
+                Phase::Pending(p) if &p.key==key && &p.proposal==proposal
+                    && pending_admission==Some(p.admission_ref.as_str())=>{},
                 _=>return Err("registered context requires Ready or exact Pending attempt".into()),
             }
         }
@@ -276,6 +277,7 @@ impl RegisteredWorkContextConfig {
         let mut eligible=BTreeSet::new();
         let mut reopen=BTreeSet::new();
         let mut work=BTreeSet::new();
+        let mut work_ids=BTreeSet::new();
         for r in &state.frontier.residuals{
             if r.residual_ref.trim().is_empty()||!residuals.insert(r.residual_ref.clone()){
                 return Err("ambiguous registered context residual".into());
@@ -289,7 +291,7 @@ impl RegisteredWorkContextConfig {
                     &&d.proposition_ref.as_deref()==Some(r.proposition_ref.as_str())){
                 return Err("foreign registered work projection".into());
             }
-            if !work.insert((id.clone(),d.demand_ref.clone())){
+            if !work_ids.insert(id.clone())||!work.insert((id.clone(),d.demand_ref.clone())){
                 return Err("duplicate registered work".into());
             }
             eligible.insert(d.residual_ref.clone());
