@@ -320,7 +320,7 @@ pub use numeric_pnf_identity_audit::{
 };
 pub use numeric_pnf_pipeline::{
     compile_direct_numeric_candidates,inspect_direct_numeric_source_slice,stage_direct_numeric_source_slice,
-    DirectNumericCandidateSlice,DirectNumericSentenceCandidate,DirectNumericStagingReceipt,
+    DirectNumericCandidateSlice,DirectNumericSentenceCandidate,DirectNumericStagingReceipt,NativeSourceRoleCandidate,
     run_native_numeric_exact_source_slice, run_native_numeric_prefix_slice, deterministic_numeric_run_ref,
     NumericPipelineError, NumericPipelineReceipt,
 };
