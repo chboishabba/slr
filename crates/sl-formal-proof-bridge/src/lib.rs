@@ -516,10 +516,10 @@ pub fn read_source_bound_referee_receipt(
 /// or SET ROLE write permission on that table or CREATE on its schema.
 /// The trusted PostgreSQL administrator and referee issuance procedure
 /// remain the deployment trust boundary.
-fn require_authenticated_referee_receipt(
+fn read_authenticated_referee_receipt(
     tx: &mut Transaction<'_>, locator: &RefereeReceiptLocator,
     demand: &FormalProofDemand, evidence: &FormalEvidenceReceiptInput,
-) -> Result<(), FormalProofBridgeError> {
+) -> Result<String, FormalProofBridgeError> {
     locator.validate()?;
     // Strict binding is exact even when the optional DA51 coordinate
     // is absent. The historical compatibility validator permits extras.
@@ -530,8 +530,8 @@ fn require_authenticated_referee_receipt(
     // Bind the complete immutable premise coordinates. The original ITIR
     // handoff flags and binding are necessary independently of the new
     // demand-specific extension. Missing or non-boolean flags fail closed.
-    let exact: bool = tx.query_one(
-        "SELECT EXISTS(SELECT 1 FROM formal.referee_receipt r
+    let exact = tx.query_opt(
+        "SELECT r.receipt_json::text FROM formal.referee_receipt r
           WHERE r.repo=$1 AND r.sha=$2 AND r.path=$3 AND r.canonical_thread_id=$4
           AND r.receipt_json @> jsonb_build_object(
             'status','verified','kernel_handoff_eligible',true,
@@ -554,16 +554,15 @@ fn require_authenticated_referee_receipt(
              'residual_ref',$15::text,'proposition_ref',$16::text,'da51_address',$17::text,
              'artifact_ref',$18::text,'source_revision',$19::text,'evidence_ref',$20::text,
              'producer',$21::text,'checker',$22::text,'statement_language',$23::text,
-             'target_prover',$24::text,'dependent_refs',$25::text[]))",
+             'target_prover',$24::text,'dependent_refs',$25::text[])",
         &[&locator.repo,&locator.sha,&locator.path,&locator.canonical_thread_id,
           &demand.demand_ref,&demand.obligation_ref,&demand.consumer_ref,&demand.pnf_revision_ref,
           &demand.statement_digest,&demand.requested_result_kind,&demand.source_revision_refs,
           &evidence.artifact_digest,&evidence.checker_revision,&evidence.dependencies,
           &demand.residual_ref,&demand.proposition_ref,&demand.da51_address,&evidence.artifact_ref,
           &evidence.source_revision,&evidence.evidence_ref,&evidence.producer,&evidence.checker,
-          &demand.statement_language,&demand.target_prover,&demand.dependent_refs])?.get(0);
-    if !exact { return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt); }
-    Ok(())
+          &demand.statement_language,&demand.target_prover,&demand.dependent_refs])?;
+    exact.map(|row|row.get(0)).ok_or(FormalProofBridgeError::UnauthenticatedRefereeReceipt)
 }
 
 /// Checked readback is a distinct opaque type; a caller-created legacy
@@ -616,6 +615,18 @@ pub fn reopen_authenticated_formal_evidence(
 pub fn reopen_authenticated_formal_evidence_tx(
     tx: &mut Transaction<'_>, evidence_ref: &str, locator: &RefereeReceiptLocator,
 ) -> Result<AuthenticatedFormalEvidencePayment, FormalProofBridgeError> {
+    reopen_authenticated_formal_evidence_tx_with_receipt(tx, evidence_ref, locator)
+        .map(|(checked, _)| checked)
+}
+
+/// Reuse the exact independently authenticated row for domain-specific checks.
+/// The receipt text is the SAME row that satisfies the complete premise
+/// binding, not a second, weaker source-only lookup. It is not an admission
+/// token: the caller must still check domain scope and current state within
+/// this transaction, and must reopen both on later admission boundaries.
+pub fn reopen_authenticated_formal_evidence_tx_with_receipt(
+    tx: &mut Transaction<'_>, evidence_ref: &str, locator: &RefereeReceiptLocator,
+) -> Result<(AuthenticatedFormalEvidencePayment, String), FormalProofBridgeError> {
     require_non_empty("evidence_ref", evidence_ref)?;
     let isolation: String = tx.query_one("SHOW transaction_isolation", &[])?.get(0);
     if isolation != "serializable" {
@@ -625,12 +636,12 @@ pub fn reopen_authenticated_formal_evidence_tx(
     let demand = load_demand_tx(tx, &evidence.demand_ref)?;
     require_existing_inputs(tx, &demand)?;
     let expected = validate_formal_evidence_payment(&demand, &evidence)?;
-    require_authenticated_referee_receipt(tx, locator, &demand, &evidence)?;
+    let receipt = read_authenticated_referee_receipt(tx, locator, &demand, &evidence)?;
     let payment = load_payment_tx(tx, evidence_ref)?;
     if !payment_replay_matches(&payment, &expected) {
         return Err(FormalProofBridgeError::ExistingRowConflict);
     }
-    Ok(AuthenticatedFormalEvidencePayment { payment, locator: locator.clone() })
+    Ok((AuthenticatedFormalEvidencePayment { payment, locator: locator.clone() }, receipt))
 }
 
 /// Historical structural transport/replay ABI. Its returned payment is
@@ -656,7 +667,7 @@ fn persist_formal_evidence_inner(database_url: &str, evidence: &FormalEvidenceRe
     let payment = validate_formal_evidence_payment(&demand, evidence)?;
     if let Some(locator) = locator {
         require_existing_inputs(&mut tx, &demand)?;
-        require_authenticated_referee_receipt(&mut tx, locator, &demand, evidence)?;
+        read_authenticated_referee_receipt(&mut tx, locator, &demand, evidence)?;
     }
     tx.execute(
         r#"INSERT INTO formal_bridge.evidence

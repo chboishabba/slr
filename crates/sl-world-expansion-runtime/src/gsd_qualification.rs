@@ -6,7 +6,7 @@
 //! This adapter creates no proof, publication or external-action authority.
 
 use sensiblaw_formal_proof_bridge::{
-    reopen_authenticated_formal_evidence_tx, read_source_bound_referee_receipt,
+    reopen_authenticated_formal_evidence_tx_with_receipt,
     FormalEvidencePayment, RefereeReceiptLocator,
 };
 use sensiblaw_proof_search_loop::{
@@ -86,7 +86,23 @@ fn payment_matches(payment:&FormalEvidencePayment, cfg:&GsdQualificationConfig)-
 }
 
 fn binding_matches(raw:&Value,expected:&Value)->bool{
-    raw.get("slr_gsd_skill_binding")==Some(expected)
+    if raw.get("slr_gsd_skill_binding")!=Some(expected){return false;}
+    let Some(premise)=raw.get("slr_premise_binding") else{return false};
+    // Both extensions are independently issued, but they must also agree on
+    // the overlapping original consumer coordinates. A valid proof for a
+    // different residual/proposition/consumer cannot pay this proposal.
+    [
+        ("demand_ref","formal_demand_ref"),
+        ("obligation_ref","obligation_ref"),
+        ("consumer_ref","consumer_ref"),
+        ("residual_ref","residual_ref"),
+        ("proposition_ref","proposition_ref"),
+        ("evidence_ref","evidence_ref"),
+        ("statement_digest","statement_digest"),
+    ].into_iter().all(|(original,current)| {
+        let Some(value)=expected.get(current).and_then(Value::as_str) else{return false};
+        nonempty(value) && premise.get(original).and_then(Value::as_str)==Some(value)
+    })
 }
 
 /// One exact source-derived routing decision plus exact procedure bytes.
@@ -206,10 +222,8 @@ impl GsdQualificationConfig {
             return Err("factory campaign advanced; qualification must reopen".into());
         }
         let locator=self.locator.native();
-        let auth=reopen_authenticated_formal_evidence_tx(&mut tx,&self.evidence_ref,&locator)
+        let (auth,raw)=reopen_authenticated_formal_evidence_tx_with_receipt(&mut tx,&self.evidence_ref,&locator)
             .map_err(|_|"formal qualification not current")?;
-        let raw=read_source_bound_referee_receipt(&mut tx,&locator)
-            .map_err(|_|"independent qualification absent")?;
         let receipt:Value=serde_json::from_str(&raw).map_err(|_|"invalid independent qualification")?;
         if !payment_matches(auth.payment(),self) || !binding_matches(&receipt,&expected) {
             return Err("independent GSD qualification scope mismatch".into());
@@ -312,14 +326,31 @@ mod tests{
     #[test]
     fn exact_referee_extension_rejects_missing_or_changed_scope(){
         let expected=json!({"schema":BINDING_SCHEMA,"consumer_ref":"a","observations":[true,null],
+            "formal_demand_ref":"d","obligation_ref":"o","residual_ref":"r","proposition_ref":"p",
+            "evidence_ref":"e","statement_digest":"s",
             "procedure_artifact_ref":"sha256:one","proposal":{"actor":"worker","acceptance":"test"}});
+        let premise=json!({"demand_ref":"d","obligation_ref":"o","consumer_ref":"a",
+            "residual_ref":"r","proposition_ref":"p","evidence_ref":"e","statement_digest":"s"});
+        let receipt=json!({"slr_gsd_skill_binding":expected,"slr_premise_binding":premise});
         assert!(!binding_matches(&json!({}),&expected));
-        assert!(binding_matches(&json!({"slr_gsd_skill_binding":expected}),&expected));
+        assert!(!binding_matches(&json!({"slr_gsd_skill_binding":expected}),&expected));
+        assert!(binding_matches(&receipt,&expected));
         for (k,v) in [("consumer_ref",json!("b")),("observations",json!([true,false])),
             ("procedure_artifact_ref",json!("sha256:two")),("proposal",json!({"actor":"worker"}))]{
-            let mut other=expected.clone();
-            other[k]=v;
-            assert!(!binding_matches(&json!({"slr_gsd_skill_binding":other}),&expected));
+            let mut other=receipt.clone();
+            other["slr_gsd_skill_binding"][k]=v;
+            assert!(!binding_matches(&other,&expected));
+        }
+        for k in ["demand_ref","obligation_ref","consumer_ref","residual_ref",
+                  "proposition_ref","evidence_ref","statement_digest"] {
+            for v in [json!("foreign"),json!(""),json!(null),json!(12)] {
+                let mut other=receipt.clone();
+                other["slr_premise_binding"][k]=v;
+                assert!(!binding_matches(&other,&expected));
+            }
+            let mut missing=receipt.clone();
+            missing["slr_premise_binding"].as_object_mut().unwrap().remove(k);
+            assert!(!binding_matches(&missing,&expected));
         }
     }
 }
