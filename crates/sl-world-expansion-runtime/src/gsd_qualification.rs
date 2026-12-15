@@ -15,7 +15,7 @@ use sensiblaw_proof_search_loop::{
     factory_cycle::{AttemptKey, Campaign, ContextSlice, EffectResult, FactoryPorts,
         Observation, OperationBinding, Phase, Prepared, ScopedCheck, WorkProposal, pending_snapshot},
     gsd_skill::{analyse, BoundSkillAssessment, Observations, PinnedOrchestrator, SkillRoute,
-        ORIGINAL_REVISION, ORIGINAL_PATH, ORIGINAL_SHA256},
+        ORIGINAL_REVISION, ORIGINAL_PATH, ORIGINAL_SHA256, ObservationAxis},
 };
 use postgres::{Client, NoTls};
 use sensiblaw_world_store::factory_journal::load_factory_campaign_tx;
@@ -70,6 +70,10 @@ pub struct GsdQualificationConfig {
     /// current demand receipt; never query another consumer or historical row.
     #[serde(default)]
     pub discover_current_issuance: bool,
+    /// Protected read-only Git observer for the pinned root architecture
+    /// document; absent is positive evidence of missing, present is unknown.
+    #[serde(default)]
+    pub architecture_git_observer: Option<crate::factory_ports::CommandPort>,
 }
 
 fn nonempty(s:&str)->bool { !s.trim().is_empty() }
@@ -86,6 +90,54 @@ fn read_source(path:&Path)->Result<Vec<u8>,String>{
 }
 
 fn has_ref(refs:&[String],v:&str)->bool { refs.iter().any(|r|r==v) }
+
+fn architecture_tree_observation(revision:&str,bytes:&[u8])->Result<(Option<bool>,Value),String>{
+    if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+        return Err("architecture observation requires full pinned commit".into());
+    }
+    let missing=bytes.is_empty();
+    if !missing {
+        // One exact root path, never interpret malformed or multiple rows as
+        // a negative observation. Presence alone does not prove validity.
+        let row=bytes.strip_suffix(&[0]).ok_or("invalid pinned tree output")?;
+        if row.contains(&0)||!row.ends_with(b"\tarchitecture.md"){
+            return Err("foreign pinned architecture tree output".into());
+        }
+        let meta=row.split(|b|*b==b'\t').next().ok_or("missing tree metadata")?;
+        let fields=meta.split(|b|*b==b' ').collect::<Vec<_>>();
+        if fields.len()!=3||!matches!(fields[0],b"100644"|b"100755"|b"120000"|b"040000"|b"160000")
+            ||!matches!(fields[1],b"blob"|b"tree"|b"commit")
+            ||fields[2].len()!=revision.len()||!fields[2].iter().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(b)){
+            return Err("invalid pinned tree metadata".into());
+        }
+    }
+    let value=missing.then_some(true);
+    Ok((value,json!({"schema":"slr.gsd-git-architecture-observation.v1",
+        "project_revision_ref":revision,"path":"architecture.md",
+        "axis":"ArchitectureMissingOrInvalid","value":value,
+        "tree_listing_sha256":format!("sha256:{:x}",Sha256::digest(bytes)),
+        "tree_path_absent":missing,"architecture_validity_paid":false})))
+}
+
+/// Actual source observation, not an actor's Boolean. The executable and
+/// repository are protected operator configuration; the immutable commit is
+/// required to match the project revision. No arbitrary test command runs.
+fn observe_architecture_git(port:&crate::factory_ports::CommandPort,revision:&str)
+    ->Result<(Option<bool>,Value),String>{
+    if !matches!(revision.len(),40|64)||!revision.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+        ||!port.args.is_empty()||!port.env_passthrough.is_empty(){
+        return Err("architecture observer requires pinned revision and isolated Git command".into());
+    }
+    let mut git=port.clone();
+    git.args=vec!["--no-replace-objects".into(),"rev-parse".into(),"--verify".into(),format!("{revision}^{{commit}}")];
+    let actual=git.call_bytes(b"")?;
+    if std::str::from_utf8(&actual).map_err(|_|"invalid Git revision output")?.trim()!=revision{
+        return Err("architecture observer commit mismatch".into());
+    }
+    git.args=vec!["--no-replace-objects".into(),"ls-tree".into(),"-z".into(),"--full-tree".into(),
+        revision.into(),"--".into(),"architecture.md".into()];
+    architecture_tree_observation(revision,&git.call_bytes(b"")?)
+}
 
 fn locator_empty(l:&RefereeLocatorConfig)->bool{
     [&l.repo,&l.sha,&l.path,&l.canonical_thread_id].iter().all(|s|s.is_empty())
@@ -134,6 +186,7 @@ struct CandidateInput {
     assessment: BoundSkillAssessment,
     companion: &'static str,
     artifact_ref: String,
+    operational_observation: Option<Value>,
 }
 
 impl GsdQualificationConfig {
@@ -158,8 +211,18 @@ impl GsdQualificationConfig {
         }
         let original=read_source(&self.original_skill_path)?;
         let pinned=PinnedOrchestrator::admit(&original).map_err(|_|"unrecognized original GSD source")?;
+        let mut observations=self.observations;
+        let operational_observation=if let Some(port)=&self.architecture_git_observer{
+            let (value,receipt)=observe_architecture_git(port,&self.project_revision_ref)?;
+            let axis=ObservationAxis::ArchitectureMissingOrInvalid as usize;
+            if observations[axis].is_some()&&observations[axis]!=value{
+                return Err("configured architecture observation disagrees with native source".into());
+            }
+            observations[axis]=value;
+            Some(receipt)
+        }else{None};
         let assessment=pinned.assess_residual(&state.frontier,&self.residual_ref,
-            &self.project_revision_ref,&self.context_ref,&state.policy_ref,&self.observations)
+            &self.project_revision_ref,&self.context_ref,&state.policy_ref,&observations)
             .map_err(|_|"invalid live GSD assessment")?;
         let companion=match &assessment.analysis.route {
             SkillRoute::Candidate(c)=>c.name(),
@@ -169,7 +232,7 @@ impl GsdQualificationConfig {
         };
         let procedure=read_source(&self.procedure_path)?;
         let artifact_ref=format!("sha256:{:x}",Sha256::digest(&procedure));
-        Ok(Some(CandidateInput{assessment,companion,artifact_ref}))
+        Ok(Some(CandidateInput{assessment,companion,artifact_ref,operational_observation}))
     }
 
     fn exact_binding(&self,state:&Campaign,input:&CandidateInput,proposal:&WorkProposal)
@@ -194,7 +257,7 @@ impl GsdQualificationConfig {
         // independent referee is reopened by qualify. Inspection is candidate-only.
         let mut normalized=proposal.clone();
         normalized.context.proof_refs=vec![self.evidence_ref.clone()];
-        let binding=json!({
+        let mut binding=json!({
             "schema":BINDING_SCHEMA,
             "objective_ref":state.objective_ref,"frontier_ref":a.frontier_ref,
             "consumer_ref":a.consumer_ref,"residual_ref":a.residual_ref,
@@ -209,6 +272,9 @@ impl GsdQualificationConfig {
             "evidence_ref":self.evidence_ref,"statement_digest":self.statement_digest,
             "proposal":normalized,
         });
+        if let Some(receipt)=&input.operational_observation{
+            binding["operational_observation"]=receipt.clone();
+        }
         Ok((normalized,binding))
     }
 
@@ -634,6 +700,19 @@ mod tests{
                 "procedure_revision_ref":"proc-rev","procedure_artifact_ref":artifact,
                 "context_ref":"ctx","project_revision_ref":"project","policy_ref":"policy",
                 "proposal":proposal}})
+    }
+    #[test]
+    fn architecture_observation_never_equates_presence_or_error_with_validity(){
+        let rev="a".repeat(40);
+        let (missing,receipt)=architecture_tree_observation(&rev,b"").unwrap();
+        assert_eq!(missing,Some(true));assert_eq!(receipt["tree_path_absent"],true);
+        let present=format!("100644 blob {}\tarchitecture.md\0","b".repeat(40));
+        let (unknown,receipt)=architecture_tree_observation(&rev,present.as_bytes()).unwrap();
+        assert_eq!(unknown,None);assert_eq!(receipt["architecture_validity_paid"],false);
+        assert!(architecture_tree_observation("HEAD",b"").is_err());
+        assert!(architecture_tree_observation(&rev,b"error").is_err());
+        assert!(architecture_tree_observation(&rev,b"foreign\tarchitecture.md\0").is_err());
+        assert!(architecture_tree_observation(&rev,format!("{present}{present}").as_bytes()).is_err());
     }
     #[test]
     fn discovery_requires_unambiguous_protected_locator_mode(){
