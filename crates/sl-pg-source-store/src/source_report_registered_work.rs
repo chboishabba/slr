@@ -392,6 +392,16 @@ pub fn inspect_native_registered_source_work(config:&DatabaseConfig,c:&str,g:&st
 /// A positive publication nomination is not a proof, nor permission to invent
 /// an evidence locator or substitute an authenticated receipt from another job.
 pub(crate) fn check_nomination_matches_wake(n:&Value,w:&Value)->Result<(),String>{
+    check_nomination_scope(n,w)?;
+    if w["formal_premise_observed_authenticated"]!=true{
+        return Err("registered work authenticated premise missing".into());
+    }
+    Ok(())
+}
+
+/// Compare only source/demand incidence and original candidate flags. This
+/// is deliberately separate from the authenticated wake authority predicate.
+fn check_nomination_scope(n:&Value,w:&Value)->Result<(),String>{
     if n["schema"]!="slr.registered-source-publication-work.v1"||n["candidate_only"]!=true
         ||n["proof_payment_created"]!=false||n["revision_invalidation_paid"]!=false
         ||n["consumer_re_evaluation_required"]!=true||n["same_snapshot_consumer_admission_paid"]!=false{
@@ -400,11 +410,58 @@ pub(crate) fn check_nomination_matches_wake(n:&Value,w:&Value)->Result<(),String
         "proposition_ref","statement_digest","source_revision_refs","dependent_refs"]{
         if n.get(key).is_none()||n[key]!=w[key]{return Err(format!("registered work changed live {key}"));}
     }
-    if w["formal_premise_observed_authenticated"]!=true
-        ||!n["source_revision_refs"].as_array().is_some_and(|a|a.contains(&n["source_revision_ref"])){
-        return Err("registered work source or authenticated premise missing".into());
+    if !n["source_revision_refs"].as_array().is_some_and(|a|a.contains(&n["source_revision_ref"])){
+        return Err("registered work source incidence missing".into());
     }
     Ok(())
+}
+
+/// Read only the original positive nominations incident to the current
+/// factory's exact open residual/proposition pairs. The caller owns the
+/// serializable snapshot that also reopens the native factory campaign.
+pub fn read_registered_factory_work_tx(
+    tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,targets:&[(String,String)],
+)->Result<Vec<(String,sensiblaw_formal_proof_bridge::FormalProofDemand)>,String>{
+    if [c,g,op].iter().any(|s|s.trim().is_empty())||targets.len()>4096||
+        targets.iter().any(|(r,p)|r.trim().is_empty()||p.trim().is_empty())||
+        targets.iter().map(|(r,_)|r).collect::<std::collections::BTreeSet<_>>().len()!=targets.len(){
+        return Err("invalid registered factory scope".into());
+    }
+    let isolation:String=tx.query_one("SHOW transaction_isolation",&[]).map_err(pg)?.get(0);
+    let readonly:String=tx.query_one("SHOW transaction_read_only",&[]).map_err(pg)?.get(0);
+    if isolation!="serializable"||readonly!="on"{return Err("registered factory scope needs serializable read-only snapshot".into());}
+    if targets.is_empty(){return Ok(Vec::new());}
+    let (residuals,propositions):(Vec<String>,Vec<String>)=targets.iter().cloned().unzip();
+    let rows=tx.query("SELECT w.work_ref,w.demand_ref
+      FROM execution.slr_source_report_registered_work_sealed w
+      JOIN formal_bridge.demand d ON d.demand_ref=w.demand_ref
+      JOIN legal_controversy.proof_obligation o ON o.obligation_ref=d.obligation_ref
+      JOIN unnest($4::text[],$5::text[]) AS target(residual_ref,proposition_ref)
+        ON d.residual_ref=target.residual_ref AND d.proposition_ref=target.proposition_ref
+      WHERE w.consumer_ref=$1 AND d.consumer_ref=$1 AND w.campaign_ref=$2
+        AND w.operation_ref=$3 AND o.is_open
+      ORDER BY w.work_ref COLLATE \"C\" LIMIT 4097",
+      &[&c,&g,&op,&residuals,&propositions]).map_err(pg)?;
+    if rows.len()>4096{return Err("registered factory work exceeds bound".into());}
+    let ids=rows.iter().map(|r|r.get::<_,String>(1)).collect::<Vec<_>>();
+    let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(tx,&ids).map_err(|e|e.to_string())?;
+    let mut result=Vec::with_capacity(demands.len());
+    for (row,d) in rows.into_iter().zip(demands){
+        let work:String=row.get(0);
+        let n=reopen_sealed_registered_work_on_tx(tx,c,g,&work)?;
+        let scope=json!({"consumer_ref":d.consumer_ref,"demand_ref":d.demand_ref,
+            "obligation_ref":d.obligation_ref,"pnf_revision_ref":d.pnf_revision_ref,
+            "residual_ref":d.residual_ref,"proposition_ref":d.proposition_ref,
+            "statement_digest":d.statement_digest,"source_revision_refs":d.source_revision_refs,
+            "dependent_refs":d.dependent_refs});
+        check_nomination_scope(&n,&scope)?;
+        if d.consumer_ref!=c||n["operation_ref"]!=op||
+            !targets.iter().any(|(r,p)|r==&d.residual_ref&&d.proposition_ref.as_ref()==Some(p)){
+            return Err("foreign registered factory work".into());
+        }
+        result.push((work,d));
+    }
+    Ok(result)
 }
 
 /// Explicit consumer handoff for one original positive source nomination.

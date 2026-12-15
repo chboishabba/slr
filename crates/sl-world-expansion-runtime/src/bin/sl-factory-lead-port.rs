@@ -32,6 +32,10 @@ fn execute()->Result<Value,String>{
         .map_err(|_|"invalid port request")?;
     if r.schema!="slr.factory_port.v1"||r.kind!=mode{return Err("port mode/schema mismatch".into());}
     match mode.as_str(){
+        "inspect-registered-context"=>{
+            let state:Campaign=serde_json::from_value(r.input).map_err(|_|"invalid campaign")?;
+            config.inspect_registered_context(&state)
+        },
         "orient"=>{
             let state:Campaign=serde_json::from_value(r.input).map_err(|_|"invalid campaign")?;
             Ok(json!(config.orient(&state)?))

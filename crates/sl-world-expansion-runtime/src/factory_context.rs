@@ -4,7 +4,8 @@
 //! The original workbench is retained inline for the lead; only a projection
 //! of exact refs enters the factory context. No truth/payment authority.
 use crate::factory_ports::CommandPort;
-use sensiblaw_proof_search_loop::factory_cycle::ContextSlice;
+use sensiblaw_proof_search_loop::factory_cycle::{ContextSlice,Campaign,AttemptKey,WorkProposal,Phase};
+use sensiblaw_formal_proof_bridge::FormalProofDemand;
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
@@ -200,5 +201,112 @@ mod tests {
         bad["workbench"]["signed_query_frontier"]["structural_residuals"]=json!([]);
         bad["workbench_sha256"]=json!(digest("slr.operator-family-workbench.v1",&bad["workbench"]).unwrap());
         assert!(cfg().project(&bad).is_err());
+    }
+}
+
+
+/// A protected selection of an existing source-campaign operation. This is
+/// not a new queue or a source authority; positive nominations are reopened
+/// against the actual current factory snapshot on every lead gate.
+#[derive(Debug,Clone,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisteredWorkContextConfig {
+    pub consumer_ref:String,
+    pub source_campaign_ref:String,
+    pub operation_ref:String,
+}
+
+pub(crate) struct RegisteredWorkContext {
+    pub context:ContextSlice,
+    pub eligible_residuals:BTreeSet<String>,
+    pub work:Vec<(String,String)>,
+}
+
+impl RegisteredWorkContextConfig {
+    pub(crate) fn read(&self,objective:&str,expected:Option<&Campaign>,
+        attempt:Option<(&AttemptKey,&WorkProposal)>)->Result<RegisteredWorkContext,String>{
+        if [objective,&self.consumer_ref,&self.source_campaign_ref,&self.operation_ref]
+            .iter().any(|s|s.trim().is_empty())||expected.is_some()==attempt.is_some(){
+            return Err("invalid registered context gate".into());
+        }
+        let cfg=sensiblaw_world_store::load_database_config(None).map_err(|_|"PG configuration unavailable")?;
+        let mut db=postgres::Client::connect(cfg.database_url(),postgres::NoTls).map_err(|_|"registered context DB unavailable")?;
+        let mut tx=db.transaction().map_err(|_|"registered context transaction unavailable")?;
+        tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='75000ms'")
+            .map_err(|_|"registered context transaction setup failed")?;
+        let (sequence,bytes)=sensiblaw_world_store::factory_journal::load_factory_campaign_tx(&mut tx,objective)
+            .map_err(|_|"factory snapshot unavailable")?.ok_or("factory campaign not initialized")?;
+        let state=crate::factory_runtime::decode(objective,sequence,&bytes)?;
+        if state.frontier.consumer_ref!=self.consumer_ref || state.frontier.authority!="experimental_candidate_only"{
+            return Err("registered context consumer mismatch".into());
+        }
+        if let Some(expected)=expected{
+            if expected!=&state||!matches!(&state.phase,Phase::Ready){
+                return Err("registered context orientation snapshot changed".into());
+            }
+        }
+        if let Some((key,proposal))=attempt{
+            if key.objective!=state.objective_ref||key.frontier!=state.frontier.frontier_ref||key.policy!=state.policy_ref||
+                key.context!=proposal.context.context_ref||key.action!=proposal.candidate.move_.move_ref{
+                return Err("registered context attempt mismatch".into());
+            }
+            match &state.phase{
+                Phase::Ready=>{},
+                Phase::Pending(p) if &p.key==key&&&p.proposal==proposal=>{},
+                _=>return Err("registered context requires Ready or exact Pending attempt".into()),
+            }
+        }
+        let targets=state.frontier.open_residuals().map(|r|(r.residual_ref.clone(),r.proposition_ref.clone())).collect::<Vec<_>>();
+        let rows=sensiblaw_pg_source_store::read_registered_factory_work_tx(
+            &mut tx,&self.consumer_ref,&self.source_campaign_ref,&self.operation_ref,&targets)?;
+        let projected=self.project(&state,&rows)?;
+        tx.commit().map_err(|_|"registered context snapshot commit failed")?;
+        Ok(projected)
+    }
+
+    /// The context identity binds the whole candidate frontier and the exact
+    /// selected original work refs. Ready -> exact Pending keeps this identity
+    /// only when the original frontier and work incidence are unchanged.
+    fn project(&self,state:&Campaign,rows:&[(String,FormalProofDemand)])->Result<RegisteredWorkContext,String>{
+        if state.frontier.consumer_ref!=self.consumer_ref||state.frontier.authority!="experimental_candidate_only"{
+            return Err("foreign registered context frontier".into());
+        }
+        let mut sources=BTreeSet::new();
+        let mut residuals=BTreeSet::new();
+        let mut eligible=BTreeSet::new();
+        let mut reopen=BTreeSet::new();
+        let mut work=BTreeSet::new();
+        for r in &state.frontier.residuals{
+            if r.residual_ref.trim().is_empty()||!residuals.insert(r.residual_ref.clone()){
+                return Err("ambiguous registered context residual".into());
+            }
+        }
+        for (id,d) in rows{
+            if id.len()!=64||!id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+                ||d.consumer_ref!=self.consumer_ref||!d.candidate_only||
+                d.creates_semantic_authority||d.creates_legal_authority||d.applicability_promoted||d.claim_truth_promoted||
+                !state.frontier.open_residuals().any(|r|r.residual_ref==d.residual_ref
+                    &&d.proposition_ref.as_deref()==Some(r.proposition_ref.as_str())){
+                return Err("foreign registered work projection".into());
+            }
+            if !work.insert((id.clone(),d.demand_ref.clone())){
+                return Err("duplicate registered work".into());
+            }
+            eligible.insert(d.residual_ref.clone());
+            sources.extend(d.source_revision_refs.iter().cloned());
+            reopen.insert(format!("registered-source-work:{id}"));
+            reopen.insert(d.demand_ref.clone());
+        }
+        let work:Vec<_>=work.into_iter().collect();
+        let stamp=json!({"objective_ref":state.objective_ref,"policy_ref":state.policy_ref,
+            "frontier":state.frontier,"consumer_ref":self.consumer_ref,
+            "source_campaign_ref":self.source_campaign_ref,"operation_ref":self.operation_ref,
+            "work":work});
+        let context=ContextSlice{
+            context_ref:format!("registered-work-context:{}",digest("slr.factory.registered-context.v1",&stamp)?),
+            source_refs:sources.into_iter().collect(),proof_refs:vec![],
+            retained_residual_refs:residuals.into_iter().collect(),reopening_refs:reopen.into_iter().collect(),
+        };
+        Ok(RegisteredWorkContext{context,eligible_residuals:eligible,work})
     }
 }
