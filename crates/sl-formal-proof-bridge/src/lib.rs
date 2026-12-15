@@ -748,6 +748,13 @@ pub struct RetainedProofDonor {
     pub evidence: FormalEvidenceReceiptInput,
     pub locator: RefereeReceiptLocator,
     pub scope_delta: RetainedProofScopeDelta,
+    // Same strict authenticated source row; kept private to prevent caller
+    // construction of a supposedly discovered donor. Historical only.
+    original_receipt: String,
+}
+
+impl RetainedProofDonor {
+    pub fn original_receipt(&self) -> &str { &self.original_receipt }
 }
 
 /// The page counts *examined* catalogue rows, including refusals. A cursor
@@ -833,9 +840,9 @@ pub fn discover_retained_proof_tx(
         let locator=RefereeReceiptLocator { repo:row.get(0),sha:row.get(1),
             path:row.get(2),canonical_thread_id:row.get(3) };
         match read_authenticated_referee_receipt(tx,&locator,&old,&evidence) {
-            Ok(_) => donors.push(RetainedProofDonor {
+            Ok(original_receipt) => donors.push(RetainedProofDonor {
                 scope_delta:retained_proof_scope_delta(&old,&current),
-                original_demand:old,evidence,locator,
+                original_demand:old,evidence,locator,original_receipt,
             }),
             Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt |
                 FormalProofBridgeError::Da51Mismatch) => refused.push(evidence_ref),

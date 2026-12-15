@@ -13,7 +13,8 @@ use sensiblaw_formal_proof_bridge::{
 use sensiblaw_proof_search_loop::{
     factory_cycle::{AttemptKey, Campaign, ContextSlice, EffectResult, FactoryPorts,
         Observation, OperationBinding, Phase, Prepared, ScopedCheck, WorkProposal, pending_snapshot},
-    gsd_skill::{BoundSkillAssessment, Observations, PinnedOrchestrator, SkillRoute},
+    gsd_skill::{analyse, BoundSkillAssessment, Observations, PinnedOrchestrator, SkillRoute,
+        ORIGINAL_REVISION, ORIGINAL_PATH, ORIGINAL_SHA256},
 };
 use postgres::{Client, NoTls};
 use sensiblaw_world_store::factory_journal::load_factory_campaign_tx;
@@ -242,6 +243,52 @@ impl GsdQualificationConfig {
     }
 }
 
+/// Project only the old exact independently issued GSD binding. It is
+/// historical procedural knowledge, NOT proof that a current invocation is
+/// applicable, that its bytes are locally available, or that an action succeeded.
+fn historical_procedure(raw:&Value)->Option<Value>{
+    let b=raw.get("slr_gsd_skill_binding")?;
+    if b["schema"]!=BINDING_SCHEMA || !binding_matches(raw,b) ||
+        b["orchestrator_revision"]!=ORIGINAL_REVISION ||
+        b["orchestrator_path"]!=ORIGINAL_PATH ||
+        b["orchestrator_sha256"]!=ORIGINAL_SHA256 {
+        return None;
+    }
+    let observations:Observations=serde_json::from_value(b.get("observations")?.clone()).ok()?;
+    let SkillRoute::Candidate(companion)=analyse(&observations).route else{return None};
+    if b["companion"]!=companion.name(){return None;}
+    let artifact=b.get("procedure_artifact_ref")?.as_str()?;
+    let digest=artifact.strip_prefix("sha256:")?;
+    if digest.len()!=64 || !digest.bytes().all(|x|x.is_ascii_digit()||(b'a'..=b'f').contains(&x)){
+        return None;
+    }
+    let revision=b.get("procedure_revision_ref")?.as_str()?;
+    if !nonempty(revision){return None;}
+    let proposal:WorkProposal=serde_json::from_value(b.get("proposal")?.clone()).ok()?;
+    if proposal.input_artifact_ref!=artifact ||
+        proposal.candidate.move_.source_ref.as_deref()!=Some(revision) ||
+        proposal.candidate.move_.provider_operation_ref!=format!("gsd:{}",companion.name()) ||
+        !proposal.candidate.move_.admissible ||
+        proposal.candidate.target_residual_refs.as_slice()!=[b["residual_ref"].as_str()?.to_owned()] ||
+        proposal.scope_ref!=b["proposal"]["scope_ref"].as_str()? ||
+        proposal.context.context_ref!=b["context_ref"].as_str()? ||
+        !has_ref(&proposal.context.source_refs,revision) ||
+        !has_ref(&proposal.context.source_refs,ORIGINAL_REVISION) ||
+        !has_ref(&proposal.context.source_refs,b["project_revision_ref"].as_str()?) ||
+        !has_ref(&proposal.context.retained_residual_refs,b["residual_ref"].as_str()?) ||
+        proposal.context.proof_refs.as_slice()!=[b["evidence_ref"].as_str()?.to_owned()] {
+        return None;
+    }
+    Some(json!({"companion":companion.name(),"procedure_revision_ref":revision,
+        "procedure_artifact_ref":artifact,"orchestrator_revision":ORIGINAL_REVISION,
+        "orchestrator_path":ORIGINAL_PATH,"orchestrator_sha256":ORIGINAL_SHA256,
+        "original_observations":observations,"original_context_ref":b["context_ref"],
+        "original_project_revision_ref":b["project_revision_ref"],
+        "original_policy_ref":b["policy_ref"],"original_scope_ref":proposal.scope_ref,
+        "historical_binding_present":true,"current_applicability_paid":false,
+        "execution_outcome_paid":false}))
+}
+
 /// Exact bounded catalogue projection for the existing lead/operator. It
 /// carries the original artifact and inverse references, not a new proof ref
 /// or a dispatch credential. A matching digest is only a discovery key.
@@ -252,6 +299,8 @@ pub fn retained_proof_page_json(page:&RetainedProofPage)->Value {
         let e=&donor.evidence;
         let l=&donor.locator;
         let delta=&donor.scope_delta;
+        let procedure=serde_json::from_str::<Value>(donor.original_receipt())
+            .ok().and_then(|raw|historical_procedure(&raw));
         json!({
             "original_demand_ref":old.demand_ref,"original_consumer_ref":old.consumer_ref,
             "original_obligation_ref":old.obligation_ref,"original_residual_ref":old.residual_ref,
@@ -264,6 +313,7 @@ pub fn retained_proof_page_json(page:&RetainedProofPage)->Value {
             "referee_locator":{"repo":l.repo,"sha":l.sha,"path":l.path,
                 "canonical_thread_id":l.canonical_thread_id},
             "historical_receipt_authenticated":true,
+            "retained_procedure":procedure,
             "scope_delta":{"changed_fields":delta.changed_fields,
                 "added_source_revisions":delta.added_source_revisions,
                 "removed_source_revisions":delta.removed_source_revisions,
@@ -321,6 +371,20 @@ impl GsdQualificationConfig {
             return Err("retained discovery current consumer mismatch".into());
         }
         let mut out=retained_proof_page_json(&page);
+        // Reading the local original/procedure bytes is not an observation
+        // authority. This comparison only identifies a matching artifact
+        // candidate for the independent current-consumer reviewer.
+        let input=self.candidate(state)?;
+        if let Some(rows)=out["donors"].as_array_mut(){
+            for donor in rows {
+                let same=input.as_ref().is_some_and(|i|
+                    donor["retained_procedure"]["procedure_artifact_ref"].as_str()==Some(i.artifact_ref.as_str()) &&
+                    donor["retained_procedure"]["procedure_revision_ref"].as_str()==Some(self.procedure_revision_ref.as_str()) &&
+                    donor["retained_procedure"]["companion"].as_str()==Some(i.companion));
+                donor["matches_configured_procedure_candidate"]=json!(same);
+            }
+        }
+        out["current_route_unique_candidate"]=json!(input.is_some());
         out["objective_ref"]=json!(state.objective_ref);
         out["frontier_ref"]=json!(state.frontier.frontier_ref);
         out["policy_ref"]=json!(state.policy_ref);
@@ -413,6 +477,13 @@ impl<P:FactoryPorts> FactoryPorts for GsdQualifiedPorts<P>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn historical_procedure_never_invented_from_premise_only(){
+        assert!(historical_procedure(&json!({"slr_premise_binding":{"evidence_ref":"e"}})).is_none());
+        assert!(historical_procedure(&json!({"slr_gsd_skill_binding":{"schema":BINDING_SCHEMA}})).is_none());
+        assert!(historical_procedure(&json!(null)).is_none());
+    }
+
     #[test]
     fn exact_referee_extension_rejects_missing_or_changed_scope(){
         let expected=json!({"schema":BINDING_SCHEMA,"consumer_ref":"a","observations":[true,null],
