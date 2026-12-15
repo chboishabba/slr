@@ -87,8 +87,87 @@ fn print_json<T:Serialize>(value:&T)->Result<(),String>{
     progress.finish("complete","JSON flushed; stdout format unchanged");
     Ok(())
 }
+/// Read the original prepared train stream by its exact byte identity.
+/// Only the declared prefix supplies target observations; later rows are
+/// hashed, not fit. The reviewed context adapter still owns the independent
+/// source alignment and authentication (this is not a semantic proof).
+fn observed_future_support_panel(path:&str,expected:&str,prefix:usize,horizon:usize,budget:usize,mandatory:u16)
+    ->Result<serde_json::Value,String>{
+    use std::{collections::BTreeSet,io::{BufRead,BufReader,Read}};
+    use sha2::{Digest,Sha256};
+    use sensiblaw_core::shared_incidence::SharedIncidence;
+    if expected.len()!=64||!expected.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))||
+        prefix==0||prefix>4096||horizon==0||horizon>64||budget==0||budget>13{
+        return Err("future support fit bounds".into())
+    }
+    let file=std::fs::File::open(path).map_err(|e|e.to_string())?;
+    if file.metadata().map_err(|e|e.to_string())?.len()>512*1024*1024{
+        return Err("future support source byte bound".into())
+    }
+    let mut input=BufReader::new(file);let mut hash=Sha256::new();let mut line=Vec::new();
+    let read_line=|input:&mut BufReader<std::fs::File>,line:&mut Vec<u8>,hash:&mut Sha256|->Result<bool,String>{
+        line.clear();
+        let n=(&mut *input).take(16385).read_until(b'\n',line).map_err(|e|e.to_string())?;
+        if n==0{return Ok(false)}
+        if n>16384||line.last()!=Some(&b'\n'){return Err("future support row bound".into())}
+        hash.update(&*line);Ok(true)
+    };
+    if !read_line(&mut input,&mut line,&mut hash)?{return Err("missing original source header".into())}
+    let header=std::str::from_utf8(&line).map_err(|e|e.to_string())?.split_whitespace().collect::<Vec<_>>();
+    let parse=|s:&str|s.parse::<usize>().map_err(|e|e.to_string());
+    if header.len()!=4||header[0]!="X369PARALLEL2"{return Err("original transported source required".into())}
+    let vocab=parse(header[1])?;let width=parse(header[2])?;let windows=parse(header[3])?;
+    if !(2..=65536).contains(&vocab)||width<66||width>2048||windows<prefix||windows>1_000_000{
+        return Err("future support original source extent".into())
+    }
+    let mut rows=Vec::new();let mut variation=[0u8;13];
+    for i in 0..windows{
+        if !read_line(&mut input,&mut line,&mut hash)?{return Err("missing original source row".into())}
+        if i>=prefix{continue}
+        let values=std::str::from_utf8(&line).map_err(|e|e.to_string())?.split_whitespace()
+            .map(|s|s.parse::<i32>().map_err(|e|e.to_string())).collect::<Result<Vec<_>,_>>()?;
+        let k=values.first().copied().ok_or("missing original episode")?;
+        if !(1..=64).contains(&k)||values.len()!=1+67*k as usize{return Err("original episode extent".into())}
+        let mut previous=None;
+        for (step,word) in values[1..].chunks_exact(67).enumerate(){
+            if word[..2].iter().any(|&t|t<0||t as usize>=vocab)||previous.is_some_and(|v|v!=word[0]){
+                return Err("original episode causal token seam".into())
+            }
+            previous=Some(word[1]);let mut coords=BTreeSet::new();
+            for (axis,a) in word[2..].chunks_exact(5).enumerate(){
+                let [s,present,p,n,auth]=[a[0],a[1],a[2],a[3],a[4]];
+                if [present,p,n,auth].iter().any(|&x|x!=0&&x!=1)||s!=p-n||
+                    (present==0&&(p!=0||n!=0||auth!=0)){return Err("original support trit contract".into())}
+                let code=if present==0{0}else{1+4*auth+2*p+n};
+                coords.insert((axis,code));
+                if step>=horizon&&present==1&&auth==1{variation[axis]|=1<<(2*p+n);}
+            }
+            if step>=horizon{rows.push(((i,step),coords));}
+        }
+    }
+    if read_line(&mut input,&mut line,&mut hash)?{return Err("trailing original source rows".into())}
+    let digest=format!("{:x}",hash.finalize());
+    if digest!=expected{return Err("original train stream digest mismatch".into())}
+    let varying=variation.iter().enumerate().fold(0u16,|m,(i,v)|if v.count_ones()>1{m|(1<<i)}else{m});
+    let count=rows.len();
+    let incidence=SharedIncidence::from_rows(rows).ok_or("duplicate original train occurrence")?;
+    let selected=incidence.minimum_observed_target_panel(13,|c|Some(c.0),mandatory,varying,budget,2_000_000)
+        .map_err(str::to_string)?;
+    let p=selected.ok_or("no consumer-sufficient target panel within budget")?;
+    Ok(serde_json::json!({"schema":"slr.observed-future-support-panel.v1",
+        "source_sha256":digest,"fit_prefix":prefix,"horizon":horizon,"group_budget":budget,
+        "mandatory_mask":mandatory,"varying_authenticated_mask":varying,"selected_mask":p.mask,
+        "target_occurrences":count,"distinct_rows":p.distinct_rows,"difference_masks":p.difference_masks,
+        "checked_pairs":p.checked_pairs,"train_only":true,"observed_consumer_sufficient":true,
+        "independent_causal_alignment_proved":false,"universal_noncollapse_proved":false}))
+}
 pub fn run(args:&[String])->Result<(),String>{
     match args {
+        [mode,path,expected,prefix,horizon,budget,mandatory] if mode=="future-support-panel"=>{
+            let parse=|s:&str|s.parse::<usize>().map_err(|e|e.to_string());
+            print_json(&observed_future_support_panel(path,expected,parse(prefix)?,parse(horizon)?,
+                parse(budget)?,mandatory.parse::<u16>().map_err(|e|e.to_string())?)?)
+        }
         [mode,total,baseline,previous,current,elapsed] if mode=="checkpoint-progress"=>{
             let parse=|s:&str|s.parse::<usize>().map_err(|e|e.to_string());
             let (total,baseline,previous,current)=(parse(total)?,parse(baseline)?,parse(previous)?,parse(current)?);
