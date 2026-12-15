@@ -758,6 +758,27 @@ pub fn discover_authenticated_formal_evidence_tx(
     discover_authenticated_formal_evidence_selected_tx(tx,demand_ref,None,false)
 }
 
+/// Current independent issuance may precede bridge admission. Return the exact
+/// authenticated original row, without inserting a payment or authorizing a move.
+pub fn discover_authenticated_formal_evidence_tx_with_receipt(
+    tx:&mut Transaction<'_>, demand_ref:&str,
+)->Result<Option<(FormalEvidenceReceiptInput,RefereeReceiptLocator,String)>,FormalProofBridgeError>{
+    discover_authenticated_formal_evidence_selected_tx_with_receipt(tx,demand_ref,None,true)
+}
+
+/// Existence is not authentication. A partial persisted pair is a conflict,
+/// never an excuse to replace it with a different candidate receipt.
+pub fn persisted_formal_evidence_pair_exists_tx(
+    tx:&mut Transaction<'_>, evidence_ref:&str,
+)->Result<bool,FormalProofBridgeError>{
+    require_non_empty("evidence_ref",evidence_ref)?;
+    let row=tx.query_one("SELECT EXISTS(SELECT 1 FROM formal_bridge.evidence WHERE evidence_ref=$1),
+        EXISTS(SELECT 1 FROM formal_bridge.payment WHERE evidence_ref=$1)",&[&evidence_ref])?;
+    let (evidence,payment):(bool,bool)=(row.get(0),row.get(1));
+    if evidence!=payment{return Err(FormalProofBridgeError::ExistingRowConflict);}
+    Ok(evidence)
+}
+
 /// Discover an independently issued application digest for an exact current
 /// candidate/readset. Discovery is not payment: the caller must invoke the
 /// selected authenticated receiver and verify the complete product binding
@@ -793,6 +814,14 @@ pub fn discover_authenticated_formal_evidence_selected_tx(
     tx:&mut Transaction<'_>,demand_ref:&str,
     product:Option<(&str,&str,&str,&str)>,legacy_only:bool,
 )->Result<Option<(FormalEvidenceReceiptInput,RefereeReceiptLocator)>,FormalProofBridgeError>{
+    Ok(discover_authenticated_formal_evidence_selected_tx_with_receipt(tx,demand_ref,product,legacy_only)?
+        .map(|(evidence,locator,_)|(evidence,locator)))
+}
+
+fn discover_authenticated_formal_evidence_selected_tx_with_receipt(
+    tx:&mut Transaction<'_>,demand_ref:&str,
+    product:Option<(&str,&str,&str,&str)>,legacy_only:bool,
+)->Result<Option<(FormalEvidenceReceiptInput,RefereeReceiptLocator,String)>,FormalProofBridgeError>{
     let isolation:String=tx.query_one("SHOW transaction_isolation",&[])?.get(0);
     if isolation!="serializable"{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
     if legacy_only&&product.is_some(){return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
@@ -851,8 +880,8 @@ pub fn discover_authenticated_formal_evidence_selected_tx(
     // Contains is merely the indexed nomination. Exact full binding,
     // immutable source and checker handoff, and privilege checks remain
     // the original authority. No weaker discovery-only payment exists.
-    read_selected_referee_receipt(tx,&locator,&demand,&evidence,product)?;
-    Ok(Some((evidence,locator)))
+    let raw=read_selected_referee_receipt(tx,&locator,&demand,&evidence,product)?;
+    Ok(Some((evidence,locator,raw)))
 }
 
 /// Strict production entrypoint. An independently issued exact demand
@@ -936,14 +965,35 @@ fn persist_formal_evidence_inner(database_url: &str, evidence: &FormalEvidenceRe
     // Explicit install_schema owns schema setup for the strict runtime
     // role; do not require DDL rights on each authenticated payment.
     if locator.is_none() { tx.batch_execute(FORMAL_PROOF_BRIDGE_SQL)?; }
-    let demand = load_demand_tx(&mut tx, &evidence.demand_ref)?;
+    let payment=persist_formal_evidence_on_tx(&mut tx,evidence,locator)?;
+    tx.commit()?;
+    Ok(payment)
+}
+
+/// Existing payment owner, now callable by a domain that must atomically
+/// check the current campaign and independently issued extension first.
+/// No schema installation or authority inference occurs in this transaction.
+pub fn persist_authenticated_formal_evidence_tx(
+    tx:&mut Transaction<'_>, evidence:&FormalEvidenceReceiptInput, locator:&RefereeReceiptLocator,
+)->Result<AuthenticatedFormalEvidencePayment,FormalProofBridgeError>{
+    let isolation:String=tx.query_one("SHOW transaction_isolation",&[])?.get(0);
+    if isolation!="serializable"{return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);}
+    let payment=persist_formal_evidence_on_tx(tx,evidence,Some(locator))?;
+    Ok(AuthenticatedFormalEvidencePayment{payment,locator:locator.clone()})
+}
+
+fn persist_formal_evidence_on_tx(
+    tx:&mut Transaction<'_>, evidence:&FormalEvidenceReceiptInput, locator:Option<&RefereeReceiptLocator>,
+)->Result<FormalEvidencePayment,FormalProofBridgeError>{
+    evidence.validate()?;
+    let demand = load_demand_tx(tx, &evidence.demand_ref)?;
     if !premise_route_admissible(&demand, false) {
         return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);
     }
     let payment = validate_formal_evidence_payment(&demand, evidence)?;
     if let Some(locator) = locator {
-        require_existing_inputs(&mut tx, &demand)?;
-        read_authenticated_referee_receipt(&mut tx, locator, &demand, evidence)?;
+        require_existing_inputs(tx, &demand)?;
+        read_authenticated_referee_receipt(tx, locator, &demand, evidence)?;
     }
     tx.execute(
         r#"INSERT INTO formal_bridge.evidence
@@ -952,7 +1002,7 @@ fn persist_formal_evidence_inner(database_url: &str, evidence: &FormalEvidenceRe
         ON CONFLICT (evidence_ref) DO NOTHING"#,
         &[&evidence.evidence_ref,&evidence.demand_ref,&evidence.obligation_ref,&evidence.da51_address,&evidence.producer,&evidence.artifact_ref,&evidence.artifact_digest,&evidence.statement_digest,&evidence.checker,&evidence.checker_revision,&evidence.source_revision,&evidence.result_kind,&evidence.certification_state,&evidence.dependencies],
     )?;
-    let loaded_evidence = load_evidence_tx(&mut tx, &evidence.evidence_ref)?;
+    let loaded_evidence = load_evidence_tx(tx, &evidence.evidence_ref)?;
     if !evidence_replay_matches(&loaded_evidence, evidence) {
         return Err(FormalProofBridgeError::ExistingRowConflict);
     }
@@ -960,11 +1010,10 @@ fn persist_formal_evidence_inner(database_url: &str, evidence: &FormalEvidenceRe
         "INSERT INTO formal_bridge.payment (evidence_ref,demand_ref,obligation_ref,statement_digest,reopen_refs,formal_premise_paid,creates_legal_authority,applicability_promoted,claim_truth_promoted) VALUES ($1,$2,$3,$4,$5,TRUE,FALSE,FALSE,FALSE) ON CONFLICT (evidence_ref) DO NOTHING",
         &[&payment.evidence_ref,&payment.demand_ref,&payment.obligation_ref,&payment.statement_digest,&payment.reopen_refs],
     )?;
-    let loaded_payment = load_payment_tx(&mut tx, &payment.evidence_ref)?;
+    let loaded_payment = load_payment_tx(tx, &payment.evidence_ref)?;
     if !payment_replay_matches(&loaded_payment, &payment) {
         return Err(FormalProofBridgeError::ExistingRowConflict);
     }
-    tx.commit()?;
     Ok(payment)
 }
 
