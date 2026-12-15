@@ -169,6 +169,20 @@ pub struct ConsumerFibreKey {
     pub policy_ref: String,
 }
 
+/// One explicitly selected consumer/query/policy fibre. Demand identity
+/// remains part of each original edge and is not deduplicated across it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsumerFibreScope {
+    pub consumer_ref:String,
+    pub query_ref:String,
+    pub policy_ref:String,
+}
+impl ConsumerFibreScope {
+    pub fn contains(&self,key:&ConsumerFibreKey)->bool{
+        key.consumer_ref==self.consumer_ref && key.query_ref==self.query_ref && key.policy_ref==self.policy_ref
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReverseDependency {
     pub source: SourceCoordinate,
@@ -234,6 +248,22 @@ impl SparseDependencyIndex {
         }
         index
     }
+    /// Scope both directions before constructing the index. A foreign
+    /// consumer's output edge must not bridge two local source coordinates.
+    /// The caller still owns authentication, source completeness and durable
+    /// registration of the explicit typed input/output incidence.
+    pub fn new_scoped(scope:&ConsumerFibreScope,dependencies:&[ReverseDependency],
+        outputs:&[ConsumerOutputDependency])->Self{
+        let mut index=Self::default();
+        for d in dependencies.iter().filter(|d|scope.contains(&d.consumer)){
+            index.reverse.entry(d.source.clone()).or_default().insert(WakeRequest{
+                consumer:d.consumer.clone(),minimum_horizon:d.minimum_horizon});
+        }
+        for o in outputs.iter().filter(|o|scope.contains(&o.consumer)){
+            index.outputs.entry(o.consumer.clone()).or_default().insert(o.output.clone());
+        }
+        index
+    }
     /// Bounds are explicit; a partial traversal is never returned as complete.
     pub fn affected_closure(&self,changed:&[SourceCoordinate],max_incidence:usize)
         ->Result<AffectedClosure,&'static str>{
@@ -265,6 +295,26 @@ impl SparseDependencyIndex {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn scoped_transitive_wake_filters_foreign_bridge_before_traversal(){
+    let scope=ConsumerFibreScope{consumer_ref:"c".into(),query_ref:"q".into(),policy_ref:"p".into()};
+    let c=|s:&str|ConsumerFibreKey{demand_ref:s.into(),consumer_ref:"c".into(),query_ref:"q".into(),policy_ref:"p".into()};
+    let x=|s:&str|SourceCoordinate{kind:SourceCoordinateKind::Evidence,stable_ref:s.into()};
+    let a=c("a");let b=c("b");let unrelated=c("unrelated");
+    let mut foreign=c("foreign");foreign.policy_ref="other".into();
+    let edge=|src:&str,consumer:&ConsumerFibreKey,horizon|ReverseDependency{source:x(src),
+        consumer:consumer.clone(),minimum_horizon:horizon};
+    let output=|consumer:&ConsumerFibreKey,src:&str|ConsumerOutputDependency{consumer:consumer.clone(),output:x(src)};
+    let edges=vec![edge("seed",&a,3),edge("a",&b,6),edge("b",&a,9),
+        edge("seed",&foreign,3),edge("foreign-output",&unrelated,3)];
+    let outputs=vec![output(&a,"a"),output(&b,"b"),output(&foreign,"foreign-output")];
+    let result=SparseDependencyIndex::new_scoped(&scope,&edges,&outputs).affected_closure(&[x("seed")],10).unwrap();
+    assert_eq!(result.coordinates,BTreeSet::from([x("seed"),x("a"),x("b")]));
+    assert_eq!(result.wakes.len(),3);
+    assert!(!result.wakes.iter().any(|w|w.consumer==foreign||w.consumer==unrelated));
+    assert!(SparseDependencyIndex::new_scoped(&scope,&edges,&outputs).affected_closure(&[x("seed")],2).is_err());
+}
 #[cfg(test)]
 #[test]
 fn transitive_sparse_wake_retains_scope_cycles_and_bounds(){
