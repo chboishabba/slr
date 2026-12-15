@@ -415,6 +415,13 @@ impl FuturePairCut {
         Ok(out)
     }
 }
+/// One forward/backward word on the same immutable source generation.
+#[derive(Debug,Clone,PartialEq)]
+pub struct FuturePairReplay {
+    pub cut:FuturePairCut,
+    pub forward:Vec<(usize,Vec<f64>)>,
+    pub backward:Vec<(usize,Vec<f64>)>,
+}
 impl OwnedSnapshot {
     /// Read exact owned covector support (both signs, every block), then
     /// pull demanded pairs back under each original destination-to-source
@@ -448,24 +455,45 @@ impl OwnedSnapshot {
         Ok(Some(cut))
     }
 
-    /// Materialize only acquired logical state pairs from the original owner,
-    /// preserving signs including signed zero. No other coefficient reads.
-    /// Recompute acquisition against the current covector and actors so a
-    /// caller cannot forge a cut or reuse a cut across changed requirements.
-    pub fn open_future_pairs(&self,current:&Generation,actors:&[PairActor],
-        pair_budget:u8)->R<Option<(FuturePairCut,Vec<(usize,Vec<f64>)>)>>{
-        let Some(cut)=self.future_pair_cut(current,actors,pair_budget)? else{return Ok(None)};
+    fn future_packets(mask:u8,view:PairActor,field:&[Arc<Vec<f64>>;4])->Vec<(usize,Vec<f64>)>{
         let mut out=Vec::new();
         for p in 0..4{
-            if cut.retained_mask&(1<<p)==0{continue}
-            let q=self.view.canonical_sector(p);
-            let a=self.view.0[2*p];let b=self.view.0[2*p+1];
-            let values=self.x[q].chunks_exact(2).flat_map(|v|
+            if mask&(1<<p)==0{continue}
+            let q=view.canonical_sector(p);
+            let a=view.0[2*p];let b=view.0[2*p+1];
+            let values=field[q].chunks_exact(2).flat_map(|v|
                 [PairActor::sign(v[(a&1) as usize],a),
                  PairActor::sign(v[(b&1) as usize],b)]).collect();
             out.push((p,values));
         }
-        Ok(Some((cut,out)))
+        out
+    }
+    /// Materialize only acquired logical state pairs from the original owner,
+    /// preserving signs including signed zero. No other state reads.
+    /// Recompute acquisition against current covector and actors.
+    pub fn open_future_pairs(&self,current:&Generation,actors:&[PairActor],
+        pair_budget:u8)->R<Option<(FuturePairCut,Vec<(usize,Vec<f64>)>)>>{
+        let Some(cut)=self.future_pair_cut(current,actors,pair_budget)? else{return Ok(None)};
+        let packets=Self::future_packets(cut.retained_mask,self.view,&self.x);
+        Ok(Some((cut,packets)))
+    }
+
+    /// Actual fixed-chart state action, NOT simultaneous state/covector
+    /// view transport. The word indexes the admitted action inventory.
+    /// Produce final state packets and the terminal consumer pulled back
+    /// to the initial state. Signed orthogonal actors give exact adjoints;
+    /// no scalar accumulation, rounding or model-gradient claim.
+    pub fn replay_future_word(&self,current:&Generation,actors:&[PairActor],
+        word:&[usize],pair_budget:u8)->R<Option<FuturePairReplay>>{
+        if word.len()>65536{return Err("future word budget")}
+        let mut total=PairActor::IDENTITY;
+        for &i in word{
+            total=total.then(*actors.get(i).ok_or("unknown future action")?);
+        }
+        let Some(cut)=self.future_pair_cut(current,actors,pair_budget)? else{return Ok(None)};
+        let forward=Self::future_packets(cut.retained_mask,self.view.then(total),&self.x);
+        let backward=Self::future_packets(cut.retained_mask,self.view.then(total.inverse()),&self.w);
+        Ok(Some(FuturePairReplay{cut,forward,backward}))
     }
 }
 
@@ -506,4 +534,19 @@ mod future_pair_tests {
             }
         }
     }
+    #[test]
+    fn fixed_consumer_word_replays_adjoint_not_view_transport(){
+        let g=Generation{source:[1;32],chart:[2;32],state:0,covector:0};
+        let o=OwnedSnapshot::issue(g.clone(),vec![1.,2.,3.,4.,5.,6.,7.,8.],
+            vec![0.,0.,0.,0.,2.,-3.,0.,0.]).unwrap();
+        let a=PairActor::new([12,5,2,3,0,1,6,7]).unwrap();
+        let r=o.replay_future_word(&g,&[a],&[0],2).unwrap().unwrap();
+        assert_eq!(r.forward,vec![(0,vec![-5.,6.]),(2,vec![1.,2.])]);
+        assert_eq!(r.backward,vec![(0,vec![2.,-3.]),(2,vec![-0.,0.])]);
+        assert_eq!(r.forward[1].1[0]*2.-r.forward[1].1[1]*3.,
+            1.*r.backward[0].1[0]+2.*r.backward[0].1[1]);
+        assert!(o.replay_future_word(&g,&[a],&[1],2).is_err());
+        assert!(o.replay_future_word(&g,&[a],&[0],1).unwrap().is_none());
+    }
+
 }
