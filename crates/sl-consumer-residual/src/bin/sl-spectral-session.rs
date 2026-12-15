@@ -86,6 +86,32 @@ fn run_owned(input:&mut impl BufRead,out:&mut impl Write,n:usize,g:Generation)->
             let mask=dirty.iter().enumerate().fold(0u8,|m,(i,b)|if *b{m|(1u8<<i)}else{m});
             owner=successor;output(out,&format!("REPLACED_OWNED {mask}"))?;continue
         }
+        if op=="FUTURE_OWNED"{
+            let now=generation(&mut s)?;
+            let budget:u8=field(&mut s)?.parse().map_err(|_|"pair budget")?;
+            let count:usize=field(&mut s)?.parse().map_err(|_|"actor count")?;
+            if count>256{return Err("actor budget".into())}
+            let mut actors=Vec::with_capacity(count);
+            for _ in 0..count{
+                let mut lanes=[0u8;8];
+                for lane in &mut lanes{*lane=field(&mut s)?.parse().map_err(|_|"actor lane")?;}
+                actors.push(PairActor::new(lanes).map_err(str::to_string)?);
+            }
+            exact_end(&mut s)?;
+            match owner.open_future_pairs(&now,&actors,budget).map_err(str::to_string)?{
+                None=>output(out,"REFUSE_FUTURE")?,
+                Some((cut,packets))=>{
+                    output(out,&format!("FUTURE {} {} {} {}",cut.mandatory_mask,
+                        cut.retained_mask,cut.backward_rounds,packets.len()))?;
+                    for (p,values) in packets{
+                        let mut row=format!("PAIR {p}");
+                        for x in values{row.push_str(&format!(" {:016x}",x.to_bits()));}
+                        output(out,&row)?;
+                    }
+                }
+            }
+            continue
+        }
         if op!="QUERY_OWNED"{return Err("invalid owned command".into())}
         let now=generation(&mut s)?;let tolerance=float(field(&mut s)?)?;
         exact_end(&mut s)?;
