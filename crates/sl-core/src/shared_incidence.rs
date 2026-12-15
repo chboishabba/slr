@@ -480,3 +480,78 @@ mod affected_closure_tests {
         assert!(try_affected_closure::<_,()>(roots,2,1,|_,_|Err("held posting".into())).is_err());
     }
 }
+
+
+/// Minimum group observer for the complete *observed* target incidence.
+/// One group is an original signed support axis (including its residual
+/// and availability), not an arbitrary individual bit. Distinct original
+/// target rows must have distinct selected rows. Only the caller's admitted
+/// train occurrence universe is used; no universal or heldout sufficiency.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct ObservedTargetPanel{
+    pub mask:u16,
+    pub distinct_rows:usize,
+    pub difference_masks:usize,
+    pub checked_pairs:usize,
+}
+impl<O:Ord+Clone,C:Ord+Clone> SharedIncidence<O,C>{
+    pub fn minimum_observed_target_panel(&self,groups:usize,
+        mut group:impl FnMut(&C)->Option<usize>,mandatory:u16,
+        varying_authenticated:u16,max_groups:usize,max_pairs:usize)
+        ->Result<Option<ObservedTargetPanel>,&'static str>{
+        if groups==0||groups>13||max_groups==0||max_groups>groups{return Err("target panel budget")}
+        let size=1usize<<groups;let all=(size-1) as u16;
+        if mandatory&!all!=0||varying_authenticated&!all!=0||varying_authenticated==0{
+            return Err("target panel required variation")
+        }
+        // Compress equal ORIGINAL rows first, then compare grouped
+        // symmetric differences. All occurrence rows remain in self.
+        let mut coordinates=BTreeMap::new();
+        for c in self.coordinates.keys(){
+            let g=group(c).ok_or("unowned target coordinate")?;
+            if g>=groups{return Err("target coordinate group")}
+            coordinates.insert(c.clone(),g);
+        }
+        let rows=self.rows.values().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+        if rows.len()<2{return Err("collapsed target incidence")}
+        let pairs=rows.len().checked_mul(rows.len()-1).ok_or("target pair overflow")?/2;
+        if pairs>max_pairs{return Err("target pair budget")}
+        let mut conflicts=vec![false;size];
+        for i in 0..rows.len(){for j in i+1..rows.len(){
+            let mut diff=0usize;
+            for c in rows[i].symmetric_difference(rows[j]){diff|=1usize<<coordinates[c];}
+            if diff==0{return Err("distinct target rows lost group support")}
+            conflicts[diff]=true;
+        }}
+        let difference_masks=conflicts.iter().filter(|&&v|v).count();
+        // Boolean subset transform: bad[complement(mask)] says that
+        // some original distinct pair is invisible to this proposal.
+        for bit in 0..groups{for m in 0..size{if m&(1<<bit)!=0{
+            conflicts[m]|=conflicts[m^(1<<bit)];
+        }}}
+        let best=(1..size).map(|m|m as u16).filter(|&m|
+            m&mandatory==mandatory&&m&varying_authenticated!=0&&m.count_ones() as usize<=max_groups&&
+            !conflicts[(all^m) as usize]).min_by_key(|&m|(m.count_ones(),m));
+        Ok(best.map(|mask|ObservedTargetPanel{mask,distinct_rows:rows.len(),
+            difference_masks,checked_pairs:pairs}))
+    }
+}
+
+#[cfg(test)]
+mod observed_target_panel_tests{
+    use super::*;
+    #[test]
+    fn exact_group_selection_preserves_observed_complete_rows(){
+        let i=SharedIncidence::from_rows([
+            (0,BTreeSet::from([(0,1),(1,1),(2,0)])),
+            (1,BTreeSet::from([(0,2),(1,2),(2,0)])),
+            (2,BTreeSet::from([(0,1),(1,1),(2,1)])),
+            (3,BTreeSet::from([(0,2),(1,2),(2,1)])),
+        ]).unwrap();
+        let p=i.minimum_observed_target_panel(3,|c|Some(c.0),0,3,2,6).unwrap().unwrap();
+        assert_eq!(p.mask,5);assert_eq!(p.distinct_rows,4);
+        assert!(i.minimum_observed_target_panel(3,|c|Some(c.0),0,3,1,6).unwrap().is_none());
+        assert!(i.minimum_observed_target_panel(3,|c|Some(c.0),0,3,3,5).is_err());
+        assert_eq!(i.minimum_observed_target_panel(3,|c|Some(c.0),2,3,2,6).unwrap().unwrap().mask,6);
+    }
+}
