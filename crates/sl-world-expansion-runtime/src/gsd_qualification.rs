@@ -28,7 +28,7 @@ use std::{fs::File, io::Read, path::{Path, PathBuf}};
 const MAX_SKILL_BYTES: u64 = 1024 * 1024;
 const BINDING_SCHEMA: &str = "slr-gsd-skill-current-consumer-v1";
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RefereeLocatorConfig {
     pub repo: String,
@@ -61,9 +61,15 @@ pub struct GsdQualificationConfig {
     pub procedure_revision_ref: String,
     pub demand_ref: String,
     pub obligation_ref: String,
+    #[serde(default)]
     pub evidence_ref: String,
     pub statement_digest: String,
+    #[serde(default)]
     pub locator: RefereeLocatorConfig,
+    /// Explicit protected opt-in: discover the unique independently issued
+    /// current demand receipt; never query another consumer or historical row.
+    #[serde(default)]
+    pub discover_current_issuance: bool,
 }
 
 fn nonempty(s:&str)->bool { !s.trim().is_empty() }
@@ -80,6 +86,13 @@ fn read_source(path:&Path)->Result<Vec<u8>,String>{
 }
 
 fn has_ref(refs:&[String],v:&str)->bool { refs.iter().any(|r|r==v) }
+
+fn locator_empty(l:&RefereeLocatorConfig)->bool{
+    [&l.repo,&l.sha,&l.path,&l.canonical_thread_id].iter().all(|s|s.is_empty())
+}
+fn locator_complete(l:&RefereeLocatorConfig)->bool{
+    [&l.repo,&l.sha,&l.path,&l.canonical_thread_id].iter().all(|s|nonempty(s))
+}
 
 fn payment_matches(payment:&FormalEvidencePayment, cfg:&GsdQualificationConfig)->bool{
     payment.demand_ref==cfg.demand_ref && payment.obligation_ref==cfg.obligation_ref
@@ -129,8 +142,11 @@ impl GsdQualificationConfig {
             || state.frontier.authority!="experimental_candidate_only"
             || [&self.objective_ref,&self.residual_ref,&self.project_revision_ref,&self.context_ref,
                 &self.scope_ref,&self.move_ref,&self.procedure_revision_ref,&self.demand_ref,
-                &self.obligation_ref,&self.evidence_ref,&self.statement_digest,&state.policy_ref]
-                .iter().any(|s|!nonempty(s)){
+                &self.obligation_ref,&self.statement_digest,&state.policy_ref]
+                .iter().any(|s|!nonempty(s))
+            || if self.discover_current_issuance {
+                !self.evidence_ref.is_empty() || !locator_empty(&self.locator)
+            } else { !nonempty(&self.evidence_ref) || !locator_complete(&self.locator) } {
             return Err("foreign or invalid GSD qualification scope".into());
         }
         // A closed/non-open target is not a reason to launch a new procedure.
@@ -158,6 +174,7 @@ impl GsdQualificationConfig {
 
     fn exact_binding(&self,state:&Campaign,input:&CandidateInput,proposal:&WorkProposal)
         ->Result<(WorkProposal,Value),String>{
+        if !nonempty(&self.evidence_ref) {return Err("unresolved independent GSD evidence coordinate".into());}
         let a=&input.assessment;
         let m=&proposal.candidate.move_;
         let c:&ContextSlice=&proposal.context;
@@ -248,36 +265,62 @@ impl GsdQualificationConfig {
         if actual!=expected_campaign{
             return Err("factory campaign advanced; qualification must reopen".into());
         }
-        let locator=self.locator.native();
+        // Before looking up any independent receipt, reopen the exact current
+        // consumer/demand. A caller-supplied demand ref alone is not scope.
+        let d=sensiblaw_formal_proof_bridge::load_open_demand_tx(&mut tx,&self.demand_ref)
+            .map_err(|_|"current qualification demand unavailable")?;
+        if d.consumer_ref!=state.frontier.consumer_ref || d.residual_ref!=self.residual_ref
+            || d.proposition_ref.as_deref()!=Some(input.assessment.proposition_ref.as_str())
+            || d.obligation_ref!=self.obligation_ref || d.statement_digest!=self.statement_digest {
+            return Err("foreign current qualification demand".into());
+        }
+        let mut resolved=self.clone();
+        let discovered=if self.discover_current_issuance{
+            let (e,l,raw)=discover_authenticated_formal_evidence_tx_with_receipt(&mut tx,&self.demand_ref)
+                .map_err(|_|"independent current issuance unavailable")?
+                .ok_or("independent current issuance absent")?;
+            resolved.evidence_ref=e.evidence_ref.clone();
+            resolved.locator=RefereeLocatorConfig{repo:l.repo.clone(),sha:l.sha.clone(),
+                path:l.path.clone(),canonical_thread_id:l.canonical_thread_id.clone()};
+            resolved.discover_current_issuance=false;
+            Some((e,l,raw))
+        }else{None};
+        let locator=resolved.locator.native();
         // The pair-existence check is needed only to select a fresh cold
         // admission. All later read-only gates use the original strict reopen
         // directly; a missing or inconsistent pair there is already a hold.
         let present=if admit_issued {
-            persisted_formal_evidence_pair_exists_tx(&mut tx,&self.evidence_ref)
+            persisted_formal_evidence_pair_exists_tx(&mut tx,&resolved.evidence_ref)
                 .map_err(|_|"formal qualification pair inconsistent")?
         } else { true };
         let (normalized,auth)=if present {
-            let (auth,raw)=reopen_authenticated_formal_evidence_tx_with_receipt(&mut tx,&self.evidence_ref,&locator)
+            let (auth,raw)=reopen_authenticated_formal_evidence_tx_with_receipt(&mut tx,&resolved.evidence_ref,&locator)
                 .map_err(|_|"formal qualification not current")?;
             let receipt:Value=serde_json::from_str(&raw).map_err(|_|"invalid independent qualification")?;
             let retained=retained_current_proposal(&receipt)?;
-            let (normalized,expected)=self.exact_binding(state,input,proposal.unwrap_or(&retained))?;
+            if discovered.as_ref().is_some_and(|(_,_,issued)|issued!=&raw){
+                return Err("independent issuance differs from authenticated payment".into());
+            }
+            let (normalized,expected)=resolved.exact_binding(state,input,proposal.unwrap_or(&retained))?;
             if !binding_matches(&receipt,&expected) {
                 return Err("independent GSD qualification scope mismatch".into());
             }
             (normalized,auth)
         } else {
             if !admit_issued{return Err("current qualification has not been admitted".into());}
-            let (evidence,issued_locator,raw)=discover_authenticated_formal_evidence_tx_with_receipt(&mut tx,&self.demand_ref)
-                .map_err(|_|"independent current issuance unavailable")?
-                .ok_or("independent current issuance absent")?;
-            if issued_locator!=locator || evidence.evidence_ref!=self.evidence_ref
+            let (evidence,issued_locator,raw)=match discovered{
+                Some(v)=>v,
+                None=>discover_authenticated_formal_evidence_tx_with_receipt(&mut tx,&self.demand_ref)
+                    .map_err(|_|"independent current issuance unavailable")?
+                    .ok_or("independent current issuance absent")?,
+            };
+            if issued_locator!=locator || evidence.evidence_ref!=resolved.evidence_ref
                 || evidence.obligation_ref!=self.obligation_ref || evidence.statement_digest!=self.statement_digest {
                 return Err("foreign independent issuance".into());
             }
             let receipt:Value=serde_json::from_str(&raw).map_err(|_|"invalid independent qualification")?;
             let retained=retained_current_proposal(&receipt)?;
-            let (normalized,expected)=self.exact_binding(state,input,&retained)?;
+            let (normalized,expected)=resolved.exact_binding(state,input,&retained)?;
             if !binding_matches(&receipt,&expected) {
                 return Err("independent GSD qualification scope mismatch".into());
             }
@@ -287,7 +330,7 @@ impl GsdQualificationConfig {
                 .map_err(|_|"current issued qualification admission failed")?;
             (normalized,auth)
         };
-        if !payment_matches(auth.payment(),self) {
+        if !payment_matches(auth.payment(),&resolved) {
             return Err("independent GSD qualification payment mismatch".into());
         }
         tx.commit().map_err(|_|"qualification snapshot commit failed")?;
@@ -492,7 +535,14 @@ impl<P:FactoryPorts> FactoryPorts for GsdQualifiedPorts<P>{
         let mut matches=proposals.into_iter().filter(|p|p.candidate.move_.move_ref==self.cfg.move_ref);
         let Some(proposal)=matches.next() else{return Ok(vec![])};
         if matches.next().is_some(){return Err("ambiguous declared GSD move".into());}
-        let (normalized,_)=self.cfg.exact_binding(state,&input,&proposal)?;
+        // The exact authenticated qualification supplies the discovered
+        // evidence coordinate, not the provider. Fresh proposal must match.
+        let mut resolved=self.cfg.clone();
+        if resolved.discover_current_issuance{
+            let [evidence]=qualified.context.proof_refs.as_slice() else{return Err("missing unique qualified evidence".into());};
+            resolved.evidence_ref=evidence.clone();
+        }
+        let (normalized,_)=resolved.exact_binding(state,&input,&proposal)?;
         if normalized!=qualified {
             return Err("fresh orientation differs from independently qualified proposal".into());
         }
@@ -584,6 +634,16 @@ mod tests{
                 "procedure_revision_ref":"proc-rev","procedure_artifact_ref":artifact,
                 "context_ref":"ctx","project_revision_ref":"project","policy_ref":"policy",
                 "proposal":proposal}})
+    }
+    #[test]
+    fn discovery_requires_unambiguous_protected_locator_mode(){
+        let empty=RefereeLocatorConfig::default();
+        assert!(locator_empty(&empty));assert!(!locator_complete(&empty));
+        let complete=RefereeLocatorConfig{repo:"repo".into(),sha:"sha".into(),
+            path:"path".into(),canonical_thread_id:"thread".into()};
+        assert!(locator_complete(&complete));assert!(!locator_empty(&complete));
+        let partial=RefereeLocatorConfig{repo:"repo".into(),..Default::default()};
+        assert!(!locator_empty(&partial));assert!(!locator_complete(&partial));
     }
     #[test]
     fn historical_procedure_preserves_original_bytes_identity_and_refuses_corruption(){
