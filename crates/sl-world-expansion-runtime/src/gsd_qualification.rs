@@ -238,6 +238,11 @@ impl GsdQualificationConfig {
     fn exact_binding(&self,state:&Campaign,input:&CandidateInput,proposal:&WorkProposal)
         ->Result<(WorkProposal,Value),String>{
         if !nonempty(&self.evidence_ref) {return Err("unresolved independent GSD evidence coordinate".into());}
+        self.binding_for(state,input,proposal,Some(self.evidence_ref.as_str()))
+    }
+
+    fn binding_for(&self,state:&Campaign,input:&CandidateInput,proposal:&WorkProposal,evidence:Option<&str>)
+        ->Result<(WorkProposal,Value),String>{
         let a=&input.assessment;
         let m=&proposal.candidate.move_;
         let c:&ContextSlice=&proposal.context;
@@ -250,15 +255,15 @@ impl GsdQualificationConfig {
             || !has_ref(&c.source_refs,&self.procedure_revision_ref)
             || !has_ref(&c.source_refs,a.source_revision)
             || !has_ref(&c.retained_residual_refs,&a.residual_ref)
-            || !(c.proof_refs.is_empty() || c.proof_refs.as_slice()==[self.evidence_ref.clone()]) {
+            || !(c.proof_refs.is_empty() || evidence.is_some_and(|e|c.proof_refs.len()==1&&c.proof_refs[0]==e)) {
             return Err("GSD proposal differs from the source-bound candidate".into());
         }
         // This exact proof reference may enter the journal only after the
         // independent referee is reopened by qualify. Inspection is candidate-only.
         let mut normalized=proposal.clone();
-        normalized.context.proof_refs=vec![self.evidence_ref.clone()];
+        normalized.context.proof_refs=evidence.into_iter().map(str::to_owned).collect();
         let mut binding=json!({
-            "schema":BINDING_SCHEMA,
+            "schema":if evidence.is_some(){BINDING_SCHEMA}else{"slr-gsd-skill-unissued-request-v1"},
             "objective_ref":state.objective_ref,"frontier_ref":a.frontier_ref,
             "consumer_ref":a.consumer_ref,"residual_ref":a.residual_ref,
             "proposition_ref":a.proposition_ref,"producer_class_ref":a.producer_class_ref,
@@ -269,7 +274,7 @@ impl GsdQualificationConfig {
             "orchestrator_sha256":a.source_sha256,"companion":input.companion,
             "procedure_revision_ref":self.procedure_revision_ref,"procedure_artifact_ref":input.artifact_ref,
             "formal_demand_ref":self.demand_ref,"obligation_ref":self.obligation_ref,
-            "evidence_ref":self.evidence_ref,"statement_digest":self.statement_digest,
+            "evidence_ref":evidence,"statement_digest":self.statement_digest,
             "proposal":normalized,
         });
         if let Some(receipt)=&input.operational_observation{
@@ -282,6 +287,15 @@ impl GsdQualificationConfig {
     /// proposal is not dispatchable merely because it has a proof coordinate.
     pub fn inspect_binding(&self,state:&Campaign,proposal:&WorkProposal)->Result<Value,String>{
         let input=self.candidate(state)?.ok_or("GSD decision is not uniquely applicable")?;
+        if self.discover_current_issuance{
+            // An independent producer may choose its own evidence identity.
+            // This is deliberately not the current qualification schema and
+            // cannot be paid or dispatched by the existing receiver.
+            let (normalized,request)=self.binding_for(state,&input,proposal,None)?;
+            return Ok(json!({"schema":"slr.gsd_unissued_qualification_request.v1",
+                "candidate_only":true,"dispatch_authorized":false,"formal_premise_authenticated":false,
+                "proposal":normalized,"unissued_binding_request":request}));
+        }
         let (normalized,binding)=self.exact_binding(state,&input,proposal)?;
         Ok(json!({"schema":"slr.gsd_qualification_request.v1","candidate_only":true,
             "dispatch_authorized":false,"formal_premise_authenticated":false,
