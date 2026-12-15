@@ -86,7 +86,7 @@ fn run_owned(input:&mut impl BufRead,out:&mut impl Write,n:usize,g:Generation)->
             let mask=dirty.iter().enumerate().fold(0u8,|m,(i,b)|if *b{m|(1u8<<i)}else{m});
             owner=successor;output(out,&format!("REPLACED_OWNED {mask}"))?;continue
         }
-        if op=="FUTURE_OWNED"{
+        if op=="FUTURE_OWNED"||op=="FUTURE_WORD_OWNED"{
             let now=generation(&mut s)?;
             let budget:u8=field(&mut s)?.parse().map_err(|_|"pair budget")?;
             let count:usize=field(&mut s)?.parse().map_err(|_|"actor count")?;
@@ -97,16 +97,38 @@ fn run_owned(input:&mut impl BufRead,out:&mut impl Write,n:usize,g:Generation)->
                 for lane in &mut lanes{*lane=field(&mut s)?.parse().map_err(|_|"actor lane")?;}
                 actors.push(PairActor::new(lanes).map_err(str::to_string)?);
             }
-            exact_end(&mut s)?;
-            match owner.open_future_pairs(&now,&actors,budget).map_err(str::to_string)?{
-                None=>output(out,"REFUSE_FUTURE")?,
-                Some((cut,packets))=>{
-                    output(out,&format!("FUTURE {} {} {} {}",cut.mandatory_mask,
-                        cut.retained_mask,cut.backward_rounds,packets.len()))?;
-                    for (p,values) in packets{
-                        let mut row=format!("PAIR {p}");
-                        for x in values{row.push_str(&format!(" {:016x}",x.to_bits()));}
-                        output(out,&row)?;
+            if op=="FUTURE_WORD_OWNED"{
+                let len:usize=field(&mut s)?.parse().map_err(|_|"word length")?;
+                if len>65536{return Err("future word budget".into())}
+                let word=(0..len).map(|_|field(&mut s)?.parse::<usize>()
+                    .map_err(|_|"word action".into())).collect::<R<Vec<_>>>()?;
+                exact_end(&mut s)?;
+                match owner.replay_future_word(&now,&actors,&word,budget).map_err(str::to_string)?{
+                    None=>output(out,"REFUSE_FUTURE")?,
+                    Some(r)=>{
+                        output(out,&format!("FUTURE_WORD {} {} {} {}",r.cut.mandatory_mask,
+                            r.cut.retained_mask,r.cut.backward_rounds,r.forward.len()))?;
+                        for (tag,packets) in [("PAIR",r.forward),("ADJOINT",r.backward)]{
+                            for (p,values) in packets{
+                                let mut row=format!("{tag} {p}");
+                                for x in values{row.push_str(&format!(" {:016x}",x.to_bits()));}
+                                output(out,&row)?;
+                            }
+                        }
+                    }
+                }
+            }else{
+                exact_end(&mut s)?;
+                match owner.open_future_pairs(&now,&actors,budget).map_err(str::to_string)?{
+                    None=>output(out,"REFUSE_FUTURE")?,
+                    Some((cut,packets))=>{
+                        output(out,&format!("FUTURE {} {} {} {}",cut.mandatory_mask,
+                            cut.retained_mask,cut.backward_rounds,packets.len()))?;
+                        for (p,values) in packets{
+                            let mut row=format!("PAIR {p}");
+                            for x in values{row.push_str(&format!(" {:016x}",x.to_bits()));}
+                            output(out,&row)?;
+                        }
                     }
                 }
             }
@@ -246,6 +268,18 @@ mod tests{
         let mut out=vec![];
         assert!(run(&mut input.as_bytes(),&mut out).is_err());
         assert_eq!(String::from_utf8(out).unwrap(),"READY SL-SPECTRAL-OWNED-V1\n");
+    }
+
+    #[test] fn future_word_protocol_pulls_fixed_covector(){
+        let g=format!("{} {} 1 2","03".repeat(32),"09".repeat(32));
+        let row=|tag:&str,x:&[f64]|format!("{} {}\n",tag,x.iter().map(|&v|bits(v)).collect::<Vec<_>>().join(" "));
+        let input=format!("ISSUE_OWNED {g} 8\n{}{}FUTURE_WORD_OWNED {g} 2 1 12 5 2 3 0 1 6 7 1 0\nCLOSE\n",
+            row("X",&[1.,2.,3.,4.,5.,6.,7.,8.]),row("W",&[0.,0.,0.,0.,2.,-3.,0.,0.]));
+        let mut out=vec![];run(&mut input.as_bytes(),&mut out).unwrap();
+        let s=String::from_utf8(out).unwrap();
+        assert!(s.contains(&format!("FUTURE_WORD 4 5 1 2\nPAIR 0 {} {}\nPAIR 2 {} {}\nADJOINT 0 {} {}\n",
+            bits(-5.),bits(6.),bits(1.),bits(2.),bits(2.),bits(-3.))));
+        assert!(s.ends_with("CLOSED\n"));
     }
 
 }
