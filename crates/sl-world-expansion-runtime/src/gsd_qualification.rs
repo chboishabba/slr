@@ -87,6 +87,12 @@ fn payment_matches(payment:&FormalEvidencePayment, cfg:&GsdQualificationConfig)-
         && !payment.applicability_promoted && !payment.claim_truth_promoted
 }
 
+fn retained_current_proposal(raw:&Value)->Result<WorkProposal,String>{
+    let proposal=raw.get("slr_gsd_skill_binding").and_then(|v|v.get("proposal"))
+        .ok_or("independent current procedure proposal absent")?;
+    serde_json::from_value(proposal.clone()).map_err(|_|"invalid retained current procedure proposal".into())
+}
+
 fn binding_matches(raw:&Value,expected:&Value)->bool{
     if raw.get("slr_gsd_skill_binding")!=Some(expected){return false;}
     let Some(premise)=raw.get("slr_premise_binding") else{return false};
@@ -205,7 +211,16 @@ impl GsdQualificationConfig {
 
     fn qualify_input(&self,url:&str,state:&Campaign,input:&CandidateInput,proposal:&WorkProposal,
         prepared:Option<&Prepared>)->Result<WorkProposal,String>{
-        let (normalized,expected)=self.exact_binding(state,input,proposal)?;
+        self.qualify_snapshot(url,state,input,Some(proposal),prepared)
+    }
+
+    /// An orientation preflight may reconstruct its candidate directly from
+    /// the exact current independent receipt before invoking the original
+    /// orientation provider. This never replaces the provider's fresh plan
+    /// or later admission checks. Historical catalogue donors cannot enter
+    /// this path without a current exact binding.
+    fn qualify_snapshot(&self,url:&str,state:&Campaign,input:&CandidateInput,
+        proposal:Option<&WorkProposal>,prepared:Option<&Prepared>)->Result<WorkProposal,String>{
         // Same snapshot for immutable payment, current obligation/PNF,
         // independent referee authentication and domain-specific binding.
         // This is not the factory's effect transaction or a lease.
@@ -227,6 +242,8 @@ impl GsdQualificationConfig {
         let (auth,raw)=reopen_authenticated_formal_evidence_tx_with_receipt(&mut tx,&self.evidence_ref,&locator)
             .map_err(|_|"formal qualification not current")?;
         let receipt:Value=serde_json::from_str(&raw).map_err(|_|"invalid independent qualification")?;
+        let retained=retained_current_proposal(&receipt)?;
+        let (normalized,expected)=self.exact_binding(state,input,proposal.unwrap_or(&retained))?;
         if !payment_matches(auth.payment(),self) || !binding_matches(&receipt,&expected) {
             return Err("independent GSD qualification scope mismatch".into());
         }
@@ -424,11 +441,18 @@ impl<P:FactoryPorts> FactoryPorts for GsdQualifiedPorts<P>{
         self.ready=None;
         self.admitted=None;
         let Some(input)=self.cfg.candidate(state)? else{return Ok(vec![])};
+        // Do not ask the provider to reconstruct work whose current
+        // independent qualification is absent. Retained proof discovery and
+        // binding inspection remain available separately without effects.
+        let qualified=self.cfg.qualify_snapshot(&self.url,state,&input,None,None)?;
         let proposals=self.inner.orient(state)?;
         let mut matches=proposals.into_iter().filter(|p|p.candidate.move_.move_ref==self.cfg.move_ref);
         let Some(proposal)=matches.next() else{return Ok(vec![])};
         if matches.next().is_some(){return Err("ambiguous declared GSD move".into());}
-        let qualified=self.cfg.qualify_input(&self.url,state,&input,&proposal,None)?;
+        let (normalized,_)=self.cfg.exact_binding(state,&input,&proposal)?;
+        if normalized!=qualified {
+            return Err("fresh orientation differs from independently qualified proposal".into());
+        }
         self.ready=Some(state.clone());
         Ok(vec![qualified])
     }
@@ -542,6 +566,23 @@ mod tests{
         let mut changed=original.clone();
         changed["slr_gsd_skill_binding"]["proposal"]["context"]["proof_refs"]=json!(["foreign"]);
         assert!(historical_procedure(&changed).is_none());
+    }
+    #[test]
+    fn retained_current_proposal_requires_exact_typed_original_payload(){
+        let original=historical_fixture();
+        let p=retained_current_proposal(&original).unwrap();
+        assert_eq!(p.context.proof_refs,vec!["e".to_string()]);
+        assert_eq!(p.candidate.move_.provider_operation_ref,"gsd:repo-auditor");
+        assert!(retained_current_proposal(&json!({"slr_premise_binding":{}})).is_err());
+        let mut changed=original.clone();
+        changed["slr_gsd_skill_binding"]["proposal"]["context"]=json!(null);
+        assert!(retained_current_proposal(&changed).is_err());
+        // Extraction itself is not qualification; foreign shared coordinates
+        // remain the responsibility of the exact independent binding check.
+        let mut foreign=original.clone();
+        foreign["slr_premise_binding"]["consumer_ref"]=json!("foreign");
+        assert!(retained_current_proposal(&foreign).is_ok());
+        assert!(!binding_matches(&foreign,&foreign["slr_gsd_skill_binding"]));
     }
     #[test]
     fn historical_procedure_never_invented_from_premise_only(){
