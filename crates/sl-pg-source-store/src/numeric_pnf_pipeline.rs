@@ -228,6 +228,53 @@ pub struct DirectNumericSentenceCandidate {
     pub missing_original_tag_count:usize,
 }
 
+/// Broad-language role observations from the existing generic PNF producer.
+/// This is the inverse of the original parser packet, not a second parser,
+/// legal-only normative rule, cross-document identity, or semantic authority.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct NativeSourceRoleCandidate {
+    pub token_ref:String,
+    pub head_token_ref:String,
+    pub source_token_ordinal:i32,
+    pub start_char:i64,
+    pub end_char:i64,
+    pub role:crate::CandidatePnfRole,
+    pub lemma:String,
+    pub dependency_ref:String,
+    pub candidate_only:bool,
+}
+impl DirectNumericSentenceCandidate {
+    pub fn source_role_candidates(&self)->Result<Vec<NativeSourceRoleCandidate>,NumericPipelineError>{
+        if self.token_inverse.len()!=self.numeric_tokens.len()||self.token_inverse.is_empty(){
+            return Err(NumericPipelineError::InvalidSentence);
+        }
+        let refs=self.token_inverse.iter().map(|v|(v.token_ref.as_str(),v))
+            .collect::<BTreeMap<_,_>>();
+        if refs.len()!=self.token_inverse.len(){return Err(NumericPipelineError::InvalidSentence);}
+        let mut out=Vec::new();
+        for (i,(v,t)) in self.token_inverse.iter().zip(&self.numeric_tokens).enumerate(){
+            let head=refs.get(v.head_token_ref.as_str()).ok_or(NumericPipelineError::InvalidSentence)?;
+            let head_index=usize::try_from(t.head_token_id.checked_sub(1).ok_or(NumericPipelineError::InvalidSentence)?)
+                .map_err(|_|NumericPipelineError::InvalidSentence)?;
+            if v.creates_semantic_authority||v.token_ref.is_empty()||v.original_token_ordinal<0||
+                v.original_compilation_key!=self.original_compilation_key||
+                t.token_id!=i as i64+1||(t.start_char,t.end_char)!=(v.start_char,v.end_char)||
+                v.start_char<self.start_char||v.end_char>self.end_char||v.start_char>=v.end_char||
+                (head.start_char,head.end_char)!=(v.head_start_char,v.head_end_char)||
+                self.token_inverse.get(head_index).map(|x|x.token_ref.as_str())!=Some(v.head_token_ref.as_str()){
+                return Err(NumericPipelineError::InvalidSentence);
+            }
+            out.push(NativeSourceRoleCandidate{
+                token_ref:v.token_ref.clone(),head_token_ref:v.head_token_ref.clone(),
+                source_token_ordinal:v.original_token_ordinal,start_char:v.start_char,end_char:v.end_char,
+                role:crate::candidate_pnf::role_for(&v.pos,&v.dependency),
+                lemma:v.lemma.clone(),dependency_ref:v.dependency.clone(),candidate_only:true,
+            });
+        }
+        Ok(out)
+    }
+}
+
 #[derive(Debug,Clone,PartialEq,Serialize)]
 pub struct DirectNumericCandidateSlice {
     pub schema:&'static str,
