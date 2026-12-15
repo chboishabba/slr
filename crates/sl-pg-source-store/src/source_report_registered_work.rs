@@ -898,14 +898,12 @@ fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&s
     }
     let selector=guard.as_ref().zip(candidate_sha.as_deref()).zip(checked)
         .map(|((g,s),checked)|(checked,s,work_ref,g.expected));
-    let Some((evidence,locator))=sensiblaw_formal_proof_bridge::discover_authenticated_formal_evidence_selected_tx(
+    let Some((evidence,locator,raw))=sensiblaw_formal_proof_bridge::discover_authenticated_formal_evidence_selected_tx_with_receipt(
         &mut tx,&d.demand_ref,selector,guard.is_none()).map_err(|e|e.to_string())? else{
         tx.rollback().map_err(pg)?;
         return Ok(json!({"status":"held_missing_independent_referee","work_ref":work_ref,"proof_payment_created":false}));
     };
     let checked_binding=if let Some(g)=guard.as_ref(){
-        let raw=sensiblaw_formal_proof_bridge::read_source_bound_referee_receipt(&mut tx,&locator)
-            .map_err(|e|e.to_string())?;
         Some(validate_checked_product(&serde_json::from_str(&raw).map_err(|e|e.to_string())?,
             g.candidate,checked.ok_or("missing authenticated checked digest")?,work_ref,g.expected,&d.demand_ref,&d.statement_digest,&evidence.artifact_digest)?)
     }else{None};

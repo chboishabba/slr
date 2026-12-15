@@ -7699,9 +7699,19 @@ pub(crate) fn probe_authenticated_native_query_admission_tx(
     consumer:&str,query:&str,horizon:i16,evidence_ref:&str,
     locator:&sensiblaw_formal_proof_bridge::RefereeReceiptLocator,
 )->Result<serde_json::Value,NativeNumericAuditError>{
+    probe_authenticated_native_query_admission_selected_tx(outer,run,doc,source_sha,demand_id,consumer,query,horizon,evidence_ref,locator,None)
+}
+
+/// Only the original guarded application wake supplies a selected product.
+pub(crate) fn probe_authenticated_native_query_admission_selected_tx(
+    outer:&mut postgres::Transaction<'_>,run:&str,doc:&str,source_sha:&str,demand_id:i64,
+    consumer:&str,query:&str,horizon:i16,evidence_ref:&str,
+    locator:&sensiblaw_formal_proof_bridge::RefereeReceiptLocator,
+    selector:Option<(&str,&str,&str,&str)>,
+)->Result<serde_json::Value,NativeNumericAuditError>{
     use serde_json::{json,Value};
     use sensiblaw_formal_proof_bridge::{
-        reopen_authenticated_formal_evidence_tx,read_source_bound_referee_receipt,
+        reopen_authenticated_formal_evidence_tx_with_receipt,reopen_selected_jmd_application_tx_with_receipt,
     };
     if consumer.trim().is_empty()||query.trim().is_empty()
         ||!matches!(horizon,3|6|9)||evidence_ref.trim().is_empty(){
@@ -7719,8 +7729,10 @@ pub(crate) fn probe_authenticated_native_query_admission_tx(
     if packet["current_authority_view_installed"]!=true||packet["current_authority_guard_usable"]!=true{
         return Err(NativeNumericAuditError::WitnessNotCurrent);
     }
-    let authenticated=reopen_authenticated_formal_evidence_tx(&mut tx,evidence_ref,locator)
-        .map_err(|_|NativeNumericAuditError::WitnessNotCurrent)?;
+    let (authenticated,raw)=match selector{
+        Some(s)=>reopen_selected_jmd_application_tx_with_receipt(&mut tx,evidence_ref,locator,s),
+        None=>reopen_authenticated_formal_evidence_tx_with_receipt(&mut tx,evidence_ref,locator),
+    }.map_err(|_|NativeNumericAuditError::WitnessNotCurrent)?;
     let payment=authenticated.payment();
     let expected=json!({
         "schema":"slr-native-query-sufficiency-binding-v1",
@@ -7732,8 +7744,6 @@ pub(crate) fn probe_authenticated_native_query_admission_tx(
         "formal_demand_ref":payment.demand_ref,"obligation_ref":payment.obligation_ref,
         "evidence_ref":evidence_ref,"statement_digest":payment.statement_digest
     });
-    let raw=read_source_bound_referee_receipt(&mut tx,locator)
-        .map_err(|_|NativeNumericAuditError::WitnessNotCurrent)?;
     let referee:Value=serde_json::from_str(&raw).map_err(|_|NativeNumericAuditError::ForeignSource)?;
     if referee.get("slr_numeric_query_binding")!=Some(&expected)
         ||!payment.formal_premise_paid||payment.creates_legal_authority

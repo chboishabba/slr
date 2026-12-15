@@ -580,8 +580,19 @@ pub fn inspect_authenticated_consumer_formal_payment(config:&DatabaseConfig,cons
 fn authenticated_consumer_formal_payment_tx(tx:&mut Transaction<'_>,consumer:&str,
     residual:&str,proposition:&str,evidence:&str,locator:&crate::RefereeReceiptLocator)
     ->Result<Value,String>{
-    let checked=sensiblaw_formal_proof_bridge::reopen_authenticated_formal_evidence_tx(
-        tx,evidence,locator).map_err(|e|e.to_string())?;
+    authenticated_consumer_formal_payment_selected_tx(tx,consumer,residual,proposition,evidence,locator,None)
+        .map(|(wake,_)|wake)
+}
+
+/// Selected reopening consumes the original application coordinates.
+fn authenticated_consumer_formal_payment_selected_tx(tx:&mut Transaction<'_>,consumer:&str,
+    residual:&str,proposition:&str,evidence:&str,locator:&crate::RefereeReceiptLocator,
+    selector:Option<(&str,&str,&str,&str)>)
+    ->Result<(Value,String),String>{
+    let (checked,raw)=match selector{
+        Some(s)=>sensiblaw_formal_proof_bridge::reopen_selected_jmd_application_tx_with_receipt(tx,evidence,locator,s),
+        None=>sensiblaw_formal_proof_bridge::reopen_authenticated_formal_evidence_tx_with_receipt(tx,evidence,locator),
+    }.map_err(|e|e.to_string())?;
     let paid=checked.payment();
     let demand=sensiblaw_formal_proof_bridge::load_open_demand_tx(tx,&paid.demand_ref)
         .map_err(|e|e.to_string())?;
@@ -602,7 +613,7 @@ fn authenticated_consumer_formal_payment_tx(tx:&mut Transaction<'_>,consumer:&st
         "formal_premise_observed_authenticated":true,"consumer_re_evaluation_required":true,
         "same_snapshot_consumer_admission_paid":false,"coverage_paid":false,
         "world_truth_paid":false,"semantic_identity_paid":false});
-    Ok(receipt)
+    Ok((receipt,raw))
 }
 
 /// Durable candidate wake history. No source payload is copied, no residual
@@ -1018,7 +1029,17 @@ pub(crate) fn record_recursive_formal_wake_product_on_tx(tx:&mut Transaction<'_>
     residual:&str,proposition:&str,evidence:&str,locator:&crate::RefereeReceiptLocator,
     checker:Option<&dyn Fn(&Value)->Result<Value,String>>,nomination:Option<&Value>,
     selection:Option<&Value>,checked_binding:Option<&Value>)->Result<Value,String>{
-    let mut wake=authenticated_consumer_formal_payment_tx(tx,consumer,residual,proposition,evidence,locator)?;
+    let selector=checked_binding.map(|binding|->Result<(&str,&str,&str,&str),String>{
+        let app=&binding["application"];
+        if binding["checked_product_sha256"]!=app["checked_product_sha256"] ||
+            binding["candidate_product_sha256"]!=app["candidate_product_sha256"] {
+            return Err("foreign checked product application coordinates".into());
+        }
+        Ok((field(app,"checked_product_sha256")?,field(app,"candidate_product_sha256")?,
+            field(app,"work_ref")?,field(app,"preparation_readset_sha256")?))
+    }).transpose()?;
+    let (mut wake,raw)=authenticated_consumer_formal_payment_selected_tx(
+        tx,consumer,residual,proposition,evidence,locator,selector)?;
     if let Some(nomination)=nomination{
         crate::source_report_registered_work::check_nomination_matches_wake(nomination,&wake)?;
         // Causal context is bound before hashing/recording the same wake.
@@ -1031,8 +1052,6 @@ pub(crate) fn record_recursive_formal_wake_product_on_tx(tx:&mut Transaction<'_>
         }
         wake["scoped_source_selection"]=selection.clone();
     }
-    let raw=sensiblaw_formal_proof_bridge::read_source_bound_referee_receipt(tx,locator)
-        .map_err(|e|e.to_string())?;
     let referee:Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
     let modern=referee.get("slr_checked_product_binding").is_some()||referee.get("slr_jmd_application_binding").is_some();
     if modern!=checked_binding.is_some(){return Err("checked product requires original guarded application receiver".into());}
@@ -1101,8 +1120,8 @@ pub(crate) fn record_recursive_formal_wake_product_on_tx(tx:&mut Transaction<'_>
                 };
                 // Savepoint rolls back trial writes even if the native probe
                 // errors. The parent transaction keeps the authenticated wake.
-                match crate::numeric_pnf_identity_audit::probe_authenticated_native_query_admission_tx(
-                    tx,&run,&doc,&sha,id,consumer,&query,horizon,evidence,locator){
+                match crate::numeric_pnf_identity_audit::probe_authenticated_native_query_admission_selected_tx(
+                    tx,&run,&doc,&sha,id,consumer,&query,horizon,evidence,locator,selector){
                     Ok(probe)=>json!({"status":"domain_rollback_probe_observed","probe":probe,"identity_delta":identity_delta}),
                     Err(e)=>json!({"status":"held_domain_probe","reason":e.to_string(),"identity_delta":identity_delta}),
                 }
