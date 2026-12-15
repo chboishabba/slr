@@ -357,3 +357,1026 @@ Scope clarification: storage means the actual PostgreSQL physical and logical co
 [3f6016e2](https://github.com/chboishabba/slr/commit/3f6016e2868beecd8b8f9b6fac673d0dc1d42301): actual PG hot-path economy cut in existing formal_bridge owner: common row decoder; bounded ordered exact open-demand batch receiver uses one SQL statement over requested IDs with original open obligation and factor revision existence plus unchanged Rust demand validation. Source-publication positive registered work and indexed routing demand checks consume it. Replaces prior three SELECT statements per demand with one for nonempty batch (not wall-time claim); original selection and writes additional. Duplicate/missing/foreign IDs and closed/missing inputs fail closed. Source-written ignored local PG single/batch parity test, no native execution. Positive source-work nomination and independent authenticated wake remain the only paid implementation boundaries; not automatic general revision invalidation.
 
 Current controlling goals, in parallel only where independent: A persistent producer-owned signed source/review revision/absence/discovery change -> scoped existing registered dependency closure -> durable affected demand/work -> successor evaluation and per-axis retained receipts; B complete native lifecycle incl historical adoption, JMD, MP catchup/score, review and remaining donor reconciliation; C recover parser persistence/L2/candidate and auto-event economy with default stage observations and original exact cold/replay/edit/domain gates; D PG physical optimization and below-source-corpus budget with exact inverse and all storage consumers (no activation/deletion without actual measured parity); E indexed acceptance runner using authoritative PG readsets/steps/MP/JMD proof and independent source workloads. Preserve original 10% full post-parser/actual parser-process target; historical 5.20564/3.63438/5.47611x remain failures, runtime_head null; no improved ratio until measured. Separate source-written, static/mock, native PG, formal-kernel and production acceptance. No CI, Cargo.lock, large campaign restart, runtime merge or native acceptance claim.
+
+
+## Shared proof-bearing JMD importer — 2026-12-04
+
+Original JMD importer and property semantics retained. DASHI Lean #125
+a475ce57cab069f624d07d9f6cf4ef07bfd71d2b factors the original property constructor through an explicit
+imported PKB and QID guard, with definitional equality and source-bound
+transport back to the original RecordedItemPremise and RecordedQualifiedYearPremise.
+The latter retains an original matching statement and the exact property witness.
+SLR accepts the historical pin and this reviewed source pin; at the latter,
+the existing entity batch emits one candidate module with one original JSON
+literal, one named imported KB, one revision check, one property-check theorem
+per distinct property/target and one named original proposition theorem per
+distinct digest. Individual registered work receipts retain distinct theorem
+names, source digest and demand coordinates. v2 is a candidate format only;
+no independent verifier or receipt issuer is implied. A failing theorem may
+hold the whole module; targeted single candidates remain available. Single
+candidate validation still generates transient source per premise; no claim
+of actual Lean reduction sharing or runtime improvement.
+
+Next closed-loop cut: reuse the original dependency-derived minimal invalidation
+and Pareto truth-maintenance owners; bind exact source/negative/discovery/coverage/
+formal and authority readsets to compatible execution products, then integrate
+the existing durable queue and independent referee. Historical mathematical
+validity is not current consumer applicability; no cross-consumer access
+relaxation. Require a two-consumer one-entity successor specimen with distinct
+admissions, selective reopening and zero-work exact replay, then Vesper/legal
+generality and the six original acceptance workloads. Existing storage targets
+remain binding. Source-written only; no Rust/Lean/PG execution or CI.
+
+
+## JMD preparation dependency currentness — 2026-12-04
+
+Continue the existing native SLR tranche, not Vesper runtime acquisition. The original candidate owner now derives an explicit mathematical-candidate product identity from exact input bytes, source revision, pinned proof owner, emitted module, canonical statement digest and theorem name. Distinct theorem identities survive one shared module. Consumer/work/route and preparation origin do not enter that mathematical identity. This is a candidate identity, NOT an executable reuse key, cross-consumer access grant or admission.
+
+The single inverse retains and rechecks the entire matching-job discovery projection (including absent/unready reports), checks selected report identity and provider pin, and compares presence/absence of the registered preimage (compatibility hydration expects presence). The bounded entity batch reopens each distinct preimage once after preparation, rejects changed positive or negative observations, and rechecks both present and absent report observations where report discovery was attempted. Targeted generation still does not depend on an unused report. Additional lookup count is reported separately. Existing exact plan/nomination and byte owners reused; no schema/lockfile changes. Manifest additions are additive, consumers must not confuse new metadata with kernel receipts. Existing candidate manifests produced before this cut remain historical, not currentness evidence.
+
+Two source-written regression tests exercise discovery absence versus unrelated changes and mathematical identity versus consumer/statement coordinates. No Rust, Lean, PG or CI execution here. Rechecks span separate database snapshots: this is optimistic preparation revalidation, not a transactionally complete dependency observation or durable invalidation. Need batch preimage recheck SQL economy and atomic observation/publication guard, complete execution-level positive/negative/discovery/coverage/toolchain/authority readsets, actual shared execution and independent referee, signed successor durable affected queue and zero-work replay. Vesper remains a separate future provider, not a blocker for these existing JMD/SLR cuts.
+
+
+## 2026-12-04 — coherent preparation snapshots and execution square
+
+The existing indexed JMD batch now captures registered nominations, exact source pin and bytes, positive/negative proposition preimages and optionally observed report in one bounded repeatable-read transaction. The original open-demand batch receiver and byte store supply set-oriented preimage reads (two SELECTs for nonempty requests, deduplicated payload digests). Oversize is held rather than silently treated as absence. Source generation occurs outside the snapshot, then the same selected projection is reopened in a second coherent snapshot. Unrelated nominations and reports not used by targeted preparation are excluded. The former per-demand connections and optimistic per-field observations are removed for this batch path. No long transaction spans the producer. Single-demand inverse retains its earlier multi-snapshot boundary.
+
+The whole lifecycle target is Update_delta(Eval(W)) observationally equivalent to Eval(W+delta), with exact retained obligations, authority and residuals, not identical schedules. Existing Agda DependencyDerivedMinimalInvalidationBidiExact derives axes from proof-bearing affected paths; DependencyDerivedRecursiveParetoTruthMaintenanceBidiExact compiles the diagnostic-only fixture, not an arbitrary universal execution theorem. Reuse them as the specification of least affected closure and preservation of surviving axes, with explicit completeness and policy equivalence obligations. The current snapshot equality is a sufficient preparation guard only; it does not prove the commuting square or make filesystem publication atomic with admission. Existing serializable authenticated referee payment/wake owner retained; no producer may self-certify.
+
+Next: source-factored declaration dependency closure (exact artifact identity retained; independent checked declaration identity must include elaborated type/value, imports, axioms/toolchain); actual bounded external kernel execution and independent receipt issuer; immutable historical results versus current applications; durable signed affected queue and crash-safe admission. Avoid equating missing cache with mathematical absence, or factoring source text with checked computation. Two-consumer successor specimen expanded to additional declaration, independent failure, negative discovery, crash and denied referee. Vesper remains downstream. No new schemas or dependencies, Rust/Lean/PG acceptance or CI. Snapshot readback currently repeats source/report bytes; measure and optimize with exact immutable digest projections after proving parity. No end-to-end 90s guarantee yet (existing statement timeout per statement).
+
+
+## 2026-12-04 — source declaration factorization within existing producer
+
+The original shared emitter now has one base-body and one property/premise declaration-body constructor. The historical v2 whole-module path remains. Opt-in native jmd-compile-indexed-factored-batch uses the same registered preparation and snapshot but publishes v3 content-named Lean modules: base (original JSON, shared KB, revision proof), one property module per property/target, and one theorem module per canonical premise. Each imports its exact parent source digest via the module name. The manifest retains the exact DAG, topological order, leaf theorem identity and independent admission flags. Adding another theorem leaves existing source units unchanged; a distinct property cannot cause an unrelated theorem module's source identity to change. Original owner pin participates in base source identity. One exact entity closure per environment, since the original namespace is retained; no arbitrary cross-entity import union. The old v2 artifact remains distinct and valid as a candidate.
+
+This is source-unit factorization, not an assertion of checked declaration identity or .olean portability. Kernel execution, trusted transitive import/toolchain identity, independent axiom and elaborated type/value extraction, and immutable checked-product storage remain gates. A failed property can only block leaves that require it in this DAG; actual independent execution/failure recovery is not yet wired. Filesystem batch publication remains per batch directory (source units stable but physical deduplication across directories unpaid). Added source-written expansion and snapshot comparison regressions. No CI, no Rust/Lean/PG run. Existing storage and wall-clock acceptance unchanged.
+
+
+## 2026-12-04 — bounded factored candidate execution receiver
+
+The existing native indexed runner now accepts jmd-execute-indexed-factored-batch CONSUMER CAMPAIGN OPERATION QID REV GOLDEN_HEAD GOLDEN_ROOT WORK_REF... --commit. It generates and publishes the same exact registered v3 batch, checks its source DAG, uses a fresh attempt directory and the pinned original Lean checkout, resolves Lake's search path and invokes Lean in topological order outside PG transactions. One process per source unit within one shared elapsed-time budget (68 seconds from initial checkout check, final checkout check additional; preparation, filesystem and DB calls not guaranteed within a total 90 seconds). Record source identity, parent identities, exit/elapsed, log digest and bounded .olean digest for successful candidate units. A failed dependency holds its descendants; independent branches remain eligible within the remaining budget. Each unit receipt written before advancing. No arbitrary externally supplied executable bundle, no cross-attempt .olean reuse, no self-issued referee or formal payment. A successful Lean process is explicitly a candidate; exact environment identity, independent type/value/axiom audit, authenticated admission/currentness, resource limits beyond subprocess clock and log/olean post-check, restart-safe reuse and PG durability remain unpaid. Existing extract_jmd_lean_declarations.py on Lean #125 is the recovered observation-only donor (#check/#print axioms; not proof transport); next lift actual elaborated environment and dependency closure, not pretty-printed strings alone. No Rust compilation, Lean run, PG run, or CI performed.
+
+
+## Post-execution preparation currentness
+
+Source-written only. The coherent preparation snapshot now emits a versioned
+digest of the exact selected work, provider, input, positive/negative
+preimages and observed report (including exit status). Unused reports and
+unrelated nominations remain outside the projection. After factored execution,
+the same PG owner reopens that projection and records current/changed/unavailable
+in a separate attempt receipt. This observes currentness at reopening, NOT
+atomic currentness at admission, and does not invalidate a historical theorem.
+No persistent affected closure, durable fair resume or cross-consumer access
+grant is implied. Post-execution PG observation is not yet covered by the
+end-to-end 90s bound. No new tables or dependencies; fixtures source-written,
+not executed. Independent declaration observation and referee remain outstanding.
+Vesper remains a separate original-prover acquisition and downstream producer.
+
+
+## Candidate elaborated declaration observation
+
+Source-written. The existing factored runner generates a separate Lean
+observer per distinct registered premise leaf, adapting the original
+GwbGoldenStatement environment extraction. The observer elaborates an
+expected original typed proposition ascription and extracts the imported
+theorem's name, universe parameters and type expression representation.
+The native receiver requires one correctly named structured observation,
+retains its source, log and observation digests, and retains the original
+axiom-print output. Observers consume the same bounded subprocess budget;
+uncompleted leaves/observers remain held. This is a producer-side candidate
+observation, not independent kernel verification, environment certification
+or an axiom-policy verdict. Independent execution and trusted publication
+still need to use the original formal referee authority. No cache admission,
+new PG schema, dependencies or proof payment. Source fixtures not executed.
+
+
+## Work-scoped preparation guard at authenticated admission — 2026-12-04
+
+Source-written, not executed. The existing coherent preparation observation now also has an exact singleton projection for every registered nomination; an absent preimage retains the observed comprehensive report (including absence), whereas targeted input does not inherit a report used solely by another work. The singleton digest equals the corresponding singleton snapshot digest, so unrelated work completion need not invalidate a prepared sibling. A new explicit `jmd-referee-indexed-guarded CANDIDATE_MANIFEST WORK_REF --commit` route reopens that projection inside the original serializable independent referee payment/wake transaction. Changed or unavailable preparation fails closed before payment. The legacy source-bound referee route is retained for existing callers. This is a currentness guard, not a trusted candidate manifest, independent execution-product binding, or permission to issue referee evidence. The original independent demand-specific receipt remains mandatory. No new tables or dependencies. Source fixture covers singleton equivalence, unrelated work removal, report change and preimage change; live PG serialization/concurrency and all Rust compilation remain unexecuted. The next weld is independent product/axiom/environment certification plus immutable reusable retention, durable affected-closure invalidation and the two-consumer successor specimen. No end-to-end 90-second guarantee or commuting-square acceptance claimed.
+
+The batch singleton projection factors shared byte hashing: one input hash, at most one report hash, one hash per present preimage, then small work-specific digest serialization. Singleton and batch methods use the same projection helper; the source fixture additionally compares all batch digests against individual derivation. This is a structural operation count, not a measured speedup.
+
+
+## Independent checked product/application binding — 2026-12-04
+
+Source-written consumer-side weld. Retain the original independently writable-only `formal.referee_receipt` authority. The guarded CLI now requires an exact checked-product SHA256 plus the candidate manifest and work ref; old digest-only guarded API returns held; original unguarded command rejects and historical fixtures must explicitly select `jmd-referee-indexed-legacy` (legacy API only discovers rows without modern bindings). No generic formal bridge API is globally retired. The selected bridge query preserves the original exact demand authentication and rejects duplicate matching selected receipts, while unrelated valid checked products no longer make selection ambiguous. Independently issued `slr_checked_product_binding` has schema `slr.checked-product-binding.v1`, checked_product_sha256 and product (schema `slr.checked-lean-product.v1`: candidate_product_sha256, statement_digest, theorem, leaf_source_sha256, artifact_digest, checker_digest, dependency_digest, toolchain_sha256, elaborated_type_sha256, proof_witness_sha256, axiom_policy, axioms). Checked identity hashes compact canonical serde_json product; application binding schema `slr.jmd-checked-application.v1` contains exact work_ref, demand_ref, preparation_readset_sha256, candidate_product_sha256 and checked_product_sha256. Same independently retained checked product can occur in different authorized application receipts. Candidate preimage and its original input are rechecked; preparation digest must match the independently issued application, not merely the current snapshot. Product artifact/checker/dependency/leaf source bind the original handoff. The explicit initial Lean policy permits only sorted unique Classical.choice, Quot.sound, propext (or empty); arbitrary axioms and sorryAx rejected. This is a receiver-side policy check of independent observations, not an independent kernel execution or issuer. Original referee issuer must obtain complete dependency/toolchain/type/witness/axiom observations in controlled execution before emitting these fields; producer cannot mint them. No new table/dependency, no cross-consumer authorization inferred. Source tests cover mismatched currentness and demand, axiom rejection. Remaining: issuer and trusted artifact reopening, persistent product/application dependency closure and scheduling, global bypass audit, signed revision convergence, multi-consumer successor and economy acceptance. No Rust/Lean/PG/CI run.
+
+
+## Durable checked application notifications and signed source incidence
+
+Source-written. The existing wake owner now retains compact checked application coordinates (not copied proof artifacts or product bytes) and, where independently bound, exact numeric query/policy/source scope. Generic wake calls reject modern receipts without the guarded checked-product context; legacy source-only paths retained. Reopening an exact authenticated, preparation-current notification can reuse the historical wake row without rerunning domain probes or inserting another attempt; this explicitly does NOT make the old domain result current. The reviewed source-selection transition derives direct signed incidence from retained checked applications in its exact consumer/query/policy scope, including historical notifications whose original obligation is closed. It records predecessor withdrawal and successor reentry nominations plus existing dependent/reopen refs in the original transition receipt; existing guarded licence withdrawal remains authoritative. Unscoped applications are not assigned inferred policy. This is durable direct incidence, NOT transitive affected closure, actual application convergence, generalized cache/scheduler recovery or a guarantee of output-sensitive DB plans. No new tables or dependencies. The independent issuer, compatible artifact reopening, formal-bridge global bypass audit, scheduling and concurrency acceptance remain open. No compilation/kernel/PG/CI run.
+
+
+## Kernel declaration observation donor and two-application identity fixture
+
+Source-written. Upgrade the original factored observer to v2 using Lean 4.28.0 kernel environment (`env.checked.get.find?`) and `Lean.collectAxioms` (actual recursively used axioms). Retain exact type and proof-expression representations in the original log, toolchain-bound structural type/witness SHA256 in compact observation, sorted unique axiom names, and actual imported module names from the environment. The full proof repr is not copied into application receipts. The original type ascription remains. These are candidate observations, not independent issuance or complete imported bytes authentication: the original referee must execute the observer in its own trusted environment and bind the full toolchain/transitive artifacts before publishing the checked-product contract. Add a source fixture demonstrating two distinct application coordinates can bind one product identity without weakening exact work/demand/readset checks. No Rust/Lean/PG/CI run; representation-specific identity, not cross-toolchain semantic equivalence.
+
+
+## Whole-product acceptance terminal — retained proof versus current application
+
+Do not promote the new receiver/observer fixtures to executed proof or product acceptance. The reference/incremental square compares supported and contrary conclusions, residuals, coverage/provenance, consumer authority, numerical results under the relevant exact/tolerance contract, and unresolved dependencies under compatible resource/coverage conditions, not equality of witnesses or histories.
+
+| End-to-end event | Required terminal observation | State at this cut |
+| --- | --- | --- |
+| Two consumers request one exact proposition | One compatible independently checked product, two authorized applications | Identity fixture source-written; independent issuance/reuse open |
+| Third consumer requests another property | Shared import, distinct declaration, actual measured kernel reuse | Factored source DAG exists; execution reuse open |
+| Alternative valid proof appears | Exact product selection and governed Pareto frontier reconciliation | Exact selection source-written; portfolio convergence open |
+| One execution fails | Other successful branches survive | Candidate DAG receiver source-written; restart-safe survival open |
+| Crash after verification / before application | Reopen authentic product and pending application without unnecessary kernel execution | Original protected receipt and wake retention available; issuer and durable scheduling open |
+| Source changes during execution | Historical product retained, stale application held | Guard and binding receiver source-written; concurrency acceptance open |
+| Source changes during admission | Correct serialization and subsequent selective maintenance | Serializable guard and direct signed incidence source-written; transitive closure open |
+| Previously missing evidence arrives | Reopen affected negative/discovery dependency paths only | Preparation readset comparison exists; durable reverse dependency index open |
+| Support withdrawn/restored | Scope-specific signed transition, stale withdrawal rejected | Existing selection/licence owner retained; complete checked-application convergence open |
+| Independent referee unavailable | No authenticated payment | Fail-closed receiver source-written; live acceptance open |
+| Exact replay | No unnecessary writes or kernel execution | Historical notification replay source-written; full lifecycle physical economy open |
+
+Next controlling implementation: controlled independent issuer and compatible artifact reopening, then durable reverse-index/affected closure with persistent scheduling and selective H3/H6/MP completion on the existing owners. Preserve exact scope, negative dependencies, and historical mathematical products. Run the complete specimen and six original workloads only after the source implementation is ready, with below-input schema/PNF and separately measured fulltext, post-parser <=10% of parser time, marginal physical storage/kernel cost per compatible consumer, and bounded 90s checkpointed operations. No new authority or Vesper acquisition prerequisite.
+
+
+## Modern route enforcement and indexed affected-closure construction
+
+Source-written. The exact jmd-recorded-premise-v1 language/target pair now
+requires the selected checked-application persistence entrypoint. Generic
+authenticated and legacy structural payment routes refuse that pair, and
+unselected discovery returns no modern nomination. The existing PG guarded
+receiver uses the selected bridge entrypoint after validating the protected
+product binding and work-local currentness in the same transaction.
+The selected receiver rechecks the independent exact locator/evidence.
+Historical other-language routes remain unchanged. This is API-level route
+enforcement, not a new security boundary: a privileged direct SQL caller
+or caller misusing the explicit selected API still needs deployment controls.
+Independent receipt issuance and mandatory domain guard at every direct
+SQL path remain open.
+
+The existing sl-evidential-reopen reverse-dependency owner now exposes a
+reusable indexed, bounded transitive affected closure over explicit consumer
+output incidence. Preserve exact scoped consumer keys and all retained
+horizons, terminate cycles, reject over-budget closure without truncation.
+A reachability nomination is not a proof invalidation or a changed output.
+No string-based inferred edge, no new graph persistence owner. Persistent
+output incidence derivation and scheduling/withdrawal consumption still
+need the existing PG owners. Acceptance fixture covers a cyclic two-step
+closure, unrelated consumers, bounds and absent edges. No new schema or
+dependencies; no compile, kernel, PG or CI acceptance performed.
+
+
+## Exact resolved import observations and independent issuer compatibility
+
+Source-written. The existing Lean declaration observer now asks Lean's own
+findOLean for each module in the observed environment header and retains the
+resolved canonical path alongside the module name. Native
+observe_resolved_import_bytes hashes the exact resolved .olean and existing
+split .olean.private/.olean.server files, subject to explicit local search
+roots, duplicate/inventory checks and a caller byte bound. Physical files
+deduplicate within one invocation. It is a post-execution observation only;
+the trusted isolated checker must bind the bytes actually loaded, pin the
+toolchain/runtime, and independently verify the generated source. The helper
+is not yet invoked by default in the bounded producer attempt: full import
+hashing needs shared/checkpointed execution and an outer time budget.
+Fixtures source-written, not executed.
+
+Original ITIR formal_tools._handoff_eligible currently requires the transport
+content digest, source digest and artifact digest to be equal. The original
+agda_preflight Lean runner checks a source file in a Git checkout; it is not
+an isolated generated module DAG runner. Do not pass a generated leaf as
+though it existed at the original mathematical owner's Git path. A compatible
+first issuer can use an actual immutable Git-located generated source artifact
+(the legacy artifact digest remains its source bytes) with separately retained
+compiled witness/.olean and environment digests in the checked product.
+Alternatively an explicitly versioned generated-artifact authority contract
+must preserve the Git owner anchor separately. No fake locator, no
+actor-supplied successful flag, no new authority. Native independent execution
+and receipt publication remain unpaid; no new schema or dependencies.
+
+
+## Reuse the original DASHI Nix environment — native factored execution
+
+Source-written. DASHI Agda master 57e509d29202b85cbea10964911bd100fa818d81 already exports lean-world-bin and lean-world under its existing flake.lock (nixpkgs b40629efe5d6ec48dd1efba650c797ddbd39ace0 supplies Lean 4.28.0, exact original golden lean-toolchain). Original Agda wrapper is scripts/run_agda29_parallel_check.sh; do not duplicate its compiler or lock. Existing scripts/run_lean_world_nix.sh and lean_world_compiled_local_closure.py are prior art, not new production Python semantics. Native factored execution now resolves the exact existing flake output offline without lock update or realization, requires the realized absolute Lean binary and checks original version. Require ordered SLR_JMD_NIX_IMPORT_PATH directories within realized Nix store objects containing the original JMD import; no mutable Lake or system Lean fallback. Retain normalized complete recursive Nix path-info NAR inventory (path, NAR hash, size, references), ordered imports, golden head, toolchain and Lake manifest digests. The generated attempt uses direct Lean with cleared environment and isolated HOME/TMPDIR (not an OS sandbox). This is an observed immutable base context, not a trusted derivation of original import artifacts: original source import closure is 14 RequestProject modules plus Mathlib/Lean, and the trusted provisioning/build must still establish package/source provenance from the original Lake manifest. No new flake, package version or dependency. Native helper fails closed on unavailable cache, version mismatch, nonstore roots or incomplete Nix closure. Unit fixture source-written. No independent receipt issuance, real Nix evaluation, local kernel check, Rust compilation, PG or CI performed. Preserve 90s execution budget; provisioning/realization is separate and not performed in a work unit. End-to-end bound remains outstanding.
+
+
+## Reopen independently checked compiled products without kernel execution
+
+Source-written. Same guarded registered-demand receiver now exposes a read-only serializable exact application reopening, with no payment/wake. The native CLI jmd-reopen-indexed-checked-product CANDIDATE_MANIFEST WORK_REF CHECKED_PRODUCT_SHA256 GOLDEN_ROOT ARTIFACT_ROOT reopens that protected independent receipt, then resolves the existing locked DASHI Nix context and compares the independently bound product.nix_environment_sha256. Requires separately authenticated product.compiled_artifacts (map of olean and optional olean.private/olean.server to bare SHA256) inside the existing hashed product; this keeps source/legacy artifact digest distinct from compiled bytes. Read back exact bounded immutable Nix artifact bytes including presence/absence of split parts, no Lean kernel invocation (version query only). Unavailable, incompatible or unbound bytes fail closed. No import into a new checker, no fresh application payment, no claim of automatic scheduler reuse or issuing a second consumer receipt. Independent issuer still must publish these coordinates from controlled execution and independently provision source-derived imports. Existing admission route remains separate and reopens currentness in its transaction. No new tables or dependencies, no real Nix/Lean/Rust/PG/CI run.
+
+
+## Shared persistent execution and physical representation — 2026-12-04
+
+Source-written, based on 948120a8 (mergeable at read). The original H3/H6 validity journal now invokes a common exact changed-atom reverse-incidence receiver `execution.slr_nominate_native_changed_atoms` using the original source kinds and durable horizon work queue. Its input is actual changed evidence/region/interface coordinates; no guessed demand-to-output edges. The old validity trigger's original first-positive filtering, debt retention and minimum-horizon behaviour are preserved; already pending work does not get rewritten. New independently authenticated guarded licences nominate the exact existing numeric horizon key in the same savepoint as licence/history issuance, only when the original run/document/source digest/consumer/query/policy interval exists. Replay does not re-nominate. Missing registration stays held; no cross-scope inference, automatic permanent stop or numerical authority. Existing reviewed source selection continues its scope-specific withdrawal and successor reentry. Direct nomination is NOT full transitive closure, late registration catchup, licence withdrawal scheduling, or proof of scheduler convergence. The existing lexical physical audit now includes formal referee, wake/licence, source selection, numeric validity and reverse-index/queue owners with disjoint schema totals of the selected relations (not corpus-attributed, and not a full physical gate measurement). No new tables or dependencies. Next: explicit produced-output incidence for MP/acquisition/formal and actual changed outcomes, automatic durable dispatch and late registration, trusted Nix issuer/import provisioning and reuse, archival inverse and corpus-wide physical gates, thin ITIR native calls and integrated specimen. G0–G5 all remain binding; six original workloads and legal/medical product exits retained. No Rust, SQL, Nix or kernel execution/CI performed.
+
+The original rollback-only native horizon test now additionally checks duplicate/empty changed-atom replay (zero writes), unaffected/lower-horizon isolation and malformed parallel coordinate refusal. Default native allocation sampling includes the protected formal schema's metadata sizes; it never reads its proof payload or grants issuance authority. These are source changes only, not executed results. Formal-licence nomination and late registration require separate real independently issued integration acceptance.
+
+
+## R1 PG-only selection recovery — 2026-12-04
+
+Source-written. Indexed production shell now requires explicit consumer/campaign scope, recovers unfinished selection from PG on every invocation, and selects from the exact adopted PG residual inventory using `plan-indexed-pg`; historical file-input selector remains explicit comparator. Adopted frontier is immutable, not yet a live native frontier completeness result. Local active pointer is now an export only. Render persistence, old cache migration, prepared/finalizer projections, R2–R5 and full indexed acceptance remain open. Retain prior 3741-region/50200-factor warm baseline and original predicates. No runtime/SQL/CI execution.
+
+
+## R1 immutable render recovery
+
+New revision-bound rendering is retained through a single operation incidence into the existing immutable import byte owner (one new narrow PG table, no new database). Reopen exact bytes and original rendering binding before preparation; local HTML and receipt are exports. Historical unadopted render files fail closed, not silently promoted; historical migration remains open. Concurrent provider calls before first commit are possible; immutable conflicting render is rejected. Local prepared/finalizer projections and subsequent retrieval/reentry still require full cache-loss/authority audit. No runtime/SQL/CI execution. R2–R5 and full indexed acceptance remain open.
+
+
+## R6 indexed pre-run diagnostic
+
+Source-written `scripts/run_recursive_p0_indexed_diagnostic.sh`, also reachable via `run_recursive_p0_acceptance.sh --diagnostic`. Default checks exact checkout, executable digests (not build attestation), canonical adopted scope, two independent disposable-directory PG recovery projections and optional parser status. Explicit `--warm-commit` requires exact historical reference receipt coordinates and a completed parser queue, reopens the existing native finalizer without invoking parser or provider, compares source/revision/region/factor coordinates and selected original write counters. Logs and reference receipt are observations, not runtime state. Each subprocess uses at most 85s + 5s termination grace. No fallback to legacy runner, no full acceptance claim, no automatic parsing/acquisition. New read-only inspect-indexed uses existing route workset owner. Retrieval and publication now also reopen retained PG render bytes before work, and render recovery rederives exact original projection. Not executed against operator DB; old render adoption, all-cache-loss proof, build provenance, full R2/R3/R4/R5 and integrated acceptance remain outstanding.
+
+
+## R1/R6 pre-run scope and nonvacuous recovery
+
+Source-written. The indexed diagnostic now distinguishes empty recovery from
+a retained unfinished operation; SLR_REQUIRE_UNFINISHED=1 holds on an empty
+campaign. SLR_REQUIRE_RETAINED_RENDER=1 exercises two disposable render
+projections (one absent, one deliberately stale) using the native
+render-indexed --reopen route, which refuses to call the provider if PG has
+no retained rendering. It compares exact HTML and original receipt bytes.
+Warm finalization requires a canonical scoped parser membership witness
+(sealed published campaign step or current unfinished acquisition with
+exact persisted retrieval binding and render digest) before and after
+execution. A historical unbound parser run is held for explicit adoption;
+a preparation before retrieval binding is not inferred. No semantic
+authority, no new tables, no migration performed. Still outstanding:
+exact build provenance, complete PG physical write attribution,
+prepared/finalizer projection recovery, migration role preflight, historical
+adoption, integrated feedback/issuer/native ITIR execution. Source only;
+no Rust/SQL/kernel execution or CI. The 3741/50200/zero historical baseline
+remains an observation, not a new result.
+
+
+## R6 exact-head local build observation
+
+Source-written: bounded offline locked Cargo build from exact Git source archive,
+head-specific resumable target cache, executable digests checked before and after
+indexed diagnostics, per-stage timing and stderr retained. Not independent build
+attestation. See indexed_p0_local_diagnostic_runbook_20261204.md. Warm finalizer
+cold fallback and DDL, physical PG write attribution, schema/role preflight and
+full acceptance remain unpaid. No compilation, runtime or CI executed.
+
+
+## Strict warm reopening — source-written
+
+`scale1_long_document reopen-warm PARSER_RUN_REF` uses one repeatable-read, read-only PostgreSQL transaction. Original source digest, structural partition and parser job coverage, canonical statement identity, actual candidate factor inverse, retained reconciliation receipt and original review/automatic-event handles are reopened; missing or incompatible required data holds. No DDL, completion, M12, repair or producer call. `--diagnostic --warm-commit` now invokes only this path (historical option name retained; no commit/repair). This checks historical retained products, not current consumer authority or independent proof issuance; reconciliation/event stage receipts are not a fresh semantic recomputation. Global tuple stats remain nonexclusive. No local build or PG execution performed. Live acceptance, old render adoption, complete cache-loss, R2/R3/R4/R5 and full release remain open.
+
+Strict warm diagnostic now matches the original typed residual error, inventories all warm reader relations and records transaction-local user-table tuple mutation/fetch counters separately from database-global and physical telemetry. `--warm-read-only` is the preferred mode; old spelling aliases it. Original source regression added; no executed acceptance. Transaction-local zero tuple mutations are not zero physical WAL/page writes. Missing historical membership or schema remains held; no automatic migrations.
+
+
+## Operator warm acceptance and historical active continuation (2026-12-04)
+
+Operator reported successful native build and strict warm recovery: 3742 structural regions, 50200 factors, ~3.7s latest vs 9.95s initial, zero tuple mutations and no repair/parser/M12. Raw receipts not independently inspected; preserve 3741 prior baseline until region identity/classification reconciled. No speedup causality claimed. Sealed genesis adoption now accepts exactly one acquired unfinished active route, installs the committed acquisition/unpublished slot atomically with baseline, preserves historical attempt count and provenance, does not certify a fresh ranking or mark discovery complete. Other incomplete routes and active aliases without an exact route packet remain held. Original archived selection history stays immutable. Source-written regression only; actual PG adoption, artifact/prepare recovery, replay and publication not yet executed. R2–R6 still binding; no CI.
+
+
+## Active continuation artifact and parser recovery
+
+The original sealed artifact chunk inverse now reconstructs active render bytes, render receipt and prepared parser identity by exact historical route path, sizes and digest. For adopted active work, `render-indexed --acquire` migrates the sealed render through the original PG rendering owner (no provider call); `--reopen` remains read-only and requires it already retained. `prepare-indexed` checks the archived chart against the original canonical source and parser configuration in PG without schema installation or job enqueue; the indexed runner regenerates the prepared export and uses strict `reopen-warm`, never the repair-capable finalizer, for this historical continuation. This intentionally holds if the active parser is incomplete or missing, if legacy artifact bytes are absent, or if the exact requested config differs; no silent replacement. Existing indexed retrieval reuses sealed search/entity records and resumes missing keys. The first retrieval workset establishes its existing parser membership. Warm inverse repeats on later invocations; no performance claim or integrated acceptance. Local execution not performed. Run `pg-adopt` against the already sealed manifest on the exact original directory, then recover via `recover-indexed` in a disposable new directory. Use the indexed runner only after checking the recovered operation and no provider acquisition. No legacy completion or parser rerun.
+
+
+## Exact active adoption replay and operator continuation
+
+First adoption and exact replay retain the same operation, selection, outcome digest and historical attempt count (subsequent actual work may increase the live count). Replay checks the original immutable selection and outcome against the sealed packet, including after publication, without updating the head or incrementing attempts. A fresh reservation cannot declare itself a historical continuation. Rendering telemetry now distinguishes adoption of archived bytes from read-only reopen. The observed 3742/50200/~3.7s/zero-tuple result remains operator-reported. Source implementation only; no local execution, CI or raw receipt inspection. Unsupported historical alias and reopened completed-route cases fail closed. Pending incomplete parser or missing archived render/preparation also holds; no legacy fallback.
+
+
+## Native retrieval stream and executed historical continuation (2026-12-04)
+
+Operator reported b5541f04 native build, 2221 routes adopted, zero added attempts, exact replay, provider-free recovery/render, retained parser preparation and strict warm reopen; 1/7392 known keys completed, 7391 pending. Raw receipts not independently inspected. Preserve this existing workset and its original binding. Native retrieve-indexed now accepts bounded steps/time, default shell 128 steps/60s; one acquisition/preparation/render validation per stream, not per key; one existing durable CAS/advance per key/page. Pooled sequential Wikimedia HTTP session, 12s request timeout, conservative 30s dispatch margin, outer shell timeout remains backstop. Transient network/IO errors stop without terminalizing pending keys; no automatic retry; existing terminal errors remain historical. Emit step-level cache, provider operation (not exact HTTP request), success/failure/partial and live ETA metrics. No schema changes, no coverage pruning. Warm recovery still once per shell slice; SQL connections/transactions and full result prefix per page remain; exact physical/throughput acceptance unexecuted. Whole-product target: compare identical request/coverage against retrieval-only baseline, no unnecessary compatible requests/parsing, no full-document reopen per key, post-parser <=10%, schema/PNF below input, output-sensitive storage and writes. Direct QID/link and shared cross-campaign reuse require explicit coverage/freshness/access contract, not identity inference. R2–R5 advance independently of acquisition exhaustion. No CI.
+
+
+## Retrieval workset acquisition audit
+
+`audit-indexed-retrieval CONSUMER CAMPAIGN OPERATION` is read-only and reports exact current key counts by kind and completed/pending-live/pending-archive/pending-missing scope. Optional `AFTER_KIND AFTER_KEY LIMIT` (empty strings to start, max 128) opens digest-checked retained payloads in bounded pages (64MiB), distinguishes search continuation, terminal search, partial failure, recorded failure and entity revision record. It reports payload shape, not validated semantic coverage, and does not skip keys or silently infer identity. Scope is the existing consumer/campaign; cross-campaign compatible reuse and resolving links/QIDs against the original mention obligations remain distinct next payments. Each audit page is one snapshot; stop concurrent retrieval for a coherent multi-page audit. No DB writes/provider calls, no new relations. Source fixture only, not executed.
+
+Native retrieval slice now reuses one PostgreSQL connection for current record read, CAS record, workset advance and progress read via the original transaction owners; initialization retains its original separate transaction. No external I/O inside a DB transaction; no loss of checkpoint granularity or new schema. Metrics classify already typed search/entity outcomes without an extra full JSON Value decode. Connection reuse is source-written, not measured; per-key commits, full search prefixes and once-per-slice warm inverse remain. No executed tests/CI.
+
+
+## Indexed binding-only retrieval resume
+
+Already initialized active workset resumes directly by canonical consumer/campaign, revalidating active predecessor, original render digest/projection identity, canonical source revision and completed candidate-only parser membership. No whole-document factor read, render/prepare export or packet reconstruction on fast path. Full warm inverse retained for historical initialization and publication; final report independently checks completed readset. No reset, new schema or authority payment. Incompatible binding holds. Source-written only; live fast-resume/kill/replay acceptance and provider-limited throughput comparison unexecuted. Cross-campaign reuse and direct-link/mention geometry coverage transport remain outstanding, along with R2–R5.
+
+Provider stream follows Wikimedia published API guidance (https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits and https://www.mediawiki.org/wiki/API:Etiquette): meaningful project URL in User-Agent, one sequential pooled lane, 500ms minimum per-session dispatch interval (~120/min), maxlag=5 for Action API calls, HTTP-success rate/lag deferrals typed as retryable and reported Retry-After (at least 5s for explicit API deferral). No global operator quota or automatic retries claimed. Request dispatch attempts counted separately from key/provider operations (redirects/transport retries not measured). This is a conservative policy, not a throughput measurement. Multi-title revision lookup is supported by MediaWiki API but batching exact revision receipt/freshness and RDF recovery remain outstanding. Source tests written only; no execution.
+
+
+## R1 acquisition geometry: batch exact revision coordinates
+
+Source-written provider primitive: MediaWiki action=query prop=revisions with
+multiple titles and rvprop=ids (no single-page-only rvlimit), exact requested
+QID set, duplicate/foreign/continuation rejection, bounded response, missing
+pages unresolved. Separate latest coordinate lookup from pinned RDF fetch;
+retain existing throttling and deferral. Original workset coverage unchanged.
+Provider docs: https://www.mediawiki.org/wiki/API:Revisions . Batch parser
+fixtures source-written; no HTTP, Rust compilation, PG or CI execution.
+Next weld: bounded pending entity inventory, exact-revision compatible retained
+payload reuse and existing durable per-key CAS. No search pruning by label/QID.
+
+
+## R1 bounded acquisition quotient — original workset preserved
+
+Source-written: missing entity keys from existing current scoped PG workset
+are batched (up to eight) for latest-revision coordinates; RDF still uses exact
+revision and original per-key record/CAS/checkpoint. Coordinate read-ahead is
+slice-local, unused coordinates can be looked up again on resume; no durable
+latest cache or snapshot freshness claim. Missing/invalid batch response falls
+back to the original single lookup; retryable deferrals hold. Compatible exact
+revision RDF candidates from other adopted campaigns of the same consumer are
+bounded and reopened by original typed receipt equality; stale revisions,
+failed records and missing payloads do not pay acquisition. Same-consumer
+immutable byte owner deduplicates canonical payloads, current campaign still
+retains its own record. No cross-consumer access or authority transfer,
+no search pruning or workset reset. Report batch requests, coordinates,
+compatible reuses and unused read-ahead separately from completed keys.
+Current-head Rust, PG, provider and performance acceptance unexecuted.
+Outstanding: durable revision read-ahead, cross-consumer sharing with explicit
+access policy, indexed exact revision inventory, demand coverage quotient for
+linked/ambiguous mentions, retrieval-only benchmark, first publication and
+R2-R5 integration. No new database or table.
+
+
+## P0.1 source-local representation independent of discovery (2026-12-04)
+
+Source-written `represent-indexed-source CONSUMER CAMPAIGN --commit` reopens canonical active workset, packet and render from PG; original full native source-report producer validates parser coverage and publishes sealed source-local candidate incidence (events, name/predicate incidence, original explicit links, observed page subject) with empty external ledger, no external request or authority. One new immutable operation-to-delta incidence binds original mention inventory digest/count, exact search quotient and direct subject seed to the existing workset in the same serializable transaction. All keys and completed results remain untouched; no terminal failure or missing search becomes evidence of absence. Repeat command reopens retained binding; full original external publication remains separate and still requires exhaustive workset completion; no campaign head advance, no independent proof dispatch claim. Existing source-local graph readers can use the sealed incidence, but campaign selection/registered formal work is still tied to full step. Explicit existing install-indexed-pg migration required once. Next: demand-directed key selection, signed incremental external incidence, decouple campaign head and registered work from discovery, durable revision coordinates and shared access-controlled acquisition; no runtime/CI execution. Preserve operator-tested 2221/3742/50200 baseline and existing workset. Proposed provider-relative ratio <=1.10 on equivalent coverage/cache/provider conditions complements, not replaces, post-parser <=10% and storage economy.
+
+
+## P0.2 exact formal-event acquisition focus
+
+`plan-indexed-acquisition-focus CONSUMER CAMPAIGN` derives an explicit read-only search frontier through original open formal demand/event dependencies, the sealed source-local participant/name inverse, and exact original mention inventory digest and seed membership. `retrieve-indexed-focus CONSUMER CAMPAIGN --acquire MAX_STEPS MAX_SECONDS` executes only those pending search keys through the same bounded stream/CAS and retains original entity nominations; unselected keys remain pending, never completed. No lexical exclusion or inferred identity. Empty/unanchored focus is not closure. This is direct event-incidence focus against adopted residuals intersected with live formal demands, not universal residual sufficiency; missing anchor, late formal registration, dynamic residual inventory and targeted entity follow-up remain open. The plan is rederived per focused slice, not yet an incremental persisted dependency index. Existing full exhaustive runner remains available; no automatic narrowing. No local execution or CI. Source-only publication does not yet advance campaign head or trigger sealed registered formal work. Next weld: separate active discovery from source-step head and durable scoped revision acquisition.
+
+
+## Focused acquisition closure (source written)
+
+Extend the existing exact formal-event search focus by reopening completed
+focused searches from their original immutable PG completion digest and
+checking every original page through MentionSearch::checked_pages. Nominate
+only their QID candidates, reuse the existing entity workset membership and
+per-key CAS. Resume reconstructs the focus closure without any new provider
+calls. Scope revision batching to missing entities in this closure, not the
+unrelated pending inventory. Partial pages remain pending until terminal;
+terminal failures remain failures and do not pay acquisition sufficiency.
+Focused frontier exhaustion is distinct from exhaustive discovery and
+consumer completeness. No new tables; no Rust/PG/provider execution.
+
+
+## M1/M7 conformance: reuse independently completed provider products in JMD
+
+Existing investigation_acquisition_store is a typed REL-comparison sidecar (requires actual persisted comparison/residual), not a generic Wiki workset replacement. Preserve its owner; no invented REL comparison. Use existing completed operation-local provider key as independently sealed input incidence, with explicit immutable completion trigger and derived view unioning original final step provider rows and representation-bound completed entity rows. No new store/table, no authority. Exact JMD pin digest unchanged across early/full publication; planning, dispatch and admission check demanded QID/revision and raw digest, hold missing/failed/different revision and conflicting compatible pins. Legacy explicit replay requires unambiguous pin. Correct malformed source representation dollar quoting still present at cb3b40a8. Explicit existing install-indexed-pg required. This removes exhaustive discovery from compatible JMD input preparation, not from missing historical revision acquisition; latter must be routed by actual demand, not latest substitution. Source-written, no local compile/DB/CI. Original workset unchanged. Candidate lookup still consumer scoped; general shared acquisition and actual independent issuance unpaid.
+
+
+## M1/M7 conformance: independent source head and discovery debt
+
+Explicit `advance-indexed-source CONSUMER CAMPAIGN OPERATION --commit` reuses the original source-step CAS, exact acquisition/source binding, sealed representation delta and route nomination owner. In the same transaction it records the source publication and a one-time step reference on the existing workset. No new table or synthetic exhaustive readset. Historical replay never rewinds head; original discovery keys, completed digests, counts and attempts unchanged. Derived discovery-scope view allows current acquisition OR an exact source-only published operation (not arbitrary stale predecessor); the existing record/CAS, focus membership, inspect and batch readers share that scope. `inspect-deferred-discovery` lists retained operation-scoped debt, `resume-deferred-discovery ... OPERATION --acquire STEPS SECONDS` resumes through original bounded stream even after head advancement. Current active selector remains restricted to unpublished source slots; original exhaustive comparator remains available for operations not early-advanced. Explicit early advancement, not automatic runner adoption. Enrichment publication, selective deferred focus CLI, automatic live dependency dispatch and independent external coverage closure still required; exhaustive comparator cannot subsequently republish same source step. No compile/SQL/live DB/CI. Operator run hold retained.
+
+Source review correction: literal PostgreSQL dollar delimiters restored and checked in fetched source, shared workset header guard preserves seed/binding/membership identity and one-time publication marker; source-only replay reads immutable step metadata, not full parser/render, and does not call sealed external readset proof. Reuse exact original event validator on old representation advance. Explicit deferred focus plan/stream uses same original operation and focused search-to-entity image. Late registered source work can be nominated on exact source-only published operation by existing sealed-anchor owner; live demand and independent proof checks retained. No new table. No execution; schema migration compatibility and view privileges need operator acceptance. Current source-only operation remains distinct from exhaustive discovery closure, and downstream enrichment publication still unpaid.
+
+
+## M1 recurrent acquisition: persistent terminal-search enrichment receiver
+
+One narrow incidence maps a terminal search and its exact immutable entity readset to the existing candidate delta. The serializable original publisher verifies source representation seed/binding, completed workset digests and source-only step anchor, seals new incidence without changing the source head or claiming discovery exhausted, and updates original route origins/depth/epoch. Indexed campaign neighbourhood includes these independently sealed contributions. Completed records reopen directly by retained digest, not mutable pointer. Existing provider and graph bytes unchanged. No new scheduler. Native typed producer/dispatch to follow in the same tranche; no local execution/CI. Failure or zero-hit contribution is bookkeeping, not a semantic absence proof.
+
+Native `publish-deferred-enrichment CONSUMER CAMPAIGN OPERATION MAX_SEARCHES --commit` reuses original live formal-event focus, selects up to 32 completed unsealed searches, checks exact original pages and terminal QID image, and holds searches with missing entity completions. Reopens original immutable acquisition/render from PG, filters the original mention inventory to selected search keys, and uses the original typed mention/RDF fold and serializable source-report publisher. Exact completed search/entity digest incidence is sealed atomically with graph and route updates. No provider I/O, parser worker, new source step or proof authority. Readset includes terminal failures, never interprets failures as absence; partial search failures preserve available checked hits. New incidence is campaign-visible through existing bounded neighbourhood. This is one incremental producer, not total affected-consumer convergence: currently full source report and focus are reopened once per bounded enrichment batch; earlier incomplete search groups may hold later work in the fixed selection window, no partial-page or standalone subject enrichment, no signed withdrawal or complete discovery coverage acceptance yet. Source-written only. Preserve run hold; no compilation, database execution or CI.
+
+Final readset hardening: moved original EntityCheckpoint wire type (unchanged fields/serialization) from example driver into native Rust bridge, reused by both. Enrichment publisher derives exact digests and entity image itself from borrowed original immutable bytes; no independently supplied ledger/readset mismatch. Pure source regression checks terminal failure, wrong language/key and unrelated entity rejection. Existing preflight enumerates new relations/views and physical allocation audit includes actual representation/enrichment incidence. Tests not executed; no CI or live DB. Operational runner remains held pending integrated acceptance and remaining M1/M7 obligations.
+
+
+## M1/M7 conformance: existing contracts, not new architecture
+
+Audit against docs/ROADMAP.md M1.1–M1.5, shared_user_world_runtime_20260922.md M7,
+and G0–G4/R12–R22. Main and #79 retain the original Sprint1 five-cold-object
+bound and generic producer controller. Campaign revision read-ahead uses that
+existing bound conservatively (revision lookup is not itself a full physical
+object transport receipt). Fix the legacy JMD exact-input and preparation
+recheck callers to use the requested revision, not unqualified QID lookup.
+Repair malformed SQL dollar delimiters in the existing native changed-atom
+nomination and validity-trigger functions, absent from the older main/#79
+file. This is a source repair, not executed migration or paid H6 acceptance.
+No new scheduler, store, queue or policy. Remaining: route actual acquisition
+through the existing producer/physical plan, shared public product reuse,
+actual registered dependency joins on enrichment, signed successor/withdrawal
+and output-sensitive dispatch. No native compilation, live PG or CI.
+
+
+## G4/M7 exact positive source arrival through original registered work
+
+New successful entity completion reuses the sealed provider inverse and
+original formal_bridge registered-source index in the same serializable key
+checkpoint. Nominate only demands actually registered against the exact
+wikidata:Q:oldid:R source revision (not matching labels, candidate adjacency,
+or unrelated article source). Reuse the existing registered work table and
+PK; retain provider key/digest and representation anchor, validate original
+RDF receipt and revision at nomination and generic wake/JMD planning readback.
+Enrichment catches up original completed entities in its bounded readset;
+no duplicate nomination on replay, no proof authority, no changed-output or
+negative/absence/withdrawal payment inferred. Missing representation or failed
+provider response holds. This is positive source arrival only, not a complete
+persistent dependency closure. Late-registration catchup over already sealed
+entity products and cross-consumer physical sharing remain open. Existing
+schema installation must replace the view/guard; no new table. Source only,
+no Rust/PG/provider/CI run.
+
+## Pre-run A/D: provider-free workset initialization and source lane cutover
+
+The existing seed constructor is now callable as initialize-indexed-retrieval
+... --commit, sharing the exact original render, prepared-source and demand
+inverse with retrieve-indexed. No provider session or request on initialization.
+The existing runner publishes active represented sources through the shared
+native publish-indexed-active-source operation (recover representation, nominate
+registered work, advance source CAS). New sources initialize then publish;
+existing worksets publish without a retrieval drain. Interrupted representation
+and advancement recover via PG; local receipts are projections only. The
+exhaustive native comparator remains explicit, not the ordinary source lane.
+No new store or queue. Deferred reasoning/acquisition dispatch still requires
+integration; source-lane exit 3 is not a paid recurrent loop. Source-written,
+not compiled or executed. Run hold retained.
+
+## Pre-run A/C: exact registered revision acquisition
+
+Missing exact JMD pins nominate a canonical (QID,revision) key in the same
+source-only published workset, guarded by the actual live registered plan.
+Original QID keys, seed and completed products are unchanged. Dispatch checks
+same-consumer retained products before requesting the exact historical RDF,
+then checkpoints through the existing provider CAS/completion. Original sealed
+JMD input lookup accepts both key shapes. Broad discovery holds on pending
+exact keys instead of acquiring a latest substitute. No new table or controller.
+Cross-consumer authorization, stale debt retirement, retry classification and
+automatic dispatch remain open. Source-written regression, no compile/PG/CI.
+
+## M1 shared producer guard for exact registered source acquisition
+
+The existing Sprint1ProducerController now shares its original candidate-only
+execution guard between registered owned and selected borrowed typed adapters.
+Exact JMD identity acquisition lowers the actual registered residual/work and
+revision into that ABI; the existing identity evidence constructor checks the
+actual returned product, and the original RDF inverse checks exact revision
+and bytes. Cache hits use the same guard, not a second producer. Retain raw
+bytes for original PG CAS. Exact keys must belong to a source-published
+workset even on record replay. Regression source rejects foreign plan before
+fetch and wrong revision after fetch. Full route selector and physical plan,
+ordinary discovery producer integration and cross-consumer access policy
+remain open; not a new controller or storage owner. No tests executed.
+
+## Pre-run B/C: guarded licence withdrawal into original horizon queue
+
+Existing explicit withdrawal, failed revalidation, source-selection change and
+projection-revision retirement now return the actual newly retired immutable
+licence bindings, journal them and reopen the original registered numeric
+interval/horizon work in the same transaction. Verify the original binding
+hash and consumer, join exact persisted run/document/source/hash/demand/query/
+policy, and set only already registered affected horizons pending, set-wise.
+No new queue, no permanent SQL authority, no deletion of historical proof
+products and no fabricated current successor. Duplicate withdrawal yields
+no rows/work. Missing both numeric owners holds dispatch (no synthetic work);
+partial schema refuses. This is one actual negative application event, not
+all changed-output propagation. Source fixture for inverse/refusal; live
+rollback, actual queue parity and selection successor acceptance remain open.
+
+## Pre-run A/B: publish available terminal-search information without waiting for all alternatives
+
+Reuse the original typed mention fold, which already distinguishes pending,
+failed and retrieved entity alternatives. A terminal search can now publish
+its candidate search edges and any completed entity members; explicit missing
+entity keys remain debt. Extend the existing immutable enrichment incidence
+PK with a contribution digest (old rows are terminal, retained unchanged).
+A later observation must preserve the original search digest, old completed
+members and original total image while strictly adding completed members.
+The existing scheduler excludes unchanged partials, selects when a missing
+member becomes completed, and excludes terminal-complete contributions.
+Existing graph owner deduplicates exact associations; no new table or graph.
+Source-only implementation; no partial search-page publication yet, still
+full source report reopening per bounded contribution, and full signed
+consumer convergence remains unpaid. Explicit migration/fixture acceptance
+required; no Rust/PG/CI execution.
+
+## Pre-run B/C: selected late-registration inverse and contribution hardening
+
+Existing nominate-represented-source-work accepts an optional exact live
+formal DEMAND. Reopen the original formal registry by key, then check only
+its source revisions against the representation and sealed entity inverse.
+Nominate that demand through the same immutable owner; no provider call,
+full discovery inventory scan or synthetic evidence. Missing match holds.
+This is an explicit receiver for the late-registration event, not automatic
+registration-to-all-consumers dispatch. Tighten partial enrichment successor
+check so each new entity must have belonged to the prior missing image, not
+just preserve its cardinality. No new table/queue, no executed tests.
+
+
+## Pre-run live formal focus (M1/M7)
+
+The exact event-coordinate matcher in gap_world_routes now serves both historical residual binding and a live formal-registry projection. Focused acquisition uses actual protected open demands and their original pinned event dependencies, no archived residual membership prerequisite. Closed obligations excluded, unbound open demands retained, no invented residual/proposition or proof payment. Historical route comparator unchanged. This removes one concrete late-registration bypass; it is not general live numerical residual maintenance or transitive signed output closure. Source-written only.
+
+
+## Pre-run C: automatic exact independent application discovery
+
+Native jmd-admit-indexed-available MANIFEST WORK_REF --commit derives the compatible checked-product digest from the existing protected formal.referee_receipt store, after revalidating the exact current preparation. It requires unique digest, exact work/demand/candidate/readset, original privilege fence, original full authenticated receipt/axiom/product/application checks, and original guarded wake in the same serializable transaction. Absent application remains held; ambiguous/foreign receipt refuses. Existing explicit digest path unchanged. This closes operator-supplied digest selection, not independent issuance or cross-demand application authorization. A shared checked proof still requires a distinct independently authenticated application for each demand. No new store or privilege; no execution.
+
+
+## Pre-run late-registration catch-up frontier
+
+`catchup-indexed-registered-work C G OP AFTER_DEMAND LIMIT --commit` derives bounded pending late work from the actual protected open registry minus existing nominations, matching only article revisions or retained candidate entity keys. It reuses the same selected native nomination receiver with exact revision/digest validation under one serializable campaign lock. Foreign or missing exact revisions stay held; no candidate adjacency as formal authority. Cursor is an observation for bounded paging, never a second ledger. Full operation traversal/automatic registry event fanout remains distinct, including earlier-page arrivals, which require a fresh pass. No new queue or table. Source only.
+
+
+## Pre-run native registered numerical dispatch
+
+`dispatch-indexed-numeric C G OP --commit` selects an actual pending H6 work item with completed H3 against the exact source-only published operation, original registered source interval, source bytes/hash and numeric parser source/demand coordinates. Reuses original guarded H6 producer and advisory lock; checks current reviewed source selection before and after. Unsupported H3/H9, multi-demand scopes, missing registrations and stale source selection remain held. Report pending horizon counts; no false numeric closure. One source-scoped bounded unit, no new queue or authority. General changed-output transitive dispatch and all H3/H9 producers remain outstanding. Source-written only.
+
+
+## Public physical product byte quotient (pre-run migration)
+
+Use existing corpus.canonical_content as the physical byte owner for explicitly published exact public Wikidata products; the existing campaign byte relation retains consumer-scoped digest/FK incidence, with an additive optional canonical reference. A common scoped payload view reopens either original raw bytes or the exact shared canonical payload. Old imported rows are not rewritten; private rows are not scanned or exposed. Catalog contains only representation/QID/revision/digest/canonical coordinate, no consumer metadata. No new physical byte store. Explicit install migration, native producer/coalescing wiring follows; legacy raw copies and physical measured acceptance remain outstanding. No local DB/compile/CI execution.
+
+Native ordinary and exact-registered RDF and JMD EntityData fetch paths now use the shared exact public product catalog. A nonblocking session advisory fence keyed by representation/QID/revision coalesces compatible requests before I/O; no transaction spans the network. Busy returns held, successful fresh public bytes are checked and sealed into existing canonical corpus bytes, compatible public hit requires zero corresponding RDF/EntityData requests, original consumer checkpoint stores only digest incidence for new public products. Existing same-consumer history remains local; no imported or private campaign payload published to the catalog, no search-term sharing. Original typed RDF/EntityData inverse remains required; no authority. Old consumer-scoped raw copies are not migrated, provider latest-revision lookup remains required where freshness demands, and cross-consumer mathematical execution still needs independently checked application issuance. Schema/physical and race fixtures unexecuted. No CI.
+
+## Scoped recurrent operator fixture (not full release)
+
+The existing indexed diagnostic runner now accepts `--indexed-cycle OP --commit [--acquire]`. It verifies exact local build bytes, reopens retained operation in fresh directories, advances only the explicitly selected active source if needed, checks retained discovery debt, dispatches bounded registered catch-up, focused enrichment, one eligible H6, and one available JMD preparation/admission. Explicit acquire enables bounded provider work/JMD replay. Native authority remains in original receivers. Observation files are not resume state. Empty work and held obligations are not payment; no global closure, independent issuance or workload acceptance asserted. No local execution. Full production gate remains held.
+
+Scoped fixture receipt correction: require actual numeric `attempted` field (not a nullable alias) before/after the cycle; remove stale prior cycle receipts before read-only preflight. Source inspection only.
+
+## Independent JMD issuance and exact checked-product reuse (source written)
+
+Use a distinct trusted Unix service account/private root and dedicated PG
+referee INSERT/SELECT role (no consumer demand/evidence/nomination write,
+no referee UPDATE/DELETE/schema CREATE). The existing runtime reader cannot
+issue. jmd-issue-indexed-independent regenerates the exact singleton factored
+source from the current PG preparation, pins the trusted immutable Nix
+environment digest, executes fresh isolated private units and original theorem
+observer, refuses nonstandard axioms, binds resolved imports and compiled
+artifacts, and retains immutable Nix artifact bytes. The existing protected
+referee table stores a versioned generated-artifact locator (not a Git blob),
+checked product and exact application. On a compatible protected product,
+reopen immutable artifact bytes and issue a new application without kernel
+execution; original serializable preparation guard rechecks currentness.
+No runtime admission from issuer. Deployment of trusted role/OS isolation,
+pinned import closure and immutable artifact retention/GC are explicit
+prerequisites; generated locator is SLR-specific, not legacy ITIR Git fetch.
+No Rust/PG/Nix execution yet. General independent Agda/Lean routing outside
+JMD and complete recurrent numerical closure remain outstanding.
+
+
+## Native ready application page and issuer privilege repair (pre-run)
+
+The runtime command `jmd-admit-indexed-ready C G OP HEAD AFTER LIMIT --commit`
+selects a bounded, ordered page of actual registered exact input/work tuples
+from the original JMD plan. It regenerates singleton factored preparations
+(the same shape as independent issuance) directly from PG and invokes the
+existing serializable application receiver. Missing independent receipt or
+missing preimage remains held while subsequent page members are visited.
+A retained exact input with a stored preimage does not need comprehensive
+replay first. The returned next_after is a paging observation, never a
+completion receipt; fresh passes can discover earlier arrivals. Unexpected
+source/guard errors refuse; previous individually committed applications
+remain replayable. The scoped diagnostic uses a four-item native page instead
+of a first-job manifest handoff. This is not yet global recurrent scheduling:
+caller must traverse pages and retained operations and revisit held work.
+The independent issuer role guard now also excludes column-level writes and
+trigger privileges on the named demand/evidence/nomination tables, CREATE on
+their schemas, and CREATEROLE. Deployment remains a separately administered
+trust boundary. Source fixture checks deterministic ready paging and no
+missing-input selection. No compilation, live DB, kernel or CI execution.
+
+## Original horizon receiver re-entry
+
+Audit original SensibLaw m110/m207: H3/H6 acknowledge only the original
+represented scope; H9 is not acknowledged by that function. Add exact
+planner-only H3 re-entry of an already observed candidate-only fibre; check
+all current universe members, original membership inverse, authority and
+prior outcome, then invoke the original H3 dependency/preference/advance
+owners. H9 reopens original structural admission and physical request
+coordinates without inventing external needs or marking H9 complete.
+Named-topic/foreign H3 producer, multi-demand scoped advance, original H9
+provider execution and automatic general signed convergence remain held.
+Source-written, not compiled or executed.
+
+### Exact independent execution coalescing
+
+The original PG connection now holds a nonblocking exact mathematical
+candidate/environment fence across compatible lookup, kernel execution and
+protected application issuance. Interruption releases the fence; other
+issuers hold instead of duplicating the expensive product. Reused product
+is validated against its actual protected old application and handoff before
+reopening immutable artifact bytes. No new table, no transaction during
+kernel execution. Durable compiled bytes in the canonical corpus owner and
+Nix-cache restoration still need to be wired; existing Nix root must survive
+GC for reuse. Source-written, no executed acceptance.
+
+## Canonical checked module bytes (pre-run)
+
+Retain all generated compiled module parts by binary identity in the existing
+corpus.canonical_content owner, in the same serializable transaction as the
+protected application. The protected product binds the full module inventory.
+On reuse reopen actual PG bytes, restore collected immutable Nix cache at
+its original address, and compare every generated module before reuse.
+No new byte table. Old products without complete inventory remain held.
+Separate trusted issuer SELECT/INSERT on canonical content required; binary
+encoding schema and Nix restoration require local acceptance. No run/CI.
+
+## Partial-page candidate publication
+
+Existing scoped enrichment now selects a retained live search prefix as well
+as a completed workset digest, reopens original checked pages, publishes
+candidate observations and explicitly retains continuation/entity debt.
+The original terminal workset completion is unchanged. A successor must
+extend the checked prior page prefix and preserve the earlier candidate
+image and completed entity members; a pending prefix is never terminal.
+Existing enrichment incidence gains two additive fields, no new table.
+Terminal acquisition, identity and proof authority remain separate. Local
+migration, exact replay, partial-prefix and concurrency acceptance pending.
+
+## Selected numerical fibre advancement and interrupted prefix guard
+
+The native m110 outcome evaluator has one shared SQL kernel with an optional
+exact demand coordinate; the historical scope-wide public ABI delegates to
+it unchanged. The registered H3/H6 dispatcher invokes the selected-fibre
+m110 transition against the existing queue/outcome owner, so one ready
+fibre never acknowledges or requeues an unrelated sibling in a multi-demand
+scope. Native v13 migration guard. A final search record interrupted before
+its workset completion is skipped by prefix publication and rechecked at
+commit; source fixture distinguishes pending prefix from terminal image.
+No database execution, full group parity and output-dependent convergence
+still require acceptance. H9 external execution not paid.
+
+## Native retained-operation recurrence (bounded dispatch)
+
+The original native campaign driver now exposes dispatch-indexed-recurrent.
+One unit selects an existing published operation through indexed PG keyset
+traversal, then uses the original live catch-up, enrichment, numeric, formal
+admission, exact source and focused acquisition receivers. Existing single
+commands delegate to the same value-returning implementations. Page cursors
+are observation exports, not durable scheduling state; an interrupted sweep
+can restart from the live registry. No global closure is inferred at sweep
+end, and provider/candidate replay requires explicit acquire permission.
+Independent issuance remains the separately privileged worker. H9 original
+provider execution, native numeric paging past held fibres, general signed
+output propagation and nonvacuous reference fixtures remain open. No run/CI.
+
+## Recurrent numeric keyset and original H9 request planning
+
+The numeric receiver now exposes its exact horizon/demand/run/document/query/
+policy keyset, so a held earlier fibre cannot block later pages in a native
+retained sweep. H9 checks original source scope, compares actual active
+contract-origin coordinates against the original m119/m120 admission image,
+then invokes original compile/plan/cache-hit owners only when origins or
+physical membership differ. No provider completion inferred. The original
+snapshot-first leased provider adapter and full external evidence projection
+remain to be ported/welded; not paid by planning. Add rollback-only reference
+fixture over two real same-source demands: original m110 scope-wide vs
+selected exact-fibre queue/outcome parity, sibling isolation, replay no-op.
+Rust 1.78 compatibility correction for partial prefix. No executed tests.
+
+## Independent issuer bounded ready traversal and replay
+
+The separate trusted issuer now has jmd-issue-indexed-ready, one exact live
+registered work item per unit, using the same original ready-page inverse
+as runtime admission. Exact already-issued applications are checked directly
+in the protected receipt owner and return no new receipt/kernel work; a
+new compatible application reopens canonical module bytes. Restrict issuer
+role memberships against writes on all original input schemas (except
+INSERT on protected receipt and canonical byte owner), including column
+privileges and schema CREATE. Source fixture checks compiled inventory.
+Actual deployment account, trusted Nix closure and DB privileges remain
+operator/admin prerequisites, not performed here. No tests executed.
+
+
+## GWB-first release boundary and retained H9 discovery weld
+
+GWB is the controlling integrated acceptance workload (historical adopted
+2221 routes, 3742 recovered regions, 50200 retained factors and zero warm
+mutations; not current-head measurements). Finish its actual registered
+Wiki/book/temporal/H3/H6/H9/JMD/MP/ITIR dependencies before broader producer
+coverage; no GWB-specific semantic rule. Other workloads and every possible
+producer are subsequent acceptance, not GWB implementation blockers.
+
+Connect original SensibLaw m103/m105/m113 H9 discovery (provider 1, default
+eight candidates) to the existing source workset. Exact live numeric
+observer, original registered interval, H6 outcome/stop gate, source hash,
+review selection and English seed membership determine focus. The recurrent
+phase reopens actual PG retained bytes and uses the existing typed raw-page
+inverse, then projects bounded alternatives and completes the original
+physical request/wakes its active observers in one serializable transaction.
+No new store, no provider call in the projection, no source-age fabrication,
+no identity or H9 closure. A positive freshness floor, missing seed,
+unsupported property/identity request or empty/failed incomplete prefix
+remains pending. Focus can use the existing explicitly authorized provider
+stream for missing retained search pages. Page cursors are observations;
+request state remains the scheduling authority. Pure inverse fixture
+covers ordered alternatives, partial, empty and foreign records.
+
+Remaining GWB blockers: actual live demand inventory (not observable from
+Git alone), snapshot-first provider misses and property evidence projection,
+registered book/source continuity, transitive changed-output convergence,
+independent issuer provisioning and exact GWB reference-equivalence fixture.
+No local Rust/PG/provider/kernel/CI execution; operator hold retained.
+
+
+H9 retained projection hardening: preserve original numeric demand-region
+coordinates; propagate unexpected selection errors instead of reporting a
+held selection; intern the bounded QID image set-wise and invoke m105 in a
+single statement. Expose actual H9 provider-native request coordinates,
+active-observer state, revision and freshness floor in the native numerical
+receipt. Separate H9 retained focus from formal provider focus: H9-exclusive
+live misses do not acquire through the article stream before the original
+snapshot-first adapter is connected. Independently authorized formal-event
+acquisition continues unchanged; shared retained results may serve both.
+This corrects the preceding source-only focus integration, not a new policy.
+No local compilation or DB execution.
+
+
+## Scoped native H9 transport and lease (GWB pre-run)
+
+Native Rust worker ports the original SensibLaw m096/103/105/107/113/114
+physical-request contract and ZelphCliSnapshotQueryBackend, using existing
+PG request, world, candidate, evidence, canonical byte and wake owners.
+Only actual registered source intervals with current active H9 observers
+and a completed H6 predecessor can nominate provider 1 discovery/property
+requests. Reprobe cache under request lock; acquire a bounded lease; no
+transaction spans I/O; recheck exact lease, request coordinates, freshness
+and reviewed source scope before atomic projection and original completion.
+The recurrent dispatcher has an eighth explicitly authorized provider phase.
+Configure SLR_H9_ZELPH_EXECUTABLE, SLR_H9_SNAPSHOT_MANIFEST,
+SLR_H9_SNAPSHOT_REF and SLR_H9_SNAPSHOT_EPOCH with the actual trusted snapshot
+manifest metadata. Snapshot floor is checked before I/O; live fallback only
+on a successful snapshot miss or a too-old snapshot. Exact latest EntityData
+uses the existing public byte coalescer. Native QID property evidence respects
+best rank; snapshot supports original QID/integer values; dates, qualifiers,
+other typed values, identity proof, empty images and errors remain unpaid.
+No new durable semantic table. Provider counts in returned observations are
+successful-path acquisition counts, not full transfer or failure metrics.
+Actual snapshot pin/deployment, source-scoped SQL and local parity untested.
+No CI or operator execution; no claim of GWB acceptance.
+
+
+## Recurrent signed numerical output (pre-run)
+
+Selected H3/H6 work records the actual checked identity projection in its
+own transaction using the existing identity head/row/delta and envelope
+owner. Changed output emits exact original object coordinates (source
+object and changed represented object targets) to the existing m094
+reverse-incidence wake receiver; unchanged output emits no new wake.
+Initial publication and signed removals are output changes. The recurrent
+runtime supplies the existing incremental envelope checker. Canonical
+registered sources reopen bytes from the PG source owner instead of a
+parser scratch file. Historical non-generic runs retain their legacy inverse.
+This is an actual propagation edge, not global producer/cycle closure.
+Remaining H9 property-to-context projection, non-planner H3, generic book
+registration, MP/ITIR integration and live nonvacuous convergence require
+further implementation/acceptance. No local DB or Rust execution.
+
+
+## Retained generic source recurrence (book continuity)
+
+Extract source/parser binding from the article receiver and share the exact
+registered numerical and provider request owners with a generic retained
+source entrypoint. dispatch-registered-source-recurrent C REV PARSER CURSOR
+--commit [--acquire] traverses actual registered H3/H6/H9 and provider work
+for a completed pinned generic parser run. No invented article operation,
+source alias, demand or queue; the book and article sources keep their
+existing consumer/query/policy coordinates. No source-specific semantics.
+The receiver verifies original candidate-only parser/source binding and
+numerical interval hashes. This continues already registered book work;
+missing original registration or incomplete parser scope still needs its
+original producer, not an automatic invented demand. No live GWB inventory
+or local DB/compile execution performed.
+
+
+## Recurrent original batch MP and snapshot pin guard
+
+Add the existing indexed batch panel to article and generic source recurrence.
+For an article with a sealed exact inventory, inspect the existing scope pin
+and panel digest first; matching retained inventory requires no source rebuild.
+Missing scope invokes the same indexed signed row producer. Generic sources
+use the same original source report batch image (complete recorded parser
+coverage required). Missing indexed migration remains a hold, not silently
+created in the hot path. This is MP over original PNF batches, not a new
+identity-conditioned feature model. Full reference audit still explicit.
+H9 Zelph output is limited to explicit query markers; a banner QID is not
+an alternative. Require local manifest bytes pinned by
+SLR_H9_SNAPSHOT_SHA256 in addition to source-ref/epoch configuration; the
+actual remote shard integrity and freshness metadata remain deployment
+requirements. Source fixtures not run; no live PG or Rust toolchain here.
+
+
+## Independent recurrent issuer and GWB-only integrated fixture
+
+The trusted issuer now traverses retained operations with its own bounded
+cursor, issuing or reopening one exact ready application per work unit via
+the existing protected independent issuer. It is not run under the ordinary
+runtime role. The original kernel/receipt and source-currentness checks are
+unchanged. A sweep boundary is not global proof closure.
+
+The GWB-only operator fixture is reachable through run_recursive_p0_acceptance.sh
+--gwb --commit [--acquire]. It interleaves bounded original campaign and
+pinned generic book steps, observes unchanged adopted attempt count, audits
+original indexed MP, compares an explicitly supplied original book reference
+publication with exact source/parser/hash pins and invokes the original typed
+query consumers. The build receipt optionally includes the same-head native
+CLI (SLR_BUILD_GWB=1). The fixture creates observations only and never
+asserts acceptance: its terminal exit remains HOLD. No six-workload gate,
+new campaign or parser execution. The original reference publication and
+independent pair locators must be supplied from real evidence; the historical
+partial book receipt cannot stand in for whole-document reference parity.
+
+Remaining: live GWB registration inventory and unsupported H9 representations,
+non-planner H3 producer execution, full transitive changed-output convergence,
+complete book reference/source coverage, ITIR native integrated readback,
+trusted issuer deployment, actual compilation and local PG/kernel execution.
+No executed acceptance and no operator run release in this tranche.
+
+## Binding acceptance scope correction — GWB and Vesper via JMD (2026-12-05)
+
+The immediate integrated acceptance specimens are **GWB and Vesper via JMD**, not GWB alone. The GWB-only fixture above is a bounded leg of that acceptance, not its release gate. Preserve the adopted GWB operation and all already retained products; do not restart acquisition or require unrelated six-workload closure before these two specimens.
+
+Use the already mandated M1/M7 and G0–G4 shared Rust/PG owners for both specimens: compatible physical-product lookup before production, exact residual-directed acquisition, canonical bytes and representation, actual signed changed-output recurrence, independent proof authority, guarded consumer admission and withdrawal. No Vesper-specific semantic store, parallel scheduler or synthetic proof producer. Shared mathematical products do not imply shared consumer authority.
+
+GWB must retain its original article/book source and temporal/query reference requirements. Vesper via JMD must exercise actual original JMD/Vesper proof-bearing input, procedure, result/trace and claim/checker dependencies, with exact provenance and independently justified admission. Merely ingesting example playbooks, running the indexed Wikidata JMD lane, or proving the examples' mathematical subjects is not original Vesper execution. The existing [Vesper producer ledger](jmd_vesper_prover_20261204.md) records the unresolved original evaluator/export acquisition boundary; do not fabricate an ABI or treat structural validation as proof. Scope implementation to the actual demands of the two specimens, not universal producer coverage.
+
+The integrated release requires nonvacuous observations for both legs, including restart/replay, compatible reuse where present, selective changed-output propagation, and the original relevant reference and authority predicates. The GWB-only fixture and independent issuer commands remain useful bounded components; no combined acceptance is implemented or executed by this clarification. Existing physical economy, provider-relative throughput, locality, and subsequent full-production gates remain binding.
+
+
+## H9 original schema and typed value repair (joint GWB/Vesper P0)
+
+The original m096 need row has no label_symbol_id. Both retained and provider H9 selectors now use m110 demand.lexical_symbol_id; property work additionally checks exact active P/axis. Reprobe includes original cache-hit state 2; stale scoped observer release preserves m113 dormant state. Snapshot scalar decoding uses the original exact QID/optional parenthesized label and nonnegative integer shape; unrelated trailing text is not evidence. Live exact EntityData also supports exact unitless integral quantities without coercing units, uncertainty or dates. Scoped node misses follow the original Zelph fallback boundary; non-query errors refuse. New pure fixtures source-written. No local PostgreSQL or Rust execution. Vesper runtime still absent from the newly audited studio tree 22120181; no synthetic producer introduced.
+
+
+## Reenter original native anaphor candidate producer
+
+The registered executor now recovers the exact original native anaphor focus from numeric demand/token/source owners (same original he/PRON/recency/open-world contract, not an invented universal anaphor model). The historical source-answer route and selected registered route share the same extracted occurrence, nominal head, morphology and binding bridge producer. Reopen canonical PG bytes for its source inverses. Separate native occurrence candidate_generation from planner membership in inventory classification. Reconcile actual desired H3 validity and current H6 journal, retire only original candidate-only debt under drained exact representation, use selected m110 queue owner for both historical and recurrent routes, revalidate native H3 before H6. Incomplete and unsupported fibres remain held. Partial signed changed outputs now publish journal/wakes too. Source-only implementation; no Rust, SQL, kernel or operator execution. Other original non-planner producer contracts remain explicit residuals.
+
+## Correct H9 structural anchor after full migration audit
+
+Correction to the previous m096-only schema note: m119 adds label_symbol_id
+and anchor_object_id; m124/m128 derive the current ambiguity-safe occurrence
+anchor. The m110 demand.lexical_symbol_id substitution is therefore NOT valid
+for the actual migrated runtime. Restore the exact need label and additionally
+require the live preferred structural anchor at both retained and live H9
+selection. Retain the cache-state/typed-quantity changes. No lexical fallback
+or new semantic heuristic. This supersedes the preceding schema assertion.
+
+
+## Independent issuer deployment entrypoint and explicit GWB reference disposition
+
+The source-written independent issuer preflight and dedicated one-step shell entrypoint verify an administrator-pinned executable, original Nix/Lean environment and Linux private root ownership, and retain a scope/environment-bound cursor. End-of-sweep null is a valid checkpoint, not a jq failure. New sweeps reopen current work; actual protected issuance and artifact recovery remain owned by the existing PG and Nix mechanisms. The GWB-only fixture now records explicit holds and a separate nonvacuous recorded-reference/typed-query-and-sweep disposition. This cannot pay semantic convergence, Vesper reference equivalence or joint acceptance. Vesper original deploy URLs remain inaccessible from this environment. No live provisioning, compilation, PG or kernel execution.
+
+
+## Independent issuer provisioning and retained GWB restart fixture
+
+Added administrator-only explicit issuer ACL provisioning and a separately administered Linux oneshot service definition using the existing native step entrypoint. No privilege changes performed remotely; native preflight, actual authentication and deployment remain local acceptance obligations. Added durable two-lane reference-fixture continuation bound to the exact executable, source, parser, campaign and acquisition permission; reference observation requires nonempty full MP inverse checks. This is GWB reference infrastructure only, not a joint release gate. Vesper original evaluator/exports remain unacquired, so Vesper semantic execution and joint reference equivalence cannot be asserted or substituted with Wikidata JMD. No Rust, PG or kernel execution.
+
+Shell-only GWB cursor regression executed against the exact committed fixture blob e1792ccfbc6fb50c0047ab55bc7722faa0aa53c0: PASS for bounded restart, terminal replay, mode refusal, interrupted lane recovery, nonvacuous MP hold. Mock driver/CLI/git; not native or proof acceptance. Native issuer guard also protects algebra inputs and refuses reachable non-system SECURITY DEFINER routines. SQL provisioning refusal raises an error, rather than relying on a psql quit argument. No live PostgreSQL or kernel execution.
+
+
+## Shared signed projection publication and all-producer evidence suffix wake
+
+Move the exact object-coordinate wake from the selected recurrent dispatcher to the common checked projection journal receiver. All existing callers (direct, historical, recurrence, proof reentry) now publish their actual signed outputs and downstream nominations atomically. Include factor and object support through the original token inverse; no guessed factor source-kind or inferred semantic authority. Preserve both before and after target coordinates and skip unchanged revisions. Replace m139 row-local minimum-horizon evidence wake with statement-local actual inserted evidence/region/interface coordinates routed through the existing suffix receiver; m163 global evidence index remains independent. This repairs a concrete transitive propagation edge, not a proof of termination or complete coverage. No PG or Rust execution performed. Existing Vesper acquisition boundary unchanged.
+
+
+## Original GWB C04 full recorded-reference comparator
+
+Reenter the existing source report capsule/window owners against the committed C04 article inventory pin and the original 106-window book manifest (6,730 parser-job regions). Native reference-page command verifies manifest digest, exact source/parser/consumer and window partition, reconstructs and validates each original capsule inverse, compares input digests and records genuine differences without treating DB failures as mismatches. Bounded pages (1..128 windows) support localized diagnosis; only an actual full-page equality in one repeatable-read transaction pays same-snapshot full *recorded* reference equality. The fixture also verifies the original full article input digest and rejects missing/foreign references. A timeout, changed digest, or differing consumer remains a hold; no historical reference regenerated and no source reparse. These are the old recorded report inputs, not independent semantic proof, whole-world coverage, or joint Vesper acceptance. No Rust/PG execution in this tranche. The Vesper runtime remains external.
+
+
+## Original reference regression and recurrent re-entry
+
+Source-written regression exercises native full/reference-page equality, changed input, foreign scope, invalid cursor and DB failure against the existing manifest fixture. The original GWB fixture now explicitly permits a new sweep after both prior cursors exhaust (SLR_GWB_NEXT_SWEEP=1), preserving default idempotent completed-sweep observation and the adopted PG campaign. A successful snapshot H9 property query whose value image cannot be represented by the existing typed snapshot decoder now falls through to exact live EntityData instead of permanently holding potentially supported items/quantities. No partial snapshot facts are published; malformed query framing and provider errors still refuse, unsupported live values still hold. No new temporal symbol mapping or semantic claim invented. Tests source-written, not executed; full recorded book comparison may exceed the 85-second fixture stage bound and remains a hold rather than a cross-snapshot completion claim.
+
+
+## Warm authority upgrade and original H3 producer re-entry
+
+Require the enabled statement-local evidence suffix trigger, exact transition-table binding and receiver call, and absence of the enabled old m139 row trigger in both the install fast path and final integrity check. Prior warm databases therefore cannot silently retain the old minimum-horizon-only wake. Generalize the recurrent native anaphor selection from literal he to the original typed anaphor demand plus exact PRON token and existing source/recency/witness guards. Reuse the original predicate grammar to refuse unsupported participant roles before the native candidate producer writes, rather than aborting a sweep at a missing focus key. The historical named-topic/source-answer policy itself is unchanged. Nonempty exact original planner memberships can now serve a newly registered consumer without requiring a previously manufactured outcome for that consumer; empty first images, unknown owners and prior proof/sufficiency remain held. Tests written, not executed. The original document-scoped binding index still has focus-specific snapshots and must be reconciled for whole-system economical convergence; this does not prove all producer coverage, identity, or world truth. No DB or Rust execution.
+
+
+## Affected numeric operation traversal through the original recurrence
+
+The native driver now supports dispatch-indexed-affected-recurrent, choosing only published operations with an exact registered pending H3/H6/H9 queue coordinate. It reuses the full nine-phase original operation dispatcher (including H9/MP/JMD where authorized), no extra work table and no global closure assertion. Cursor binds affected/full mode and the existing consumer, campaign, golden head and acquisition authorization. GWB fixture preserves the mode across bounded restarts; SLR_GWB_NEXT_SWEEP=affected selects the sparse article lane after a completed traversal while the original book lane still executes. SLR_GWB_NEXT_SWEEP=1 keeps full traversal for nonnumeric work, including late formal/registration products. Newly reopened earlier operations may require a subsequent affected sweep; held H9 work is not terminal. No runtime proof of convergence, no live PG query cost measurement, no Vesper equivalence. Source only; compilation and tests pending.
+
+
+Full MP/reference comparisons now run only after both retained traversal lanes exhaust, preventing repeated full book/reference scans during small bounded mutation invocations. Stage JSON validation refuses under conditional callers. Extended restart regression covers sparse restart persistence, refusal of mid-sweep restart and deferral of full audit work; source-written, not executed at this head. Runbook updated. No new schema or acceptance authority.
+
+
+## Focus-local grammar eligibility and canonical binding inverse
+
+The original predicate grammar depends on the closed region dependency
+chart, not all earlier relation rows. Recurrent eligibility now reads the
+exact containing sentence/region token chart (source hash, run, document,
+PRON, closed region, unique IDs and closed heads) and uses the same original
+grammar. The full prefix and canonical relation packet still get checked
+by the existing producer before publication. Unsupported roles stay held.
+Reopen original relation packets, current focus correspondence, relation
+rollback probes, whole-source proof checks and original binding reuse
+through the existing canonical PG byte inverse rather than scratch paths;
+historical non-generic source fallback remains unchanged. No runtime tests.
+
+The remaining multi-focus defect is explicit in materialize_native_binding_bridge:
+the prefix digest keys physical anchors, and every distinct snapshot retires
+all other document anchors and supersedes their builds. The pinned original
+SensibLaw m009 query is document-wide with limit after accessibility/morphology.
+Do not merely drop retirement or filter an already capped result. The next
+weld must preserve exact source-anchor identity (including ordered support,
+metadata and relation reduction payload), independent focus/snapshot membership,
+and original scoped query parity before the cap. A shared physical anchor
+is not a shared candidate fibre or semantic admission. Require A-B-A with
+distinct prefix scopes, unchanged sibling builds, exact candidate/order and
+inverse parity, no duplicated compatible anchor payload, and zero unnecessary
+replay mutations. Existing legacy history and original binder must remain
+reopenable. This tranche does not yet enable simultaneous active snapshots
+or establish transitive convergence. Vesper external dependency unchanged.
+
+Source-written regression checks closed-region focus eligibility against the original full grammar for distinct regions, auxiliary subjects, objects and unsupported pronoun roles. Not executed.
+
+## Explicit original binder scope before candidate cap
+
+The native producer and original binding inverses now pass the exact build snapshot to a scoped lowering of pinned SensibLaw m009, retaining the original declarations, accessibility CASE, morphology intersection, distance/factor order and LIMIT. Both reference and candidate incidence are restricted before ordering or truncation; filtering a capped document-wide result would be incorrect. The original unscoped query is retained for original non-native owners and historical single-chart databases. Additive function installation in the existing binding owner. This is the first executable edge of independent focus membership, not yet stable physical anchor sharing: the existing retirement guard remains until the shared membership owner and all current readers are welded. No SQL or Rust execution. GWB/Vesper scope unchanged.
+
+## Shared physical anchor identity and independent live demand scopes (source-written)
+
+Normalize the existing binding projection: physical anchor identity is bound to the exact run/document/source chart, full anchor metadata and object/token inverse, closure and original relation reduction digest, not the selected prefix. Two narrow incidence relations retain exact immutable scope members and current demand-to-scope heads; the existing factor/revision/span/morphology/constraint and projection owners retain the payload. Compatible demands with the same focus and prefix reuse a scope; distinct focuses can share physical anchors without sharing candidate fibres. Preserve old v2 synthetic factor ordering as an explicit per-scope alias, so equal-distance original m009 tie order and the 64-member cap are not silently changed. The old unscoped binder delegates to the same scoped kernel, preserving original nonnative behavior and refusing ambiguous native/foreign chart use. Check pinned donor policy before replacing its body. Keep retained v2 charts for their original inverses; do not retire siblings or fabricate historical adoption. A superseded demand head only releases its prior scope when no current demand uses it; unreferenced physical anchors retain history. Scope-aware current focus, demand, original reuse and relation inverses now use the common membership projection. Exact document-wide edit selection still explicitly holds if multiple incompatible packet scopes are present. Repeated relation-prefix construction/packet storage, legacy v2 transition authority, schema/ACL deployment and full transitive convergence require further work/acceptance. No local PG/Rust execution. No new semantic graph or scheduler. Vesper source dependency unchanged.
+
+Scope query and inverse now enforce actual reference membership for shared charts, use exact scope cardinality instead of full document union scans, and verify ordered capped member readback. Warm installation checks the new view/function guards. Source-written, not executed.
+
+### Multi-focus reference and replay fixtures
+
+The rollback SQL reference fixture runs pinned m009 against isolated actual scope charts with former factor-order aliases, compares full and capped ordered images and persisted members for A/B/A, and refuses empty or nonshared scopes. The ignored native rollback regression reenters the actual original binding producer A/B/A on two already-materialized actual demands and checks sibling heads/builds/physical identity, no new binding evidence, and zero selected-owner tuple mutations. It is a retained-replay fixture, not initial cold production or full transitive acceptance. Both sources written, not executed; no DB/Rust tools available here. PostgreSQL version and grants for the security-invoker view and guarded binder ABI require local migration validation. No run release.
+
+### Shared prefix fold and warm wake repair
+
+The exact original paragraph/quotation prefix context is now folded once over ordered token offsets, reused by the nominal span and structural anchor producers. This removes repeated scanning from source origin per anchor without changing the nonoverlapping paragraph count or Unicode codepoint coordinates. The scalar wrapper remains for isolated probes. Source regression checks all offsets, out-of-range and negative refusal. Also correct the malformed statement-level native inserted-evidence trigger function dollar delimiter in the existing warm authority SQL; no policy change. Neither change has been compiled or executed. Whole-prefix relation reductions and legacy authority transition remain separate work.
+
+### Exact incremental reduction reuse over overlapping prefixes
+
+The existing native relation-reduction owner now indexes exact producer input and output digests. The original global atom-allocation fold is preserved, including relation ordinal and every atom role, full numeric parser token and original raw parser receipt for all role/head support. On later prefixes, lookup all compatible retained reduction rows set-wise before producing misses; independently reconstruct typed row shape and verify the original retained payload digest and agreement of all matching retained digests. The complete original relation packet and scope identity remain unchanged, question detection remains prefix-sensitive, and detached extended-policy reads may reuse only exactly matching reductions. Legacy unkeyed rows are backfilled only on exact original payload equality during normal publication. Reuse uses the existing payload rows, not a second cache store. This eliminates repeated reduction construction for compatible overlapping prefixes; token/receipt readset, grammar enumeration, scope packet assembly and per-scope payload retention remain costs to measure/eliminate. Source-written only, no PostgreSQL or Rust execution.
+
+### Legacy binding authority transition
+
+Historical v2 fallback now requires an actual completed original reference build on the exact source-bound focus token (or demand's exact object support), rather than any active document chart. Recurrent registered numerical entry checks actual still-supported native binding evidence whose original v2 build, reference anchor or provenance is stale/missing. It records the existing demand-local authority debt once, using the existing suspension trigger and reverse incidence; H6/H9 hold across that predecessor. No negative semantic evidence, proof deletion or invented independent receipt. Candidate-only H3 can regenerate its exact scoped carrier and the existing validity/reconciliation journal retires old atoms; admitted/sufficiency-bearing fibres remain held for their original independent owner. Debt creation enters the existing signed projection journal. This is a guarded source implementation of the legacy transition, not proof-owner revalidation or historical bulk conversion. Currentness of prior accepted authority cannot be paid by structural parity alone. Local DB upgrade and real legacy/candidate/proof-bearing regressions remain unverified.
+
+### Automatic affected numeric recurrence, not traversal-as-closure
+
+The checked identity journal continues to retain every exact input/preimage/context change and withdraw stale licences. Numeric wake incidence now distinguishes actual produced rows (signed horizons, original classes, outcome, target presence) and authority/outside-model gate changes from pure audit/preimage changes; no input-only cycle may self-wake numeric consumers. The original reverse-incidence receiver remains the only wake owner. Native article recurrence carries an advisory per-sweep progress bit from actual numerical, nomination, authenticated admission and H9 receipts; at traversal exhaustion it reopens the existing affected PG operation queue from the beginning when progress occurred. Generic book recurrence likewise revisits its same retained source after actual progress. Each invocation remains one bounded native step; held/no-progress frontiers are not declared globally complete. No new scheduler or queue. This implements automatic numerical resweeps, not universal cross-producer convergence: cross-article/book/campaign late wakes, arbitrary external/formal producer output propagation, and all original H3/H9 producer-specific revalidation still need joint actual GWB/Vesper acceptance. Regressions written for input-only vs output changes and progress discrimination, not executed. No local DB or CI.
+
+### Joint GWB recurrence and formal-source receipt weld (2026-12-05)
+
+The top-level native command router now reaches the existing affected recurrent receiver. The article recurrent progress discriminator also recognizes newly checkpointed JMD inputs, newly retained replay artifacts (not exact replay), and actual focused acquisition completion deltas. Authenticated modern historical-notification replay is excluded from the new-admission count. A sweep containing observed producer progress reenters the full existing published-operation registry rather than using a numeric-only selector that cannot see formal-only work. This is intentionally conservative; no new PG queue or semantic engine.
+
+The existing bounded GWB fixture retains a joint round progress bit in its already-bound traversal checkpoint. On either lane's actual progress, both exhausted lanes reopen for a full registry round. An in-flight checkpoint before each mutation conservatively forces a subsequent joint round after an interrupted invocation even when replay cannot reproduce the original progress receipt. Cursor/budget and original acquisition permission remain unchanged. A no-observed-progress round is only a local observation, not a consistent PG frontier cut, global closure, or release acceptance. External writes after completion still require a fresh observation; arbitrary producer changes, enrichment/MP receipt coverage, formal-only durable scheduling, independent legacy proof revalidation and original Vesper execution remain open. Source regressions include late book wake after article exhaustion, crash-replay uncertainty, formal product vs historical replay, and held acquisition. No real Rust/PG execution or CI acceptance is claimed.
+
+The resumed traversal mode follows the cursor's explicit Boolean `affected_pass`; the sparse command selects only the initial mode. A full producer-triggered fallback therefore remains full across bounded invocations, with a source regression for false/true and malformed cursor values.
+
+### Post-run MP coverage cut (2026-12-06)
+
+Operator reports exact head da106ebb: runtime tests 33/33, native build, recurrent fixture regression and indexed schema installation passed; article/book exhausted with a joint no-observed-progress round and unchanged attempt count. MP n=0, book full same-snapshot reference timeout and missing original positive family/publication remain held. Runtime observations are operator-reported, not reproduced here. Indexed migration can establish a structurally valid empty head; the existing sparse numeric selector does not inventory missing MP scopes. Targeted native `mp-catchup-indexed CONSUMER CAMPAIGN --commit` selects one published sealed operation lacking its exact retained MP source/parser/hash/inventory pin and invokes the original guarded panel writer. It rederives the missing scope each call; no new queue or cache. Empty selection is restricted to eligible sealed operations, not whole-campaign coverage. `mp-source-panel-indexed CONSUMER SOURCE_REVISION PARSER --commit` exposes the existing retained-source panel phase without unrelated numeric/H9 work. Actual panel transitions now count as recurrence progress; exact replay and holds do not. No semantic promotion, reparsing, new source or Cargo.lock edits. Book reference timeout, positive publication, arbitrary durable producer frontier, Vesper and proof-owner revalidation remain open. New source changes not compiled/executed.
+
+GWB fixture now checks actual n>=2, nonempty eligible columns, and owner-count consistency as well as the existing nonvacuous audit guards. Regression sources distinguish a completely empty panel and a nonempty row inventory with no non-universal feature columns. The targeted catch-up command does not automatically retry held/failed scopes or assert global completeness. No new local execution claimed.
+
+### Original book reference economy: bounded parser-support group
+
+The existing same-snapshot reader now prefetches up to 256 contiguous original checked parser regions (four 64-region windows), retaining per-job exact parser product, token/entity, span and original tag validation. Each proper window reconstructs only its original fibre slice, local missing-tag and document-coverage residuals, ordering and counts, and then invokes the unchanged PNF projection and capsule verification. Whole-document/smaller windows retain the prior path. No historical digest, capsule inverse, timeout or transaction isolation relaxed; no parser invocation. For 106 consecutive windows this reduces token/entity retrieval query pairs from 106 to 27, a structural count rather than measured speedup. PNF factor reads and capsule inverse work remain per window. The timeout and digest equality are unverified on the actual book. Group prefetch is bounded by regions, not by a measured memory ceiling.
+
+### Same-snapshot registered frontier and legacy authority owner inventory
+
+Native `inspect-joint-registered-frontier ARTICLE_CONSUMER CAMPAIGN BOOK_CONSUMER` now opens one repeatable-read read-only cut of both consumers' original numeric queue states, registered demand-local authority debt (including admissibility, proof, sufficiency and blocked identity indicators), existing validated consumer-wide formal frontier and article provider/registered work counts. The original candidate-only-authority-absent predicate is observed, never used to clear debt outside the existing guarded producer. No proof revalidation, independent receipt or coverage fabricated. Missing required schemas fail closed; bounded debt/formal inventory refuses rather than silently truncating. This supplies an observed-owner cut, not the complete arbitrary producer frontier: typed H9 states, external jobs/leases, late dependencies and current authenticated proof decisions are not exhaustively classified. Separate invocations cannot establish durable quiescence. Actual DB execution remains outstanding.
+
+The sequential reference receiver additionally bulk-opens original PNF batch metadata and factor products within the same four-window group, in existing 128-batch load slices. Each original window still filters exact region occurrences, checks the statement span, authority flags and parser-receipt binding, recomputes local ordered batch indexes and full capsule digests independently. Ordinary selective readers retain the old per-window path to avoid an unrelated future region widening their failure scope. This reduces repeated batch-loader statements but retains all historical comparisons. No actual performance or parity acceptance measured.
+
+### Original positive GWB publication cut
+
+The positive specimen is `artifacts/gwb/multiview-native/gwb-office-query-candidate-cohort-v1.json`: en served [93,99), simple was [85,88), es ejerció [147,154), all with original explicit revision/parser/source digests. The separate `gwb-native-view-inputs-v1.json` inventory is the negative control (served [211,217), flew, graduarse), not a positive donor. Original `tools/run_gwb_multiview_closure.py --stage numeric` and native stage already use checked inverse, bounded prefix, packet and readback owners. New native `publish-checked-relation-prefix-step SOURCE_REV PARSER_RUN SOURCE_SHA256 START END LITERAL --commit` composes exactly those owners: uniquely discover the original checked predicate, run at most one 64-sentence prefix slice, require exact parser receipts and drained scoped jobs, publish selected prefix and reopen exact persisted packet. Each transition uses existing guarded owner transactions. A timed-out invocation can leave a committed prefix or packet; next call reopens original state. This is candidate-only chart production, not a new family, proof, or independent authentication. Existing product-cut consumes original positive/negative specimens and still requires transferred exact indexed receipts, actual governed access and independent pair locators. No live database or authority credentials here; positive family and separate book publication remain unexecuted. The previous mention of missing chart pins from the negative inventory must not be read as evidence of the positive chart's live state.
+
+### Exact legacy authority debt handoff
+
+`inspect-native-authority-debt CONSUMER DEMAND_ID` now binds a read-only original owner readset, not just Boolean indicators: registered source intervals (including all registered sibling consumers), full bounded original admissibility events and latest records, frontier proof rows, sufficiency history, open-world state, blocked identity fibres, unsupported H3/H6 atoms and exact matching historical guarded query licences. An unregistered demand refuses. Row limits refuse overflow. No inferred proof locator, no cleared debt. `revalidate-registered-query-licence CONSUMER LICENCE_REF --commit` routes an explicitly chosen original guarded licence to the existing independent proof/domain revalidation owner and may withdraw it under that owner's existing rules. This is not a debt-clearing operation. The original authenticated numeric admission probe refuses suspended authority; do not temporarily remove debt to make it pass. Legacy admitted witness, frontier proof, closed-world and sufficiency successor reissuance/withdrawal still require their actual independent owner and a guarded transition that does not reactivate stale history. No live authority receipt supplied or revalidation executed.
+
+The bounded GWB fixture now invokes the same-snapshot registered-owner cut after terminal reference observations. Validated readback records the distinct `registered_owner_cut_observed` and `numeric_queue_empty_at_cut` fields, with explicit holds for live numeric work, authority debt or observation failure. The stronger `consistent_pg_frontier_observed` and global acceptance remain false until the complete producer cut is covered. The source-only shell mock distinguishes exhausted traversal from a later observed pending queue. No real PG cut or shell regression executed here.
+
+
+### Executed GWB cut and remaining MP source inverse (2026-12-06)
+
+Operator-reported at da106ebb: 33/33 runtime tests, native driver/CLI build, recurrent regression, schema installation, exhausted article and book sweeps, joint no-progress round and unchanged attempt count. The committed 5d5c1b44 book receipt records 6,730 regions / 106 exact windows within one read-only snapshot. The positive cohort receipt records English, Simple English, Spanish, 3 sources / 6 directed comparisons, family relational-family:sha256:78ec2939b1c61fbacde673a58d673c296e3c69bdb9f26a03380b643493c4d1de, smaller context capsule and zero capsule residual. Operator reports consistent registered cut with no pending numeric work and no authority debt. These receipts supersede the earlier book timeout and absent candidate family, not the absent independent signed pair evidence. The observed MP n=0 is unpaid. No live DB inspection by this change.
+
+MP catch-up now selects the union of exact published sealed native campaign steps and the existing published provider-workset representation path. It does not pretend that adopted archival route incidence constitutes native sealed deltas. A matching scope pin with no retained rows and nonempty original batch inventory cannot suppress re-observation. The new read-only mp-audit-source-indexed CONSUMER SOURCE_REVISION PARSER command compares original checked batch IDs against the exact retained scope, reports missing/extra rows, and requires nonempty equal keys; it does not claim feature-value equivalence or whole-campaign coverage. The direct registered-source MP leg now uses the existing original full checked batch projection, source/parser/digest binding and indexed panel transaction without the unrelated name-demand scan. No alternate feature policy, no reparse, no campaign reset. This repairs concrete selection and redundant work defects, not proof that the actual zero panel is fixed; the exact live cause and full book MP runtime remain to be tested. No Rust, SQL, CI or live issuer execution performed in this tranche. Vesper original evaluator remains external.
+
+
+### Grouped original MP population and independent feature inverse
+
+Direct registered-source panel now reuses the validated 256-job original parser/reference group and checked PNF batch loader. Each region token inverse, original region batch coverage, exact global batch inventory, global batch-ref order and original predicate row indexing are checked before the existing indexed moment transition. No window-local digest is substituted for the original full inventory; the same original full batches/answers digest is recomputed in global order. No graph publication or name-demand scan. Source-level mp-audit-source-features-indexed recomputes original feature sets in a single read-only snapshot and compares every retained row (including missing, extra, changed features, original inventory pin and row digests). Nondegenerate consumer panel is reported separately; the existing full indexed audit still verifies panel/postings/frequency/transpose. No actual PostgreSQL/Rust execution; book grouping bounds parser load but full inventory assembly remains in memory. Original source feature equality is not a calibrated MP null, world truth or whole-campaign coverage.
+
+
+### Direct authenticated pair discovery for the retained positive family
+
+Native relational-family discover-reciprocal-referee-pairs FAMILY QUERY nominates original independently issued direct pair receipts in the existing protected formal.referee_receipt store, reopens the authenticated source-bound receipt and exact current family/revision/observation/comparison/answer binding, and distinguishes already paid from exact independent receipt awaiting guarded payment. The unpaid branch checks the existing open formal demand, original independent receipt discovery and exact locator. Missing or ambiguous pairs hold; no signs inferred from candidate observations, no transitive pair licence. GWB year/day query harness defaults to discovering already paid locators when no explicit locator file is supplied; retains pending payment inventory and the exact used locators. The original guarded payment receiver remains mandatory; this does not issue a theorem, register a missing demand or confer proof authority. Existing controlled multilingual evaluation remains a candidate handoff. No live DB or kernel execution performed.
+
+### Original multilingual independent proof source production
+
+At 91cf067d, original positive family and 106-window book reference remain paid at their reported run head; MP population and source-feature equivalence still require actual PG execution. The independent indexed JMD issuer is not a multilingual pair issuer: its preparation route currently consumes sealed indexed entity work. The original Lean donor `Wikidata.Slr.GwbMultilingualOffice.exactPairAnswer` already proves the bounded direct answer given original full-lead and selected predicate checks. Native `relational-family prepare-gwb-office-pair-proof-sources FAMILY` now reopens the current original positive family, canonical text bytes, exact original source revision/parser/predicate pins and current comparison coordinates in one read-only serializable scope. It produces three reusable original-source witness modules and six direct pair theorem source modules; full source strings are taken from PG, not caller answer JSON or fabricated lead text. Source and bundle hashes are candidates, not a registered formal statement digest. Year pairs prove positive/positive; day pairs prove explicit Option unavailability where appropriate. Source witness proofs use kernel `decide`, not `native_decide`, so the existing independent axiom policy is not bypassed. Actual elaboration, kernel reduction economy on full canonical texts, independent statement/registration binding, regenerated source readset under the isolated issuer, and issuance are outstanding; no proof or receipt asserted. Do not treat this preparation bundle as an issuer capability or receipt. Retain Vesper V0 external source hold.
+
+### 2026-12-06 — original pair source DAG and protected checker weld
+
+The three original GWB source witnesses and six direct year/day pair theorems now lower into the existing content-addressed JMD factored executor, with only leading generated imports rewritten. The expected bounded pair proposition is independently reconstructed from the original fixed proposition constructor and type-ascribed by the existing structured Lean declaration observer. The protected diagnostic `jmd-check-gwb-office-pairs FAMILY GOLDEN_HEAD GOLDEN_ROOT` regenerates current PG source preparation under the existing issuer/environment fence, checks the DAG through the existing bounded executor and reopens the source preparation afterward. It does not register demands, publish checked products, issue receipts or pay proof. Entity issuer product/application coordinates remain entity-specific: do not pass GWB work through that admission path. Remaining: exact registered pair obligations and canonical statement preimages, checked-product retention/reuse and guarded source-bound receipt issuance, authenticated application and recurrence. MP population/feature/panel acceptance and original Vesper V0 acquisition remain mandatory; no full-product G0–G5 gate is closed. Source-written only, no local PG or Lean execution.
+
+#### Exact protected issuer access boundary
+
+The source audit found an actual deployment incompatibility: `prepare_gwb_office_pair_proof_sources` calls `require_operator_scope`, which requires membership of both the exact scope and consumer roles, while `provision_independent_jmd_issuer.sql` currently refuses any role membership for the issuer. Its existing SELECT grants also omit the relational family, acceptance selector/consumer, checked PNF/parser and S29/INV read dependencies. Do not bypass the operator gate or grant broad write access. The next authority weld is an explicitly administrator-authorized, read-only scoped membership/ACL closure, checked across all reachable roles and affected schemas, while the independent protected receipt append role remains separate from demand registration/payment. Reuse the exact existing role naming and currentness checks; do not substitute caller-generated manifests for independent regeneration.
+
+The formal bridge's `persist_formal_demand_tx` requires existing legal_controversy.proof_obligation and algebra.factor_revision coordinates; `register_formal_proposition_preimage` already retains exact canonical statement bytes atomically with registration. The relational family currently materializes semantic.investigation_acquisition_obligation, not automatically an existing formal proof obligation. The original pair/query-to-obligation/factor correspondence must be derived and registered explicitly, not guessed from proximity or an unrelated reviewed factor. Existing entity issuance is not interchangeable: it enforces jmd-recorded-premise-v1, a single Wikidata revision and sealed entity work. Preserve both source revisions and the exact answer/both directed comparisons in the original reciprocal binding. These are outstanding source implementation obligations, not user-run tasks. No ACL was modified or independent receipt issued.
+
+
+### 2026-12-06 — original six-pair registration, independent issuance and authenticated recurrence
+
+Source implementation at `61877ef0`: exact scoped issuer grants (`dce82ec9`), typed nonlegal demand anchors in the original bridge with legacy FK preservation (`f338aa8f`), canonical statement preimages and six-pair registration (`ca26b4cb`), common protected checked-product publication (`e8869521`), bounded independent issuer and product reuse (`b4b20252`), guarded whole-cohort payment and both affected query frontier recomputations (`61877ef0`). No extra proof store or alternate executor. The independent operator protection export now includes source-pair rows and a separate global open pair commitment; the legacy single-pair entrance refuses typed pair receipts. This is the bounded original positive three-view/year-day specimen, not generalized successor-family proof discovery.
+
+Original donor: Lean PR #125, `a475ce57cab069f624d07d9f6cf4ef07bfd71d2b`, `Wikidata.Slr.GwbMultilingualOffice.exactPairAnswer`. Reuse three original source witnesses across six pair declarations. Exact current registered demand, source bytes, product identity, isolated issuer and guarded consumer application are distinct. Day unavailability is not denial; no semantic authority, claim truth or legal applicability is promoted.
+
+Acceptance remains unpaid: exact-head Rust build; migration and legacy FK negative controls; scoped issuer ACL deployment and refusal controls; six real independently checked receipts and compiled byte readback; guarded 6/6 payment; unchanged replay zero new checks/payments; affected year/day query output equivalence; native MP population and source-feature equality for original three views and book; nondegenerate full panels; actual Vesper evaluator V0 and integrated original producer run. No local PG, Lean or Rust execution performed here. Full G0–G5 remains open. Do not request a partial tranche as integrated acceptance.

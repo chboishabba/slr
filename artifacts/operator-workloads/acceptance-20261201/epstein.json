@@ -1,0 +1,10 @@
+{
+  "workload": "epstein",
+  "status": "held_missing_native_source_binding",
+  "donors": [
+    "chboishabba/dashi_agda#1245@bedc0148ece2ff8ccd094a77743cd39239fafebe",
+    "chboishabba/dashi_agda#657@74a96abff9eb3e077d3a5a4f47531ff6221ce3bc"
+  ],
+  "remaining": "materialize independently pinned original documentary sources, source-local claims and proof locators",
+  "executed": false
+}

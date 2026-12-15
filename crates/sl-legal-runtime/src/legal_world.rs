@@ -6,7 +6,7 @@
 //! stale; it does not decide the new proposition truth.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{ConsumerAxis, ConsumerCoverage};
 
@@ -315,17 +315,12 @@ pub fn affected_proof_cone(
         })
         .collect::<BTreeSet<_>>();
 
-    let mut affected = directly_affected.clone();
-    let mut queue = VecDeque::from_iter(directly_affected.iter().cloned());
-    while let Some(reference) = queue.pop_front() {
-        if let Some(dependents) = dependencies.proposition_dependents.get(&reference) {
-            for dependent in dependents {
-                if affected.insert(dependent.clone()) {
-                    queue.push_back(dependent.clone());
-                }
-            }
-        }
-    }
+    let affected = sensiblaw_core::shared_incidence::try_affected_closure(
+        directly_affected.clone(), usize::MAX, usize::MAX, |reference, _| {
+            Ok(dependencies.proposition_dependents.get(reference).into_iter()
+                .flatten().cloned().map(|dependent| (dependent, ())).collect())
+        },
+    )?.reached;
 
     let stale_evidence_refs = directly_affected
         .iter()

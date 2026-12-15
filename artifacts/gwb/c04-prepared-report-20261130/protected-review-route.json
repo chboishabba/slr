@@ -1,0 +1,2581 @@
+{
+  "all_original_windows_retained": true,
+  "consumer_ref": "consumer:gwb-wiki-book-events-v1",
+  "current_database_revision_verified": false,
+  "formal_protection_inventory_complete": false,
+  "index_sha256": "sha256:9dd0a53429927551db7882ce6843675a7b96b14e8ab748a31eebca24c739f184",
+  "items": [
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b-recorded-syntax-v2"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "evidence-polarity-unknown",
+          "relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10"
+        ],
+        "reason": "Resolve consumer obligation evidence-polarity-unknown at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:evidence-polarity-unknown",
+        "semantic_ref": "acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:evidence-polarity-unknown",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:evidence-polarity-unknown",
+          "evidence-polarity-unknown",
+          "relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b-recorded-syntax-v2"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "filler-compatibility:syntax:dobj:0",
+          "relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10"
+        ],
+        "reason": "Resolve consumer obligation filler-compatibility:syntax:dobj:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:filler-compatibility:syntax:dobj:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:filler-compatibility:syntax:dobj:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:filler-compatibility:syntax:dobj:0",
+          "filler-compatibility:syntax:dobj:0",
+          "relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b-recorded-syntax-v2"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "filler-compatibility:syntax:nsubj:0",
+          "relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10"
+        ],
+        "reason": "Resolve consumer obligation filler-compatibility:syntax:nsubj:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:filler-compatibility:syntax:nsubj:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:filler-compatibility:syntax:nsubj:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:filler-compatibility:syntax:nsubj:0",
+          "filler-compatibility:syntax:nsubj:0",
+          "relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b-recorded-syntax-v2"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "filler-compatibility:syntax:punct:0",
+          "relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10"
+        ],
+        "reason": "Resolve consumer obligation filler-compatibility:syntax:punct:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:filler-compatibility:syntax:punct:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:filler-compatibility:syntax:punct:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:filler-compatibility:syntax:punct:0",
+          "filler-compatibility:syntax:punct:0",
+          "relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b-recorded-syntax-v2"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "predicate-alignment-review",
+          "relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10"
+        ],
+        "reason": "Resolve consumer obligation predicate-alignment-review at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:predicate-alignment-review",
+        "semantic_ref": "acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:predicate-alignment-review",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10:predicate-alignment-review",
+          "predicate-alignment-review",
+          "relation-comparison:sha256:10dd7f259b753aea3dc71aa884606bdf0489c6451618b370b041dc2955260b10",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:attribution",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:attribution at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:attribution",
+        "semantic_ref": "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:attribution",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:attribution",
+          "consumer:context-unobserved:attribution",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:language",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:language at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:language",
+        "semantic_ref": "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:language",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:language",
+          "consumer:context-unobserved:language",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:modality",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:modality at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:modality",
+        "semantic_ref": "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:modality",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:modality",
+          "consumer:context-unobserved:modality",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:ontology",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:ontology at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:ontology",
+        "semantic_ref": "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:ontology",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:ontology",
+          "consumer:context-unobserved:ontology",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:quantifier",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:quantifier at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:quantifier",
+        "semantic_ref": "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:quantifier",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:quantifier",
+          "consumer:context-unobserved:quantifier",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:scope",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:scope at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:scope",
+        "semantic_ref": "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:scope",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:scope",
+          "consumer:context-unobserved:scope",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:time",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:time at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:time",
+        "semantic_ref": "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:time",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:consumer:context-unobserved:time",
+          "consumer:context-unobserved:time",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "evidence-polarity-unknown",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9"
+        ],
+        "reason": "Resolve consumer obligation evidence-polarity-unknown at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:evidence-polarity-unknown",
+        "semantic_ref": "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:evidence-polarity-unknown",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:evidence-polarity-unknown",
+          "evidence-polarity-unknown",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "filler-compatibility:syntax:dobj:0",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9"
+        ],
+        "reason": "Resolve consumer obligation filler-compatibility:syntax:dobj:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:filler-compatibility:syntax:dobj:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:filler-compatibility:syntax:dobj:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:filler-compatibility:syntax:dobj:0",
+          "filler-compatibility:syntax:dobj:0",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "filler-compatibility:syntax:nsubj:0",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9"
+        ],
+        "reason": "Resolve consumer obligation filler-compatibility:syntax:nsubj:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:filler-compatibility:syntax:nsubj:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:filler-compatibility:syntax:nsubj:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:filler-compatibility:syntax:nsubj:0",
+          "filler-compatibility:syntax:nsubj:0",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "filler-compatibility:syntax:punct:0",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9"
+        ],
+        "reason": "Resolve consumer obligation filler-compatibility:syntax:punct:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:filler-compatibility:syntax:punct:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:filler-compatibility:syntax:punct:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:filler-compatibility:syntax:punct:0",
+          "filler-compatibility:syntax:punct:0",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "predicate-alignment-review",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9"
+        ],
+        "reason": "Resolve consumer obligation predicate-alignment-review at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:predicate-alignment-review",
+        "semantic_ref": "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:predicate-alignment-review",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9:predicate-alignment-review",
+          "predicate-alignment-review",
+          "relation-comparison:sha256:b977ebf2e1530f7807e83f60ed2b56f95130a57e5a545034c6e1970840d5c7a9",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "ambiguous-or-missing-role:syntax:aux:0",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217"
+        ],
+        "reason": "Resolve consumer obligation ambiguous-or-missing-role:syntax:aux:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:ambiguous-or-missing-role:syntax:aux:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:ambiguous-or-missing-role:syntax:aux:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:ambiguous-or-missing-role:syntax:aux:0",
+          "ambiguous-or-missing-role:syntax:aux:0",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "ambiguous-or-missing-role:syntax:aux:1",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217"
+        ],
+        "reason": "Resolve consumer obligation ambiguous-or-missing-role:syntax:aux:1 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:ambiguous-or-missing-role:syntax:aux:1",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:ambiguous-or-missing-role:syntax:aux:1",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:ambiguous-or-missing-role:syntax:aux:1",
+          "ambiguous-or-missing-role:syntax:aux:1",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:attribution",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:attribution at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:attribution",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:attribution",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:attribution",
+          "consumer:context-unobserved:attribution",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:language",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:language at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:language",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:language",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:language",
+          "consumer:context-unobserved:language",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:modality",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:modality at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:modality",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:modality",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:modality",
+          "consumer:context-unobserved:modality",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:ontology",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:ontology at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:ontology",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:ontology",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:ontology",
+          "consumer:context-unobserved:ontology",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:quantifier",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:quantifier at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:quantifier",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:quantifier",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:quantifier",
+          "consumer:context-unobserved:quantifier",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:scope",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:scope at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:scope",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:scope",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:scope",
+          "consumer:context-unobserved:scope",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:time",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:time at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:time",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:time",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:consumer:context-unobserved:time",
+          "consumer:context-unobserved:time",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "evidence-polarity-unknown",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217"
+        ],
+        "reason": "Resolve consumer obligation evidence-polarity-unknown at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:evidence-polarity-unknown",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:evidence-polarity-unknown",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:evidence-polarity-unknown",
+          "evidence-polarity-unknown",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "filler-compatibility:syntax:ccomp:0",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217"
+        ],
+        "reason": "Resolve consumer obligation filler-compatibility:syntax:ccomp:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:filler-compatibility:syntax:ccomp:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:filler-compatibility:syntax:ccomp:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:filler-compatibility:syntax:ccomp:0",
+          "filler-compatibility:syntax:ccomp:0",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "predicate-alignment-review",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217"
+        ],
+        "reason": "Resolve consumer obligation predicate-alignment-review at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:predicate-alignment-review",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:predicate-alignment-review",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:predicate-alignment-review",
+          "predicate-alignment-review",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "unpaired-right-role:syntax:nsubj:0"
+        ],
+        "reason": "Resolve consumer obligation unpaired-right-role:syntax:nsubj:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:unpaired-right-role:syntax:nsubj:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:unpaired-right-role:syntax:nsubj:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:unpaired-right-role:syntax:nsubj:0",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+          "unpaired-right-role:syntax:nsubj:0"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "unpaired-right-role:syntax:nsubj:1"
+        ],
+        "reason": "Resolve consumer obligation unpaired-right-role:syntax:nsubj:1 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:unpaired-right-role:syntax:nsubj:1",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:unpaired-right-role:syntax:nsubj:1",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:unpaired-right-role:syntax:nsubj:1",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+          "unpaired-right-role:syntax:nsubj:1"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "unpaired-right-role:syntax:punct:0"
+        ],
+        "reason": "Resolve consumer obligation unpaired-right-role:syntax:punct:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:unpaired-right-role:syntax:punct:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:unpaired-right-role:syntax:punct:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:unpaired-right-role:syntax:punct:0",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+          "unpaired-right-role:syntax:punct:0"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "unpaired-right-role:syntax:punct:1"
+        ],
+        "reason": "Resolve consumer obligation unpaired-right-role:syntax:punct:1 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:unpaired-right-role:syntax:punct:1",
+        "semantic_ref": "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:unpaired-right-role:syntax:punct:1",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217:unpaired-right-role:syntax:punct:1",
+          "relation-comparison:sha256:be4d3d7d8a916909261a4f6c8bc065f82b9bbec33cb5d81d9a5b49c5326b7217",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+          "unpaired-right-role:syntax:punct:1"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "ambiguous-or-missing-role:syntax:nsubj:0",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724"
+        ],
+        "reason": "Resolve consumer obligation ambiguous-or-missing-role:syntax:nsubj:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:ambiguous-or-missing-role:syntax:nsubj:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:ambiguous-or-missing-role:syntax:nsubj:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:ambiguous-or-missing-role:syntax:nsubj:0",
+          "ambiguous-or-missing-role:syntax:nsubj:0",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "ambiguous-or-missing-role:syntax:nsubj:1",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724"
+        ],
+        "reason": "Resolve consumer obligation ambiguous-or-missing-role:syntax:nsubj:1 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:ambiguous-or-missing-role:syntax:nsubj:1",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:ambiguous-or-missing-role:syntax:nsubj:1",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:ambiguous-or-missing-role:syntax:nsubj:1",
+          "ambiguous-or-missing-role:syntax:nsubj:1",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "ambiguous-or-missing-role:syntax:punct:0",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724"
+        ],
+        "reason": "Resolve consumer obligation ambiguous-or-missing-role:syntax:punct:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:ambiguous-or-missing-role:syntax:punct:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:ambiguous-or-missing-role:syntax:punct:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:ambiguous-or-missing-role:syntax:punct:0",
+          "ambiguous-or-missing-role:syntax:punct:0",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "ambiguous-or-missing-role:syntax:punct:1",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724"
+        ],
+        "reason": "Resolve consumer obligation ambiguous-or-missing-role:syntax:punct:1 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:ambiguous-or-missing-role:syntax:punct:1",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:ambiguous-or-missing-role:syntax:punct:1",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:ambiguous-or-missing-role:syntax:punct:1",
+          "ambiguous-or-missing-role:syntax:punct:1",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:attribution",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:attribution at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:attribution",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:attribution",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:attribution",
+          "consumer:context-unobserved:attribution",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:language",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:language at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:language",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:language",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:language",
+          "consumer:context-unobserved:language",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:modality",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:modality at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:modality",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:modality",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:modality",
+          "consumer:context-unobserved:modality",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:ontology",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:ontology at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:ontology",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:ontology",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:ontology",
+          "consumer:context-unobserved:ontology",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:quantifier",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:quantifier at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:quantifier",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:quantifier",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:quantifier",
+          "consumer:context-unobserved:quantifier",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:scope",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:scope at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:scope",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:scope",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:scope",
+          "consumer:context-unobserved:scope",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:time",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:time at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:time",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:time",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:consumer:context-unobserved:time",
+          "consumer:context-unobserved:time",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "evidence-polarity-unknown",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724"
+        ],
+        "reason": "Resolve consumer obligation evidence-polarity-unknown at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:evidence-polarity-unknown",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:evidence-polarity-unknown",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:evidence-polarity-unknown",
+          "evidence-polarity-unknown",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "filler-compatibility:syntax:ccomp:0",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724"
+        ],
+        "reason": "Resolve consumer obligation filler-compatibility:syntax:ccomp:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:filler-compatibility:syntax:ccomp:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:filler-compatibility:syntax:ccomp:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:filler-compatibility:syntax:ccomp:0",
+          "filler-compatibility:syntax:ccomp:0",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "predicate-alignment-review",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724"
+        ],
+        "reason": "Resolve consumer obligation predicate-alignment-review at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:predicate-alignment-review",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:predicate-alignment-review",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:predicate-alignment-review",
+          "predicate-alignment-review",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "unpaired-right-role:syntax:aux:0"
+        ],
+        "reason": "Resolve consumer obligation unpaired-right-role:syntax:aux:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:unpaired-right-role:syntax:aux:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:unpaired-right-role:syntax:aux:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:unpaired-right-role:syntax:aux:0",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+          "unpaired-right-role:syntax:aux:0"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:gwb-wiki-book-events-v1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "unpaired-right-role:syntax:aux:1"
+        ],
+        "reason": "Resolve consumer obligation unpaired-right-role:syntax:aux:1 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:unpaired-right-role:syntax:aux:1",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:unpaired-right-role:syntax:aux:1",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724:unpaired-right-role:syntax:aux:1",
+          "relation-comparison:sha256:c95e6ab759cb037ee99c9dbd33c471d9918b630b2af58fcee7144fefefa1d724",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+          "unpaired-right-role:syntax:aux:1"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:attribution",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:attribution at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:attribution",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:attribution",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:attribution",
+          "consumer:context-unobserved:attribution",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:language",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:language at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:language",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:language",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:language",
+          "consumer:context-unobserved:language",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:modality",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:modality at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:modality",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:modality",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:modality",
+          "consumer:context-unobserved:modality",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:ontology",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:ontology at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:ontology",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:ontology",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:ontology",
+          "consumer:context-unobserved:ontology",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:quantifier",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:quantifier at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:quantifier",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:quantifier",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:quantifier",
+          "consumer:context-unobserved:quantifier",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:scope",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:scope at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:scope",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:scope",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:scope",
+          "consumer:context-unobserved:scope",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "consumer:context-unobserved:time",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53"
+        ],
+        "reason": "Resolve consumer obligation consumer:context-unobserved:time at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:time",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:time",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:consumer:context-unobserved:time",
+          "consumer:context-unobserved:time",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "evidence-polarity-unknown",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53"
+        ],
+        "reason": "Resolve consumer obligation evidence-polarity-unknown at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:evidence-polarity-unknown",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:evidence-polarity-unknown",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:evidence-polarity-unknown",
+          "evidence-polarity-unknown",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "filler-compatibility:syntax:dobj:0",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53"
+        ],
+        "reason": "Resolve consumer obligation filler-compatibility:syntax:dobj:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:filler-compatibility:syntax:dobj:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:filler-compatibility:syntax:dobj:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:filler-compatibility:syntax:dobj:0",
+          "filler-compatibility:syntax:dobj:0",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "filler-compatibility:syntax:nsubj:0",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53"
+        ],
+        "reason": "Resolve consumer obligation filler-compatibility:syntax:nsubj:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:filler-compatibility:syntax:nsubj:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:filler-compatibility:syntax:nsubj:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:filler-compatibility:syntax:nsubj:0",
+          "filler-compatibility:syntax:nsubj:0",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "filler-compatibility:syntax:punct:0",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53"
+        ],
+        "reason": "Resolve consumer obligation filler-compatibility:syntax:punct:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:filler-compatibility:syntax:punct:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:filler-compatibility:syntax:punct:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:filler-compatibility:syntax:punct:0",
+          "filler-compatibility:syntax:punct:0",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "predicate-alignment-review",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53"
+        ],
+        "reason": "Resolve consumer obligation predicate-alignment-review at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:predicate-alignment-review",
+        "semantic_ref": "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:predicate-alignment-review",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53:predicate-alignment-review",
+          "predicate-alignment-review",
+          "relation-comparison:sha256:c983b18d4e8a38026838dc45dcfd50eedf305e6987f4f949b14b5f872777de53",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b-recorded-syntax-v2"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "evidence-polarity-unknown",
+          "relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02"
+        ],
+        "reason": "Resolve consumer obligation evidence-polarity-unknown at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:evidence-polarity-unknown",
+        "semantic_ref": "acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:evidence-polarity-unknown",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:evidence-polarity-unknown",
+          "evidence-polarity-unknown",
+          "relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b-recorded-syntax-v2"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "filler-compatibility:syntax:dobj:0",
+          "relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02"
+        ],
+        "reason": "Resolve consumer obligation filler-compatibility:syntax:dobj:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:filler-compatibility:syntax:dobj:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:filler-compatibility:syntax:dobj:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:filler-compatibility:syntax:dobj:0",
+          "filler-compatibility:syntax:dobj:0",
+          "relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b-recorded-syntax-v2"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "filler-compatibility:syntax:nsubj:0",
+          "relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02"
+        ],
+        "reason": "Resolve consumer obligation filler-compatibility:syntax:nsubj:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:filler-compatibility:syntax:nsubj:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:filler-compatibility:syntax:nsubj:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:filler-compatibility:syntax:nsubj:0",
+          "filler-compatibility:syntax:nsubj:0",
+          "relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b-recorded-syntax-v2"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "filler-compatibility:syntax:punct:0",
+          "relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02"
+        ],
+        "reason": "Resolve consumer obligation filler-compatibility:syntax:punct:0 at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:filler-compatibility:syntax:punct:0",
+        "semantic_ref": "acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:filler-compatibility:syntax:punct:0",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:filler-compatibility:syntax:punct:0",
+          "filler-compatibility:syntax:punct:0",
+          "relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "consumer:native-pnf-p3b-recorded-syntax-v2"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "research_acquisition",
+        "provenance_refs": [
+          "predicate-alignment-review",
+          "relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02"
+        ],
+        "reason": "Resolve consumer obligation predicate-alignment-review at its retained source coordinates",
+        "review_history": [],
+        "review_item_ref": "review-item:acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:predicate-alignment-review",
+        "semantic_ref": "acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:predicate-alignment-review",
+        "source_refs": [
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      },
+      "route": {
+        "matched_references": [],
+        "reference_join_only": true,
+        "retain_window_ordinals": [],
+        "unresolved_references": [
+          "acquisition:relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02:predicate-alignment-review",
+          "predicate-alignment-review",
+          "relation-comparison:sha256:e43a17554031469d99c166d5fd2ab0968394df0a0e76e2ac2a3849d312489f02",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source-revision:sha256:bc5c811a8e10281f3d6ebd3a6284e84711b4bd350906097f95a44569784259a8"
+        ]
+      }
+    },
+    {
+      "formal_premise_established": false,
+      "native_review_coordinate_resolved": false,
+      "review_item": {
+        "affected_consumer_refs": [
+          "entity-mention:sha256:5e6c1ef9bb3dc5e2200cf212ab1c582f1f4e532932a7b0ecdd2d3468270172d1"
+        ],
+        "candidate_only": true,
+        "claim_truth_promoted": false,
+        "creates_semantic_authority": false,
+        "current_status": "pending",
+        "item_kind": "observation",
+        "provenance_refs": [
+          "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:23:4526-4693:1:4534:4536",
+          "entity-mention:sha256:5e6c1ef9bb3dc5e2200cf212ab1c582f1f4e532932a7b0ecdd2d3468270172d1",
+          "original-context-sha256:216125480523f7ce8b81d2fd6cac2e777ba8417c158831c69951d4bb5a05995b"
+        ],
+        "reason": "Review SAME-SOURCE antecedent candidate; S29 acceptance alone does not resolve coreference",
+        "review_history": [],
+        "review_item_ref": "review-item:native-antecedent-candidate:sha256:25e927f12a0092fbed143669f6a0621fa004636d728074d576275b361da8f7d1",
+        "semantic_ref": "native-antecedent-candidate:sha256:25e927f12a0092fbed143669f6a0621fa004636d728074d576275b361da8f7d1",
+        "source_refs": [
+          "document:sha256:7ff2ec8ffe6243871ad682e7d7060fe3b84025fb15dbe229154d7aa7f6a72b30",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "statement:sha256:ba4bc65fd422ec59f357adaedb3b325328d259ca550745d44805f4e068d3e99f",
+          "statement:sha256:d76efa1fe5cdba8a1667110721d87f7ddea97de74e7ab83238fb8c2820824044"
+        ]
+      },
+      "route": {
+        "matched_references": [
+          {
+            "ambiguous_window_support": false,
+            "reference": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:23:4526-4693:1:4534:4536",
+            "window_ordinals": [
+              1
+            ]
+          }
+        ],
+        "reference_join_only": true,
+        "retain_window_ordinals": [
+          1
+        ],
+        "unresolved_references": [
+          "document:sha256:7ff2ec8ffe6243871ad682e7d7060fe3b84025fb15dbe229154d7aa7f6a72b30",
+          "entity-mention:sha256:5e6c1ef9bb3dc5e2200cf212ab1c582f1f4e532932a7b0ecdd2d3468270172d1",
+          "native-antecedent-candidate:sha256:25e927f12a0092fbed143669f6a0621fa004636d728074d576275b361da8f7d1",
+          "original-context-sha256:216125480523f7ce8b81d2fd6cac2e777ba8417c158831c69951d4bb5a05995b",
+          "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "statement:sha256:ba4bc65fd422ec59f357adaedb3b325328d259ca550745d44805f4e068d3e99f",
+          "statement:sha256:d76efa1fe5cdba8a1667110721d87f7ddea97de74e7ab83238fb8c2820824044"
+        ]
+      }
+    }
+  ],
+  "manifest_sha256": "sha256:d22f7c9445eb15baa565b76962ce17833e5a2ac51a2614a26d0e0ed93bdd40df",
+  "protected_omission_licence_paid": false,
+  "retain_window_ordinals": [
+    1
+  ],
+  "review_frontier_sha256": "sha256:232cb504467e1537a5911b9973f6cfa0b16144a671da8f80e4092cdd8c728351",
+  "review_store_present": true,
+  "schema": "slr.source-report-protected-review-route.v1",
+  "semantic_omission_authorized": false,
+  "source_revision_ref": "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+  "world_truth_paid": false
+}

@@ -1,6 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Reuse this exact original predicate at the recursive release gate without
+# recompiling a source or replacing the measured workload.
+verify_replay_receipt(){
+jq -e '
+  .schema == "sensiblaw.scale1.source-compile-baseline.v0_1"
+  and .parser.new_jobs == 0
+  and .parser.reused_jobs == .integrity.semantic_eligible_regions
+  and .integrity.candidate_persistence_reused == true
+  and .integrity.candidate_commit_count == 0
+  and .integrity.candidate_postcommit_reopen_query_count == 0
+  and .integrity.l2_reconciliation_reused == true
+  and .integrity.auto_event_projection_reused == true
+  and .performance.downstream_candidate_persistence_reused == true
+  and .performance.downstream_l2_reused == true
+  and .performance.downstream_auto_reused == true
+  and .candidate_cardinality.review_projection_reused == true
+  and .candidate_cardinality.review_pressure_rows_scanned == 0
+  and .candidate_cardinality.review_contestation_rows_scanned == 0
+  and .candidate_cardinality.review_occurrence_rows_scanned == 0
+  and .candidate_cardinality.review_occurrence_lookup_count == 0
+  and .candidate_cardinality.review_items_persist_attempted == 0
+  and .performance.downstream_review_projection_reused == true
+  and .integrity.unattempted_semantic_regions == 0
+  and .integrity.source_region_loss_count == 0
+  and .integrity.candidate_pnf_reopen_complete == true
+  and .integrity.creates_semantic_authority == false
+  and .integrity.applicability_promoted == false
+  and .integrity.claim_truth_promoted == false
+' "$1"
+}
+if [[ "${1:-}" == --verify-receipt ]];then
+  [[ $# == 2 ]] || exit 2
+  verify_replay_receipt "$2"
+  exit 0
+fi
+[[ $# == 0 ]] || exit 2
+
 : "${DATABASE_URL:?DATABASE_URL must point to the migrated SensibLaw PostgreSQL database}"
 : "${SOURCE_FAMILY:?SOURCE_FAMILY is required}"
 : "${SOURCE_TEXT:?SOURCE_TEXT must point to canonical UTF-8 text for the selected adapter}"
@@ -30,32 +67,7 @@ run_compile "$WARMUP_OUTPUT"
 # The second pass is the acceptance measurement.
 run_compile "$REPLAY_OUTPUT"
 
-jq -e '
-  .schema == "sensiblaw.scale1.source-compile-baseline.v0_1"
-  and .parser.new_jobs == 0
-  and .parser.reused_jobs == .integrity.semantic_eligible_regions
-  and .integrity.candidate_persistence_reused == true
-  and .integrity.candidate_commit_count == 0
-  and .integrity.candidate_postcommit_reopen_query_count == 0
-  and .integrity.l2_reconciliation_reused == true
-  and .integrity.auto_event_projection_reused == true
-  and .performance.downstream_candidate_persistence_reused == true
-  and .performance.downstream_l2_reused == true
-  and .performance.downstream_auto_reused == true
-  and .candidate_cardinality.review_projection_reused == true
-  and .candidate_cardinality.review_pressure_rows_scanned == 0
-  and .candidate_cardinality.review_contestation_rows_scanned == 0
-  and .candidate_cardinality.review_occurrence_rows_scanned == 0
-  and .candidate_cardinality.review_occurrence_lookup_count == 0
-  and .candidate_cardinality.review_items_persist_attempted == 0
-  and .performance.downstream_review_projection_reused == true
-  and .integrity.unattempted_semantic_regions == 0
-  and .integrity.source_region_loss_count == 0
-  and .integrity.candidate_pnf_reopen_complete == true
-  and .integrity.creates_semantic_authority == false
-  and .integrity.applicability_promoted == false
-  and .integrity.claim_truth_promoted == false
-' "$REPLAY_OUTPUT"
+verify_replay_receipt "$REPLAY_OUTPUT"
 
 echo "SCALE1_SOURCE_EXACT_REPLAY_ECONOMY_GREEN"
 jq '{

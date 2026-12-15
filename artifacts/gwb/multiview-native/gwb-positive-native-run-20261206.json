@@ -1,0 +1,40 @@
+{
+  "schema": "slr.gwb-positive-native-run-receipt.v1",
+  "candidate_only": true,
+  "world_truth_paid": false,
+  "family_ref": "relational-family:sha256:78ec2939b1c61fbacde673a58d673c296e3c69bdb9f26a03380b643493c4d1de",
+  "source_count": 3,
+  "directed_comparison_count": 6,
+  "views": [
+    {
+      "edition": "en",
+      "predicate": "served",
+      "span": [93, 99],
+      "numeric_run_ref": "slr-native-numeric-run:sha256:09f7c617f2e6a26021198d16b84df9172518b7ea5103bfe9ffb13c13965b7b0b",
+      "packet_sha256": "7a26a372d7197a3cf36ab94e685d0bb7cf3045d7ffff92bf3a0f41e616332d8a"
+    },
+    {
+      "edition": "simple",
+      "predicate": "was",
+      "span": [85, 88],
+      "numeric_run_ref": "slr-native-numeric-run:sha256:347ebd288f7947d524baeb50b68236afe866ca288b0a2779cf36140809afda4f",
+      "packet_sha256": "e5fa711f9ae5103ce2b3ce84e9165aac5401c50bcf0fd2ed229a8d87b8d8b311"
+    },
+    {
+      "edition": "es",
+      "predicate": "ejerció",
+      "span": [147, 154],
+      "numeric_run_ref": "slr-native-numeric-run:sha256:2d1823adfb10ef3de08680f578e95f2d6930e6523d251d803f9d0323e1192687",
+      "packet_sha256": "85b43c60baa0cf04aa05202c325bc8fbbe0a0604555dd7a2df2c343042600217"
+    }
+  ],
+  "proof_cohort": {
+    "all_pairs_bounded_signed_support_equal": false,
+    "independent_payment": false
+  },
+  "context_capsule": {
+    "digest": "sha256:c38b20b14ae6273da28efa735945dde52f577183fe205bae9618a2adae4e3c6a",
+    "body_smaller_than_full_readback": true,
+    "residual_count": 0
+  }
+}

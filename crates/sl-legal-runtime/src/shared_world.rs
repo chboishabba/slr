@@ -188,6 +188,11 @@ pub struct SharedWorld {
     pub coordinates: BTreeMap<String, SharedWorldCoordinate>,
     pub dependency_slices: BTreeMap<String, ConsumerDependencySlice>,
     pub reviewed_joins: BTreeMap<(String, String), ReviewedSharedJoinWitness>,
+    // Retain prior versions as history, never as current payment.
+    #[serde(default)]
+    pub dependency_slice_history: Vec<ConsumerDependencySlice>,
+    #[serde(default)]
+    pub reviewed_join_history: Vec<ReviewedSharedJoinWitness>,
     pub candidate_only: bool,
     pub creates_semantic_authority: bool,
     pub creates_claim_truth: bool,
@@ -199,6 +204,8 @@ impl SharedWorld {
             coordinates: BTreeMap::new(),
             dependency_slices: BTreeMap::new(),
             reviewed_joins: BTreeMap::new(),
+            dependency_slice_history: Vec::new(),
+            reviewed_join_history: Vec::new(),
             candidate_only: true,
             creates_semantic_authority: false,
             creates_claim_truth: false,
@@ -223,7 +230,30 @@ impl SharedWorld {
 
     pub fn set_dependency_slice(&mut self, slice: ConsumerDependencySlice) -> Result<(), String> {
         slice.validate()?;
-        self.dependency_slices.insert(slice.consumer_ref.clone(), slice);
+        if let Some(current) = self.dependency_slices.get(&slice.consumer_ref) {
+            if current == &slice { return Ok(()); }
+            if current.dependency_slice_ref == slice.dependency_slice_ref {
+                return Err("dependency slice identity reused with changed contents".into());
+            }
+        }
+        if self.dependency_slice_history.iter().any(|old|
+            old.consumer_ref == slice.consumer_ref && old.dependency_slice_ref == slice.dependency_slice_ref) {
+            return Err("historical dependency slice cannot be made current by replay".into());
+        }
+        if let Some(old) = self.dependency_slices.insert(slice.consumer_ref.clone(), slice) {
+            // All previous joins were reviewed against a different slice. Keep
+            // their original witnesses, but require explicit review for reuse.
+            let keys = self.reviewed_joins.range(
+                (old.consumer_ref.clone(), String::new())..
+            ).take_while(|((consumer,_),_)|consumer == &old.consumer_ref)
+                .map(|(key,_)|key.clone()).collect::<Vec<_>>();
+            for key in keys {
+                if let Some(witness) = self.reviewed_joins.remove(&key) {
+                    self.reviewed_join_history.push(witness);
+                }
+            }
+            self.dependency_slice_history.push(old);
+        }
         Ok(())
     }
 
@@ -231,7 +261,7 @@ impl SharedWorld {
         &mut self,
         witness: ReviewedSharedJoinWitness,
     ) -> Result<bool, String> {
-        if !witness.dependency_membership_reviewed
+        if witness.review_ref.trim().is_empty() || !witness.dependency_membership_reviewed
             || !witness.candidate_only
             || witness.creates_semantic_authority
             || witness.creates_claim_truth
@@ -270,10 +300,18 @@ impl SharedWorld {
         consumer_ref: &str,
         coordinate_ref: &str,
     ) -> bool {
+        let Some(slice) = self.dependency_slices.get(consumer_ref) else { return false; };
+        let Some(witness) = self.reviewed_joins.get(&(consumer_ref.to_owned(), coordinate_ref.to_owned()))
+            else { return false; };
         self.coordinates.contains_key(coordinate_ref)
-            && self
-                .reviewed_joins
-                .contains_key(&(consumer_ref.to_owned(), coordinate_ref.to_owned()))
+            && slice.validate().is_ok() && slice.consumer_ref == consumer_ref
+            && slice.mentions(coordinate_ref)
+            && witness.target_consumer_ref == consumer_ref
+            && witness.coordinate_ref == coordinate_ref
+            && witness.dependency_slice_ref == slice.dependency_slice_ref
+            && witness.dependency_membership_reviewed && witness.candidate_only
+            && !witness.creates_semantic_authority && !witness.creates_claim_truth
+            && !witness.review_ref.trim().is_empty()
     }
 
     #[must_use]
@@ -610,4 +648,37 @@ mod tests {
         );
         assert!(!plan.consumer_refs.contains("consumer:pabai"));
     }
+    #[test]
+    fn slice_revision_reopens_old_join_and_preserves_history() {
+        for consumer in ["consumer:text", "consumer:structured"] {
+            let mut world=SharedWorld::new();
+            world.admit_coordinate(coordinate("coordinate:a")).unwrap();
+            let old=slice(consumer,&["coordinate:a"]);
+            world.set_dependency_slice(old.clone()).unwrap();
+            let proposal=SharedJoinProposal {
+                proposal_ref:"proposal:a".into(),source_consumer_ref:"source:other".into(),
+                target_consumer_ref:consumer.into(),coordinate_ref:"coordinate:a".into(),
+                basis:JoinProposalBasis::ExplicitDependency,evidence_refs:BTreeSet::from(["evidence:a".into()]),
+                candidate_only:true,creates_semantic_authority:false,creates_claim_truth:false,
+            };
+            let prior=review_shared_join(&proposal,&old,"review:old").unwrap();
+            world.admit_reviewed_join(prior.clone()).unwrap();
+            assert!(world.coordinate_paid_for_consumer(consumer,"coordinate:a"));
+            let mut changed=old.clone();
+            changed.required_coordinate_refs.insert("coordinate:b".into());
+            assert!(world.set_dependency_slice(changed.clone()).is_err());
+            changed.dependency_slice_ref.push_str(":v2");
+            world.set_dependency_slice(changed.clone()).unwrap();
+            assert!(!world.coordinate_paid_for_consumer(consumer,"coordinate:a"));
+            assert_eq!(world.reviewed_join_history,vec![prior.clone()]);
+            assert!(world.set_dependency_slice(old).is_err());
+            assert!(world.admit_reviewed_join(prior).is_err());
+            let new=review_shared_join(&proposal,&changed,"review:new").unwrap();
+            assert!(world.admit_reviewed_join(new).unwrap());
+            assert!(world.coordinate_paid_for_consumer(consumer,"coordinate:a"));
+            assert!(world.set_dependency_slice(changed).is_ok());
+            assert!(world.coordinate_paid_for_consumer(consumer,"coordinate:a"));
+        }
+    }
+
 }

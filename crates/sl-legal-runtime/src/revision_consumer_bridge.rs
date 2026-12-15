@@ -79,6 +79,7 @@ pub fn invalidate_projection_for_revision(
             // paying consumer provenance.
             node.source_revision_refs.clear();
             node.span_refs.clear();
+            node.manifestation_refs.clear();
         }
     }
 
@@ -91,7 +92,9 @@ pub fn invalidate_projection_for_revision(
     digest_parts.extend(stale_revision_refs.iter().cloned());
     digest_parts.extend(stale_semantic_refs.iter().cloned());
     let refs = digest_parts.iter().map(String::as_str).collect::<Vec<_>>();
-    derived.deterministic_digest = sha256(&refs);
+    if !invalidation.changes.is_empty() {
+        derived.deterministic_digest = sha256(&refs);
+    }
     derived.projection_only = true;
     derived.creates_semantic_authority = false;
 
@@ -134,16 +137,32 @@ pub fn compile_revision_reopened_consumer_research(
     let rereview_plan = revision_rereview_plan(&invalidation, &affected_proof_cone)?;
     let invalidated_projection = invalidate_projection_for_revision(graph, &invalidation)?;
 
-    // A FactorsThrough witness is bound to the derived projection digest.
-    // Passing a witness for the old projection therefore fails in the ordinary
-    // S15.6 certifier rather than silently surviving the world change.
+    // This legacy whole-world receiver has no query-specific dependency
+    // slice for caller-supplied coverage. Conservatively clear prior payments
+    // on any revision change; use compile_query_world_research for selective
+    // retention. A stale witness becomes a research gap, not a controller
+    // failure or authority to retain old coverage.
+    let current_coverage = if invalidation.changes.is_empty() {
+        coverage.clone()
+    } else {
+        ConsumerCoverage::default()
+    };
+    let digest = &invalidated_projection.graph.deterministic_digest;
+    let usable_positive = formal_adequacy.filter(|w| {
+        let m = w.metadata();
+        m.query_ref == demand.query_ref && &m.projection_digest == digest
+    });
+    let usable_negative = nonfactorability_witnesses.iter().filter(|w| {
+        let m = w.metadata();
+        m.query_ref == demand.query_ref && &m.projection_digest == digest
+    }).cloned().collect::<Vec<_>>();
     let adequacy = compile_consumer_adequacy(
         demand,
         &invalidated_projection.graph,
-        coverage,
+        &current_coverage,
         operational_state,
-        formal_adequacy,
-        nonfactorability_witnesses,
+        usable_positive,
+        &usable_negative,
     )?;
 
     Ok(RevisionReopenedConsumerResearch {
@@ -240,6 +259,7 @@ mod tests {
         );
         assert!(invalidated.graph.nodes[0].source_revision_refs.is_empty());
         assert!(invalidated.graph.nodes[0].span_refs.is_empty());
+        assert!(invalidated.graph.nodes[0].manifestation_refs.is_empty());
         assert_ne!(
             invalidated.graph.deterministic_digest,
             "sha256:old-projection"
@@ -275,6 +295,26 @@ mod tests {
             .missing_axes
             .contains(&ConsumerAxis::Provenance));
         assert!(!result.creates_claim_truth);
+    }
+
+    #[test]
+    fn old_caller_paid_coverage_cannot_survive_revision_change() {
+        let old=world("world:old","rev:1");
+        let new=world("world:new","rev:2");
+        let demand=demand();
+        let coverage=ConsumerCoverage{
+            paid_axes:demand.required_axes.clone(),
+            ..Default::default()
+        };
+        let result=compile_revision_reopened_consumer_research(
+            &old,&new,&dependencies(),&demand,&graph(),&coverage,
+            OperationalResearchState::CurrentFrontierClosed,None,&[],
+        ).unwrap();
+        let ConsumerAdequacyCompilation::NeedsResearch(research)=result.adequacy else {
+            panic!("old caller coverage cannot pay the successor");
+        };
+        assert!(research.runtime_receipt.missing_axes.contains(&ConsumerAxis::SourceRevision));
+        assert!(research.runtime_receipt.missing_axes.contains(&ConsumerAxis::Provenance));
     }
 
     #[test]

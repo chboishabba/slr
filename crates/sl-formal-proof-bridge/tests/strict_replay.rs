@@ -131,3 +131,25 @@ fn payment_replay_checks_exact_reopening_cone() {
 
     assert!(payment_replay_matches(&original, &original));
 }
+
+
+#[test]
+#[ignore = "requires existing original open formal demands on a local PostgreSQL fixture"]
+fn live_setwise_open_demand_receiver_matches_original_single_receiver() {
+    use sensiblaw_formal_proof_bridge::{load_open_demand_tx,load_open_demands_tx};
+    let url=std::env::var("DATABASE_URL").expect("local database URL");
+    let mut ids=std::env::var("SLR_FORMAL_BATCH_TEST_DEMAND_REFS")
+        .expect("two distinct existing open demand refs").split(',').map(str::to_owned).collect::<Vec<_>>();
+    assert!(ids.len()>=2);
+    let mut db=postgres::Client::connect(&url,postgres::NoTls).unwrap();
+    let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead)
+        .read_only(true).start().unwrap();
+    let original=ids.iter().map(|id|load_open_demand_tx(&mut tx,id).unwrap()).collect::<Vec<_>>();
+    assert_eq!(load_open_demands_tx(&mut tx,&ids).unwrap(),original);
+    ids.reverse();
+    assert_eq!(load_open_demands_tx(&mut tx,&ids).unwrap(),original.into_iter().rev().collect::<Vec<_>>());
+    assert!(load_open_demands_tx(&mut tx,&[]).unwrap().is_empty());
+    assert!(load_open_demands_tx(&mut tx,&[ids[0].clone(),ids[0].clone()]).is_err());
+    assert!(load_open_demands_tx(&mut tx,&["".into()]).is_err());
+    tx.rollback().unwrap();
+}

@@ -1,0 +1,76 @@
+{
+  "queries": [
+    {
+      "schema": "slr.source-report-manifest-query.v1",
+      "query": {
+        "direct_name_match_count": null,
+        "kind": "overview",
+        "limit": 1,
+        "literal": "",
+        "match_count": 16021,
+        "matching_name_occurrence_count": 0,
+        "name_occurrence_next_offset": null,
+        "next_offset": 1,
+        "offset": 0
+      },
+      "windows_opened": 1,
+      "windows_routed": 106,
+      "global_mp_recomputations": 0,
+      "local_mp_recomputations": 0
+    },
+    {
+      "schema": "slr.source-report-manifest-query.v1",
+      "query": {
+        "direct_name_match_count": 0,
+        "kind": "name",
+        "limit": 3,
+        "literal": "$10 billion",
+        "match_count": 1,
+        "matching_name_occurrence_count": 1,
+        "name_occurrence_next_offset": null,
+        "next_offset": null,
+        "offset": 0
+      },
+      "windows_opened": 1,
+      "windows_routed": 1,
+      "global_mp_recomputations": 0,
+      "local_mp_recomputations": 0
+    },
+    {
+      "schema": "slr.source-report-manifest-query.v1",
+      "query": {
+        "direct_name_match_count": null,
+        "kind": "predicate",
+        "limit": 3,
+        "literal": "+22",
+        "match_count": 1,
+        "matching_name_occurrence_count": 0,
+        "name_occurrence_next_offset": null,
+        "next_offset": null,
+        "offset": 0
+      },
+      "windows_opened": 1,
+      "windows_routed": 1,
+      "global_mp_recomputations": 0,
+      "local_mp_recomputations": 0
+    },
+    {
+      "schema": "slr.source-report-manifest-query.v1",
+      "query": {
+        "direct_name_match_count": null,
+        "kind": "region",
+        "limit": 3,
+        "literal": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:0:0-2",
+        "match_count": 0,
+        "matching_name_occurrence_count": 0,
+        "name_occurrence_next_offset": null,
+        "next_offset": null,
+        "offset": 0
+      },
+      "windows_opened": 1,
+      "windows_routed": 1,
+      "global_mp_recomputations": 0,
+      "local_mp_recomputations": 0
+    }
+  ]
+}

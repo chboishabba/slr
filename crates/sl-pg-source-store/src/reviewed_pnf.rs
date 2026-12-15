@@ -133,14 +133,11 @@ pub fn materialize_reviewed_pnf_revision(
         ],
     )?;
 
-    let revision_digest = digest(&[
-        "reviewed-pnf-factor-revision:v1",
-        &reviewed.review_receipt_ref,
-        &reviewed.factor_ref,
-        &reviewed.factor_revision_ref,
-        &reviewed.factor_closure_state_ref,
-        &reviewed.exact_span_ref,
-    ]);
+    let revision_preimage = reviewed_factor_revision_preimage(
+        &reviewed.review_receipt_ref, &reviewed.factor_ref,
+        &reviewed.factor_revision_ref, &reviewed.factor_closure_state_ref,
+        &reviewed.exact_span_ref);
+    let revision_digest: [u8;32] = Sha256::digest(&revision_preimage).into();
     tx.execute(
         r#"
         INSERT INTO algebra.factor_revision
@@ -197,7 +194,7 @@ pub fn materialize_reviewed_pnf_revision(
         ],
     )?;
 
-    verify_rows(&mut tx, reviewed)?;
+    verify_rows(&mut tx, reviewed, &revision_digest)?;
     tx.commit()?;
 
     Ok(ReviewedPnfMaterializationReceipt {
@@ -236,6 +233,7 @@ fn require_owned_span(
 fn verify_rows(
     tx: &mut Transaction<'_>,
     reviewed: &ReviewedPnfRevision,
+    revision_digest: &[u8;32],
 ) -> Result<(), ReviewedPnfMaterializationError> {
     let factor = tx.query_one(
         "SELECT document_ref, factor_type_ref FROM algebra.factor WHERE factor_ref=$1",
@@ -248,11 +246,12 @@ fn verify_rows(
     }
 
     let revision = tx.query_one(
-        "SELECT factor_ref, closure_state_ref FROM algebra.factor_revision WHERE factor_revision_ref=$1",
+        "SELECT factor_ref, closure_state_ref, factor_sha256 FROM algebra.factor_revision WHERE factor_revision_ref=$1",
         &[&reviewed.factor_revision_ref],
     )?;
     if revision.get::<_, String>(0) != reviewed.factor_ref
         || revision.get::<_, String>(1) != reviewed.factor_closure_state_ref
+        || revision.get::<_, Vec<u8>>(2).as_slice() != &revision_digest[..]
     {
         return Err(ReviewedPnfMaterializationError::ExistingRowConflict(
             "factor_revision",
@@ -302,4 +301,29 @@ fn digest(parts: &[&str]) -> [u8; 32] {
         hasher.update(bytes);
     }
     hasher.finalize().into()
+}
+
+
+/// Exact historical reviewed-PNF factor revision encoding, not theorem text.
+/// Both the original writer and the native inverse use this same contract.
+pub(crate) fn reviewed_factor_revision_preimage(review:&str,factor:&str,revision:&str,closure:&str,span:&str)->Vec<u8>{
+    let mut bytes=Vec::new();
+    for part in ["reviewed-pnf-factor-revision:v1",review,factor,revision,closure,span]{
+        bytes.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(part.as_bytes());
+    }
+    bytes
+}
+
+#[cfg(test)]
+mod revision_inverse_tests{
+    use super::*;
+    #[test]
+    fn historical_digest_unchanged(){
+        let p=reviewed_factor_revision_preimage("r","f","v","c","s");
+        assert_eq!(<[u8;32]>::from(Sha256::digest(&p)),
+            digest(&["reviewed-pnf-factor-revision:v1","r","f","v","c","s"]));
+        assert_ne!(p,reviewed_factor_revision_preimage("rf","","v","c","s"));
+        assert_ne!(p,reviewed_factor_revision_preimage("r","f","v","c","other"));
+    }
 }

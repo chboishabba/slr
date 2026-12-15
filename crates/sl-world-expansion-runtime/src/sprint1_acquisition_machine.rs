@@ -491,6 +491,16 @@ impl Sprint1ProducerController {
             .executors
             .get_mut(key)
             .ok_or(Sprint1AcquisitionError::MissingProducerExecutor(key))?;
+        Self::execute_selected(plan, executor.as_mut())
+    }
+
+    /// Execute a typed adapter bound to an existing selected plan. Borrowed
+    /// transports/checkpoint owners use the same authority guard as the
+    /// registered boxed executors; no second controller or producer ranking.
+    pub fn execute_selected(
+        plan: &ProducerExecutionPlan,
+        executor: &mut dyn ProducerExecutor,
+    ) -> Result<CandidateProducerEvidence, Sprint1AcquisitionError> {
         let evidence = executor.execute(plan)?;
         if evidence.producer != plan.producer {
             return Err(Sprint1AcquisitionError::ProducerFamilyMismatch);

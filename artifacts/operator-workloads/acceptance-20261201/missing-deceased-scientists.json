@@ -1,0 +1,9 @@
+{
+  "workload": "missing-deceased-scientists",
+  "status": "held_missing_native_source_binding",
+  "donors": [
+    "chboishabba/dashi_agda#1528@38ff7a3e4f3b069cfdb58d1f5387a94656edace4"
+  ],
+  "remaining": "versioned source cohort and independently pinned research-object evidence; do not infer links",
+  "executed": false
+}

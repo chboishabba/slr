@@ -8,7 +8,7 @@
 //! 2. new evidence wakes only consumer/query/policy fibres that explicitly
 //!    registered reverse dependencies on changed source coordinates.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const EVIDENTIAL_BRIDGE_SCHEMA: &str = "sl.evidential_pnf_bridge.v0_1";
 
@@ -199,6 +199,93 @@ pub fn sparse_wake(
         }
     }
     wakes.into_iter().collect()
+}
+
+/// Explicit output-coordinate incidence of a consumer evaluation. This
+/// edge is not inferred from matching text, or from a proof's existence.
+/// A wake nominates re-evaluation; it does not prove an output changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsumerOutputDependency {
+    pub consumer: ConsumerFibreKey,
+    pub output: SourceCoordinate,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AffectedClosure {
+    pub coordinates: BTreeSet<SourceCoordinate>,
+    pub wakes: Vec<WakeRequest>,
+}
+/// Compile the existing reverse dependencies once, then traverse only
+/// reachable incidences. Retain horizons and full consumer scope; cycles
+/// terminate. Closure is a conservative nomination, not proof invalidity.
+#[derive(Debug, Default)]
+pub struct SparseDependencyIndex {
+    reverse: BTreeMap<SourceCoordinate,BTreeSet<WakeRequest>>,
+    outputs: BTreeMap<ConsumerFibreKey,BTreeSet<SourceCoordinate>>,
+}
+impl SparseDependencyIndex {
+    pub fn new(dependencies:&[ReverseDependency],outputs:&[ConsumerOutputDependency])->Self{
+        let mut index=Self::default();
+        for d in dependencies{
+            index.reverse.entry(d.source.clone()).or_default().insert(WakeRequest{
+                consumer:d.consumer.clone(),minimum_horizon:d.minimum_horizon});
+        }
+        for o in outputs{
+            index.outputs.entry(o.consumer.clone()).or_default().insert(o.output.clone());
+        }
+        index
+    }
+    /// Bounds are explicit; a partial traversal is never returned as complete.
+    pub fn affected_closure(&self,changed:&[SourceCoordinate],max_incidence:usize)
+        ->Result<AffectedClosure,&'static str>{
+        let mut coordinates:BTreeSet<_>=changed.iter().cloned().collect();
+        let mut pending:VecDeque<_>=coordinates.iter().cloned().collect();
+        let mut wakes=BTreeSet::new();
+        let mut expanded=BTreeSet::new();
+        let mut work=coordinates.len();
+        if work>max_incidence{return Err("affected closure incidence bound");}
+        while let Some(source)=pending.pop_front(){
+            if let Some(edges)=self.reverse.get(&source){
+                for wake in edges{
+                    work=work.checked_add(1).ok_or("affected closure incidence overflow")?;
+                    if work>max_incidence{return Err("affected closure incidence bound");}
+                    wakes.insert(wake.clone());
+                    if expanded.insert(wake.consumer.clone()){
+                        if let Some(outputs)=self.outputs.get(&wake.consumer){
+                            for output in outputs{
+                                work=work.checked_add(1).ok_or("affected closure incidence overflow")?;
+                                if work>max_incidence{return Err("affected closure incidence bound");}
+                                if coordinates.insert(output.clone()){pending.push_back(output.clone());}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(AffectedClosure{coordinates,wakes:wakes.into_iter().collect()})
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn transitive_sparse_wake_retains_scope_cycles_and_bounds(){
+    let c=|s:&str|ConsumerFibreKey{demand_ref:s.into(),consumer_ref:s.into(),
+        query_ref:"q".into(),policy_ref:"p".into()};
+    let x=|s:&str|SourceCoordinate{kind:SourceCoordinateKind::Evidence,stable_ref:s.into()};
+    let a=c("a");let b=c("b");let other=c("unrelated");
+    let edges=vec![
+        ReverseDependency{source:x("seed"),consumer:a.clone(),minimum_horizon:3},
+        ReverseDependency{source:x("a-output"),consumer:b.clone(),minimum_horizon:6},
+        ReverseDependency{source:x("b-output"),consumer:a.clone(),minimum_horizon:9},
+        ReverseDependency{source:x("other"),consumer:other.clone(),minimum_horizon:6}];
+    let outputs=vec![ConsumerOutputDependency{consumer:a.clone(),output:x("a-output")},
+        ConsumerOutputDependency{consumer:b.clone(),output:x("b-output")}];
+    let i=SparseDependencyIndex::new(&edges,&outputs);
+    let r=i.affected_closure(&[x("seed")],20).unwrap();
+    assert_eq!(r.coordinates,BTreeSet::from([x("seed"),x("a-output"),x("b-output")]));
+    assert_eq!(r.wakes.len(),3);
+    assert!(!r.wakes.iter().any(|w|w.consumer==other));
+    assert!(i.affected_closure(&[x("seed")],2).is_err());
+    assert!(i.affected_closure(&[x("missing")],20).unwrap().wakes.is_empty());
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

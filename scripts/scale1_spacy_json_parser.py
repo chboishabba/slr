@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""SCALE-1 spaCy worker adapter.
+"""DEPRECATED DIAGNOSTIC-ONLY spaCy adapter; not a production parser.
+
+The native SLR/Rust producer is authoritative. No new Python parser work is
+permitted in this file. It is retained solely for replaying historical
+diagnostic runs and must not be used to create accepted production evidence.
 
 Local process IPC only:
   UTF-8 region text on stdin -> one JSON parser artifact on stdout.

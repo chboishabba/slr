@@ -1,0 +1,33 @@
+{
+  "schema": "slr.gwb-product-consumer-plan.v1",
+  "candidate_only": true,
+  "consumer_ref": "consumer:gwb-multiview-office-v1",
+  "queries": {
+    "year_support": {
+      "query_ref": "query:gwb:q207:p39:q11696:43:2001:2009:year",
+      "holder": "Q207",
+      "property": "P39",
+      "office": "Q11696",
+      "ordinal": 43,
+      "start_year": 2001,
+      "end_year": 2009
+    },
+    "day_support": {
+      "query_ref": "query:gwb:q207:p39:q11696:43:2001-01-20:2009-01-20:day",
+      "holder": "Q207",
+      "property": "P39",
+      "office": "Q11696",
+      "ordinal": 43,
+      "start_day": "2001-01-20",
+      "end_day": "2009-01-20"
+    }
+  },
+  "negative_control": {
+    "consumer_ref": "consumer:gwb-multiview-distinct-propositions-control-v1",
+    "query_ref": "query:gwb:distinct-propositions-control-v1"
+  },
+  "access_ref": null,
+  "access_status": "operator_must_supply_existing_governed_scope",
+  "formal_premise_paid": false,
+  "world_truth_paid": false
+}

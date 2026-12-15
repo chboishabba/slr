@@ -117,6 +117,165 @@ CREATE TABLE IF NOT EXISTS ingest.parser_entity (
 CREATE INDEX IF NOT EXISTS parser_entity_span_idx
 ON ingest.parser_entity(compilation_key, start_char, end_char, label_ref);
 
+-- One source-local binding per reused job, not another parser payload.
+-- Root rows remain the original parser_token/parser_entity authority.
+ALTER TABLE ingest.parser_job ADD COLUMN IF NOT EXISTS payload_owner_compilation_key TEXT NULL
+    REFERENCES ingest.parser_job(compilation_key) ON DELETE RESTRICT;
+CREATE INDEX IF NOT EXISTS parser_job_payload_owner_idx
+ON ingest.parser_job(payload_owner_compilation_key) WHERE payload_owner_compilation_key IS NOT NULL;
+ALTER TABLE ingest.parser_job ADD COLUMN IF NOT EXISTS payload_sealed BOOLEAN NOT NULL DEFAULT FALSE;
+-- Upgrade roots already referenced by a previous schema version. Do not
+-- touch unshared historical payload rows.
+UPDATE ingest.parser_job root SET payload_sealed=TRUE
+WHERE NOT root.payload_sealed AND EXISTS(
+ SELECT 1 FROM ingest.parser_job alias WHERE alias.payload_owner_compilation_key=root.compilation_key);
+
+DO $effective$
+BEGIN
+IF to_regclass('ingest.parser_token_effective') IS NULL THEN
+CREATE VIEW ingest.parser_token_effective AS
+SELECT j.compilation_key,t.token_ordinal,
+       t.start_char-o.region_start_char+j.region_start_char AS start_char,
+       t.end_char-o.region_start_char+j.region_start_char AS end_char,
+       t.surface,t.lemma,t.pos,t.morph_json,t.head_ordinal,t.dependency_ref,t.original_tag
+FROM ingest.parser_job j
+JOIN ingest.parser_job o ON o.compilation_key=COALESCE(j.payload_owner_compilation_key,j.compilation_key)
+JOIN ingest.parser_token t ON t.compilation_key=o.compilation_key;
+END IF;
+IF to_regclass('ingest.parser_entity_effective') IS NULL THEN
+CREATE VIEW ingest.parser_entity_effective AS
+SELECT j.compilation_key,e.entity_ordinal,
+       e.start_char-o.region_start_char+j.region_start_char AS start_char,
+       e.end_char-o.region_start_char+j.region_start_char AS end_char,
+       e.surface,e.label_ref
+FROM ingest.parser_job j
+JOIN ingest.parser_job o ON o.compilation_key=COALESCE(j.payload_owner_compilation_key,j.compilation_key)
+JOIN ingest.parser_entity e ON e.compilation_key=o.compilation_key;
+END IF;
+END;
+$effective$;
+
+-- Guard source-local bindings and their root payload against accidental
+-- out-of-band mutation. Row locks serialize physical writes with binding
+-- creation; the FK independently protects root lifetime.
+CREATE OR REPLACE FUNCTION ingest.guard_parser_payload_binding() RETURNS trigger
+LANGUAGE plpgsql AS $guard$
+DECLARE root ingest.parser_job%ROWTYPE;
+BEGIN
+  IF TG_OP='UPDATE' THEN
+    IF OLD.payload_sealed AND NOT NEW.payload_sealed THEN
+      RAISE EXCEPTION 'shared parser payload seal immutable';
+    END IF;
+    IF (OLD.payload_sealed OR OLD.payload_owner_compilation_key IS NOT NULL OR EXISTS(
+        SELECT 1 FROM ingest.parser_job WHERE payload_owner_compilation_key=OLD.compilation_key))
+       AND ROW(NEW.compilation_key,NEW.parser_run_ref,NEW.source_revision_ref,NEW.region_ref,
+           NEW.region_start_char,NEW.region_end_char,NEW.status,NEW.parser_product_key,
+           NEW.payload_owner_compilation_key,NEW.candidate_only,NEW.creates_semantic_authority,
+           NEW.applicability_promoted,NEW.claim_truth_promoted)
+       IS DISTINCT FROM ROW(OLD.compilation_key,OLD.parser_run_ref,OLD.source_revision_ref,OLD.region_ref,
+           OLD.region_start_char,OLD.region_end_char,OLD.status,OLD.parser_product_key,
+           OLD.payload_owner_compilation_key,OLD.candidate_only,OLD.creates_semantic_authority,
+           OLD.applicability_promoted,OLD.claim_truth_promoted) THEN
+      RAISE EXCEPTION 'shared parser payload coordinate immutable';
+    END IF;
+  END IF;
+  IF NEW.payload_owner_compilation_key IS NOT NULL THEN
+    IF NEW.payload_sealed OR NEW.payload_owner_compilation_key=NEW.compilation_key OR NEW.status<>'succeeded'
+       OR NEW.parser_product_key IS NULL OR NOT NEW.candidate_only OR NEW.creates_semantic_authority
+       OR NEW.applicability_promoted OR NEW.claim_truth_promoted THEN
+      RAISE EXCEPTION 'invalid shared parser payload binding';
+    END IF;
+    SELECT * INTO root FROM ingest.parser_job
+       WHERE compilation_key=NEW.payload_owner_compilation_key FOR UPDATE;
+    IF NOT FOUND OR root.payload_owner_compilation_key IS NOT NULL OR root.status<>'succeeded'
+       OR root.parser_product_key IS DISTINCT FROM NEW.parser_product_key
+       OR root.region_end_char-root.region_start_char<>NEW.region_end_char-NEW.region_start_char
+       OR NOT root.candidate_only OR root.creates_semantic_authority OR root.applicability_promoted
+       OR root.claim_truth_promoted THEN
+      RAISE EXCEPTION 'invalid shared parser payload root';
+    END IF;
+    IF EXISTS(SELECT 1 FROM ingest.parser_token WHERE compilation_key=NEW.compilation_key)
+       OR EXISTS(SELECT 1 FROM ingest.parser_entity WHERE compilation_key=NEW.compilation_key)
+       OR EXISTS(SELECT 1 FROM ingest.parser_job WHERE payload_owner_compilation_key=NEW.compilation_key) THEN
+      RAISE EXCEPTION 'cannot bind a populated or shared parser payload';
+    END IF;
+    -- Make binding creation a root tuple update, not merely a lock. A
+    -- concurrent old RR snapshot cannot subsequently mutate this payload
+    -- based on seeing no alias: it must observe the seal or serialize-fail.
+    UPDATE ingest.parser_job SET payload_sealed=TRUE
+     WHERE compilation_key=NEW.payload_owner_compilation_key AND NOT payload_sealed;
+  END IF;
+  RETURN NEW;
+END;
+$guard$;
+-- Batch guards use transition relations. One lock per distinct affected
+-- job, not one lookup per token/entity row. Parent row updates seal roots.
+CREATE OR REPLACE FUNCTION ingest.guard_shared_parser_observation_set() RETURNS trigger
+LANGUAGE plpgsql AS $guard$
+DECLARE bad BOOLEAN; ordinal_col TEXT;
+BEGIN
+  IF TG_OP='UPDATE' THEN
+    ordinal_col:=CASE TG_TABLE_NAME WHEN 'parser_token' THEN 'token_ordinal' ELSE 'entity_ordinal' END;
+    EXECUTE format('SELECT EXISTS(
+        (SELECT compilation_key,%1$I FROM old_observations EXCEPT SELECT compilation_key,%1$I FROM new_observations)
+        UNION ALL
+        (SELECT compilation_key,%1$I FROM new_observations EXCEPT SELECT compilation_key,%1$I FROM old_observations))',ordinal_col)
+      INTO bad;
+    IF bad THEN RAISE EXCEPTION 'parser observation primary coordinate immutable'; END IF;
+  END IF;
+  IF TG_OP='DELETE' THEN
+    WITH locked AS MATERIALIZED(
+      SELECT j.payload_owner_compilation_key,j.payload_sealed FROM ingest.parser_job j
+      WHERE j.compilation_key IN(SELECT DISTINCT compilation_key FROM old_observations)
+      ORDER BY j.compilation_key FOR UPDATE OF j)
+    SELECT COALESCE(bool_or(payload_sealed OR payload_owner_compilation_key IS NOT NULL),FALSE)
+      INTO bad FROM locked;
+  ELSE
+    WITH locked AS MATERIALIZED(
+      SELECT j.payload_owner_compilation_key,j.payload_sealed FROM ingest.parser_job j
+      WHERE j.compilation_key IN(SELECT DISTINCT compilation_key FROM new_observations)
+      ORDER BY j.compilation_key FOR UPDATE OF j)
+    SELECT COALESCE(bool_or(payload_sealed OR payload_owner_compilation_key IS NOT NULL),FALSE)
+      INTO bad FROM locked;
+  END IF;
+  IF bad THEN RAISE EXCEPTION 'shared parser payload observation immutable'; END IF;
+  RETURN NULL;
+END;
+$guard$;
+DO $guard$
+DECLARE table_name TEXT;
+BEGIN
+  IF EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.parser_job'::regclass
+      AND tgname='guard_parser_payload_binding' AND position('payload_sealed' in pg_get_triggerdef(oid))=0) THEN
+    DROP TRIGGER guard_parser_payload_binding ON ingest.parser_job;
+  END IF;
+  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='ingest.parser_job'::regclass AND tgname='guard_parser_payload_binding') THEN
+    CREATE TRIGGER guard_parser_payload_binding BEFORE INSERT OR UPDATE OF compilation_key,parser_run_ref,source_revision_ref,region_ref,
+        region_start_char,region_end_char,status,parser_product_key,payload_owner_compilation_key,payload_sealed,candidate_only,
+        creates_semantic_authority,applicability_promoted,claim_truth_promoted
+      ON ingest.parser_job FOR EACH ROW EXECUTE FUNCTION ingest.guard_parser_payload_binding();
+  END IF;
+  FOREACH table_name IN ARRAY ARRAY['parser_token','parser_entity'] LOOP
+    IF EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('ingest.'||table_name) AND tgname='guard_shared_parser_observation') THEN
+      EXECUTE format('DROP TRIGGER guard_shared_parser_observation ON ingest.%I',table_name);
+    END IF;
+    IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('ingest.'||table_name) AND tgname='guard_shared_parser_observation_insert') THEN
+      EXECUTE format('CREATE TRIGGER guard_shared_parser_observation_insert AFTER INSERT ON ingest.%I
+        REFERENCING NEW TABLE AS new_observations FOR EACH STATEMENT EXECUTE FUNCTION ingest.guard_shared_parser_observation_set()',table_name);
+    END IF;
+    IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('ingest.'||table_name) AND tgname='guard_shared_parser_observation_update') THEN
+      EXECUTE format('CREATE TRIGGER guard_shared_parser_observation_update AFTER UPDATE ON ingest.%I
+        REFERENCING OLD TABLE AS old_observations NEW TABLE AS new_observations FOR EACH STATEMENT
+        EXECUTE FUNCTION ingest.guard_shared_parser_observation_set()',table_name);
+    END IF;
+    IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('ingest.'||table_name) AND tgname='guard_shared_parser_observation_delete') THEN
+      EXECUTE format('CREATE TRIGGER guard_shared_parser_observation_delete AFTER DELETE ON ingest.%I
+        REFERENCING OLD TABLE AS old_observations FOR EACH STATEMENT EXECUTE FUNCTION ingest.guard_shared_parser_observation_set()',table_name);
+    END IF;
+  END LOOP;
+END;
+$guard$;
+
 CREATE TABLE IF NOT EXISTS ingest.parser_artifact (
     compilation_key TEXT PRIMARY KEY REFERENCES ingest.parser_job(compilation_key) ON DELETE CASCADE,
     format_ref TEXT NOT NULL,
@@ -152,6 +311,8 @@ pub enum DbNativeParserError {
     MissingJob(String),
     #[error("parser job/source revision mismatch")]
     SourceRevisionMismatch,
+    #[error("original parser annotation codec: {0}")]
+    AnnotationCodec(String),
     #[error("parser product identity conflicts with persisted job state")]
     ParserProductIdentityConflict,
     #[error("parser artifact digest does not match exact JSON bytes")]
@@ -438,19 +599,108 @@ pub fn parser_product_key(
     )
 }
 
-fn region_text<'a>(
-    canonical_text: &'a str,
-    region: &ParserRegionJobSpec,
-) -> Result<String, DbNativeParserError> {
-    let text_len = canonical_text.chars().count() as u64;
-    if region.start_char >= region.end_char || region.end_char > text_len {
-        return Err(DbNativeParserError::InvalidRegionSpan);
+/// Reuse the native source bridge's exact codepoint-to-byte boundary map.
+/// Borrow the original bytes instead of repeatedly walking or allocating
+/// the entire prefix for each parser job.
+fn indexed_region_text<'a>(
+    canonical_text: &'a str,bounds:&[usize],region:&ParserRegionJobSpec,
+)->Result<&'a str,DbNativeParserError>{
+    let bad=||DbNativeParserError::InvalidRegionSpan;
+    if region.start_char>=region.end_char{return Err(bad());}
+    let a=usize::try_from(region.start_char).map_err(|_|bad())?;
+    let b=usize::try_from(region.end_char).map_err(|_|bad())?;
+    let start=*bounds.get(a).ok_or_else(bad)?;
+    let end=*bounds.get(b).ok_or_else(bad)?;
+    canonical_text.get(start..end).filter(|s|!s.is_empty()).ok_or_else(bad)
+}
+
+/// Single retained original source per enqueue transaction. The cache is
+/// private to the checked immutable canonical content owner, not a claim
+/// about live external provider freshness.
+#[derive(Default)]
+struct RootSourceCache{
+    entry:Option<(String,String,Vec<usize>)>,
+}
+impl RootSourceCache{
+    fn text_and_bounds(&mut self,tx:&mut postgres::Transaction<'_>,revision:&str)
+        ->Result<(&str,&[usize]),DbNativeParserError>{
+        let bad=||DbNativeParserError::ParserProductIdentityConflict;
+        if self.entry.as_ref().is_none_or(|(r,_,_)|r!=revision){
+            let (source,text)=crate::generic_source_content_store::load_generic_text_source_on_client(tx,revision).map_err(|_|bad())?;
+            if source.content_digest_ref!=sha256_content_ref(text.as_bytes()){return Err(bad());}
+            let bounds=crate::numeric_pnf_source_bridge::byte_boundaries(&text);
+            self.entry=Some((revision.to_owned(),text,bounds));
+        }
+        let (_,text,bounds)=self.entry.as_ref().ok_or_else(bad)?;
+        Ok((text,bounds))
     }
-    Ok(canonical_text
-        .chars()
-        .skip(region.start_char as usize)
-        .take((region.end_char - region.start_char) as usize)
-        .collect())
+}
+
+/// Select the same effective observation relation on both old read-only
+/// databases and upgraded databases. Raw tables remain physical owners.
+pub(crate) fn parser_observation_relations(db:&mut impl GenericClient)
+    ->Result<(&'static str,&'static str),postgres::Error>{
+    let row=db.query_one("SELECT to_regclass('ingest.parser_token_effective') IS NOT NULL,
+        to_regclass('ingest.parser_entity_effective') IS NOT NULL",&[])?;
+    let t:bool=row.get(0);let e:bool=row.get(1);
+    if t&&e{Ok(("ingest.parser_token_effective","ingest.parser_entity_effective"))}
+    else{Ok(("ingest.parser_token","ingest.parser_entity"))}
+}
+
+/// Existing product identity is not payload equality. Check the root and
+/// every succeeded sibling in relative coordinates before creating a new
+/// binding. This also checks legacy physically expanded siblings.
+fn checked_shared_payload_root(tx:&mut postgres::Transaction<'_>,prior:&str,product:&str,
+    literal:&str,run:&ParserRunReceipt,source_cache:&mut RootSourceCache)->Result<String,DbNativeParserError>{
+    let bad=||DbNativeParserError::ParserProductIdentityConflict;
+    let root=tx.query_one("SELECT COALESCE(payload_owner_compilation_key,compilation_key)
+        FROM ingest.parser_job WHERE compilation_key=$1",&[&prior])?.get::<_,String>(0);
+    let row=tx.query_one("SELECT j.source_revision_ref,j.region_ref,j.region_start_char,j.region_end_char,
+        j.status,j.parser_product_key,j.payload_owner_compilation_key,
+        j.candidate_only,j.creates_semantic_authority,j.applicability_promoted,j.claim_truth_promoted,
+        r.parser_family,r.parser_version,r.model_ref,r.config_digest_ref
+        FROM ingest.parser_job j JOIN ingest.parser_run r USING(parser_run_ref)
+        WHERE j.compilation_key=$1 FOR UPDATE OF j",&[&root])?;
+    let revision:String=row.get(0);let region:String=row.get(1);
+    let a=row.get::<_,i64>(2);
+    let b=row.get::<_,i64>(3);
+    if a<0||b<=a||row.get::<_,String>(4)!="succeeded"||row.get::<_,Option<String>>(5).as_deref()!=Some(product)
+        ||row.get::<_,Option<String>>(6).is_some()||!row.get::<_,bool>(7)||row.get::<_,bool>(8)||row.get::<_,bool>(9)||row.get::<_,bool>(10)
+        ||row.get::<_,String>(11)!=run.parser_family||row.get::<_,String>(12)!=run.parser_version
+        ||row.get::<_,String>(13)!=run.model_ref||row.get::<_,String>(14)!=run.config_digest_ref{return Err(bad());}
+    let (text,bounds)=source_cache.text_and_bounds(tx,&revision)?;
+    let old=indexed_region_text(text,bounds,&ParserRegionJobSpec{region_ref:region,start_char:a as u64,end_char:b as u64})?;
+    if old!=literal||parser_product_key(&old,&run.parser_family,&run.parser_version,&run.model_ref,&run.config_digest_ref)!=product{return Err(bad());}
+    let chars=old.chars().collect::<Vec<_>>();
+    // Validate raw root tokens/entities against the exact original literal,
+    // including Unicode codepoint offsets. Original annotation values remain
+    // untouched; no normalized-symbol substitution.
+    for table in ["ingest.parser_token_effective","ingest.parser_entity_effective"]{
+        let sql=format!("SELECT start_char,end_char,surface FROM {table} WHERE compilation_key=$1 ORDER BY start_char,end_char");
+        for r in tx.query(&sql,&[&root])?{
+            let x=r.get::<_,i64>(0).checked_sub(a).and_then(|x|usize::try_from(x).ok()).ok_or_else(bad)?;
+            let y=r.get::<_,i64>(1).checked_sub(a).and_then(|x|usize::try_from(x).ok()).ok_or_else(bad)?;
+            if x>=y||y>chars.len()||chars[x..y].iter().collect::<String>()!=r.get::<_,String>(2){return Err(bad());}
+        }
+    }
+    // Compare exact relative payload arrays across all succeeded jobs, not
+    // their product keys, counts, normalized forms or hashes.
+    let equal:bool=tx.query_one("WITH siblings AS (
+        SELECT * FROM ingest.parser_job WHERE parser_product_key=$1 AND status='succeeded'
+      ), payloads AS (
+        SELECT j.compilation_key,
+          j.candidate_only AND NOT j.creates_semantic_authority AND NOT j.applicability_promoted AND NOT j.claim_truth_promoted AS ok,
+          jsonb_build_array(j.region_end_char-j.region_start_char,
+           COALESCE((SELECT jsonb_agg(jsonb_build_array(t.token_ordinal,t.start_char-j.region_start_char,t.end_char-j.region_start_char,
+             t.surface,t.lemma,t.pos,t.morph_json,t.head_ordinal,t.dependency_ref,t.original_tag) ORDER BY t.token_ordinal)
+             FROM ingest.parser_token_effective t WHERE t.compilation_key=j.compilation_key),'[]'::jsonb),
+           COALESCE((SELECT jsonb_agg(jsonb_build_array(e.entity_ordinal,e.start_char-j.region_start_char,e.end_char-j.region_start_char,
+             e.surface,e.label_ref) ORDER BY e.entity_ordinal)
+             FROM ingest.parser_entity_effective e WHERE e.compilation_key=j.compilation_key),'[]'::jsonb)) AS body
+        FROM siblings j
+      ) SELECT count(*)>0 AND count(DISTINCT body)=1 AND bool_and(ok) FROM payloads",&[&product])?.get(0);
+    if !equal{return Err(bad());}
+    Ok(root)
 }
 
 pub fn install_db_native_parser_schema(
@@ -459,6 +709,34 @@ pub fn install_db_native_parser_schema(
     let mut client = Client::connect(config.database_url(), NoTls)?;
     client.batch_execute(DB_NATIVE_PARSER_SCHEMA_SQL)?;
     Ok(())
+}
+
+/// Exact read-only reopening of the original parser configuration and
+/// canonical source chart. Never queues a job or installs schema.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_retained_parser_preparation(config:&DatabaseConfig,revision:&str,run:&str,
+    source_ref:&str,acquisition_ref:&str,text:&str,family:&str,version:&str,model:&str,raw_config:&str)
+    ->Result<(),DbNativeParserError>{
+    let canonical=canonical_json_text(raw_config)?;
+    let digest=sha256_ref(&[&canonical]);
+    if parser_run_ref(revision,family,version,model,&digest)!=run{return Err(DbNativeParserError::SourceRevisionMismatch);}
+    let mut client=Client::connect(config.database_url(),NoTls)?;
+    let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start()?;
+    tx.batch_execute("SET LOCAL statement_timeout='75000ms'")?;
+    let row=tx.query_opt("SELECT 1 FROM ingest.parser_run p
+        JOIN ingest.generic_source_revision r USING(source_revision_ref)
+        JOIN corpus.document d ON d.document_ref=r.document_ref
+        JOIN corpus.canonical_content c ON c.canonical_ref=d.canonical_ref
+        WHERE p.parser_run_ref=$1 AND p.source_revision_ref=$2 AND p.parser_family=$3
+          AND p.parser_version=$4 AND p.model_ref=$5 AND p.config_digest_ref=$6 AND p.config_json=$7
+          AND r.source_ref=$8 AND r.acquisition_receipt_ref=$9 AND r.content_digest_ref=$10
+          AND c.payload=$11 AND p.candidate_only AND NOT p.creates_semantic_authority
+          AND NOT p.applicability_promoted AND NOT p.claim_truth_promoted
+          AND r.candidate_only AND NOT r.creates_semantic_authority AND NOT r.applicability_promoted AND NOT r.claim_truth_promoted",
+        &[&run,&revision,&family,&version,&model,&digest,&canonical,&source_ref,&acquisition_ref,
+          &sha256_content_ref(text.as_bytes()),&text.as_bytes()])?;
+    if row.is_none(){return Err(DbNativeParserError::SourceRevisionMismatch);}
+    tx.rollback()?;Ok(())
 }
 
 pub fn start_parser_run(
@@ -592,10 +870,13 @@ pub fn enqueue_parser_regions_with_content_reuse(
     let mut queued_new_job_count = 0usize;
     let mut same_revision_reused_job_count = 0usize;
     let mut cross_revision_reused_job_count = 0usize;
+    let mut checked_roots=BTreeMap::<String,(String,String)>::new();
+    let bounds=crate::numeric_pnf_source_bridge::byte_boundaries(canonical_text);
+    let mut source_cache=RootSourceCache::default();
 
     for region in regions {
         require(&region.region_ref)?;
-        let text = region_text(canonical_text, region)?;
+        let text = indexed_region_text(canonical_text,&bounds,region)?;
         let product_key = parser_product_key(
             &text,
             &run.parser_family,
@@ -686,6 +967,18 @@ pub fn enqueue_parser_regions_with_content_reuse(
                 return Err(DbNativeParserError::ParserProductIdentityConflict);
             }
 
+            let payload_owner=if prior_status=="succeeded"{
+                // Serialize sharing for this product across source revisions.
+                tx.query_one("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",&[&product_key])?;
+                let root=if let Some((literal,root))=checked_roots.get(&product_key){
+                    if literal.as_str()!=text{return Err(DbNativeParserError::ParserProductIdentityConflict);}
+                    root.clone()
+                }else{
+                    let root=checked_shared_payload_root(&mut tx,&prior_key,&product_key,text,run,&mut source_cache)?;
+                    checked_roots.insert(product_key.clone(),(text.to_owned(),root.clone()));root
+                };
+                Some(root)
+            }else{None};
             tx.execute(
                 r#"
                 INSERT INTO ingest.parser_job (
@@ -694,10 +987,10 @@ pub fn enqueue_parser_regions_with_content_reuse(
                     lease_owner, lease_expires_at, attempt_count, error_ref,
                     completed_at, candidate_only, creates_semantic_authority,
                     applicability_promoted, claim_truth_promoted,
-                    parser_product_key, product_reused, reused_from_compilation_key
+                    parser_product_key, product_reused, reused_from_compilation_key,payload_owner_compilation_key
                 ) VALUES (
                     $1,$2,$3,$4,$5,$6,$7,
-                    NULL,NULL,0,$8,NOW(),TRUE,FALSE,FALSE,FALSE,$9,TRUE,$10
+                    NULL,NULL,0,$8,NOW(),TRUE,FALSE,FALSE,FALSE,$9,TRUE,$10,$11
                 )
                 "#,
                 &[
@@ -711,55 +1004,14 @@ pub fn enqueue_parser_regions_with_content_reuse(
                     &prior_error_ref,
                     &product_key,
                     &prior_key,
+                    &payload_owner,
                 ],
             )?;
 
-            if prior_status == "succeeded" {
-                tx.execute(
-                    r#"
-                    INSERT INTO ingest.parser_token (
-                        compilation_key, token_ordinal, start_char, end_char,
-                        surface, lemma, pos, morph_json, head_ordinal, dependency_ref, original_tag
-                    )
-                    SELECT $1, token_ordinal,
-                           start_char - $2 + $3,
-                           end_char - $2 + $3,
-                           surface, lemma, pos, morph_json, head_ordinal, dependency_ref, original_tag
-                    FROM ingest.parser_token
-                    WHERE compilation_key=$4
-                    ORDER BY token_ordinal
-                    "#,
-                    &[
-                        &key,
-                        &prior_start,
-                        &(region.start_char as i64),
-                        &prior_key,
-                    ],
-                )?;
-
-                tx.execute(
-                    r#"
-                    INSERT INTO ingest.parser_entity (
-                        compilation_key, entity_ordinal, start_char, end_char,
-                        surface, label_ref
-                    )
-                    SELECT $1, entity_ordinal,
-                           start_char - $2 + $3,
-                           end_char - $2 + $3,
-                           surface, label_ref
-                    FROM ingest.parser_entity
-                    WHERE compilation_key=$4
-                    ORDER BY entity_ordinal
-                    "#,
-                    &[
-                        &key,
-                        &prior_start,
-                        &(region.start_char as i64),
-                        &prior_key,
-                    ],
-                )?;
-            }
-
+            // No copied token/entity rows. The effective views translate
+            // the root coordinates for the new immutable source-local job.
+            // Source-specific artifacts retain their existing behaviour:
+            // no claim that a root artifact is a new job's original artifact.
             cross_revision_reused_job_count += 1;
         } else {
             tx.execute(
@@ -1095,6 +1347,12 @@ fn persist_parser_success_with_entities_on_client(
         return Err(DbNativeParserError::SourceRevisionMismatch);
     }
 
+    let morph_json=tokens.iter().map(|token|token.morph_json.as_deref().map(canonical_json_text).transpose())
+        .collect::<Result<Vec<_>,_>>()?;
+    let annotation_symbols=if crate::parser_annotation_storage::installed(&mut tx)?{
+        Some(crate::parser_annotation_storage::AnnotationSymbols::prepare(&mut tx,tokens,entities,&morph_json,&original_tags)?)
+    }else{None};
+
     tx.execute(
         "DELETE FROM ingest.parser_token WHERE compilation_key = $1",
         &[&job.compilation_key],
@@ -1124,16 +1382,6 @@ fn persist_parser_success_with_entities_on_client(
             .iter()
             .map(|token| token.pos.clone())
             .collect::<Vec<_>>();
-        let morph_json = tokens
-            .iter()
-            .map(|token| {
-                token
-                    .morph_json
-                    .as_deref()
-                    .map(canonical_json_text)
-                    .transpose()
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         let head_ordinals = tokens
             .iter()
             .map(|token| token.head_ordinal.map(|ordinal| ordinal as i32))
@@ -1143,6 +1391,22 @@ fn persist_parser_success_with_entities_on_client(
             .map(|token| token.dependency_ref.clone())
             .collect::<Vec<_>>();
 
+        if let Some(symbols)=&annotation_symbols{
+            let s=symbols.column(1,surfaces.iter().map(|v|Some(v.as_str())))?;
+            let l=symbols.column(2,lemmas.iter().map(|v|Some(v.as_str())))?;
+            let p=symbols.column(3,pos.iter().map(|v|Some(v.as_str())))?;
+            let m=symbols.morph_column(&morph_json)?;
+            let d=symbols.column(5,dependencies.iter().map(|v|Some(v.as_str())))?;
+            let g=symbols.column(4,original_tags.iter().map(Option::as_deref))?;
+            tx.execute("INSERT INTO ingest.parser_token(compilation_key,token_ordinal,start_char,end_char,
+                surface,lemma,pos,morph_json,head_ordinal,dependency_ref,original_tag,
+                surface_symbol_id,lemma_symbol_id,pos_symbol_id,morph_json_symbol_id,dependency_symbol_id,original_tag_symbol_id)
+                SELECT $1,u.* FROM unnest($2::int[],$3::bigint[],$4::bigint[],
+                $5::text[],$6::text[],$7::text[],$8::text[],$9::int[],$10::text[],$11::text[],
+                $12::bigint[],$13::bigint[],$14::bigint[],$15::bigint[],$16::bigint[],$17::bigint[]) u",
+                &[&job.compilation_key,&token_ordinals,&starts,&ends,&s.residual,&l.residual,&p.residual,&m.residual,
+                  &head_ordinals,&d.residual,&g.residual,&s.symbol,&l.symbol,&p.symbol,&m.symbol,&d.symbol,&g.symbol])?;
+        }else{
         tx.execute(
             r#"
             INSERT INTO ingest.parser_token (
@@ -1174,6 +1438,7 @@ fn persist_parser_success_with_entities_on_client(
                 &original_tags,
             ],
         )?;
+        }
     }
 
     tx.execute(
@@ -1202,6 +1467,14 @@ fn persist_parser_success_with_entities_on_client(
             .map(|entity| entity.label_ref.clone())
             .collect::<Vec<_>>();
 
+        if let Some(symbols)=&annotation_symbols{
+            let s=symbols.column(1,surfaces.iter().map(|v|Some(v.as_str())))?;
+            let l=symbols.column(8,labels.iter().map(|v|Some(v.as_str())))?;
+            tx.execute("INSERT INTO ingest.parser_entity(compilation_key,entity_ordinal,start_char,end_char,
+                surface,label_ref,surface_symbol_id,label_symbol_id)
+                SELECT $1,u.* FROM unnest($2::int[],$3::bigint[],$4::bigint[],$5::text[],$6::text[],$7::bigint[],$8::bigint[]) u",
+                &[&job.compilation_key,&entity_ordinals,&starts,&ends,&s.residual,&l.residual,&s.symbol,&l.symbol])?;
+        }else{
         tx.execute(
             r#"
             INSERT INTO ingest.parser_entity (
@@ -1222,6 +1495,37 @@ fn persist_parser_success_with_entities_on_client(
                 &labels,
             ],
         )?;
+        }
+    }
+
+    if annotation_symbols.is_some(){
+        // Read the same effective relation that downstream PNF uses, and
+        // compare every original annotation before job success is committed.
+        let rows=tx.query("SELECT token_ordinal,start_char,end_char,surface,lemma,pos,morph_json,
+            head_ordinal,dependency_ref,original_tag FROM ingest.parser_token_effective
+            WHERE compilation_key=$1 ORDER BY token_ordinal",&[&job.compilation_key])?;
+        let mut ordered=tokens.iter().enumerate().collect::<Vec<_>>();ordered.sort_by_key(|(_,t)|t.token_ordinal);
+        if rows.len()!=ordered.len(){return Err(DbNativeParserError::AnnotationCodec("token inverse count".into()));}
+        for (r,(i,t)) in rows.iter().zip(ordered){
+            if r.get::<_,i32>(0)!=t.token_ordinal as i32||r.get::<_,i64>(1)!=t.start_char as i64
+                ||r.get::<_,i64>(2)!=t.end_char as i64||r.get::<_,Option<String>>(3).as_deref()!=Some(t.surface.as_str())
+                ||r.get::<_,Option<String>>(4).as_deref()!=Some(t.lemma.as_str())||r.get::<_,Option<String>>(5).as_deref()!=Some(t.pos.as_str())
+                ||r.get::<_,Option<String>>(6)!=morph_json[i]||r.get::<_,Option<i32>>(7)!=t.head_ordinal.map(|v|v as i32)
+                ||r.get::<_,Option<String>>(8).as_deref()!=Some(t.dependency_ref.as_str())||r.get::<_,Option<String>>(9)!=original_tags[i]{
+                return Err(DbNativeParserError::AnnotationCodec("token inverse mismatch".into()));
+            }
+        }
+        let rows=tx.query("SELECT entity_ordinal,start_char,end_char,surface,label_ref FROM ingest.parser_entity_effective
+            WHERE compilation_key=$1 ORDER BY entity_ordinal",&[&job.compilation_key])?;
+        let mut ordered=entities.iter().collect::<Vec<_>>();ordered.sort_by_key(|e|e.entity_ordinal);
+        if rows.len()!=ordered.len(){return Err(DbNativeParserError::AnnotationCodec("entity inverse count".into()));}
+        for (r,e) in rows.iter().zip(ordered){
+            if r.get::<_,i32>(0)!=e.entity_ordinal as i32||r.get::<_,i64>(1)!=e.start_char as i64
+                ||r.get::<_,i64>(2)!=e.end_char as i64||r.get::<_,Option<String>>(3).as_deref()!=Some(e.surface.as_str())
+                ||r.get::<_,Option<String>>(4).as_deref()!=Some(e.label_ref.as_str()){
+                return Err(DbNativeParserError::AnnotationCodec("entity inverse mismatch".into()));
+            }
+        }
     }
 
     tx.execute(
@@ -1368,8 +1672,11 @@ pub fn parser_run_state(
     parser_run_ref: &str,
 ) -> Result<ParserRunState, DbNativeParserError> {
     let mut client = Client::connect(config.database_url(), NoTls)?;
-    client.batch_execute(DB_NATIVE_PARSER_SCHEMA_SQL)?;
-    let rows = client.query(
+    let mut tx=client.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start()?;
+    if tx.query_opt("SELECT 1 FROM ingest.parser_run WHERE parser_run_ref=$1",&[&parser_run_ref])?.is_none(){
+        return Err(DbNativeParserError::MissingJob(parser_run_ref.to_owned()));
+    }
+    let rows = tx.query(
         "SELECT status, COUNT(*)::BIGINT
          FROM ingest.parser_job
          WHERE parser_run_ref = $1
@@ -1384,6 +1691,7 @@ pub fn parser_run_state(
     let leased = *counts.get("leased").unwrap_or(&0);
     let succeeded = *counts.get("succeeded").unwrap_or(&0);
     let residual = *counts.get("residual").unwrap_or(&0);
+    tx.rollback()?;
     Ok(ParserRunState {
         parser_run_ref: parser_run_ref.to_owned(),
         queued,
@@ -1429,6 +1737,12 @@ impl DbNativeParserSnapshot {
     ) -> Result<Self, DbNativeParserError> {
         let mut client = Client::connect(config.database_url(), NoTls)?;
         client.batch_execute(DB_NATIVE_PARSER_SCHEMA_SQL)?;
+        Self::load_on_client(&mut client,parser_run_ref)
+    }
+
+    pub(crate) fn load_on_client(
+        client:&mut impl GenericClient, parser_run_ref:&str,
+    )->Result<Self,DbNativeParserError>{
         let run = client
             .query_opt(
                 "SELECT source_revision_ref, candidate_only,
@@ -1461,37 +1775,45 @@ impl DbNativeParserSnapshot {
             &[&parser_run_ref],
         )?;
 
+        // Read the effective shared-payload chart in one set-wise query.
+        // Initialise every succeeded region, including zero-token jobs.
         let mut by_region = BTreeMap::new();
+        let mut keys = BTreeMap::new();
         for job in succeeded_jobs {
             let region_ref: String = job.get(0);
             let key: String = job.get(1);
+            if keys.insert(key,region_ref.clone()).is_some()
+                || by_region.insert(region_ref,Vec::new()).is_some() {
+                return Err(DbNativeParserError::InvalidRegionSpan);
+            }
+        }
+        let compilation_keys=keys.keys().cloned().collect::<Vec<_>>();
+        if !compilation_keys.is_empty() {
             let token_rows = client.query(
-                "SELECT token_ordinal, start_char, end_char, surface, lemma,
-                        pos, dependency_ref
-                 FROM ingest.parser_token
-                 WHERE compilation_key = $1
-                 ORDER BY token_ordinal",
-                &[&key],
+                "SELECT compilation_key, token_ordinal, start_char, end_char,
+                        surface, lemma, pos, dependency_ref
+                 FROM ingest.parser_token_effective
+                 WHERE compilation_key=ANY($1)
+                 ORDER BY compilation_key, token_ordinal",
+                &[&compilation_keys],
             )?;
-            let mut tokens = Vec::with_capacity(token_rows.len());
             for row in token_rows {
-                let ordinal = row.get::<_, i32>(0);
-                let start = row.get::<_, i64>(1);
-                let end = row.get::<_, i64>(2);
-                if ordinal < 0 || start < 0 || end < 0 {
+                let key:String=row.get(0);
+                let region=keys.get(&key).ok_or(DbNativeParserError::InvalidRegionSpan)?;
+                let ordinal:i32=row.get(1);
+                let start:i64=row.get(2);
+                let end:i64=row.get(3);
+                let tokens=by_region.get_mut(region).ok_or(DbNativeParserError::InvalidRegionSpan)?;
+                if ordinal<0 || start<0 || end<0
+                    || start>i64::from(u32::MAX) || end>i64::from(u32::MAX)
+                    || tokens.last().is_some_and(|t:&PersistedParserToken| t.ordinal>=ordinal as u32) {
                     return Err(DbNativeParserError::InvalidRegionSpan);
                 }
                 tokens.push(PersistedParserToken {
-                    ordinal: ordinal as u32,
-                    start_char: start as u32,
-                    end_char: end as u32,
-                    surface: row.get(3),
-                    lemma: row.get(4),
-                    pos: row.get(5),
-                    dependency_ref: row.get(6),
+                    ordinal:ordinal as u32,start_char:start as u32,end_char:end as u32,
+                    surface:row.get(4),lemma:row.get(5),pos:row.get(6),dependency_ref:row.get(7),
                 });
             }
-            by_region.insert(region_ref, tokens);
         }
 
         let residual_rows = client.query(
@@ -1741,11 +2063,12 @@ pub(crate) fn load_parser_evidence_region_on_client(
     if region_start < 0 || region_end <= region_start
         || region_start > u32::MAX as i64 || region_end > u32::MAX as i64
     { return Err(DbNativeParserError::InvalidRegionSpan); }
-    let token_rows = client.query(
-        "SELECT token_ordinal, start_char, end_char, surface, lemma, pos,
+    let (token_relation,entity_relation)=parser_observation_relations(client)?;
+    let token_sql=format!("SELECT token_ordinal, start_char, end_char, surface, lemma, pos,
                 morph_json, head_ordinal, dependency_ref
-         FROM ingest.parser_token WHERE compilation_key = $1
-         ORDER BY token_ordinal",
+         FROM {token_relation} WHERE compilation_key = $1 ORDER BY token_ordinal");
+    let token_rows = client.query(
+        &token_sql,
         &[&compilation_key],
     )?;
     let mut tokens = Vec::with_capacity(token_rows.len());
@@ -1772,10 +2095,10 @@ pub(crate) fn load_parser_evidence_region_on_client(
             dependency_ref: row.get(8),
         });
     }
+    let entity_sql=format!("SELECT entity_ordinal, start_char, end_char, surface, label_ref
+         FROM {entity_relation} WHERE compilation_key = $1 ORDER BY entity_ordinal");
     let entity_rows = client.query(
-        "SELECT entity_ordinal, start_char, end_char, surface, label_ref
-         FROM ingest.parser_entity WHERE compilation_key = $1
-         ORDER BY entity_ordinal",
+        &entity_sql,
         &[&compilation_key],
     )?;
     let mut entities = Vec::with_capacity(entity_rows.len());
@@ -1998,6 +2321,76 @@ mod tests {
         let b = canonical_json_text(r#"{"flags":{"a":1,"b":2},"model":"x"}"#).unwrap();
         assert_eq!(a, b);
         assert_eq!(sha256_ref(&[&a]), sha256_ref(&[&b]));
+    }
+
+    /// Explicit local PG acceptance; never silently skip a requested run.
+    /// Transaction rollback leaves the operator's corpus unchanged.
+    #[test]
+    #[ignore = "requires SLR_TEST_DATABASE_URL and explicit local PostgreSQL acceptance"]
+    fn shared_parser_binding_pg_inverse_and_mutation_controls(){
+        let url=std::env::var("SLR_TEST_DATABASE_URL").expect("SLR_TEST_DATABASE_URL");
+        let mut db=Client::connect(&url,NoTls).unwrap();
+        let mut tx=db.transaction().unwrap();
+        tx.batch_execute(DB_NATIVE_PARSER_SCHEMA_SQL).unwrap();
+        let suffix=format!("shared-parser-fixture:{}",std::process::id());
+        let run=format!("{suffix}:run");let rev=format!("{suffix}:rev");
+        let root=format!("{suffix}:root");let alias=format!("{suffix}:alias");
+        tx.execute("INSERT INTO ingest.parser_run(parser_run_ref,source_revision_ref,parser_family,parser_version,
+            model_ref,config_digest_ref,config_json,status,candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted)
+            VALUES($1,$2,'fixture','1','fixture','fixture','{}','complete',true,false,false,false)",&[&run,&rev]).unwrap();
+        let product=format!("{suffix}:product");
+        tx.execute("INSERT INTO ingest.parser_job(compilation_key,parser_run_ref,source_revision_ref,region_ref,region_start_char,
+            region_end_char,status,candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted,parser_product_key)
+            VALUES($1,$2,$3,'root',10,14,'succeeded',true,false,false,false,$4)",&[&root,&run,&rev,&product]).unwrap();
+        tx.execute("INSERT INTO ingest.parser_token(compilation_key,token_ordinal,start_char,end_char,surface,lemma,pos,morph_json,
+            head_ordinal,dependency_ref,original_tag) VALUES($1,0,10,14,'Stra','STRA','PROPN',NULL,0,'ROOT',NULL)",&[&root]).unwrap();
+        tx.execute("INSERT INTO ingest.parser_entity(compilation_key,entity_ordinal,start_char,end_char,surface,label_ref)
+            VALUES($1,0,10,14,'Stra','PERSON')",&[&root]).unwrap();
+        tx.execute("INSERT INTO ingest.parser_job(compilation_key,parser_run_ref,source_revision_ref,region_ref,region_start_char,
+            region_end_char,status,candidate_only,creates_semantic_authority,applicability_promoted,claim_truth_promoted,parser_product_key,
+            payload_owner_compilation_key,product_reused,reused_from_compilation_key)
+            VALUES($1,$2,$3,'alias',30,34,'succeeded',true,false,false,false,$4,$5,true,$5)",&[&alias,&run,&rev,&product,&root]).unwrap();
+        let n:i64=tx.query_one("SELECT count(*) FROM ingest.parser_token WHERE compilation_key=$1",&[&alias]).unwrap().get(0);
+        assert_eq!(n,0);
+        let sealed:bool=tx.query_one("SELECT payload_sealed FROM ingest.parser_job WHERE compilation_key=$1",&[&root]).unwrap().get(0);
+        assert!(sealed);
+        let t=tx.query_one("SELECT start_char,end_char,surface,lemma,morph_json,original_tag
+            FROM ingest.parser_token_effective WHERE compilation_key=$1",&[&alias]).unwrap();
+        assert_eq!((t.get::<_,i64>(0),t.get::<_,i64>(1)),(30,34));
+        assert_eq!(t.get::<_,String>(2),"Stra");assert_eq!(t.get::<_,String>(3),"STRA");
+        assert_eq!(t.get::<_,Option<String>>(4),None);assert_eq!(t.get::<_,Option<String>>(5),None);
+        let e=tx.query_one("SELECT start_char,end_char,label_ref FROM ingest.parser_entity_effective WHERE compilation_key=$1",&[&alias]).unwrap();
+        assert_eq!((e.get::<_,i64>(0),e.get::<_,i64>(1)),(30,34));assert_eq!(e.get::<_,String>(2),"PERSON");
+        tx.batch_execute("SAVEPOINT guard_test").unwrap();
+        assert!(tx.execute("UPDATE ingest.parser_job SET payload_sealed=false WHERE compilation_key=$1",&[&root]).is_err());
+        tx.batch_execute("ROLLBACK TO SAVEPOINT guard_test").unwrap();
+        assert!(tx.execute("UPDATE ingest.parser_token SET lemma='changed' WHERE compilation_key=$1",&[&root]).is_err());
+        tx.batch_execute("ROLLBACK TO SAVEPOINT guard_test").unwrap();
+        assert!(tx.execute("UPDATE ingest.parser_job SET region_start_char=11 WHERE compilation_key=$1",&[&root]).is_err());
+        tx.batch_execute("ROLLBACK TO SAVEPOINT guard_test").unwrap();
+        assert!(tx.execute("INSERT INTO ingest.parser_token(compilation_key,token_ordinal,start_char,end_char,surface,lemma,pos,dependency_ref)
+            VALUES($1,0,30,34,'Stra','Stra','PROPN','ROOT')",&[&alias]).is_err());
+        tx.batch_execute("ROLLBACK TO SAVEPOINT guard_test").unwrap();
+        assert!(tx.execute("DELETE FROM ingest.parser_job WHERE compilation_key=$1",&[&root]).is_err());
+        tx.batch_execute("ROLLBACK TO SAVEPOINT guard_test").unwrap();
+        tx.rollback().unwrap();
+    }
+
+    #[test]
+    fn indexed_parser_region_matches_original_codepoint_slice_and_product(){
+        let text="é 🦀 Straße\n漢字 e\u{301}";
+        let bounds=crate::numeric_pnf_source_bridge::byte_boundaries(text);
+        for a in 0..text.chars().count(){
+            for b in a+1..=text.chars().count(){
+                let region=ParserRegionJobSpec{region_ref:"test".into(),start_char:a as u64,end_char:b as u64};
+                let old=text.chars().skip(a).take(b-a).collect::<String>();
+                let new=indexed_region_text(text,&bounds,&region).unwrap();
+                assert_eq!(old,new);
+                assert_eq!(parser_product_key(&old,"p","v","m","c"),parser_product_key(new,"p","v","m","c"));
+            }
+        }
+        let outside=ParserRegionJobSpec{region_ref:"bad".into(),start_char:0,end_char:u64::MAX};
+        assert!(indexed_region_text(text,&bounds,&outside).is_err());
     }
 
     #[test]

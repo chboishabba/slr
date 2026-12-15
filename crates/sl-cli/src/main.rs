@@ -11,9 +11,12 @@ mod waltons_live;
 mod pnf_candidate;
 mod pnf_db_checked;
 mod relational_family;
+mod relational_pages;
+mod gwb_semantic;
 mod native_antecedent_review;
 mod numeric_pnf_native_cli;
 mod timeline_candidates;
+mod source_open;
 
 use std::env;
 use std::path::PathBuf;
@@ -24,6 +27,18 @@ fn usage() {
         "SensibLaw native CLI
 
 USAGE:
+  sensiblaw source-open inspect FORMAT FILE
+  sensiblaw source-open prepare FORMAT FILE SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit
+  sensiblaw source-open prepare-archived FORMAT FILE ARCHIVE_ROOT SOURCE PROVIDER ACQUISITION FAMILY PARSER VERSION MODEL CONFIG_JSON --commit
+  sensiblaw source-open reopen SOURCE_REV ARCHIVE_ROOT
+  sensiblaw source-open install-selection --commit
+  sensiblaw source-open prepare-selection REQUEST_JSON_FILE --commit
+  sensiblaw source-open commit-selection REQUEST_JSON_FILE REVIEW_COMMAND_REF --commit
+  sensiblaw source-open inspect-selection REQUEST_JSON_FILE
+  sensiblaw source-open advance-selection-numeric REQUEST_JSON_FILE DEMAND_ID --commit
+  sensiblaw source-open advance-selection-formal REQUEST_JSON_FILE DEMAND_REF --commit
+  sensiblaw source-open next-selection-formal REQUEST_JSON_FILE --start|AFTER_DEMAND_REF --commit
+  sensiblaw source-open advance-selection-pnf REQUEST_JSON_FILE PARSER_RUN SOURCE_ROOT START OLD_END NEW_END MAX_SENTENCES --commit
   sensiblaw pnf-candidate TSV_PATH SPAN_REF START_CHAR END_CHAR
   sensiblaw pnf-db-checked PARSER_RUN STATEMENT_REF DOCUMENT_REF SOURCE_REV REGION_REF START_CHAR END_CHAR LITERAL_FILE
   sensiblaw relational-family CONSUMER_REF ACCESS_CONSTRAINT_REF SELECTOR_REF SELECTOR_REF [SELECTOR_REF ...]
@@ -41,7 +56,9 @@ USAGE:
   sensiblaw native-antecedent-review answer REVIEW_ITEM_REF [PARSER_RUN_REF]
   sensiblaw native-antecedent-review replay REVIEW_ITEM_REF ANSWER.json [PARSER_RUN_REF]
   sensiblaw numeric-pnf-native demand-fibre RUN DOC SOURCE_SHA256 DEMAND_ID
+  sensiblaw numeric-pnf-native identity-projection-incremental RUN DOC SOURCE_SHA256 DEMAND_ID CONSUMER QUERY POLICY
   sensiblaw numeric-pnf-native factor-consumer RUN DOC SNAPSHOT PACKET_SHA256 type_ref|referential_type|role|value
+  sensiblaw numeric-pnf-native factor-consumer-incremental RUN DOC SNAPSHOT PACKET_SHA256 type_ref|referential_type|role|value
   sensiblaw numeric-pnf-native relation-query RUN DOC SNAPSHOT PACKET_SHA256 RELATION_TYPE_OR_all
   sensiblaw numeric-pnf-native inspect ORIGINAL_SOURCE_REV ORIGINAL_SLR_PARSER_RUN
   sensiblaw numeric-pnf-native plan ORIGINAL_SOURCE_REV ORIGINAL_SLR_PARSER_RUN
@@ -206,9 +223,11 @@ fn waltons_command(mut args: Vec<String>) -> Result<(), String> {
 fn run() -> Result<(), String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [command, rest @ ..] if command == "source-open" => source_open::run(rest),
         [command, rest @ ..] if command == "pnf-candidate" => {
             pnf_candidate::run(rest)
         }
+        [command, rest @ ..] if command == "gwb-semantic" => gwb_semantic::run(rest),
         [command, rest @ ..] if command == "relational-family" => {
             relational_family::run(rest)
         }

@@ -1,0 +1,11 @@
+{
+  "schema": "slr.source-report-protected-review-route.v1",
+  "review_store_present": true,
+  "review_item_count": 67,
+  "retain_window_ordinals": [
+    1
+  ],
+  "formal_protection_inventory_complete": false,
+  "protected_omission_licence_paid": false,
+  "semantic_omission_authorized": false
+}

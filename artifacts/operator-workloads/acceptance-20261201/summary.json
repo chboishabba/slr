@@ -1,0 +1,62 @@
+{
+  "schema": "slr.operator-campaign-summary.v1",
+  "cases": [
+    {
+      "workload": "gwb-ghwb",
+      "status": "held_missing_slice_obligation",
+      "executed": true,
+      "full_workload_acceptance_paid": false
+    },
+    {
+      "workload": "epstein",
+      "status": "held_missing_native_source_binding",
+      "donors": [
+        "chboishabba/dashi_agda#1245@bedc0148ece2ff8ccd094a77743cd39239fafebe",
+        "chboishabba/dashi_agda#657@74a96abff9eb3e077d3a5a4f47531ff6221ce3bc"
+      ],
+      "remaining": "materialize independently pinned original documentary sources, source-local claims and proof locators",
+      "executed": false
+    },
+    {
+      "workload": "woogaroo",
+      "status": "held_missing_native_source_binding",
+      "donors": [
+        "chboishabba/slr#59@53a59041ebc3b6cdbe7a0d5e69e3941537da4d96",
+        "chboishabba/dashi_agda#1439@6bcc7d35ea552e4b18c7b69938d9dc975b02ded9",
+        "chboishabba/dashi_agda#1276@e59f08189fe8d3656e71a23645ce5b8dae256746"
+      ],
+      "remaining": "native family of approval/condition/monitoring original manifestations and source-specific licence",
+      "executed": false
+    },
+    {
+      "workload": "missing-deceased-scientists",
+      "status": "held_missing_native_source_binding",
+      "donors": [
+        "chboishabba/dashi_agda#1528@38ff7a3e4f3b069cfdb58d1f5387a94656edace4"
+      ],
+      "remaining": "versioned source cohort and independently pinned research-object evidence; do not infer links",
+      "executed": false
+    },
+    {
+      "workload": "australian-corruption",
+      "status": "held_missing_native_source_binding",
+      "donors": [
+        "chboishabba/dashi_agda#1245@bedc0148ece2ff8ccd094a77743cd39239fafebe"
+      ],
+      "remaining": "pin actual institutional and legal records; no guilt inference",
+      "executed": false
+    },
+    {
+      "workload": "glj",
+      "status": "held_missing_native_source_binding",
+      "donors": [
+        "chboishabba/slr#31@f908d71cf6d8fae806e3230f3de90e47235ff0b2",
+        "docs/acceptance/REAL-MATTER-CONTROVERSY-1.md"
+      ],
+      "remaining": "actual [2023] HCA 32 and cited authority manifestations; separately bind legal consumer",
+      "executed": false
+    }
+  ],
+  "full_workload_acceptance_paid": false,
+  "publication_authorized": false
+}

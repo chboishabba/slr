@@ -114,3 +114,39 @@ fn durable_identity_baseline_quotients_known_representations_before_residual_emi
     assert!(diagnosis.residuals.is_empty());
     assert!(diagnosis.rows.is_empty());
 }
+
+#[test]
+fn same_native_identity_diagnosis_serves_another_consumer_without_case_ids() {
+    use sensiblaw_world_expansion_runtime::{
+        diagnose_reviewed_wikidata_context_identity, context_identity_diagnosis_frontier,
+        MABO_CONTEXT_IDENTITY_CONSUMER,
+    };
+    let rows = world(vec![
+        reviewed_edge("context:wikidata:participant", "Q123"),
+        reviewed_edge("context:wikidata:judge", "Q123"),
+        LatentWorldEdgeRow {
+            from_ref: "Q1501525".into(), to_ref: "Q999".into(),
+            relation_ref: "context:wikidata:participant".into(),
+            provenance_refs: vec!["unreviewed:source".into()],
+        },
+    ]);
+    let baseline = DiscoveryIdentityBaseline::default();
+    let old = diagnose_mabo_context_world_identity(&rows, &baseline);
+    assert_eq!(old, diagnose_reviewed_wikidata_context_identity(
+        &rows, &baseline, MABO_CONTEXT_IDENTITY_CONSUMER,
+        "surface:mabo:reviewed-context-world", "mabo", Some("AU")));
+    let other = diagnose_reviewed_wikidata_context_identity(
+        &rows, &baseline, "consumer:research", "surface:research", "research", None);
+    assert_eq!(other.rows.len(), 1);
+    assert_eq!(other.duplicate_target_edges, 1);
+    assert_eq!(other.out_of_scope_or_wrong_type_edges, 1);
+    assert_eq!(other.residuals[0].residual_ref, "residual:research:world-identity:Q123");
+    assert_eq!(other.residuals[0].proposition_ref, "research:world-identity:Q123");
+    assert_eq!(other.residuals[0].jurisdiction_ref, None);
+    assert_eq!(other.consumer_spec.requirements, old.consumer_spec.requirements);
+    assert_eq!(other.rows[0].source_revision_refs, old.rows[0].source_revision_refs);
+    let frontier = context_identity_diagnosis_frontier(&other, "frontier:research");
+    assert_eq!(frontier.consumer_ref, "consumer:research");
+    assert!(frontier.satisfied_payment_refs.is_empty());
+    assert!(!other.creates_semantic_authority);
+}

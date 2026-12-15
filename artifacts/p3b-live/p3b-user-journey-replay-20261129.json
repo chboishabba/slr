@@ -1,0 +1,14 @@
+{
+  "schema": "slr.p3b-user-journey-replay.v1",
+  "commit": "7ef074a182d94677b52b469589887e17d7464ed9",
+  "family_ref": "relational-family:sha256:2bdcce74255e9aab91a6aef7b9e0c36a65e159712c7708cb6773f2585a332be9",
+  "bounded_recorded_parity": "passed",
+  "local_candidate_retrieval": "passed",
+  "itir_live": "blocked_missing_mcp_dependency",
+  "heterogeneous_overlap": "not_run_missing_operator_coordinates",
+  "calibrated_planning_required_for_full_journey": true,
+  "governed_acquisition_reentry_paid": false,
+  "independent_document_consumer_equivalence_paid": false,
+  "full_user_story_acceptance": false,
+  "notes": "Native SLR replay completed against the existing PostgreSQL family/access scope. ITIR thin adapter import requires the local mcp dependency; no Python parser or semantic engine was run."
+}

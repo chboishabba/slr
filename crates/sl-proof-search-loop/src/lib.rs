@@ -12,6 +12,8 @@ pub mod cullen_premise_audit;
 pub mod contract_review_expansion;
 pub mod engine;
 pub mod frontier;
+pub mod incremental_envelope;
+pub mod gap_world_routes;
 pub mod historical_legislation;
 pub mod hypothesis;
 pub mod judgment_candidates;
@@ -49,8 +51,15 @@ pub mod world_identity_guard;
 pub mod world_identity_lineage;
 pub mod world_known_identity_payment;
 pub mod world_observation;
+pub mod source_report_manifest;
+mod source_mention_fibre;
+pub mod exact_shared_core;
+pub mod source_open;
 pub mod world_observation_adapters;
 
 #[path = "legacy.rs"]
 mod legacy;
 pub use legacy::*;
+
+// Explicit candidate-only source handoff and historical comparison contracts.
+pub mod source_handoff;

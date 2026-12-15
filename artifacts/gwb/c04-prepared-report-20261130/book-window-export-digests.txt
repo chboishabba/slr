@@ -1,0 +1,2 @@
+3bb3bc88181295773f66e04a2fd90d7d4a83aa883e6c8ca0ac003610f5b65795  artifacts/gwb/c04-prepared-report-20261130/book-window-export-manifest.json
+a1f123be8c562a1a6bc0613516e1c9e6848f460212b4e68b367e6a6023c0d658  artifacts/gwb/c04-prepared-report-20261130/book-window-export-receipt.json

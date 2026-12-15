@@ -14,6 +14,10 @@ pub use oalc_range_index::*;
 pub mod oalc_source_contract;
 pub use oalc_source_contract::*;
 pub mod oalc_legislation_contract;
+// Re-export the existing bounded DOCX canonicalisation owner for the native
+// source-opening path.  This keeps DOCX handling in Rust and avoids a second
+// parser implementation in the proof-search crate.
+pub mod docx_text;
 
 use std::collections::BTreeMap;
 use std::thread;
@@ -228,6 +232,22 @@ impl ResolutionStage {
             | Self::DeterministicMncToAustLII { .. }
             | Self::AustLIIReferenceSearch { .. } => Some(LegalProvider::AustLII),
             Self::JadeExactMnc { .. } => Some(LegalProvider::Jade),
+            Self::Unresolved => None,
+        }
+    }
+
+    /// Exact candidate operation for this resolution stage; does not execute transport.
+    pub const fn operation(&self) -> Option<ProviderOperation> {
+        match self {
+            Self::Persisted { .. } => Some(ProviderOperation::LocalLookup),
+            Self::OalcExactMnc { .. } => Some(ProviderOperation::CorpusExactMediumNeutralCitationLookup),
+            Self::OfficialHighCourt { .. } | Self::OfficialFederalCourt { .. } =>
+                Some(ProviderOperation::OfficialExactMediumNeutralCitationLookup),
+            Self::ExplicitAustLII { .. } => Some(ProviderOperation::ExplicitReference),
+            Self::JadeExactMnc { .. } => Some(ProviderOperation::ExactMediumNeutralCitationLookup),
+            Self::DeterministicMncToAustLII { .. } =>
+                Some(ProviderOperation::DeterministicMediumNeutralCitationLowering),
+            Self::AustLIIReferenceSearch { .. } => Some(ProviderOperation::TextReferenceSearch),
             Self::Unresolved => None,
         }
     }

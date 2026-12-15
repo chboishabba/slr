@@ -1,0 +1,9 @@
+{
+  "workload": "australian-corruption",
+  "status": "held_missing_native_source_binding",
+  "donors": [
+    "chboishabba/dashi_agda#1245@bedc0148ece2ff8ccd094a77743cd39239fafebe"
+  ],
+  "remaining": "pin actual institutional and legal records; no guilt inference",
+  "executed": false
+}

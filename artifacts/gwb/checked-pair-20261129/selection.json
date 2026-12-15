@@ -1,0 +1,959 @@
+{
+  "candidate_only": true,
+  "candidate_selector_ready": true,
+  "consumer_ref": "consumer:gwb-wiki-book-events-v1",
+  "coordinate_selection_ref": "selection:sha256:69e4957dadf966cd7c2eed9400a60d52bf799004decc7c37ca58be0a19da9d12",
+  "formal_consumer_equivalence_paid": false,
+  "holds": [],
+  "left_checked_discovery": {
+    "candidate_only": true,
+    "candidates": [
+      {
+        "batch_ref": "candidate-pnf-batch:sha256:5e4d8c61acb13178ea3e29b20577c6228dc89b34c6a647750dd301822f861ce2",
+        "observation": {
+          "candidate_only": true,
+          "candidate_type_refs": [],
+          "claim_truth_promoted": false,
+          "context": {
+            "attribution_ref": null,
+            "language_ref": null,
+            "modality_ref": null,
+            "ontology_ref": null,
+            "quantifier_ref": null,
+            "scope_ref": null,
+            "time_ref": null
+          },
+          "creates_semantic_authority": false,
+          "native_metadata_refs": [
+            "syntax:predicate-ordinal:18",
+            "syntax:predicate-span:53182:53190",
+            "syntax:predicate-dependency:ROOT",
+            "native-source-family:document",
+            "native-source-provider:provider:wikimedia:wikipedia-api",
+            "native-parser-compilation:sha256:f763315f8cf398f1a4f23aa63fbc06f2638c78b115233ce13d36738e54493be3"
+          ],
+          "observation_ref": "checked-pnf-observation:sha256:bcac799195ebb3b59594fa416a2e476dbada2abd80d5faba2c636fadf7be185d",
+          "parser_or_producer_ref": "db-parser:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280",
+          "polarity": "undetermined",
+          "predicate_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:18:53182:53190",
+          "provenance_refs": [
+            "acquisition:wikimedia-api:enwiki:1385850169",
+            "candidate-pnf-batch:sha256:5e4d8c61acb13178ea3e29b20577c6228dc89b34c6a647750dd301822f861ce2",
+            "db-parser:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280",
+            "sha256:a88ef63b9c109f0f09c2fc2a266373a9ecaae855104cb0e11c4e6c53d90d3233",
+            "statement:sha256:fafd8d10e57bcc84774599587ba6c41941b7b4027081ab3b2bf98bb18b28fa3c"
+          ],
+          "role_bindings": [
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:2:53071:53078",
+              "occurrence": 0,
+              "role_ref": "syntax:nsubj"
+            },
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:14:53156:53157",
+              "occurrence": 0,
+              "role_ref": "syntax:punct"
+            },
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:17:53167:53181",
+              "occurrence": 1,
+              "role_ref": "syntax:nsubj"
+            },
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:23:53222:53230",
+              "occurrence": 0,
+              "role_ref": "syntax:ccomp"
+            },
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:31:53279:53280",
+              "occurrence": 1,
+              "role_ref": "syntax:punct"
+            }
+          ],
+          "role_type_hypotheses": [],
+          "source_family": "other",
+          "source_revision_ref": "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+          "source_span_ref": "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280"
+        },
+        "original_dependency": "ROOT",
+        "original_role": "Predicate",
+        "parser_run_ref": "parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959",
+        "predicate_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:18:53182:53190",
+        "region_ref": "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280"
+      }
+    ],
+    "exact_factor_nominations": 1,
+    "excluded_nonpredicate_factors": [],
+    "literal": "believed",
+    "parser_run_constraint": "parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959",
+    "predicate_projection_policy": "legacy-plus-original-extended-head-v2",
+    "schema": "slr.checked-predicate-occurrence-discovery.v1",
+    "semantic_coverage_paid": false,
+    "source_end_char": 53190,
+    "source_revision_ref": "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+    "source_sha256": "a88ef63b9c109f0f09c2fc2a266373a9ecaae855104cb0e11c4e6c53d90d3233",
+    "source_start_char": 53182,
+    "status": "unique_checked_candidate",
+    "truncated": false,
+    "world_truth_paid": false,
+    "writes_database": false
+  },
+  "left_inverse": [
+    {
+      "batch_ref": "candidate-pnf-batch:sha256:5e4d8c61acb13178ea3e29b20577c6228dc89b34c6a647750dd301822f861ce2",
+      "coordinate_status": "unique_coordinate_match",
+      "indexed_count": 1,
+      "native_count": 1,
+      "numeric_token_inverse_paid": false,
+      "observation": {
+        "candidate_only": true,
+        "candidate_type_refs": [],
+        "claim_truth_promoted": false,
+        "context": {
+          "attribution_ref": null,
+          "language_ref": null,
+          "modality_ref": null,
+          "ontology_ref": null,
+          "quantifier_ref": null,
+          "scope_ref": null,
+          "time_ref": null
+        },
+        "creates_semantic_authority": false,
+        "native_metadata_refs": [
+          "syntax:predicate-ordinal:18",
+          "syntax:predicate-span:53182:53190",
+          "syntax:predicate-dependency:ROOT",
+          "native-source-family:document",
+          "native-source-provider:provider:wikimedia:wikipedia-api",
+          "native-parser-compilation:sha256:f763315f8cf398f1a4f23aa63fbc06f2638c78b115233ce13d36738e54493be3"
+        ],
+        "observation_ref": "checked-pnf-observation:sha256:bcac799195ebb3b59594fa416a2e476dbada2abd80d5faba2c636fadf7be185d",
+        "parser_or_producer_ref": "db-parser:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280",
+        "polarity": "undetermined",
+        "predicate_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:18:53182:53190",
+        "provenance_refs": [
+          "acquisition:wikimedia-api:enwiki:1385850169",
+          "candidate-pnf-batch:sha256:5e4d8c61acb13178ea3e29b20577c6228dc89b34c6a647750dd301822f861ce2",
+          "db-parser:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280",
+          "sha256:a88ef63b9c109f0f09c2fc2a266373a9ecaae855104cb0e11c4e6c53d90d3233",
+          "statement:sha256:fafd8d10e57bcc84774599587ba6c41941b7b4027081ab3b2bf98bb18b28fa3c"
+        ],
+        "role_bindings": [
+          {
+            "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:2:53071:53078",
+            "occurrence": 0,
+            "role_ref": "syntax:nsubj"
+          },
+          {
+            "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:14:53156:53157",
+            "occurrence": 0,
+            "role_ref": "syntax:punct"
+          },
+          {
+            "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:17:53167:53181",
+            "occurrence": 1,
+            "role_ref": "syntax:nsubj"
+          },
+          {
+            "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:23:53222:53230",
+            "occurrence": 0,
+            "role_ref": "syntax:ccomp"
+          },
+          {
+            "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:31:53279:53280",
+            "occurrence": 1,
+            "role_ref": "syntax:punct"
+          }
+        ],
+        "role_type_hypotheses": [],
+        "source_family": "other",
+        "source_revision_ref": "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+        "source_span_ref": "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280"
+      },
+      "original_checked_discovery": {
+        "batch_ref": "candidate-pnf-batch:sha256:5e4d8c61acb13178ea3e29b20577c6228dc89b34c6a647750dd301822f861ce2",
+        "observation": {
+          "candidate_only": true,
+          "candidate_type_refs": [],
+          "claim_truth_promoted": false,
+          "context": {
+            "attribution_ref": null,
+            "language_ref": null,
+            "modality_ref": null,
+            "ontology_ref": null,
+            "quantifier_ref": null,
+            "scope_ref": null,
+            "time_ref": null
+          },
+          "creates_semantic_authority": false,
+          "native_metadata_refs": [
+            "syntax:predicate-ordinal:18",
+            "syntax:predicate-span:53182:53190",
+            "syntax:predicate-dependency:ROOT",
+            "native-source-family:document",
+            "native-source-provider:provider:wikimedia:wikipedia-api",
+            "native-parser-compilation:sha256:f763315f8cf398f1a4f23aa63fbc06f2638c78b115233ce13d36738e54493be3"
+          ],
+          "observation_ref": "checked-pnf-observation:sha256:bcac799195ebb3b59594fa416a2e476dbada2abd80d5faba2c636fadf7be185d",
+          "parser_or_producer_ref": "db-parser:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280",
+          "polarity": "undetermined",
+          "predicate_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:18:53182:53190",
+          "provenance_refs": [
+            "acquisition:wikimedia-api:enwiki:1385850169",
+            "candidate-pnf-batch:sha256:5e4d8c61acb13178ea3e29b20577c6228dc89b34c6a647750dd301822f861ce2",
+            "db-parser:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280",
+            "sha256:a88ef63b9c109f0f09c2fc2a266373a9ecaae855104cb0e11c4e6c53d90d3233",
+            "statement:sha256:fafd8d10e57bcc84774599587ba6c41941b7b4027081ab3b2bf98bb18b28fa3c"
+          ],
+          "role_bindings": [
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:2:53071:53078",
+              "occurrence": 0,
+              "role_ref": "syntax:nsubj"
+            },
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:14:53156:53157",
+              "occurrence": 0,
+              "role_ref": "syntax:punct"
+            },
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:17:53167:53181",
+              "occurrence": 1,
+              "role_ref": "syntax:nsubj"
+            },
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:23:53222:53230",
+              "occurrence": 0,
+              "role_ref": "syntax:ccomp"
+            },
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:31:53279:53280",
+              "occurrence": 1,
+              "role_ref": "syntax:punct"
+            }
+          ],
+          "role_type_hypotheses": [],
+          "source_family": "other",
+          "source_revision_ref": "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+          "source_span_ref": "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280"
+        },
+        "original_dependency": "ROOT",
+        "original_role": "Predicate",
+        "parser_run_ref": "parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959",
+        "predicate_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:18:53182:53190",
+        "region_ref": "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280"
+      },
+      "predicate_candidate_ref": "candidate-pnf-db:parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959:document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:458:53060-53280:18:53182:53190"
+    }
+  ],
+  "left_member": {
+    "features": [
+      [
+        "literal_surface",
+        "believed"
+      ],
+      [
+        "predicate_lemma",
+        "believe"
+      ],
+      [
+        "predicate_dependency",
+        "[\"believe\",\"nominal_subject\"]"
+      ],
+      [
+        "predicate_dependency_lemma",
+        "[\"believe\",\"nominal_subject\",\"administration\"]"
+      ],
+      [
+        "predicate_dependency_lemma",
+        "[\"believe\",\"nominal_subject\",\"manuals\"]"
+      ],
+      [
+        "predicate_dependency_surface",
+        "[\"believe\",\"nominal_subject\",\"Manuals\"]"
+      ],
+      [
+        "predicate_dependency_surface",
+        "[\"believe\",\"nominal_subject\",\"administration\"]"
+      ]
+    ],
+    "member_ref": "indexed-member:Q207:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sha256:6b8c81b8c6b4b27c185913f694416100a9452d9b0713fd388f5ebf25571fd991:event_candidates:955",
+    "ordinal": 955,
+    "original": {
+      "actors": [
+        {
+          "dep": "nsubj",
+          "end_char": 53078,
+          "head_i": 18,
+          "i": 2,
+          "lemma": "Manuals",
+          "pos": "PROPN",
+          "start_char": 53071,
+          "surface": "Manuals"
+        },
+        {
+          "dep": "nsubj",
+          "end_char": 53181,
+          "head_i": 18,
+          "i": 17,
+          "lemma": "administration",
+          "pos": "NOUN",
+          "start_char": 53167,
+          "surface": "administration"
+        }
+      ],
+      "candidate_only": true,
+      "co_sentential_time_candidates": [],
+      "event_candidate_ref": "source-event-candidate:8c0c081c759b029c5562a8e5ffb3d2c87479968e5b0db3d01982bd481d0dca0f",
+      "negation_cue_tokens": [],
+      "negation_dependency_candidate": false,
+      "patients": [],
+      "predicate": {
+        "dep": "ROOT",
+        "end_char": 53190,
+        "head_i": 18,
+        "i": 18,
+        "lemma": "believe",
+        "pos": "VERB",
+        "start_char": 53182,
+        "surface": "believed"
+      },
+      "scope": "unresolved-source-assertion",
+      "semantic_licence_paid": false,
+      "sentence_end": 53280,
+      "sentence_index": 458,
+      "sentence_start": 53060,
+      "slr_claim_candidate_id": "native-pnf-candidate:sha256:f763315f8cf398f1a4f23aa63fbc06f2638c78b115233ce13d36738e54493be3",
+      "world_event_occurrence_paid": false
+    }
+  },
+  "left_receipt_digest": "sha256:481528c3b890aa19714c6ee1828c84789311959c670a442c2dfc1a29ee756b6e",
+  "left_source": {
+    "lane_available": true,
+    "recorded_scope": "indexed_event_candidates",
+    "revision": "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+    "sha256": "a88ef63b9c109f0f09c2fc2a266373a9ecaae855104cb0e11c4e6c53d90d3233"
+  },
+  "original_checker_replayed": false,
+  "page_pair": {
+    "candidate_only": true,
+    "consumer_ref": "consumer:gwb-wiki-book-events-v1",
+    "indexed_member_ref": "indexed-member:Q207:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sha256:6b8c81b8c6b4b27c185913f694416100a9452d9b0713fd388f5ebf25571fd991:event_candidates:955",
+    "left_index": 955,
+    "left_receipt_digest": "sha256:481528c3b890aa19714c6ee1828c84789311959c670a442c2dfc1a29ee756b6e",
+    "left_source": {
+      "lane_available": true,
+      "recorded_scope": "indexed_event_candidates",
+      "revision": "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+      "sha256": "a88ef63b9c109f0f09c2fc2a266373a9ecaae855104cb0e11c4e6c53d90d3233"
+    },
+    "manifest_sha256": "7d9b5fe24e2cce4c396b4e52caf4be383d258be42fd591038f805c86cb7a41bb",
+    "other_relation_ref": "native-checked-pnf-relation:sha256:9a255ffb789339181bdf7e375ac7ed150c853a1d2891f33c1b698bf8bb756c41",
+    "right_index": 171,
+    "right_receipt_digest": "sha256:7e74cae0ca46a13088d115dc8a809a2cb4aa52a4e409deb25cdae4308561a5b7",
+    "right_source": {
+      "document_ref": "document:sha256:7ff2ec8ffe6243871ad682e7d7060fe3b84025fb15dbe229154d7aa7f6a72b30",
+      "missing_original_tags": null,
+      "numeric_run_ref": "slr-native-numeric-run:sha256:b165d42870fc0afecdc101ea8919e5c3290b0b53b4556d51b42a9f85ae8e2737",
+      "packet_sha256": "b48b875c72a98eeac24d5835c4baef28d6d7944deb0acf55cb076ec216df7828",
+      "parser_run_ref": "parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63",
+      "prefix_end_char": null,
+      "prefix_uncovered_nonwhitespace": null,
+      "revision": "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+      "scope": "complete_recorded_checked_pnf_batches",
+      "sha256": "7ff2ec8ffe6243871ad682e7d7060fe3b84025fb15dbe229154d7aa7f6a72b30",
+      "snapshot_ref": "slr-native-binding-index:v2:ade35c2f34e88f4ad805571dc259f66b186c82c700e6f477c863e172336eb1af"
+    },
+    "semantic_alignment_paid": false
+  },
+  "requested_context_axes": [
+    "attribution",
+    "language",
+    "modality",
+    "ontology",
+    "quantifier",
+    "scope",
+    "time"
+  ],
+  "right_checked_discovery": {
+    "candidate_only": true,
+    "candidates": [
+      {
+        "batch_ref": "candidate-pnf-batch:sha256:030fdf335e550b1abc924a074fe796731a95371359b379e5ec6947ecc530fa2c",
+        "observation": {
+          "candidate_only": true,
+          "candidate_type_refs": [],
+          "claim_truth_promoted": false,
+          "context": {
+            "attribution_ref": null,
+            "language_ref": null,
+            "modality_ref": null,
+            "ontology_ref": null,
+            "quantifier_ref": null,
+            "scope_ref": null,
+            "time_ref": null
+          },
+          "creates_semantic_authority": false,
+          "native_metadata_refs": [
+            "syntax:predicate-ordinal:5",
+            "syntax:predicate-span:733577:733585",
+            "syntax:predicate-dependency:xcomp",
+            "syntax:parent-factor:candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:2:733563:733568",
+            "native-source-family:document",
+            "native-source-provider:gwb-source-projection:pypdf:6.18.0",
+            "native-parser-compilation:sha256:f9cfbfbab5bb21ab4a7d6ac0aa42ef737726b7e8a1dab86640ec85476253a612"
+          ],
+          "observation_ref": "checked-pnf-observation:sha256:88dd43aa28d68eb798e6495ab2ce1967b71846db8a1e43f6178efdb231c0561d",
+          "parser_or_producer_ref": "db-parser:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649",
+          "polarity": "undetermined",
+          "predicate_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:5:733577:733585",
+          "provenance_refs": [
+            "candidate-pnf-batch:sha256:030fdf335e550b1abc924a074fe796731a95371359b379e5ec6947ecc530fa2c",
+            "db-parser:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649",
+            "gwb-scale1-book-acquisition:sha256:f5ff82d4a8cfbb930b0dcd7d666aefed10d7a3d9dea76fe3115c8e9bedff2829",
+            "sha256:7ff2ec8ffe6243871ad682e7d7060fe3b84025fb15dbe229154d7aa7f6a72b30",
+            "statement:sha256:d40974c6505c92520749c83b763545fc7c194cf9c61dc3cf4e2a04b95595d97b"
+          ],
+          "role_bindings": [
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:3:733569:733571",
+              "occurrence": 0,
+              "role_ref": "syntax:aux"
+            },
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:4:733572:733576",
+              "occurrence": 1,
+              "role_ref": "syntax:aux"
+            },
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:15:733616:733619",
+              "occurrence": 0,
+              "role_ref": "syntax:ccomp"
+            }
+          ],
+          "role_type_hypotheses": [],
+          "source_family": "other",
+          "source_revision_ref": "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source_span_ref": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649"
+        },
+        "original_dependency": "xcomp",
+        "original_role": "Predicate",
+        "parser_run_ref": "parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63",
+        "predicate_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:5:733577:733585",
+        "region_ref": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649"
+      }
+    ],
+    "exact_factor_nominations": 1,
+    "excluded_nonpredicate_factors": [],
+    "literal": "believed",
+    "parser_run_constraint": "parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63",
+    "predicate_projection_policy": "legacy-plus-original-extended-head-v2",
+    "schema": "slr.checked-predicate-occurrence-discovery.v1",
+    "semantic_coverage_paid": false,
+    "source_end_char": 733585,
+    "source_revision_ref": "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+    "source_sha256": "7ff2ec8ffe6243871ad682e7d7060fe3b84025fb15dbe229154d7aa7f6a72b30",
+    "source_start_char": 733577,
+    "status": "unique_checked_candidate",
+    "truncated": false,
+    "world_truth_paid": false,
+    "writes_database": false
+  },
+  "right_inverse": [
+    {
+      "batch_ref": "candidate-pnf-batch:sha256:030fdf335e550b1abc924a074fe796731a95371359b379e5ec6947ecc530fa2c",
+      "checked_original_role_inverse": [
+        {
+          "numeric_token_id": null,
+          "numeric_token_inverse_paid": false,
+          "original_atom": {
+            "candidate_only": true,
+            "candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:5:733577:733585",
+            "dependency": "xcomp",
+            "head_ordinal": 2,
+            "lemma": "believe",
+            "original_tag": null,
+            "original_tag_unavailable": true,
+            "original_token_coordinate": {
+              "compilation_key": "sha256:f9cfbfbab5bb21ab4a7d6ac0aa42ef737726b7e8a1dab86640ec85476253a612",
+              "parser_run_ref": "parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63",
+              "region_ref": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649",
+              "token_ordinal": 5
+            },
+            "pos": "VERB",
+            "role_ref": "predicate",
+            "span": [
+              733577,
+              733585
+            ],
+            "surface": "believed",
+            "text": "believed",
+            "token_ordinal": 5
+          },
+          "original_role": {
+            "occurrence": 0,
+            "role": "head"
+          }
+        },
+        {
+          "numeric_token_id": null,
+          "numeric_token_inverse_paid": false,
+          "original_atom": {
+            "candidate_only": true,
+            "candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:3:733569:733571",
+            "dependency": "aux",
+            "head_ordinal": 5,
+            "lemma": "to",
+            "original_tag": null,
+            "original_tag_unavailable": true,
+            "original_token_coordinate": {
+              "compilation_key": "sha256:f9cfbfbab5bb21ab4a7d6ac0aa42ef737726b7e8a1dab86640ec85476253a612",
+              "parser_run_ref": "parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63",
+              "region_ref": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649",
+              "token_ordinal": 3
+            },
+            "pos": "PART",
+            "role_ref": "other",
+            "span": [
+              733569,
+              733571
+            ],
+            "surface": "to",
+            "text": "to",
+            "token_ordinal": 3
+          },
+          "original_role": {
+            "occurrence": 0,
+            "role": "aux"
+          }
+        },
+        {
+          "numeric_token_id": null,
+          "numeric_token_inverse_paid": false,
+          "original_atom": {
+            "candidate_only": true,
+            "candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:4:733572:733576",
+            "dependency": "aux",
+            "head_ordinal": 5,
+            "lemma": "have",
+            "original_tag": null,
+            "original_tag_unavailable": true,
+            "original_token_coordinate": {
+              "compilation_key": "sha256:f9cfbfbab5bb21ab4a7d6ac0aa42ef737726b7e8a1dab86640ec85476253a612",
+              "parser_run_ref": "parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63",
+              "region_ref": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649",
+              "token_ordinal": 4
+            },
+            "pos": "AUX",
+            "role_ref": "predicate",
+            "span": [
+              733572,
+              733576
+            ],
+            "surface": "have",
+            "text": "have",
+            "token_ordinal": 4
+          },
+          "original_role": {
+            "occurrence": 1,
+            "role": "aux"
+          }
+        },
+        {
+          "numeric_token_id": null,
+          "numeric_token_inverse_paid": false,
+          "original_atom": {
+            "candidate_only": true,
+            "candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:15:733616:733619",
+            "dependency": "ccomp",
+            "head_ordinal": 5,
+            "lemma": "be",
+            "original_tag": null,
+            "original_tag_unavailable": true,
+            "original_token_coordinate": {
+              "compilation_key": "sha256:f9cfbfbab5bb21ab4a7d6ac0aa42ef737726b7e8a1dab86640ec85476253a612",
+              "parser_run_ref": "parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63",
+              "region_ref": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649",
+              "token_ordinal": 15
+            },
+            "pos": "AUX",
+            "role_ref": "predicate",
+            "span": [
+              733616,
+              733619
+            ],
+            "surface": "was",
+            "text": "was",
+            "token_ordinal": 15
+          },
+          "original_role": {
+            "occurrence": 0,
+            "role": "ccomp"
+          }
+        }
+      ],
+      "numeric_token_inverse_paid": false,
+      "observation": {
+        "candidate_only": true,
+        "candidate_type_refs": [],
+        "claim_truth_promoted": false,
+        "context": {
+          "attribution_ref": null,
+          "language_ref": null,
+          "modality_ref": null,
+          "ontology_ref": null,
+          "quantifier_ref": null,
+          "scope_ref": null,
+          "time_ref": null
+        },
+        "creates_semantic_authority": false,
+        "native_metadata_refs": [
+          "syntax:predicate-ordinal:5",
+          "syntax:predicate-span:733577:733585",
+          "syntax:predicate-dependency:xcomp",
+          "syntax:parent-factor:candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:2:733563:733568",
+          "native-source-family:document",
+          "native-source-provider:gwb-source-projection:pypdf:6.18.0",
+          "native-parser-compilation:sha256:f9cfbfbab5bb21ab4a7d6ac0aa42ef737726b7e8a1dab86640ec85476253a612"
+        ],
+        "observation_ref": "checked-pnf-observation:sha256:88dd43aa28d68eb798e6495ab2ce1967b71846db8a1e43f6178efdb231c0561d",
+        "parser_or_producer_ref": "db-parser:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649",
+        "polarity": "undetermined",
+        "predicate_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:5:733577:733585",
+        "provenance_refs": [
+          "candidate-pnf-batch:sha256:030fdf335e550b1abc924a074fe796731a95371359b379e5ec6947ecc530fa2c",
+          "db-parser:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649",
+          "gwb-scale1-book-acquisition:sha256:f5ff82d4a8cfbb930b0dcd7d666aefed10d7a3d9dea76fe3115c8e9bedff2829",
+          "sha256:7ff2ec8ffe6243871ad682e7d7060fe3b84025fb15dbe229154d7aa7f6a72b30",
+          "statement:sha256:d40974c6505c92520749c83b763545fc7c194cf9c61dc3cf4e2a04b95595d97b"
+        ],
+        "role_bindings": [
+          {
+            "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:3:733569:733571",
+            "occurrence": 0,
+            "role_ref": "syntax:aux"
+          },
+          {
+            "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:4:733572:733576",
+            "occurrence": 1,
+            "role_ref": "syntax:aux"
+          },
+          {
+            "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:15:733616:733619",
+            "occurrence": 0,
+            "role_ref": "syntax:ccomp"
+          }
+        ],
+        "role_type_hypotheses": [],
+        "source_family": "other",
+        "source_revision_ref": "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+        "source_span_ref": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649"
+      },
+      "original_checked_discovery": {
+        "batch_ref": "candidate-pnf-batch:sha256:030fdf335e550b1abc924a074fe796731a95371359b379e5ec6947ecc530fa2c",
+        "observation": {
+          "candidate_only": true,
+          "candidate_type_refs": [],
+          "claim_truth_promoted": false,
+          "context": {
+            "attribution_ref": null,
+            "language_ref": null,
+            "modality_ref": null,
+            "ontology_ref": null,
+            "quantifier_ref": null,
+            "scope_ref": null,
+            "time_ref": null
+          },
+          "creates_semantic_authority": false,
+          "native_metadata_refs": [
+            "syntax:predicate-ordinal:5",
+            "syntax:predicate-span:733577:733585",
+            "syntax:predicate-dependency:xcomp",
+            "syntax:parent-factor:candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:2:733563:733568",
+            "native-source-family:document",
+            "native-source-provider:gwb-source-projection:pypdf:6.18.0",
+            "native-parser-compilation:sha256:f9cfbfbab5bb21ab4a7d6ac0aa42ef737726b7e8a1dab86640ec85476253a612"
+          ],
+          "observation_ref": "checked-pnf-observation:sha256:88dd43aa28d68eb798e6495ab2ce1967b71846db8a1e43f6178efdb231c0561d",
+          "parser_or_producer_ref": "db-parser:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649",
+          "polarity": "undetermined",
+          "predicate_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:5:733577:733585",
+          "provenance_refs": [
+            "candidate-pnf-batch:sha256:030fdf335e550b1abc924a074fe796731a95371359b379e5ec6947ecc530fa2c",
+            "db-parser:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649",
+            "gwb-scale1-book-acquisition:sha256:f5ff82d4a8cfbb930b0dcd7d666aefed10d7a3d9dea76fe3115c8e9bedff2829",
+            "sha256:7ff2ec8ffe6243871ad682e7d7060fe3b84025fb15dbe229154d7aa7f6a72b30",
+            "statement:sha256:d40974c6505c92520749c83b763545fc7c194cf9c61dc3cf4e2a04b95595d97b"
+          ],
+          "role_bindings": [
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:3:733569:733571",
+              "occurrence": 0,
+              "role_ref": "syntax:aux"
+            },
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:4:733572:733576",
+              "occurrence": 1,
+              "role_ref": "syntax:aux"
+            },
+            {
+              "filler_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:15:733616:733619",
+              "occurrence": 0,
+              "role_ref": "syntax:ccomp"
+            }
+          ],
+          "role_type_hypotheses": [],
+          "source_family": "other",
+          "source_revision_ref": "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+          "source_span_ref": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649"
+        },
+        "original_dependency": "xcomp",
+        "original_role": "Predicate",
+        "parser_run_ref": "parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63",
+        "predicate_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:5:733577:733585",
+        "region_ref": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649"
+      },
+      "predicate_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:5:733577:733585"
+    }
+  ],
+  "right_inverse_policy": "checked-original-parser-not-numeric-prefix",
+  "right_member": {
+    "features": [
+      [
+        "literal_surface",
+        "believed"
+      ],
+      [
+        "predicate_lemma",
+        "believe"
+      ],
+      [
+        "predicate_dependency",
+        "[\"believe\",\"content_clause\"]"
+      ],
+      [
+        "predicate_dependency_lemma",
+        "[\"believe\",\"content_clause\",\"be\"]"
+      ],
+      [
+        "predicate_dependency_surface",
+        "[\"believe\",\"content_clause\",\"was\"]"
+      ]
+    ],
+    "member_ref": "native-checked-pnf-relation:sha256:9a255ffb789339181bdf7e375ac7ed150c853a1d2891f33c1b698bf8bb756c41",
+    "ordinal": 171,
+    "original": {
+      "original_constraints": [],
+      "original_factor_batch_index": 81,
+      "original_factor_batch_ref": "candidate-pnf-batch:sha256:030fdf335e550b1abc924a074fe796731a95371359b379e5ec6947ecc530fa2c",
+      "original_factors": [],
+      "original_relation": {
+        "batch_ref": "candidate-pnf-batch:sha256:030fdf335e550b1abc924a074fe796731a95371359b379e5ec6947ecc530fa2c",
+        "native_metadata_refs": [
+          "syntax:predicate-ordinal:5",
+          "syntax:predicate-span:733577:733585",
+          "syntax:predicate-dependency:xcomp",
+          "syntax:parent-factor:candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:2:733563:733568"
+        ],
+        "predicate_candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:5:733577:733585",
+        "projection_policy": "checked-direct-dependency-v2",
+        "role_refs": [
+          {
+            "candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:5:733577:733585",
+            "occurrence": 0,
+            "role": "head"
+          },
+          {
+            "candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:3:733569:733571",
+            "occurrence": 0,
+            "role": "aux"
+          },
+          {
+            "candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:4:733572:733576",
+            "occurrence": 1,
+            "role": "aux"
+          },
+          {
+            "candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:15:733616:733619",
+            "occurrence": 0,
+            "role": "ccomp"
+          }
+        ],
+        "type": "predicate"
+      },
+      "recorded_residuals": [
+        "numeric_token_inverse_not_authenticated"
+      ],
+      "relation_ref": "native-checked-pnf-relation:sha256:9a255ffb789339181bdf7e375ac7ed150c853a1d2891f33c1b698bf8bb756c41",
+      "role_inverse": [
+        {
+          "numeric_token_id": null,
+          "numeric_token_inverse_paid": false,
+          "original_atom": {
+            "candidate_only": true,
+            "candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:5:733577:733585",
+            "dependency": "xcomp",
+            "head_ordinal": 2,
+            "lemma": "believe",
+            "original_tag": null,
+            "original_tag_unavailable": true,
+            "original_token_coordinate": {
+              "compilation_key": "sha256:f9cfbfbab5bb21ab4a7d6ac0aa42ef737726b7e8a1dab86640ec85476253a612",
+              "parser_run_ref": "parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63",
+              "region_ref": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649",
+              "token_ordinal": 5
+            },
+            "pos": "VERB",
+            "role_ref": "predicate",
+            "span": [
+              733577,
+              733585
+            ],
+            "surface": "believed",
+            "text": "believed",
+            "token_ordinal": 5
+          },
+          "original_role": {
+            "occurrence": 0,
+            "role": "head"
+          }
+        },
+        {
+          "numeric_token_id": null,
+          "numeric_token_inverse_paid": false,
+          "original_atom": {
+            "candidate_only": true,
+            "candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:3:733569:733571",
+            "dependency": "aux",
+            "head_ordinal": 5,
+            "lemma": "to",
+            "original_tag": null,
+            "original_tag_unavailable": true,
+            "original_token_coordinate": {
+              "compilation_key": "sha256:f9cfbfbab5bb21ab4a7d6ac0aa42ef737726b7e8a1dab86640ec85476253a612",
+              "parser_run_ref": "parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63",
+              "region_ref": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649",
+              "token_ordinal": 3
+            },
+            "pos": "PART",
+            "role_ref": "other",
+            "span": [
+              733569,
+              733571
+            ],
+            "surface": "to",
+            "text": "to",
+            "token_ordinal": 3
+          },
+          "original_role": {
+            "occurrence": 0,
+            "role": "aux"
+          }
+        },
+        {
+          "numeric_token_id": null,
+          "numeric_token_inverse_paid": false,
+          "original_atom": {
+            "candidate_only": true,
+            "candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:4:733572:733576",
+            "dependency": "aux",
+            "head_ordinal": 5,
+            "lemma": "have",
+            "original_tag": null,
+            "original_tag_unavailable": true,
+            "original_token_coordinate": {
+              "compilation_key": "sha256:f9cfbfbab5bb21ab4a7d6ac0aa42ef737726b7e8a1dab86640ec85476253a612",
+              "parser_run_ref": "parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63",
+              "region_ref": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649",
+              "token_ordinal": 4
+            },
+            "pos": "AUX",
+            "role_ref": "predicate",
+            "span": [
+              733572,
+              733576
+            ],
+            "surface": "have",
+            "text": "have",
+            "token_ordinal": 4
+          },
+          "original_role": {
+            "occurrence": 1,
+            "role": "aux"
+          }
+        },
+        {
+          "numeric_token_id": null,
+          "numeric_token_inverse_paid": false,
+          "original_atom": {
+            "candidate_only": true,
+            "candidate_ref": "candidate-pnf-db:parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63:document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649:15:733616:733619",
+            "dependency": "ccomp",
+            "head_ordinal": 5,
+            "lemma": "be",
+            "original_tag": null,
+            "original_tag_unavailable": true,
+            "original_token_coordinate": {
+              "compilation_key": "sha256:f9cfbfbab5bb21ab4a7d6ac0aa42ef737726b7e8a1dab86640ec85476253a612",
+              "parser_run_ref": "parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63",
+              "region_ref": "document-region:source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00:sentence:6277:733551-733649",
+              "token_ordinal": 15
+            },
+            "pos": "AUX",
+            "role_ref": "predicate",
+            "span": [
+              733616,
+              733619
+            ],
+            "surface": "was",
+            "text": "was",
+            "token_ordinal": 15
+          },
+          "original_role": {
+            "occurrence": 0,
+            "role": "ccomp"
+          }
+        }
+      ],
+      "semantic_coverage_paid": false
+    }
+  },
+  "right_receipt_digest": "sha256:7e74cae0ca46a13088d115dc8a809a2cb4aa52a4e409deb25cdae4308561a5b7",
+  "right_source": {
+    "document_ref": "document:sha256:7ff2ec8ffe6243871ad682e7d7060fe3b84025fb15dbe229154d7aa7f6a72b30",
+    "missing_original_tags": null,
+    "numeric_run_ref": "slr-native-numeric-run:sha256:b165d42870fc0afecdc101ea8919e5c3290b0b53b4556d51b42a9f85ae8e2737",
+    "packet_sha256": "b48b875c72a98eeac24d5835c4baef28d6d7944deb0acf55cb076ec216df7828",
+    "parser_run_ref": "parser-run:sha256:56ea4c0a05c3beb97f05dfe447570c7d753f15d8b8bf76cb86145ca41f8f2d63",
+    "prefix_end_char": null,
+    "prefix_uncovered_nonwhitespace": null,
+    "revision": "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+    "scope": "complete_recorded_checked_pnf_batches",
+    "sha256": "7ff2ec8ffe6243871ad682e7d7060fe3b84025fb15dbe229154d7aa7f6a72b30",
+    "snapshot_ref": "slr-native-binding-index:v2:ade35c2f34e88f4ad805571dc259f66b186c82c700e6f477c863e172336eb1af"
+  },
+  "schema": "slr.heterogeneous-native-selection.v1",
+  "selection_ref": "selection:scoped:sha256:53df70891b415c6e95a6e2f48f14262bc807f579be9e9e2ab07432b2d9147c85",
+  "semantic_alignment_paid": false,
+  "shared_features": [
+    {
+      "axis": "literal_surface",
+      "left_posting_count": 2,
+      "right_posting_count": 40,
+      "semantic_alignment_paid": false,
+      "status": "ambiguous_candidates",
+      "value": "believed"
+    },
+    {
+      "axis": "predicate_lemma",
+      "left_posting_count": 5,
+      "right_posting_count": 80,
+      "semantic_alignment_paid": false,
+      "status": "ambiguous_candidates",
+      "value": "believe"
+    }
+  ],
+  "source_independence_paid": false,
+  "world_truth_paid": false,
+  "writes_database": false
+}

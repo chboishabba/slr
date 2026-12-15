@@ -126,6 +126,22 @@ BEGIN
        AND work_state<>2) THEN
         RAISE EXCEPTION 'validity withdrawal wake was not exact';
     END IF;
+    -- Direct replay through the common receiver must neither rewrite a
+    -- pending key nor wake a lower horizon or unrelated test consumer.
+    IF execution.slr_nominate_native_changed_atoms(
+         ARRAY[6,6]::smallint[],ARRAY[atom.evidence_id,atom.evidence_id]::bigint[])<>0
+       OR execution.slr_nominate_native_changed_atoms(ARRAY[]::smallint[],ARRAY[]::bigint[])<>0
+       OR EXISTS(SELECT 1 FROM execution.semantic_pnf_consumer_horizon_work_queue
+         WHERE demand_id=d AND query_ref=qref AND (consumer_ref=unrelated_ref OR horizon=3)
+         AND work_state<>2) THEN
+        RAISE EXCEPTION 'changed-atom receiver replay/empty delta was not an exact no-op';
+    END IF;
+    BEGIN
+        PERFORM execution.slr_nominate_native_changed_atoms(ARRAY[6]::smallint[],ARRAY[]::bigint[]);
+        RAISE EXCEPTION 'malformed delta was accepted' USING ERRCODE='P0002';
+    EXCEPTION WHEN SQLSTATE 'P0001' THEN
+        IF SQLERRM<>'invalid changed atom coordinates' THEN RAISE; END IF;
+    END;
     IF NOT EXISTS(SELECT 1 FROM execution.slr_native_h3_authority_debt WHERE demand_id=d)
        OR execution.slr_native_current_authority_usable(d) THEN
         RAISE EXCEPTION 'journal withdrawal failed to suspend original authority';

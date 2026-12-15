@@ -45,3 +45,8 @@ This closes G3 only for that exact corpus/model/observation surface. It does not
 - cryptographic receipt signing / distributed consensus publication.
 
 Those remain gates. Absence of their receipts is not interpreted as success. CI compilation is a software validation receipt only; it does not certify the still-open semantic or performance gates.
+
+
+## Historical numeric timing projection (PR #1 donor)
+
+The full six-coordinate timing vector is preserved in `sensiblaw_core::runtime_metrics` from [PR #1](https://github.com/chboishabba/slr/pull/1), exact source head `eee18660dd79959eae762db77eb7377659a2913e`. Retain independent cold-load, parser occupancy, SLR active time, total pipeline wall, external-controller wall and post-parser tail; an equal pass/tier never establishes equal timings. The exact integer 2.0x/1.5x/1.2x historical projections and original GWB v0.1 receipt remain reference observations only. They do **not** replace or weaken the controlling graph-first G5 original post-parser <=10% measured parser time, exact replay, edit locality or same-domain reuse gates. The donor's standalone crate and workspace/lockfile changes are intentionally not reinstated; use the existing core telemetry carrier. Original source tests retained; native execution pending.

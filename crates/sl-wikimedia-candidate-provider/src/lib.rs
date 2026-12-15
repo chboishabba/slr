@@ -1,4 +1,14 @@
+mod article_revision;
+pub use article_revision::{fetch_selected_article_rendering,fetch_selected_article_revision,
+    parse_exact_article_rendering,parse_exact_article_revision,fetch_revision_rendering,
+    parse_revision_rendering,parse_revision_links,fetch_revision_links,reopen_discovery_page_subject};
+mod name_candidates;
+pub use name_candidates::{parse_name_search_candidates,fetch_name_search_candidates,fetch_name_search_candidates_page};
 mod latest_revision;
+mod historical_zobject;
+mod historical_graph;
+pub use historical_graph::{resolve_historical_graph,resolve_historical_graph_targeted,evaluate_composition_candidate,evaluate_composition_with_language,inspect_composition_envelope,inspect_historical_tester_contracts,inspect_abstract_call_types,inspect_execution_demands,resolve_historical_graph_with_language,inspect_root_tester_runs,inspect_root_validator_runs,inspect_person_lookup_requests,inspect_person_lookup_envelope,inspect_root_tester_envelopes,inspect_branch_execution_demands};
+pub use historical_zobject::{fetch_historical_zobject,parse_historical_zobject,HistoricalZObject};
 
 pub use latest_revision::{
     fetch_latest_entity_rdf_revision_receipt, fetch_latest_revision_id,
@@ -31,6 +41,8 @@ pub enum ProviderError {
     Network(Box<ureq::Error>),
     #[error("invalid provider input: {0}")]
     InvalidInput(String),
+    #[error("provider deferred request: {reason}")]
+    Deferred{reason:String,retry_after_seconds:Option<u64>},
 }
 
 impl From<ureq::Error> for ProviderError {
@@ -52,6 +64,7 @@ impl ProviderError {
     #[must_use]
     pub fn network_retry_after_seconds(&self) -> Option<f64> {
         match self {
+            Self::Deferred{retry_after_seconds,..}=>retry_after_seconds.map(|v|v as f64),
             Self::Network(error) => match error.as_ref() {
                 ureq::Error::Status(_, response) => response
                     .header("Retry-After")
@@ -66,6 +79,7 @@ impl ProviderError {
     #[must_use]
     pub fn network_is_retryable(&self) -> bool {
         match self {
+            Self::Deferred{..}=>true,
             Self::Network(error) => match error.as_ref() {
                 ureq::Error::Status(code, _) => matches!(*code, 429 | 502 | 503 | 504),
                 ureq::Error::Transport(_) => true,
@@ -500,9 +514,13 @@ pub fn emit_candidates_from_rdf<R: Read, W: Write>(root_qid: &str, mut rdf: R, w
 }
 
 fn fetch_entity_rdf_at_url(url: &str) -> Result<Vec<u8>, ProviderError> {
-    let response = ureq::get(url)
+    let agent=ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(30)).build();
+    fetch_entity_rdf_at_url_on(&agent,url)
+}
+fn fetch_entity_rdf_at_url_on(agent:&ureq::Agent,url:&str)->Result<Vec<u8>,ProviderError>{
+    let response = agent.get(url)
         .set("Accept", "application/rdf+xml")
-        .set("User-Agent", "SensibLaw-SLR/0.1 (typed RDF route candidate provider)")
+        .set("User-Agent", RETRIEVAL_USER_AGENT)
         .call()?;
     let mut bytes = Vec::new();
     response.into_reader().take((MAX_RDF_BYTES + 1) as u64).read_to_end(&mut bytes)?;
@@ -531,4 +549,119 @@ pub fn fetch_and_emit<W: Write>(qid: &str, writer: &mut W) -> Result<ProviderRec
 pub fn fetch_and_emit_revision<W: Write>(qid: &str, revision_id: u64, writer: &mut W) -> Result<ProviderReceipt, ProviderError> {
     let acquired = fetch_entity_rdf_revision_receipt(qid, revision_id)?;
     emit_candidates_from_rdf(qid, std::io::Cursor::new(acquired.rdf_bytes), writer)
+}
+
+
+// Exact original JSON for the existing JMD all-property runner. Do not
+// project through the bounded RDF context property whitelist.
+pub fn parse_exact_entity_json(qid:&str,revision:u64,bytes:&[u8])->Result<serde_json::Value,ProviderError>{
+    let bad=||ProviderError::InvalidInput("foreign original EntityData JSON".into());
+    if !valid_qid(qid)||revision==0||bytes.len()>MAX_RDF_BYTES{return Err(bad());}
+    let raw:serde_json::Value=serde_json::from_slice(bytes).map_err(|_|bad())?;
+    let entities=raw["entities"].as_object().ok_or_else(bad)?;
+    let entity=entities.get(qid).ok_or_else(bad)?;
+    if entities.len()!=1||entity["id"]!=qid||entity["lastrevid"].as_u64()!=Some(revision)||
+       entity["claims"].as_object().is_none(){return Err(bad());}
+    Ok(serde_json::json!({"qid":qid,"revision_id":revision,
+        "entity_sha256":hex_digest(&Sha256::digest(bytes)),
+        "property_count":entity["claims"].as_object().ok_or_else(bad)?.len(),
+        "candidate_only":true,"world_truth_paid":false}))
+}
+pub fn fetch_exact_entity_json(qid:&str,revision:u64)->Result<(serde_json::Value,Vec<u8>),ProviderError>{
+    if !valid_qid(qid)||revision==0{return Err(ProviderError::InvalidInput("invalid entity coordinate".into()));}
+    let url=format!("https://www.wikidata.org/wiki/Special:EntityData/{qid}.json");
+    let response=ureq::get(&url).query("revision",&revision.to_string())
+        .set("User-Agent","SLR/0.1 (revision-bound JMD proof input)")
+        .timeout(std::time::Duration::from_secs(30)).call()?;
+    let mut bytes=Vec::new();
+    response.into_reader().take((MAX_RDF_BYTES+1) as u64).read_to_end(&mut bytes)?;
+    let receipt=parse_exact_entity_json(qid,revision,&bytes)?;
+    Ok((receipt,bytes))
+}
+#[cfg(test)]
+mod original_entity_json_tests{
+    use super::*;
+    #[test]
+    fn exact_revision_and_all_properties_retained(){
+        let raw=br#"{"entities":{"Q1":{"id":"Q1","lastrevid":7,"claims":{"P1":[],"P999":[]}}}}"#;
+        assert_eq!(parse_exact_entity_json("Q1",7,raw).unwrap()["property_count"],2);
+        assert!(parse_exact_entity_json("Q1",8,raw).is_err());
+        assert!(parse_exact_entity_json("Q2",7,raw).is_err());
+    }
+}
+
+
+/// One bounded, sequential acquisition stream; pooled HTTP connections, exact
+/// original provider parsers. No implicit retry or candidate-rank change.
+pub(crate) const RETRIEVAL_USER_AGENT:&str="SensibLaw-SLR/0.1 (https://github.com/chboishabba/slr)";
+/// The Action API can return a rate/lag error with HTTP success. Do not
+/// convert this into a permanent search failure or a missing entity.
+pub(crate) fn check_action_api_deferral(bytes:&[u8],retry_after:Option<u64>)->Result<(),ProviderError>{
+    if let Ok(v)=serde_json::from_slice::<serde_json::Value>(bytes){
+        if let Some(code)=v["error"]["code"].as_str(){
+            if matches!(code,"maxlag"|"ratelimited"|"readonly"|"internal_api_error_DBConnectionError"|"internal_api_error_DBQueryError"){
+                return Err(ProviderError::Deferred{reason:code.to_owned(),retry_after_seconds:Some(retry_after.unwrap_or(5).max(5))});
+            }
+        }
+    }
+    Ok(())
+}
+
+pub struct WikimediaRetrievalSession{
+    agent:ureq::Agent,
+    last_dispatch:std::cell::Cell<Option<std::time::Instant>>,
+    request_dispatches:std::cell::Cell<u64>,
+}
+impl WikimediaRetrievalSession{
+    pub const REQUEST_TIMEOUT_SECONDS:u64=12;
+    pub fn new()->Self{
+        Self{agent:ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(Self::REQUEST_TIMEOUT_SECONDS)).build(),
+            last_dispatch:std::cell::Cell::new(None),request_dispatches:std::cell::Cell::new(0)}
+    }
+    // Conservative per-session dispatch spacing (at most ~120/minute);
+    // not a claim about the operator's other clients or global quota.
+    fn dispatch(&self){
+        let interval=std::time::Duration::from_millis(500);
+        if let Some(last)=self.last_dispatch.get(){
+            if let Some(wait)=interval.checked_sub(last.elapsed()){std::thread::sleep(wait);}
+        }
+        self.last_dispatch.set(Some(std::time::Instant::now()));
+        self.request_dispatches.set(self.request_dispatches.get().saturating_add(1));
+    }
+    pub fn request_dispatches(&self)->u64{self.request_dispatches.get()}
+    pub fn search(&self,literal:&str,language:&str,offset:Option<u64>)->Result<(serde_json::Value,Vec<u8>),ProviderError>{
+        self.dispatch();
+        name_candidates::fetch_name_search_candidates_page_on(&self.agent,literal,language,offset)
+    }
+    pub fn latest_revisions(&self,qids:&[String])->Result<std::collections::BTreeMap<String,u64>,ProviderError>{
+        self.dispatch();
+        latest_revision::fetch_latest_revision_batch_on(&self.agent,qids)
+    }
+    pub fn latest_revision(&self,qid:&str)->Result<u64,ProviderError>{
+        self.dispatch();
+        latest_revision::fetch_latest_revision_id_on(&self.agent,qid)
+    }
+    pub fn entity_at_revision(&self,qid:&str,rev:u64)->Result<AcquiredEntityRdf,ProviderError>{
+        let url=entity_data_rdf_revision_url(qid,rev)?;
+        self.dispatch();
+        let raw=fetch_entity_rdf_at_url_on(&self.agent,&url)?;
+        entity_revision_receipt_from_rdf(qid,rev,raw)
+    }
+    pub fn entity(&self,qid:&str)->Result<AcquiredEntityRdf,ProviderError>{
+        let rev=self.latest_revision(qid)?;
+        self.entity_at_revision(qid,rev)
+    }
+}
+impl Default for WikimediaRetrievalSession{fn default()->Self{Self::new()}}
+
+#[cfg(test)]
+mod retrieval_policy_tests{
+    use super::*;
+    #[test]
+    fn action_api_deferral_is_not_terminal_failure(){
+        let e=check_action_api_deferral(br#"{"error":{"code":"maxlag"}}"#,Some(17)).unwrap_err();
+        assert!(e.network_is_retryable());assert_eq!(e.network_retry_after_seconds(),Some(17.0));
+        assert!(check_action_api_deferral(br#"{"error":{"code":"ratelimited"}}"#,None).unwrap_err().network_is_retryable());
+        assert!(check_action_api_deferral(br#"{"success":1,"search":[]}"#,None).is_ok());
+    }
 }

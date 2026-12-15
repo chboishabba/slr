@@ -5,7 +5,7 @@
 //! requested object so a reused stable ref can never silently change meaning.
 
 use crate::{DatabaseConfig, LegalControversyStoreError};
-use super::legal_controversy_store as raw;
+use crate::legal_controversy_store as raw;
 
 pub fn persist_typed_response_edge_strict(
     config: &DatabaseConfig,

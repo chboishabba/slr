@@ -1,0 +1,32 @@
+{
+  "indexed_receipt_path": "/tmp/gwb-maxcut-stage/views/en/bound-receipt.json",
+  "consumer_ref": "consumer:gwb-wiki-book-events-v1",
+  "indexed_member_ref": "indexed-member:Q207:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sha256:6b8c81b8c6b4b27c185913f694416100a9452d9b0713fd388f5ebf25571fd991:event_candidates:955",
+  "other_relation_ref": "native-checked-pnf-relation:sha256:9a255ffb789339181bdf7e375ac7ed150c853a1d2891f33c1b698bf8bb756c41",
+  "article": {
+    "revision": "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+    "run": "",
+    "document": "document:sha256:a88ef63b9c109f0f09c2fc2a266373a9ecaae855104cb0e11c4e6c53d90d3233",
+    "snapshot": "",
+    "packet_digest": "",
+    "batches": []
+  },
+  "other": {
+    "revision": "source-revision:sha256:8dd2afe20c7cfb36bc1372f764b7683962e6acdfac6fe0bfa47554812d4eab00",
+    "run": "slr-native-numeric-run:sha256:b165d42870fc0afecdc101ea8919e5c3290b0b53b4556d51b42a9f85ae8e2737",
+    "document": "document:sha256:7ff2ec8ffe6243871ad682e7d7060fe3b84025fb15dbe229154d7aa7f6a72b30",
+    "snapshot": "slr-native-binding-index:v2:ade35c2f34e88f4ad805571dc259f66b186c82c700e6f477c863e172336eb1af",
+    "packet_digest": "b48b875c72a98eeac24d5835c4baef28d6d7944deb0acf55cb076ec216df7828",
+    "batches": []
+  },
+  "context_axes": [
+    "scope",
+    "time",
+    "modality",
+    "quantifier",
+    "attribution",
+    "ontology",
+    "language"
+  ],
+  "article_parser_run_ref": "parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959"
+}

@@ -1038,3 +1038,26 @@ mod tests {
         ));
     }
 }
+
+
+/// Reuse the original statement hash and ancestry check, with exact span
+/// coordinates recovered by the caller from the original span owner.
+pub(crate) fn verify_reopened_source_statement<C:GenericClient>(
+    client:&mut C, s:&PersistedSourceStatement, start:u32, end:u32,
+)->Result<(),StatementTraceStoreError>{
+    let origin=*s.origins.first().ok_or(StatementTraceStoreError::ExistingStatementConflict)?;
+    let envelope=SourceStatementEnvelope{
+        statement_ref:s.statement_ref.clone(),document_ref:s.document_ref.clone(),
+        source_revision_ref:s.source_revision_ref.clone(),
+        span:crate::ExactSourceSpan{span_ref:s.exact_span_ref.clone(),start_char:start,end_char:end},
+        literal_text:s.literal_text.clone(),origin,candidate_only:s.candidate_only,
+        creates_semantic_authority:s.creates_semantic_authority,
+        applicability_promoted:s.applicability_promoted,claim_truth_promoted:s.claim_truth_promoted,
+    };
+    if start>=end||!s.candidate_only||s.creates_semantic_authority||s.applicability_promoted||
+        s.claim_truth_promoted||statement_digest(&envelope)!=s.statement_sha256||
+        canonical_statement_ref(&envelope)!=s.statement_ref{
+        return Err(StatementTraceStoreError::ExistingStatementConflict);
+    }
+    require_source_ancestry(client,&envelope)
+}

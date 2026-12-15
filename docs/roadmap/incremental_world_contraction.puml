@@ -1,0 +1,27 @@
+@startuml
+title Graph-indexed incremental consumer contraction
+skinparam monochrome true
+skinparam shadowing false
+rectangle "Checked source-local signed delta" as Delta
+database "Sole PG indexed world graph\noriginal inverse + typed dependency transpose\ntransactional work and checkpoint" as Graph
+rectangle "Affected consumer rows\npositive / absence / discovery" as Wake
+rectangle "Retained rows\nchecked transport / currentness" as Retain
+rectangle "Derived moments / scores\nexplicit diagnostic demand" as MP
+rectangle "Original demand evaluator\nsigned answer envelope" as Eval
+rectangle "Independent golden evidence\ncoverage / factorisation / live witness" as Golden
+rectangle "Guarded licence / withdrawal" as Licence
+Delta --> Graph
+Graph --> Wake : reverse dependency
+Graph --> Retain : existing rows
+Wake --> Eval : refresh selected
+Retain --> Eval : reuse
+Graph --> MP : indexed support
+Eval --> Golden : exact candidate premises
+Golden --> Licence
+Licence --> Graph : guarded state
+note bottom of Graph
+No ordinary full-world reconstruction.
+Actual global changes and explicit audits are charged separately.
+Persistence weld outstanding.
+end note
+@enduml

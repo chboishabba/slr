@@ -78,6 +78,10 @@ pub struct NumericPipelineReceipt {
     pub numeric_source_entity_count:usize,
     pub source_full_document_coverage_paid:bool,
     pub sentence_jobs_completed:usize,
+    pub required_scope_digest:String,
+    pub required_scope_jobs_total:usize,
+    pub required_scope_jobs_completed_before:usize,
+    pub required_scope_jobs_completed:usize,
     #[serde(skip_serializing_if="Option::is_none")]
     pub direct_codec_compatibility_parity_sentences:Option<usize>,
     pub consumer_prefix_start_bound:Option<i64>,
@@ -919,6 +923,7 @@ fn run_native_numeric_scoped_slice(
     source_root:&Path,
     max_sentences:usize,focus:Option<i64>,
 )->Result<NumericPipelineReceipt,NumericPipelineError>{
+    let progress=sensiblaw_core::progress::Progress::new("numeric-source-plan","sentences",None);
     if max_sentences==0||max_sentences>64{
         return Err(NumericPipelineError::Budget);
     }
@@ -1002,6 +1007,8 @@ fn run_native_numeric_scoped_slice(
     let selected_sentence_refs=selected.iter().map(|s|s.sentence_ref.clone()).collect::<Vec<_>>();
     let revalidated_existing_sentence_refs=selected_sentence_refs.iter().filter(|s|known.contains(*s)).cloned().collect::<Vec<_>>();
     let newly_registered_sentence_refs=selected_sentence_refs.iter().filter(|s|!known.contains(*s)).cloned().collect::<Vec<_>>();
+    progress.phase("numeric-parser-bootstrap","required_sentences",Some(required_sentence_refs.len()),
+        already_verified_required_refs.len(),&format!("selected_slice={} token_budget={token_budget}",selected.len()));
     let just_inserted=if selected.is_empty(){
         0
     }else{
@@ -1040,6 +1047,7 @@ fn run_native_numeric_scoped_slice(
     let physical_missing_required=required_sentence_refs.iter().filter(|s|!current.contains(*s)).count();
     let unrelated_pending_parser_sentences=expected.len()-current.len()-physical_missing_required;
     let exact_parser_sentence_receipts=pending_parser_sentences==0;
+    progress.update(required_sentence_refs.len()-pending_parser_sentences,&format!("pending_exact_receipts={pending_parser_sentences} unrelated_pending={unrelated_pending_parser_sentences}"));
     let lex=lexicon(numeric_database_url)?;
     // The number staged in this invocation is a receipt fact, not a
     // claim about global source coverage or completed numeric work.
@@ -1053,6 +1061,22 @@ fn run_native_numeric_scoped_slice(
     let compare_direct=std::env::var("SLR_NATIVE_DIRECT_CODEC_PARITY").as_deref()==Ok("1");
     let mut direct_parity=0usize;
     let plan_by_start=plan.sentences.iter().map(|s|(s.start_char,s)).collect::<BTreeMap<_,_>>();
+    let required_scope_jobs_total=required_sentence_refs.len();
+    let required_scope_digest=digest_numeric_sentence_refs(&required_sentence_refs);
+    // Count durable closed work items over the same source-local region
+    // predicate as the lease and remaining-work queries. Unregistered
+    // required sentences remain in the denominator.
+    let scope_done_sql="SELECT count(DISTINCT r.region_id)::bigint
+         FROM execution.semantic_pnf_work_item w
+         JOIN execution.semantic_pnf_region r ON r.region_id=w.region_id
+         WHERE w.run_ref=$1 AND w.document_ref=$2 AND w.operation_id=1
+           AND w.state_id=3 AND ($3::bigint IS NULL OR r.start_char<=$3)";
+    let required_scope_jobs_completed_before=usize::try_from(bootstrap_db.query_one(
+        scope_done_sql,&[&run_ref,&original.manifest.document_ref,&focus])?.get::<_,i64>(0))
+        .map_err(|_|NumericPipelineError::ForeignRun)?;
+    if required_scope_jobs_completed_before>required_scope_jobs_total{return Err(NumericPipelineError::ForeignRun);}
+    progress.phase("numeric-sentence-publication","committed_sentences",Some(required_scope_jobs_total),
+        required_scope_jobs_completed_before,&format!("slice_budget={max_sentences} scope_digest={required_scope_digest}"));
     while completed<max_sentences{
         let Some((lease,sentence_id))=lease_one(
             numeric_database_url,&run_ref,&original.manifest.document_ref,focus
@@ -1080,6 +1104,8 @@ fn run_native_numeric_scoped_slice(
         )?;
         closed_sentence_region_starts.push(region_start);
         completed+=1;
+        progress.update((required_scope_jobs_completed_before+completed).min(required_scope_jobs_total),
+            &format!("committed_region_start={region_start} local_slice_completed={completed} slice_budget={max_sentences}"));
     }
     let mut db=Client::connect(numeric_database_url,NoTls)?;
     let remaining:i64=db.query_one(
@@ -1089,6 +1115,12 @@ fn run_native_numeric_scoped_slice(
          WHERE w.run_ref=$1 AND w.document_ref=$2 AND w.operation_id=1
            AND w.state_id<>3 AND ($3::bigint IS NULL OR r.start_char<=$3)",
         &[&run_ref,&original.manifest.document_ref,&focus])?.get(0);
+    let required_scope_jobs_completed=usize::try_from(db.query_one(
+        scope_done_sql,&[&run_ref,&original.manifest.document_ref,&focus])?.get::<_,i64>(0))
+        .map_err(|_|NumericPipelineError::ForeignRun)?;
+    if required_scope_jobs_completed>required_scope_jobs_total{return Err(NumericPipelineError::ForeignRun);}
+    progress.update(required_scope_jobs_completed,&format!("durable_scope_count; local_slice_completed={completed}"));
+    progress.phase("numeric-entity-and-frontier","operations",None,0,&format!("committed_slice={completed} pending_sentence_jobs={remaining} pending_exact_receipts={pending_parser_sentences}"));
     let (entity_objects,entity_supports)=materialize_numeric_entity_occurrences(
         &mut db,&run_ref,&original.manifest.document_ref,max_sentences,focus)?;
     let (frontier_completed,frontier_remaining)=if focus.is_none()&&pending_parser_sentences==0
@@ -1118,6 +1150,8 @@ fn run_native_numeric_scoped_slice(
     residuals.push(
         "no_original_resolved_unique_actor_witness_or_Level3_admission_issued".into()
     );
+    progress.finish(if remaining==0&&pending_parser_sentences==0{"slice_complete"}else{"checkpoint"},
+        &format!("committed_slice={completed} pending_sentence_jobs={remaining} pending_exact_receipts={pending_parser_sentences} frontier_remaining={frontier_remaining:?} full_document_parser_coverage={}",plan.full_document_coverage_paid));
     Ok(NumericPipelineReceipt{
         schema:"slr-native-strict-numeric-pnf-slice-v1",
         original_source_sha256:plan.original_source_sha256,
@@ -1143,6 +1177,7 @@ fn run_native_numeric_scoped_slice(
         already_published_required_refs:already_published_required,
         newly_registered_sentence_refs,closed_sentence_region_starts,
         sentence_jobs_completed:completed,
+        required_scope_digest,required_scope_jobs_total,required_scope_jobs_completed_before,required_scope_jobs_completed,
         direct_codec_compatibility_parity_sentences:compare_direct.then_some(direct_parity),sentence_jobs_remaining:remaining as usize,
         entity_occurrence_objects_inserted:entity_objects,
         entity_occurrence_token_supports_inserted:entity_supports,

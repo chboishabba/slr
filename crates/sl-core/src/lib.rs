@@ -2,6 +2,7 @@
 //! Parser output is observation evidence; it is never semantic authority.
 
 pub mod canonical_evidence;
+pub mod legal_controversy;
 #[path = "matter_consumer_projection_public.rs"]
 pub mod matter_consumer_projection;
 pub mod chronology_contestation;
@@ -10,6 +11,10 @@ pub mod event_discovery;
 pub mod operational_state;
 pub mod review_workstation;
 pub mod source_ingest;
+pub mod shared_incidence;
+pub mod balanced_ternary;
+pub mod shared_posting_codec;
+pub mod runtime_metrics;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -207,6 +212,7 @@ impl SymbolTable {
         id
     }
     pub fn get(&self, id: SymbolId) -> Option<&str> { self.values.get(id as usize).map(String::as_str) }
+    pub fn values(&self) -> &[String] { &self.values }
     pub fn len(&self) -> usize { self.values.len() }
     pub fn is_empty(&self) -> bool { self.values.is_empty() }
 }
@@ -643,3 +649,5 @@ mod tests {
 
 pub mod matter_context;
 pub mod matter_handoff;
+
+pub mod progress;

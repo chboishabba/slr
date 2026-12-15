@@ -1,0 +1,51 @@
+{
+  "schema": "slr.gwb-expanded-source-demand-acceptance.v1",
+  "producer_head": "1d4af59",
+  "validation": {
+    "proof_search_overlap_tests": "7 passed",
+    "source_store_relational_family_tests": "11 passed",
+    "cli_relational_family_tests": "1 passed",
+    "wikimedia_provider_tests": "15 passed",
+    "cli_build": "passed"
+  },
+  "event_review": {
+    "consumer_ref": "consumer:gwb-wiki-book-events-v1",
+    "wiki_occurrences": 1709,
+    "book_head_occurrences": 36,
+    "wiki_no_candidate_indices": 1457,
+    "book_no_candidate_indices": 14,
+    "all_original_members_retained": true,
+    "whole_source_absence_paid": false,
+    "artifact_sha256": {
+      "overlap": "36cba41afd7d1a04005eb91b7b38c3bdc5e629f1a9440e42a5888e635bb594a6",
+      "event_coverage": "e584303b8eb37d55d8fc9b68312fc6f7f664a261465d4162194b8037f9020f2d",
+      "name_demands": "1f8d3df854f9bc04febbfc1924f9c4082a90dbb6a7e60e67e09cf14fb1972cb9",
+      "usability_samples": "118785b4beaee0a310742440e34db7e5b363430e0dc3931cf842a2616ca9bb5c"
+    }
+  },
+  "book_expansion": {
+    "publication": "not_reached",
+    "checkpoint_count": 12,
+    "sentence_jobs_remaining": 0,
+    "exact_parser_sentence_receipts": false,
+    "reading_view_sha256": "adc1172fb019bc8b5073db80d4ff90073362d4c503bbce621d41a6919c12a49e",
+    "terminal_plan_sha256": "9cf762c77cf0c53f314f8833636d40edaf85b378b76ee8bf7247f75c96d93297",
+    "residuals": [
+      "original_SLR_parser_does_not_persist_numeric_TAG_symbol_capability",
+      "original_numeric_PNF_object_and_H9_typed_demand_not_paid",
+      "parser_run_does_not_cover_entire_canonical_document",
+      "numeric_parser_tag_is_explicit_POS_fallback_not_original_TAG",
+      "numeric_anaphor_identity_remains_open_until_original_SQL_demand_and_witness",
+      "native_entity_occurrences_are_unexported_candidate_anchors_not_complete_typed_binding",
+      "original_parent_frontier_reduction_pending",
+      "original_parser_scope_not_globally_complete",
+      "no_original_resolved_unique_actor_witness_or_Level3_admission_issued"
+    ]
+  },
+  "authority": {
+    "candidate_only": true,
+    "semantic_identity_paid": false,
+    "world_truth_paid": false,
+    "independent_referee_payment": false
+  }
+}

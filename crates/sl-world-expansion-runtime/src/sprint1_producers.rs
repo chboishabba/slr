@@ -114,20 +114,65 @@ impl ProducerExecutor for WikidataIdentityProducerExecutor {
             return Err(Sprint1AcquisitionError::ProducerFamilyMismatch);
         }
         let acquired = (self.fetcher)(&plan.target_ref)?;
+        identity_product_evidence(plan, &acquired)
+    }
+}
+
+fn identity_product_evidence(
+    plan: &ProducerExecutionPlan, acquired: &AcquiredEntityRdf,
+) -> Result<CandidateProducerEvidence, Sprint1AcquisitionError> {
+        if plan.producer != ProducerFamily::IdentitySource {
+            return Err(Sprint1AcquisitionError::ProducerFamilyMismatch);
+        }
+        if plan.target_ref != acquired.qid && plan.target_ref != acquired.source_revision_ref {
+            return Err(Sprint1AcquisitionError::Provider("foreign identity product coordinate".into()));
+        }
         if !acquired.candidate_only || acquired.semantic_promotion {
             return Err(Sprint1AcquisitionError::PromotingProducerEvidence);
         }
         Ok(CandidateProducerEvidence {
             producer: ProducerFamily::IdentitySource,
-            evidence_ref: acquired.content_digest_ref,
-            source_revision_ref: acquired.source_revision_ref,
+            evidence_ref: acquired.content_digest_ref.clone(),
+            source_revision_ref: acquired.source_revision_ref.clone(),
             candidate_only: true,
             creates_semantic_authority: false,
             applicability_promoted: false,
             claim_truth_promoted: false,
             complete: true,
         })
+}
+
+/// The same identity adapter and authority guard, with a caller-owned
+/// cache-first physical fetch and exact retained product. Neither the
+/// adapter nor the controller chooses a new residual or grants authority.
+pub fn execute_exact_identity_product<F>(
+    plan: &ProducerExecutionPlan, qid: &str, revision: u64, fetch: F,
+) -> Result<(AcquiredEntityRdf, CandidateProducerEvidence), Sprint1AcquisitionError>
+where F: FnOnce() -> Result<AcquiredEntityRdf, Sprint1AcquisitionError> {
+    struct ProductAdapter<F>{fetch:Option<F>,product:Option<AcquiredEntityRdf>}
+    impl<F:FnOnce()->Result<AcquiredEntityRdf,Sprint1AcquisitionError>> ProducerExecutor for ProductAdapter<F>{
+        fn execute(&mut self,plan:&ProducerExecutionPlan)->Result<CandidateProducerEvidence,Sprint1AcquisitionError>{
+            let fetch=self.fetch.take().ok_or_else(||Sprint1AcquisitionError::Provider("identity product already executed".into()))?;
+            let product=fetch()?;
+            let evidence=identity_product_evidence(plan,&product)?;
+            self.product=Some(product);
+            Ok(evidence)
+        }
     }
+    let expected=format!("wikidata:{qid}:oldid:{revision}");
+    if revision==0||plan.producer!=ProducerFamily::IdentitySource||plan.target_ref!=expected
+        ||plan.residual_ref.is_empty()||plan.move_ref.is_empty(){
+        return Err(Sprint1AcquisitionError::Provider("invalid selected exact identity plan".into()));
+    }
+    let mut adapter=ProductAdapter{fetch:Some(fetch),product:None};
+    let evidence=Sprint1ProducerController::execute_selected(plan,&mut adapter)?;
+    let product=adapter.product.ok_or_else(||Sprint1AcquisitionError::Provider("missing identity product".into()))?;
+    let reopened=sensiblaw_wikimedia_candidate_provider::entity_revision_receipt_from_rdf(
+        qid,revision,product.rdf_bytes.clone()).map_err(|e|Sprint1AcquisitionError::Provider(e.to_string()))?;
+    if product!=reopened||evidence.source_revision_ref!=expected{
+        return Err(Sprint1AcquisitionError::Provider("foreign exact identity receipt".into()));
+    }
+    Ok((product,evidence))
 }
 
 #[derive(Debug, Clone)]

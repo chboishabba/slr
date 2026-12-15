@@ -1,0 +1,11 @@
+{
+  "workload": "woogaroo",
+  "status": "held_missing_native_source_binding",
+  "donors": [
+    "chboishabba/slr#59@53a59041ebc3b6cdbe7a0d5e69e3941537da4d96",
+    "chboishabba/dashi_agda#1439@6bcc7d35ea552e4b18c7b69938d9dc975b02ded9",
+    "chboishabba/dashi_agda#1276@e59f08189fe8d3656e71a23645ce5b8dae256746"
+  ],
+  "remaining": "native family of approval/condition/monitoring original manifestations and source-specific licence",
+  "executed": false
+}

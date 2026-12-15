@@ -1,0 +1,33 @@
+{
+  "schema": "slr.gwb-multiview-local-campaign.v1",
+  "producer_head": "b2cf0f0",
+  "stage": "native",
+  "commit_requested": false,
+  "build": "sensiblaw-cli compiled successfully",
+  "golden": {
+    "en": "kernel_accepted",
+    "simple": "kernel_accepted",
+    "es": "kernel_accepted"
+  },
+  "native": {
+    "simple": "checked_inverse_and_plan",
+    "en": {
+      "status": "held_missing",
+      "source_revision_ref": "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+      "parser_run_ref": "parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959",
+      "literal": "served",
+      "span": [93, 99]
+    },
+    "es": {
+      "status": "held_missing",
+      "source_revision_ref": "source-revision:sha256:2c323f2b7434a256332e5840bb4eee9a1ab2db06ba250d85c3afaef450a9bac4",
+      "parser_run_ref": "parser-run:sha256:b6f8f03575d344b8fe98f159ed8990896ae10a501d8d4a3be4fe3aa0757843b6",
+      "literal": "ejerció",
+      "span": [147, 154]
+    }
+  },
+  "negative_controls": "passed",
+  "semantic_alignment_paid": false,
+  "world_truth_paid": false,
+  "next_required": "Persist or recover exact native checked-predicate carriers for en and es before commit stage"
+}

@@ -1,0 +1,1733 @@
+{
+  "current_database_revision_verified": false,
+  "historical_reports": [
+    {
+      "measurement": "compact JSON view, excludes DB and envelope; not semantic sufficiency or physical compression",
+      "report": {
+        "all_live_semantic_readings_covered": false,
+        "candidate_only": true,
+        "canonical_source_retained": true,
+        "consumer_ref": "consumer:gwb-wiki-book-events-v1",
+        "counts": {
+          "missing_original_tags": 17323,
+          "name_alternatives": 4163,
+          "original_factors": 17323,
+          "original_regions": 795,
+          "predicates": 2080,
+          "regions_with_predicates": 680,
+          "represented_regions": 795
+        },
+        "coverage": {
+          "checked_batches": true,
+          "coverage_residuals": [
+            "original_SLR_parser_does_not_persist_numeric_TAG_symbol_capability",
+            "original_numeric_PNF_object_and_H9_typed_demand_not_paid"
+          ],
+          "parser": true,
+          "semantic_coverage_paid": false,
+          "unrepresented_region_count": 0
+        },
+        "identity_paid": false,
+        "mp_review": {
+          "diagnostic": {
+            "above_edge_modes": [
+              26,
+              27,
+              28,
+              29,
+              30,
+              31
+            ],
+            "attribution": "Marchenko–Pastur; DASHI finite numeric/protected reduction donors",
+            "eigenvalues": [
+              0.028251409072818968,
+              0.03752866701134407,
+              0.03935028567717093,
+              0.04320903921976165,
+              0.04699028337200619,
+              0.050542563035580926,
+              0.053191427166784655,
+              0.05539491169803067,
+              0.059788644242594606,
+              0.06563818041232578,
+              0.06678365908222886,
+              0.07645215178202332,
+              0.08492746293388993,
+              0.08990078755601019,
+              0.09765853260404166,
+              0.10430563957591386,
+              0.10633073052925546,
+              0.1145789693540719,
+              0.11894442911683843,
+              0.1266116041152501,
+              0.13037407916985555,
+              0.13522686637904208,
+              0.15228337666915157,
+              0.15370821282974959,
+              0.16036678939911422,
+              0.17875998040377689,
+              0.1935021478526132,
+              0.2075941625867736,
+              0.22062017745147194,
+              0.2400488712145231,
+              0.25932670835465566,
+              0.6000365206983113
+            ],
+            "eligible_variable_features": 5306,
+            "feature_cap": 32,
+            "feature_columns": [
+              [
+                "[\"PUNCT\",\"punct\",\".\"]",
+                630
+              ],
+              [
+                "[\"DET\",\"det\",\"the\"]",
+                506
+              ],
+              [
+                "[\"PUNCT\",\"punct\",\",\"]",
+                488
+              ],
+              [
+                "[\"ADP\",\"prep\",\"of\"]",
+                321
+              ],
+              [
+                "[\"CCONJ\",\"cc\",\"and\"]",
+                313
+              ],
+              [
+                "[\"ADP\",\"prep\",\"in\"]",
+                311
+              ],
+              [
+                "[\"PROPN\",\"nsubj\",\"Bush\"]",
+                252
+              ],
+              [
+                "[\"DET\",\"det\",\"a\"]",
+                234
+              ],
+              [
+                "[\"PRON\",\"poss\",\"his\"]",
+                163
+              ],
+              [
+                "[\"PART\",\"aux\",\"to\"]",
+                159
+              ],
+              [
+                "[\"ADP\",\"prep\",\"to\"]",
+                140
+              ],
+              [
+                "[\"ADP\",\"prep\",\"on\"]",
+                137
+              ],
+              [
+                "[\"PART\",\"case\",\"'s\"]",
+                136
+              ],
+              [
+                "[\"AUX\",\"auxpass\",\"be\"]",
+                127
+              ],
+              [
+                "[\"PUNCT\",\"punct\",\"\\\"\"]",
+                124
+              ],
+              [
+                "[\"ADP\",\"prep\",\"for\"]",
+                115
+              ],
+              [
+                "[\"PRON\",\"nsubj\",\"he\"]",
+                112
+              ],
+              [
+                "[\"AUX\",\"aux\",\"have\"]",
+                101
+              ],
+              [
+                "[\"SCONJ\",\"mark\",\"that\"]",
+                100
+              ],
+              [
+                "[\"ADP\",\"prep\",\"with\"]",
+                79
+              ],
+              [
+                "[\"PUNCT\",\"punct\",\"-\"]",
+                71
+              ],
+              [
+                "[\"ADP\",\"prep\",\"as\"]",
+                69
+              ],
+              [
+                "[\"ADP\",\"prep\",\"from\"]",
+                58
+              ],
+              [
+                "[\"ADP\",\"agent\",\"by\"]",
+                56
+              ],
+              [
+                "[\"DET\",\"det\",\"an\"]",
+                56
+              ],
+              [
+                "[\"AUX\",\"ROOT\",\"be\"]",
+                53
+              ],
+              [
+                "[\"AUX\",\"ccomp\",\"be\"]",
+                52
+              ],
+              [
+                "[\"ADP\",\"prep\",\"at\"]",
+                50
+              ],
+              [
+                "[\"PART\",\"neg\",\"not\"]",
+                49
+              ],
+              [
+                "[\"PROPN\",\"poss\",\"Bush\"]",
+                45
+              ],
+              [
+                "[\"ADP\",\"prep\",\"by\"]",
+                41
+              ],
+              [
+                "[\"PROPN\",\"compound\",\"United\"]",
+                36
+              ]
+            ],
+            "finite_sample_significance_paid": false,
+            "gamma": 0.04030226700251889,
+            "mp_upper": 0.18465213017915555,
+            "n": 795,
+            "p": 32,
+            "rows_hidden": 0,
+            "semantic_authority_paid": false,
+            "source_specific_null_paid": false,
+            "status": "candidate_only_uncalibrated_iid_baseline",
+            "variance": 0.12806960220521815
+          },
+          "high_energy_region_examples": [
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:455:52482-52847",
+              4.874226653408623
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:771:91567-91804",
+              4.71147114911113
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:259:28702-28883",
+              4.564690850616106
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:605:71683-71923",
+              4.43424602474865
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:333:38483-38751",
+              4.421453903350934
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:729:86394-86601",
+              4.346065171463226
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:781:92759-92925",
+              4.036595145904468
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:201:20320-20520",
+              4.023290312067806
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:250:27182-27534",
+              3.884723060239153
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:300:34413-34649",
+              3.797422836405424
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:476:55468-55779",
+              3.795392166073474
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:570:67010-67246",
+              3.7618634878422137
+            ]
+          ],
+          "omission_authorized": false
+        },
+        "parser_run_ref": "parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959",
+        "query": {
+          "direct_name_match_count": null,
+          "kind": "overview",
+          "limit": 1,
+          "literal": "",
+          "match_count": 2080,
+          "matching_name_occurrence_count": 0,
+          "matching_name_occurrence_page": [],
+          "name_occurrence_next_offset": null,
+          "next_offset": 1,
+          "offset": 0,
+          "recorded_relation_match_empty": false,
+          "world_absence_paid": false
+        },
+        "recorded_inventory_sha256": "aa6101a10e78ce73153a182a88362155b06552fa8c4ac8ebc872525480da94df",
+        "recorded_role_counts": {
+          "acomp": 74,
+          "advcl": 188,
+          "advmod": 239,
+          "agent": 62,
+          "amod": 2,
+          "attr": 96,
+          "aux": 401,
+          "auxpass": 141,
+          "cc": 195,
+          "ccomp": 208,
+          "conj": 206,
+          "csubj": 4,
+          "dative": 15,
+          "dep": 13,
+          "dobj": 799,
+          "expl": 9,
+          "head": 2080,
+          "intj": 1,
+          "mark": 194,
+          "neg": 49,
+          "npadvmod": 44,
+          "nsubj": 994,
+          "nsubjpass": 123,
+          "oprd": 20,
+          "parataxis": 4,
+          "pobj": 5,
+          "preconj": 3,
+          "prep": 959,
+          "prt": 23,
+          "punct": 1388,
+          "relcl": 1,
+          "xcomp": 96
+        },
+        "relations": [
+          {
+            "head_lemma": "drive",
+            "query_name_direct_role_count": 0,
+            "query_name_occurrences_in_region": [],
+            "region_ref": "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:396:45078-45224",
+            "relation_ref": "native-checked-pnf-relation:sha256:6a4e78fc726714e824af885374d0572535c6c3ca5b5c133ba61762ae8a4fccf4",
+            "role_rows": [
+              [
+                "head",
+                0,
+                5,
+                45109,
+                45116,
+                "driving",
+                "VERB",
+                []
+              ],
+              [
+                "dobj",
+                0,
+                7,
+                45121,
+                45128,
+                "Taliban",
+                "PROPN",
+                [
+                  [
+                    "Taliban",
+                    45121,
+                    45128
+                  ]
+                ]
+              ],
+              [
+                "prep",
+                0,
+                8,
+                45129,
+                45133,
+                "from",
+                "ADP",
+                []
+              ],
+              [
+                "prep",
+                1,
+                10,
+                45140,
+                45142,
+                "in",
+                "ADP",
+                []
+              ]
+            ],
+            "semantic_actor_or_interaction_paid": false,
+            "status": "recorded_direct_dependency"
+          }
+        ],
+        "role_columns": [
+          "dependency",
+          "occurrence",
+          "token_ordinal",
+          "start",
+          "end",
+          "surface",
+          "pos",
+          "containing_name_alternatives"
+        ],
+        "same_region_is_not_interaction": true,
+        "schema": "slr.native-source-book-report.v1",
+        "semantic_omission_authorized": false,
+        "source_inventory_digest": "sha256:0356bb5c3b012505041d8eb74c8029b11edcdc4cb143b247477646e22599442d",
+        "source_reopen_required_for_full_text": true,
+        "source_revision_ref": "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+        "source_sha256": "a88ef63b9c109f0f09c2fc2a266373a9ecaae855104cb0e11c4e6c53d90d3233",
+        "source_utf8_bytes": 93642,
+        "top_name_literals": [
+          [
+            "Bush",
+            384
+          ],
+          [
+            "U.S.",
+            62
+          ],
+          [
+            "Iraq",
+            50
+          ],
+          [
+            "United",
+            38
+          ],
+          [
+            "Texas",
+            35
+          ],
+          [
+            "States",
+            33
+          ],
+          [
+            "September",
+            29
+          ],
+          [
+            "American",
+            27
+          ],
+          [
+            "United States",
+            27
+          ],
+          [
+            "National",
+            25
+          ],
+          [
+            "the United States",
+            22
+          ],
+          [
+            "Republican",
+            21
+          ],
+          [
+            "Obama",
+            19
+          ],
+          [
+            "George",
+            18
+          ],
+          [
+            "House",
+            18
+          ],
+          [
+            "Trump",
+            18
+          ],
+          [
+            "Congress",
+            17
+          ],
+          [
+            "January",
+            17
+          ],
+          [
+            "June",
+            17
+          ],
+          [
+            "Act",
+            16
+          ]
+        ],
+        "top_predicate_lemmas": [
+          [
+            "be",
+            320
+          ],
+          [
+            "have",
+            129
+          ],
+          [
+            "say",
+            51
+          ],
+          [
+            "would",
+            37
+          ],
+          [
+            "do",
+            35
+          ],
+          [
+            "make",
+            20
+          ],
+          [
+            "sign",
+            19
+          ],
+          [
+            "give",
+            18
+          ],
+          [
+            "increase",
+            18
+          ],
+          [
+            "become",
+            17
+          ],
+          [
+            "call",
+            17
+          ],
+          [
+            "attend",
+            16
+          ],
+          [
+            "begin",
+            15
+          ],
+          [
+            "leave",
+            13
+          ],
+          [
+            "win",
+            13
+          ],
+          [
+            "help",
+            12
+          ],
+          [
+            "hold",
+            12
+          ],
+          [
+            "argue",
+            11
+          ],
+          [
+            "include",
+            11
+          ],
+          [
+            "lead",
+            11
+          ]
+        ],
+        "world_truth_paid": false,
+        "writes_database": false
+      },
+      "report_body_json_bytes": 7556,
+      "report_body_sha256": "sha256:07bebef67dc9dfa37da56ffe62b5d693bed9ec91c0595e9eff9ddf4b5780d18c",
+      "report_body_smaller_than_original": true,
+      "source_utf8_bytes": 93642
+    },
+    {
+      "measurement": "compact JSON view, excludes DB and envelope; not semantic sufficiency or physical compression",
+      "report": {
+        "all_live_semantic_readings_covered": false,
+        "candidate_only": true,
+        "canonical_source_retained": true,
+        "consumer_ref": "consumer:gwb-wiki-book-events-v1",
+        "counts": {
+          "missing_original_tags": 17323,
+          "name_alternatives": 4163,
+          "original_factors": 17323,
+          "original_regions": 795,
+          "predicates": 2080,
+          "regions_with_predicates": 680,
+          "represented_regions": 795
+        },
+        "coverage": {
+          "checked_batches": true,
+          "coverage_residuals": [
+            "original_SLR_parser_does_not_persist_numeric_TAG_symbol_capability",
+            "original_numeric_PNF_object_and_H9_typed_demand_not_paid"
+          ],
+          "parser": true,
+          "semantic_coverage_paid": false,
+          "unrepresented_region_count": 0
+        },
+        "identity_paid": false,
+        "mp_review": {
+          "diagnostic": {
+            "above_edge_modes": [
+              26,
+              27,
+              28,
+              29,
+              30,
+              31
+            ],
+            "attribution": "Marchenko–Pastur; DASHI finite numeric/protected reduction donors",
+            "eigenvalues": [
+              0.028251409072818968,
+              0.03752866701134407,
+              0.03935028567717093,
+              0.04320903921976165,
+              0.04699028337200619,
+              0.050542563035580926,
+              0.053191427166784655,
+              0.05539491169803067,
+              0.059788644242594606,
+              0.06563818041232578,
+              0.06678365908222886,
+              0.07645215178202332,
+              0.08492746293388993,
+              0.08990078755601019,
+              0.09765853260404166,
+              0.10430563957591386,
+              0.10633073052925546,
+              0.1145789693540719,
+              0.11894442911683843,
+              0.1266116041152501,
+              0.13037407916985555,
+              0.13522686637904208,
+              0.15228337666915157,
+              0.15370821282974959,
+              0.16036678939911422,
+              0.17875998040377689,
+              0.1935021478526132,
+              0.2075941625867736,
+              0.22062017745147194,
+              0.2400488712145231,
+              0.25932670835465566,
+              0.6000365206983113
+            ],
+            "eligible_variable_features": 5306,
+            "feature_cap": 32,
+            "feature_columns": [
+              [
+                "[\"PUNCT\",\"punct\",\".\"]",
+                630
+              ],
+              [
+                "[\"DET\",\"det\",\"the\"]",
+                506
+              ],
+              [
+                "[\"PUNCT\",\"punct\",\",\"]",
+                488
+              ],
+              [
+                "[\"ADP\",\"prep\",\"of\"]",
+                321
+              ],
+              [
+                "[\"CCONJ\",\"cc\",\"and\"]",
+                313
+              ],
+              [
+                "[\"ADP\",\"prep\",\"in\"]",
+                311
+              ],
+              [
+                "[\"PROPN\",\"nsubj\",\"Bush\"]",
+                252
+              ],
+              [
+                "[\"DET\",\"det\",\"a\"]",
+                234
+              ],
+              [
+                "[\"PRON\",\"poss\",\"his\"]",
+                163
+              ],
+              [
+                "[\"PART\",\"aux\",\"to\"]",
+                159
+              ],
+              [
+                "[\"ADP\",\"prep\",\"to\"]",
+                140
+              ],
+              [
+                "[\"ADP\",\"prep\",\"on\"]",
+                137
+              ],
+              [
+                "[\"PART\",\"case\",\"'s\"]",
+                136
+              ],
+              [
+                "[\"AUX\",\"auxpass\",\"be\"]",
+                127
+              ],
+              [
+                "[\"PUNCT\",\"punct\",\"\\\"\"]",
+                124
+              ],
+              [
+                "[\"ADP\",\"prep\",\"for\"]",
+                115
+              ],
+              [
+                "[\"PRON\",\"nsubj\",\"he\"]",
+                112
+              ],
+              [
+                "[\"AUX\",\"aux\",\"have\"]",
+                101
+              ],
+              [
+                "[\"SCONJ\",\"mark\",\"that\"]",
+                100
+              ],
+              [
+                "[\"ADP\",\"prep\",\"with\"]",
+                79
+              ],
+              [
+                "[\"PUNCT\",\"punct\",\"-\"]",
+                71
+              ],
+              [
+                "[\"ADP\",\"prep\",\"as\"]",
+                69
+              ],
+              [
+                "[\"ADP\",\"prep\",\"from\"]",
+                58
+              ],
+              [
+                "[\"ADP\",\"agent\",\"by\"]",
+                56
+              ],
+              [
+                "[\"DET\",\"det\",\"an\"]",
+                56
+              ],
+              [
+                "[\"AUX\",\"ROOT\",\"be\"]",
+                53
+              ],
+              [
+                "[\"AUX\",\"ccomp\",\"be\"]",
+                52
+              ],
+              [
+                "[\"ADP\",\"prep\",\"at\"]",
+                50
+              ],
+              [
+                "[\"PART\",\"neg\",\"not\"]",
+                49
+              ],
+              [
+                "[\"PROPN\",\"poss\",\"Bush\"]",
+                45
+              ],
+              [
+                "[\"ADP\",\"prep\",\"by\"]",
+                41
+              ],
+              [
+                "[\"PROPN\",\"compound\",\"United\"]",
+                36
+              ]
+            ],
+            "finite_sample_significance_paid": false,
+            "gamma": 0.04030226700251889,
+            "mp_upper": 0.18465213017915555,
+            "n": 795,
+            "p": 32,
+            "rows_hidden": 0,
+            "semantic_authority_paid": false,
+            "source_specific_null_paid": false,
+            "status": "candidate_only_uncalibrated_iid_baseline",
+            "variance": 0.12806960220521815
+          },
+          "high_energy_region_examples": [
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:455:52482-52847",
+              4.874226653408623
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:771:91567-91804",
+              4.71147114911113
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:259:28702-28883",
+              4.564690850616106
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:605:71683-71923",
+              4.43424602474865
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:333:38483-38751",
+              4.421453903350934
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:729:86394-86601",
+              4.346065171463226
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:781:92759-92925",
+              4.036595145904468
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:201:20320-20520",
+              4.023290312067806
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:250:27182-27534",
+              3.884723060239153
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:300:34413-34649",
+              3.797422836405424
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:476:55468-55779",
+              3.795392166073474
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:570:67010-67246",
+              3.7618634878422137
+            ]
+          ],
+          "omission_authorized": false
+        },
+        "parser_run_ref": "parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959",
+        "query": {
+          "direct_name_match_count": 278,
+          "kind": "name",
+          "limit": 1,
+          "literal": "Bush",
+          "match_count": 1201,
+          "matching_name_occurrence_count": 384,
+          "matching_name_occurrence_page": [
+            [
+              "Bush",
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:0:0-161",
+              [
+                14,
+                18
+              ],
+              "candidate-source-name:sha256:af1fbdd214c34d66fcc76d4f1506a646d5bb5c8f11db76e2e9d6add8fb6abbad"
+            ]
+          ],
+          "name_occurrence_next_offset": 1,
+          "next_offset": 1,
+          "offset": 0,
+          "recorded_relation_match_empty": false,
+          "world_absence_paid": false
+        },
+        "recorded_inventory_sha256": "aa6101a10e78ce73153a182a88362155b06552fa8c4ac8ebc872525480da94df",
+        "recorded_role_counts": {
+          "acomp": 74,
+          "advcl": 188,
+          "advmod": 239,
+          "agent": 62,
+          "amod": 2,
+          "attr": 96,
+          "aux": 401,
+          "auxpass": 141,
+          "cc": 195,
+          "ccomp": 208,
+          "conj": 206,
+          "csubj": 4,
+          "dative": 15,
+          "dep": 13,
+          "dobj": 799,
+          "expl": 9,
+          "head": 2080,
+          "intj": 1,
+          "mark": 194,
+          "neg": 49,
+          "npadvmod": 44,
+          "nsubj": 994,
+          "nsubjpass": 123,
+          "oprd": 20,
+          "parataxis": 4,
+          "pobj": 5,
+          "preconj": 3,
+          "prep": 959,
+          "prt": 23,
+          "punct": 1388,
+          "relcl": 1,
+          "xcomp": 96
+        },
+        "relations": [
+          {
+            "head_lemma": "release",
+            "query_name_direct_role_count": 0,
+            "query_name_occurrences_in_region": [
+              [
+                "Bush",
+                [
+                  50314,
+                  50318
+                ]
+              ]
+            ],
+            "region_ref": "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:438:50244-50498",
+            "relation_ref": "native-checked-pnf-relation:sha256:f13ea5c3b343d3bbe66824578af017f67cfb73bbb32cb734602e5a5a5d17ec0e",
+            "role_rows": [
+              [
+                "head",
+                0,
+                9,
+                50291,
+                50299,
+                "released",
+                "VERB",
+                []
+              ],
+              [
+                "prep",
+                0,
+                0,
+                50244,
+                50246,
+                "In",
+                "ADP",
+                []
+              ],
+              [
+                "punct",
+                0,
+                3,
+                50257,
+                50258,
+                ",",
+                "PUNCT",
+                []
+              ],
+              [
+                "nsubj",
+                0,
+                5,
+                50263,
+                50269,
+                "Center",
+                "PROPN",
+                [
+                  [
+                    "the Center for Public Integrity",
+                    50259,
+                    50290
+                  ],
+                  [
+                    "Center",
+                    50263,
+                    50269
+                  ]
+                ]
+              ],
+              [
+                "dobj",
+                0,
+                11,
+                50302,
+                50308,
+                "report",
+                "NOUN",
+                []
+              ],
+              [
+                "punct",
+                1,
+                49,
+                50497,
+                50498,
+                ".",
+                "PUNCT",
+                []
+              ]
+            ],
+            "semantic_actor_or_interaction_paid": false,
+            "status": "same_region_only"
+          }
+        ],
+        "role_columns": [
+          "dependency",
+          "occurrence",
+          "token_ordinal",
+          "start",
+          "end",
+          "surface",
+          "pos",
+          "containing_name_alternatives"
+        ],
+        "same_region_is_not_interaction": true,
+        "schema": "slr.native-source-book-report.v1",
+        "semantic_omission_authorized": false,
+        "source_inventory_digest": "sha256:0356bb5c3b012505041d8eb74c8029b11edcdc4cb143b247477646e22599442d",
+        "source_reopen_required_for_full_text": true,
+        "source_revision_ref": "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+        "source_sha256": "a88ef63b9c109f0f09c2fc2a266373a9ecaae855104cb0e11c4e6c53d90d3233",
+        "source_utf8_bytes": 93642,
+        "top_name_literals": [
+          [
+            "Bush",
+            384
+          ],
+          [
+            "U.S.",
+            62
+          ],
+          [
+            "Iraq",
+            50
+          ],
+          [
+            "United",
+            38
+          ],
+          [
+            "Texas",
+            35
+          ],
+          [
+            "States",
+            33
+          ],
+          [
+            "September",
+            29
+          ],
+          [
+            "American",
+            27
+          ],
+          [
+            "United States",
+            27
+          ],
+          [
+            "National",
+            25
+          ],
+          [
+            "the United States",
+            22
+          ],
+          [
+            "Republican",
+            21
+          ],
+          [
+            "Obama",
+            19
+          ],
+          [
+            "George",
+            18
+          ],
+          [
+            "House",
+            18
+          ],
+          [
+            "Trump",
+            18
+          ],
+          [
+            "Congress",
+            17
+          ],
+          [
+            "January",
+            17
+          ],
+          [
+            "June",
+            17
+          ],
+          [
+            "Act",
+            16
+          ]
+        ],
+        "top_predicate_lemmas": [
+          [
+            "be",
+            320
+          ],
+          [
+            "have",
+            129
+          ],
+          [
+            "say",
+            51
+          ],
+          [
+            "would",
+            37
+          ],
+          [
+            "do",
+            35
+          ],
+          [
+            "make",
+            20
+          ],
+          [
+            "sign",
+            19
+          ],
+          [
+            "give",
+            18
+          ],
+          [
+            "increase",
+            18
+          ],
+          [
+            "become",
+            17
+          ],
+          [
+            "call",
+            17
+          ],
+          [
+            "attend",
+            16
+          ],
+          [
+            "begin",
+            15
+          ],
+          [
+            "leave",
+            13
+          ],
+          [
+            "win",
+            13
+          ],
+          [
+            "help",
+            12
+          ],
+          [
+            "hold",
+            12
+          ],
+          [
+            "argue",
+            11
+          ],
+          [
+            "include",
+            11
+          ],
+          [
+            "lead",
+            11
+          ]
+        ],
+        "world_truth_paid": false,
+        "writes_database": false
+      },
+      "report_body_json_bytes": 7937,
+      "report_body_sha256": "sha256:3c6096fd26e47d492791334b896cfd4b1de96372f637651514fce7a662438539",
+      "report_body_smaller_than_original": true,
+      "source_utf8_bytes": 93642
+    },
+    {
+      "measurement": "compact JSON view, excludes DB and envelope; not semantic sufficiency or physical compression",
+      "report": {
+        "all_live_semantic_readings_covered": false,
+        "candidate_only": true,
+        "canonical_source_retained": true,
+        "consumer_ref": "consumer:gwb-wiki-book-events-v1",
+        "counts": {
+          "missing_original_tags": 17323,
+          "name_alternatives": 4163,
+          "original_factors": 17323,
+          "original_regions": 795,
+          "predicates": 2080,
+          "regions_with_predicates": 680,
+          "represented_regions": 795
+        },
+        "coverage": {
+          "checked_batches": true,
+          "coverage_residuals": [
+            "original_SLR_parser_does_not_persist_numeric_TAG_symbol_capability",
+            "original_numeric_PNF_object_and_H9_typed_demand_not_paid"
+          ],
+          "parser": true,
+          "semantic_coverage_paid": false,
+          "unrepresented_region_count": 0
+        },
+        "identity_paid": false,
+        "mp_review": {
+          "diagnostic": {
+            "above_edge_modes": [
+              26,
+              27,
+              28,
+              29,
+              30,
+              31
+            ],
+            "attribution": "Marchenko–Pastur; DASHI finite numeric/protected reduction donors",
+            "eigenvalues": [
+              0.028251409072818968,
+              0.03752866701134407,
+              0.03935028567717093,
+              0.04320903921976165,
+              0.04699028337200619,
+              0.050542563035580926,
+              0.053191427166784655,
+              0.05539491169803067,
+              0.059788644242594606,
+              0.06563818041232578,
+              0.06678365908222886,
+              0.07645215178202332,
+              0.08492746293388993,
+              0.08990078755601019,
+              0.09765853260404166,
+              0.10430563957591386,
+              0.10633073052925546,
+              0.1145789693540719,
+              0.11894442911683843,
+              0.1266116041152501,
+              0.13037407916985555,
+              0.13522686637904208,
+              0.15228337666915157,
+              0.15370821282974959,
+              0.16036678939911422,
+              0.17875998040377689,
+              0.1935021478526132,
+              0.2075941625867736,
+              0.22062017745147194,
+              0.2400488712145231,
+              0.25932670835465566,
+              0.6000365206983113
+            ],
+            "eligible_variable_features": 5306,
+            "feature_cap": 32,
+            "feature_columns": [
+              [
+                "[\"PUNCT\",\"punct\",\".\"]",
+                630
+              ],
+              [
+                "[\"DET\",\"det\",\"the\"]",
+                506
+              ],
+              [
+                "[\"PUNCT\",\"punct\",\",\"]",
+                488
+              ],
+              [
+                "[\"ADP\",\"prep\",\"of\"]",
+                321
+              ],
+              [
+                "[\"CCONJ\",\"cc\",\"and\"]",
+                313
+              ],
+              [
+                "[\"ADP\",\"prep\",\"in\"]",
+                311
+              ],
+              [
+                "[\"PROPN\",\"nsubj\",\"Bush\"]",
+                252
+              ],
+              [
+                "[\"DET\",\"det\",\"a\"]",
+                234
+              ],
+              [
+                "[\"PRON\",\"poss\",\"his\"]",
+                163
+              ],
+              [
+                "[\"PART\",\"aux\",\"to\"]",
+                159
+              ],
+              [
+                "[\"ADP\",\"prep\",\"to\"]",
+                140
+              ],
+              [
+                "[\"ADP\",\"prep\",\"on\"]",
+                137
+              ],
+              [
+                "[\"PART\",\"case\",\"'s\"]",
+                136
+              ],
+              [
+                "[\"AUX\",\"auxpass\",\"be\"]",
+                127
+              ],
+              [
+                "[\"PUNCT\",\"punct\",\"\\\"\"]",
+                124
+              ],
+              [
+                "[\"ADP\",\"prep\",\"for\"]",
+                115
+              ],
+              [
+                "[\"PRON\",\"nsubj\",\"he\"]",
+                112
+              ],
+              [
+                "[\"AUX\",\"aux\",\"have\"]",
+                101
+              ],
+              [
+                "[\"SCONJ\",\"mark\",\"that\"]",
+                100
+              ],
+              [
+                "[\"ADP\",\"prep\",\"with\"]",
+                79
+              ],
+              [
+                "[\"PUNCT\",\"punct\",\"-\"]",
+                71
+              ],
+              [
+                "[\"ADP\",\"prep\",\"as\"]",
+                69
+              ],
+              [
+                "[\"ADP\",\"prep\",\"from\"]",
+                58
+              ],
+              [
+                "[\"ADP\",\"agent\",\"by\"]",
+                56
+              ],
+              [
+                "[\"DET\",\"det\",\"an\"]",
+                56
+              ],
+              [
+                "[\"AUX\",\"ROOT\",\"be\"]",
+                53
+              ],
+              [
+                "[\"AUX\",\"ccomp\",\"be\"]",
+                52
+              ],
+              [
+                "[\"ADP\",\"prep\",\"at\"]",
+                50
+              ],
+              [
+                "[\"PART\",\"neg\",\"not\"]",
+                49
+              ],
+              [
+                "[\"PROPN\",\"poss\",\"Bush\"]",
+                45
+              ],
+              [
+                "[\"ADP\",\"prep\",\"by\"]",
+                41
+              ],
+              [
+                "[\"PROPN\",\"compound\",\"United\"]",
+                36
+              ]
+            ],
+            "finite_sample_significance_paid": false,
+            "gamma": 0.04030226700251889,
+            "mp_upper": 0.18465213017915555,
+            "n": 795,
+            "p": 32,
+            "rows_hidden": 0,
+            "semantic_authority_paid": false,
+            "source_specific_null_paid": false,
+            "status": "candidate_only_uncalibrated_iid_baseline",
+            "variance": 0.12806960220521815
+          },
+          "high_energy_region_examples": [
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:455:52482-52847",
+              4.874226653408623
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:771:91567-91804",
+              4.71147114911113
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:259:28702-28883",
+              4.564690850616106
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:605:71683-71923",
+              4.43424602474865
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:333:38483-38751",
+              4.421453903350934
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:729:86394-86601",
+              4.346065171463226
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:781:92759-92925",
+              4.036595145904468
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:201:20320-20520",
+              4.023290312067806
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:250:27182-27534",
+              3.884723060239153
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:300:34413-34649",
+              3.797422836405424
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:476:55468-55779",
+              3.795392166073474
+            ],
+            [
+              "document-region:source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb:sentence:570:67010-67246",
+              3.7618634878422137
+            ]
+          ],
+          "omission_authorized": false
+        },
+        "parser_run_ref": "parser-run:sha256:6c288f309dcce65b9765fdb8a11847a53437327e958e3747283e6db0036a5959",
+        "query": {
+          "direct_name_match_count": 0,
+          "kind": "name",
+          "limit": 1,
+          "literal": "__unrecorded__",
+          "match_count": 0,
+          "matching_name_occurrence_count": 0,
+          "matching_name_occurrence_page": [],
+          "name_occurrence_next_offset": null,
+          "next_offset": null,
+          "offset": 0,
+          "recorded_relation_match_empty": true,
+          "world_absence_paid": false
+        },
+        "recorded_inventory_sha256": "aa6101a10e78ce73153a182a88362155b06552fa8c4ac8ebc872525480da94df",
+        "recorded_role_counts": {
+          "acomp": 74,
+          "advcl": 188,
+          "advmod": 239,
+          "agent": 62,
+          "amod": 2,
+          "attr": 96,
+          "aux": 401,
+          "auxpass": 141,
+          "cc": 195,
+          "ccomp": 208,
+          "conj": 206,
+          "csubj": 4,
+          "dative": 15,
+          "dep": 13,
+          "dobj": 799,
+          "expl": 9,
+          "head": 2080,
+          "intj": 1,
+          "mark": 194,
+          "neg": 49,
+          "npadvmod": 44,
+          "nsubj": 994,
+          "nsubjpass": 123,
+          "oprd": 20,
+          "parataxis": 4,
+          "pobj": 5,
+          "preconj": 3,
+          "prep": 959,
+          "prt": 23,
+          "punct": 1388,
+          "relcl": 1,
+          "xcomp": 96
+        },
+        "relations": [],
+        "role_columns": [
+          "dependency",
+          "occurrence",
+          "token_ordinal",
+          "start",
+          "end",
+          "surface",
+          "pos",
+          "containing_name_alternatives"
+        ],
+        "same_region_is_not_interaction": true,
+        "schema": "slr.native-source-book-report.v1",
+        "semantic_omission_authorized": false,
+        "source_inventory_digest": "sha256:0356bb5c3b012505041d8eb74c8029b11edcdc4cb143b247477646e22599442d",
+        "source_reopen_required_for_full_text": true,
+        "source_revision_ref": "source-revision:sha256:eba877f737b18412cc2e22095dd791b3e449f8fcf17af779df1432ea9fa62cdb",
+        "source_sha256": "a88ef63b9c109f0f09c2fc2a266373a9ecaae855104cb0e11c4e6c53d90d3233",
+        "source_utf8_bytes": 93642,
+        "top_name_literals": [
+          [
+            "Bush",
+            384
+          ],
+          [
+            "U.S.",
+            62
+          ],
+          [
+            "Iraq",
+            50
+          ],
+          [
+            "United",
+            38
+          ],
+          [
+            "Texas",
+            35
+          ],
+          [
+            "States",
+            33
+          ],
+          [
+            "September",
+            29
+          ],
+          [
+            "American",
+            27
+          ],
+          [
+            "United States",
+            27
+          ],
+          [
+            "National",
+            25
+          ],
+          [
+            "the United States",
+            22
+          ],
+          [
+            "Republican",
+            21
+          ],
+          [
+            "Obama",
+            19
+          ],
+          [
+            "George",
+            18
+          ],
+          [
+            "House",
+            18
+          ],
+          [
+            "Trump",
+            18
+          ],
+          [
+            "Congress",
+            17
+          ],
+          [
+            "January",
+            17
+          ],
+          [
+            "June",
+            17
+          ],
+          [
+            "Act",
+            16
+          ]
+        ],
+        "top_predicate_lemmas": [
+          [
+            "be",
+            320
+          ],
+          [
+            "have",
+            129
+          ],
+          [
+            "say",
+            51
+          ],
+          [
+            "would",
+            37
+          ],
+          [
+            "do",
+            35
+          ],
+          [
+            "make",
+            20
+          ],
+          [
+            "sign",
+            19
+          ],
+          [
+            "give",
+            18
+          ],
+          [
+            "increase",
+            18
+          ],
+          [
+            "become",
+            17
+          ],
+          [
+            "call",
+            17
+          ],
+          [
+            "attend",
+            16
+          ],
+          [
+            "begin",
+            15
+          ],
+          [
+            "leave",
+            13
+          ],
+          [
+            "win",
+            13
+          ],
+          [
+            "help",
+            12
+          ],
+          [
+            "hold",
+            12
+          ],
+          [
+            "argue",
+            11
+          ],
+          [
+            "include",
+            11
+          ],
+          [
+            "lead",
+            11
+          ]
+        ],
+        "world_truth_paid": false,
+        "writes_database": false
+      },
+      "report_body_json_bytes": 6918,
+      "report_body_sha256": "sha256:228dcf4422a797b61bfc355ef98a464d54abc14ac015fdf583a8d02c5f9f49ec",
+      "report_body_smaller_than_original": true,
+      "source_utf8_bytes": 93642
+    }
+  ],
+  "inventory_preparations": 1,
+  "query_work": [
+    {
+      "containing_mention_refs_visited": 1,
+      "global_inventory_preparations_during_query": 0,
+      "inventory_name_alternative_count": 4163,
+      "inventory_relation_count": 2080,
+      "matched_name_alternative_count": 0,
+      "matched_relation_count": 2080,
+      "mp_recomputations_during_query": 0,
+      "name_alternatives_emitted": 0,
+      "relation_rows_emitted": 1,
+      "relation_rows_visited": 1,
+      "role_rows_visited": 4
+    },
+    {
+      "containing_mention_refs_visited": 634,
+      "global_inventory_preparations_during_query": 0,
+      "inventory_name_alternative_count": 4163,
+      "inventory_relation_count": 2080,
+      "matched_name_alternative_count": 384,
+      "matched_relation_count": 1201,
+      "mp_recomputations_during_query": 0,
+      "name_alternatives_emitted": 1,
+      "relation_rows_emitted": 1,
+      "relation_rows_visited": 1201,
+      "role_rows_visited": 5093
+    },
+    {
+      "containing_mention_refs_visited": 0,
+      "global_inventory_preparations_during_query": 0,
+      "inventory_name_alternative_count": 4163,
+      "inventory_relation_count": 2080,
+      "matched_name_alternative_count": 0,
+      "matched_relation_count": 0,
+      "mp_recomputations_during_query": 0,
+      "name_alternatives_emitted": 0,
+      "relation_rows_emitted": 0,
+      "relation_rows_visited": 0,
+      "role_rows_visited": 0
+    }
+  ],
+  "schema": "slr.prepared-source-report-batch.v1",
+  "semantic_omission_authorized": false,
+  "source_inventory_digest": "sha256:0356bb5c3b012505041d8eb74c8029b11edcdc4cb143b247477646e22599442d"
+}
