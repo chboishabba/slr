@@ -227,4 +227,25 @@ mod tests{
         assert_eq!(s.matches("REPLACE ").count(),1);
         assert!(s.contains(&format!("PASS {}",bits(13.))));
     }
+    #[test] fn owned_future_protocol_refuses_small_budget_then_opens_exact_pairs(){
+        let g=format!("{} {} 1 2","03".repeat(32),"09".repeat(32));
+        let row=|tag:&str,x:&[f64]|format!("{} {}\n",tag,x.iter().map(|&v|bits(v)).collect::<Vec<_>>().join(" "));
+        let actor="12 5 2 3 0 1 6 7";
+        let input=format!("ISSUE_OWNED {g} 8\n{}{}FUTURE_OWNED {g} 1 1 {actor}\nFUTURE_OWNED {g} 2 1 {actor}\nCLOSE\n",
+            row("X",&[1.,2.,3.,4.,5.,6.,7.,8.]),row("W",&[0.,0.,0.,0.,1.,0.,0.,0.]));
+        let mut out=vec![];run(&mut input.as_bytes(),&mut out).unwrap();
+        let s=String::from_utf8(out).unwrap();
+        assert_eq!(s,format!("READY SL-SPECTRAL-OWNED-V1\nREFUSE_FUTURE\nFUTURE 4 5 1 2\nPAIR 0 {} {}\nPAIR 2 {} {}\nCLOSED\n",
+            bits(1.),bits(2.),bits(5.),bits(6.)));
+    }
+    #[test] fn owned_future_protocol_stale_generation_refuses(){
+        let g=format!("{} {} 1 2","03".repeat(32),"09".repeat(32));
+        let stale=format!("{} {} 0 2","03".repeat(32),"09".repeat(32));
+        let row=|tag:&str,x:&[f64]|format!("{} {}\n",tag,x.iter().map(|&v|bits(v)).collect::<Vec<_>>().join(" "));
+        let input=format!("ISSUE_OWNED {g} 8\n{}{}FUTURE_OWNED {stale} 4 0\n",row("X",&[1.;8]),row("W",&[1.;8]));
+        let mut out=vec![];
+        assert!(run(&mut input.as_bytes(),&mut out).is_err());
+        assert_eq!(String::from_utf8(out).unwrap(),"READY SL-SPECTRAL-OWNED-V1\n");
+    }
+
 }
