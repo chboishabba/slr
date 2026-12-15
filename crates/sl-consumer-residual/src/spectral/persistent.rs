@@ -389,3 +389,121 @@ mod tests{
         assert_eq!(c.evaluate(&g,1e-8,|p|Ok((packet(&x,p),packet(&w,p)))).unwrap().unwrap().score,10.);
     }
 }
+
+
+/// Least pair-aligned recurrent coordinate support for admitted signed actors.
+/// The mask addresses logical sectors, not individual blocks. Whole conjugate
+/// pairs are the existing storage unit. This is not general linear rank
+/// minimization, an inferred model action, or a statistical MP decision.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct FuturePairCut {
+    pub mandatory_mask:u8,
+    pub retained_mask:u8,
+    pub backward_rounds:u8,
+}
+impl FuturePairCut {
+    /// Forward action restricted to the retained logical pairs. Each tuple
+    /// records (destination sector, source sector, original signed lanes).
+    pub fn restricted_actor(&self,actor:PairActor)->R<Vec<(usize,usize,[u8;2])>>{
+        let mut out=Vec::new();
+        for p in 0..4 {
+            if self.retained_mask&(1<<p)==0 {continue}
+            let q=actor.canonical_sector(p);
+            if self.retained_mask&(1<<q)==0{return Err("actor escapes future cut")}
+            out.push((p,q,[actor.0[2*p],actor.0[2*p+1]]));
+        }
+        Ok(out)
+    }
+}
+impl OwnedSnapshot {
+    /// Read exact owned covector support (both signs, every block), then
+    /// pull demanded pairs back under each original destination-to-source
+    /// actor. A nonzero represented coefficient is mandatory even if its
+    /// energy is small; +/- zero are both the exact real zero.
+    /// Budget refusal never mutates owner or silently drops requirements.
+    pub fn future_pair_cut(&self,current:&Generation,actors:&[PairActor],
+        pair_budget:u8)->R<Option<FuturePairCut>>{
+        if current!=self.generation(){return Err("stale future cut generation")}
+        if pair_budget>4||actors.len()>256{return Err("invalid future cut budget")}
+        let mut mandatory=0u8;
+        for p in 0..4{
+            let q=self.view.canonical_sector(p);
+            if self.w[q].iter().any(|&v|v!=0.0){mandatory|=1<<p;}
+        }
+        let mut retained=mandatory;
+        let mut rounds=0;
+        loop{
+            let mut next=retained;
+            for &actor in actors{
+                for p in 0..4{
+                    if retained&(1<<p)!=0{next|=1<<actor.canonical_sector(p);}
+                }
+            }
+            if next==retained{break}
+            retained=next;rounds+=1;
+        }
+        if retained.count_ones()>u32::from(pair_budget){return Ok(None)}
+        let cut=FuturePairCut{mandatory_mask:mandatory,retained_mask:retained,backward_rounds:rounds};
+        for &actor in actors{cut.restricted_actor(actor)?;}
+        Ok(Some(cut))
+    }
+
+    /// Materialize only acquired logical state pairs from the original owner,
+    /// preserving signs including signed zero. No other coefficient reads.
+    /// Recompute acquisition against the current covector and actors so a
+    /// caller cannot forge a cut or reuse a cut across changed requirements.
+    pub fn open_future_pairs(&self,current:&Generation,actors:&[PairActor],
+        pair_budget:u8)->R<Option<(FuturePairCut,Vec<(usize,Vec<f64>)>)>>{
+        let Some(cut)=self.future_pair_cut(current,actors,pair_budget)? else{return Ok(None)};
+        let mut out=Vec::new();
+        for p in 0..4{
+            if cut.retained_mask&(1<<p)==0{continue}
+            let q=self.view.canonical_sector(p);
+            let a=self.view.0[2*p];let b=self.view.0[2*p+1];
+            let values=self.x[q].chunks_exact(2).flat_map(|v|
+                [PairActor::sign(v[(a&1) as usize],a),
+                 PairActor::sign(v[(b&1) as usize],b)]).collect();
+            out.push((p,values));
+        }
+        Ok(Some((cut,out)))
+    }
+}
+
+#[cfg(test)]
+mod future_pair_tests {
+    use super::*;
+    #[test]
+    fn delayed_requirement_and_budget() {
+        let g=Generation{source:[1;32],chart:[2;32],state:0,covector:0};
+        let owner=OwnedSnapshot::issue(g.clone(),vec![1.,2.,3.,4.,5.,6.,7.,8.],
+            vec![0.,0.,0.,0.,1e-100,0.,0.,-0.]).unwrap();
+        let actor=PairActor::new([12,5,2,3,0,1,6,7]).unwrap();
+        assert!(owner.future_pair_cut(&g,&[actor],1).unwrap().is_none());
+        let (cut,opened)=owner.open_future_pairs(&g,&[actor],2).unwrap().unwrap();
+        assert_eq!((cut.mandatory_mask,cut.retained_mask,cut.backward_rounds),(4,5,1));
+        assert_eq!(opened,vec![(0,vec![1.,2.]),(2,vec![5.,6.])]);
+        assert_eq!(cut.restricted_actor(actor).unwrap(),vec![(0,2,[12,5]),(2,0,[0,1])]);
+        let mut next=g.clone();next.state=1;next.covector=1;
+        let moved=owner.transport(&g,next.clone(),actor).unwrap();
+        assert!(moved.future_pair_cut(&g,&[actor],2).is_err());
+        let (cut,opened)=moved.open_future_pairs(&next,&[actor],2).unwrap().unwrap();
+        assert_eq!(cut.mandatory_mask,1);
+        assert_eq!(opened,vec![(0,vec![-5.,6.]),(2,vec![1.,2.])]);
+    }
+    #[test]
+    fn closure_is_least_by_exhaustive_mask_referee() {
+        let g=Generation{source:[1;32],chart:[2;32],state:0,covector:0};
+        let actions=[PairActor::new([2,3,4,5,0,1,6,7]).unwrap(),
+                     PairActor::new([0,1,2,3,6,7,4,5]).unwrap()];
+        for seed in 0u8..16 {
+            let w=(0..8).map(|i|if seed&(1<<(i/2))!=0{1.}else{0.}).collect();
+            let o=OwnedSnapshot::issue(g.clone(),vec![1.;8],w).unwrap();
+            let cut=o.future_pair_cut(&g,&actions,4).unwrap().unwrap();
+            for m in 0u8..16{
+                let closed=actions.iter().all(|&a|(0..4).all(|p|
+                    m&(1<<p)==0||m&(1<<a.canonical_sector(p))!=0));
+                if closed&&m&seed==seed{assert_eq!(m&cut.retained_mask,cut.retained_mask)}
+            }
+        }
+    }
+}
