@@ -7,7 +7,8 @@
 
 use sensiblaw_formal_proof_bridge::{
     reopen_authenticated_formal_evidence_tx_with_receipt,
-    FormalEvidencePayment, RefereeReceiptLocator,
+    FormalEvidencePayment, RefereeReceiptLocator, RetainedProofPage,
+    discover_retained_proof_tx,
 };
 use sensiblaw_proof_search_loop::{
     factory_cycle::{AttemptKey, Campaign, ContextSlice, EffectResult, FactoryPorts,
@@ -238,6 +239,95 @@ impl GsdQualificationConfig {
         Ok(json!({"schema":"slr.gsd_qualified_candidate.v1","candidate_only":true,
             "dispatch_authorized":false,"formal_premise_authenticated":true,
             "execution_outcome_paid":false,"proposal":normalized}))
+    }
+}
+
+/// Exact bounded catalogue projection for the existing lead/operator. It
+/// carries the original artifact and inverse references, not a new proof ref
+/// or a dispatch credential. A matching digest is only a discovery key.
+pub fn retained_proof_page_json(page:&RetainedProofPage)->Value {
+    let d=&page.current_demand;
+    let donors:Vec<Value>=page.donors.iter().map(|donor|{
+        let old=&donor.original_demand;
+        let e=&donor.evidence;
+        let l=&donor.locator;
+        let delta=&donor.scope_delta;
+        json!({
+            "original_demand_ref":old.demand_ref,"original_consumer_ref":old.consumer_ref,
+            "original_obligation_ref":old.obligation_ref,"original_residual_ref":old.residual_ref,
+            "original_proposition_ref":old.proposition_ref,"original_pnf_revision_ref":old.pnf_revision_ref,
+            "original_da51_address":old.da51_address,"original_source_revisions":old.source_revision_refs,
+            "original_dependent_refs":old.dependent_refs,
+            "evidence_ref":e.evidence_ref,"artifact_ref":e.artifact_ref,"artifact_digest":e.artifact_digest,
+            "producer":e.producer,"checker":e.checker,"checker_revision":e.checker_revision,
+            "source_revision":e.source_revision,"original_evidence_dependencies":e.dependencies,
+            "referee_locator":{"repo":l.repo,"sha":l.sha,"path":l.path,
+                "canonical_thread_id":l.canonical_thread_id},
+            "historical_receipt_authenticated":true,
+            "scope_delta":{"changed_fields":delta.changed_fields,
+                "added_source_revisions":delta.added_source_revisions,
+                "removed_source_revisions":delta.removed_source_revisions,
+                "added_dependent_refs":delta.added_dependent_refs,
+                "removed_dependent_refs":delta.removed_dependent_refs},
+            "fresh_current_consumer_review_required":true
+        })
+    }).collect();
+    json!({"schema":"slr.retained_proof_discovery.v1",
+        "current_demand":{"demand_ref":d.demand_ref,"consumer_ref":d.consumer_ref,
+            "obligation_ref":d.obligation_ref,"residual_ref":d.residual_ref,
+            "proposition_ref":d.proposition_ref,"pnf_revision_ref":d.pnf_revision_ref,
+            "statement_digest":d.statement_digest,"statement_language":d.statement_language,
+            "target_prover":d.target_prover,"result_kind":d.requested_result_kind,
+            "da51_address":d.da51_address,"source_revision_refs":d.source_revision_refs,
+            "dependent_refs":d.dependent_refs},
+        "donors":donors,"examined":page.examined,"refused":page.refused,
+        "next_after":page.next_after,"exact_route_page_only":true,"candidate_only":true,
+        "current_premise_paid":false,"dispatch_authorized":false,
+        "global_search_complete":false,"absence_is_negative_proof":false})
+}
+
+impl GsdQualificationConfig {
+    /// Before acquiring a new procedure/proof, read the retained catalogue on
+    /// the same current campaign snapshot. Do not invoke orientation or any
+    /// external effect. The lead can carry the original artifact to a fresh
+    /// referee; the protected dispatch path still requires its exact receipt.
+    pub fn inspect_reuse(&self,url:&str,state:&Campaign,after:&str)->Result<Value,String>{
+        if self.objective_ref!=state.objective_ref || !matches!(&state.phase,Phase::Ready)
+            || state.frontier.authority!="experimental_candidate_only" {
+            return Err("foreign or non-ready GSD discovery".into());
+        }
+        let mut residuals=state.frontier.residuals.iter().filter(|r|r.residual_ref==self.residual_ref);
+        let residual=residuals.next().ok_or("missing discovery residual")?;
+        if residuals.next().is_some() ||
+            residual.status!=sensiblaw_proof_search_loop::frontier::ResidualStatus::Open {
+            return Err("ambiguous or closed discovery residual".into());
+        }
+        let mut client=Client::connect(url,NoTls).map_err(|_|"discovery DB unavailable")?;
+        let mut tx=client.transaction().map_err(|_|"discovery transaction unavailable")?;
+        tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='90000ms'")
+            .map_err(|_|"discovery transaction setup failed")?;
+        let (sequence,bytes)=load_factory_campaign_tx(&mut tx,&state.objective_ref)
+            .map_err(|_|"current campaign unavailable")?.ok_or("missing campaign")?;
+        if decode(&state.objective_ref,sequence,&bytes)?!=*state{
+            return Err("campaign advanced; discovery must reopen".into());
+        }
+        let page=discover_retained_proof_tx(&mut tx,&self.demand_ref,after,32)
+            .map_err(|_|"retained proof discovery unavailable")?;
+        let d=&page.current_demand;
+        if d.consumer_ref!=state.frontier.consumer_ref || d.obligation_ref!=self.obligation_ref
+            || d.residual_ref!=residual.residual_ref ||
+            d.proposition_ref.as_deref()!=Some(residual.proposition_ref.as_str())
+            || d.statement_digest!=self.statement_digest {
+            return Err("retained discovery current consumer mismatch".into());
+        }
+        let mut out=retained_proof_page_json(&page);
+        out["objective_ref"]=json!(state.objective_ref);
+        out["frontier_ref"]=json!(state.frontier.frontier_ref);
+        out["policy_ref"]=json!(state.policy_ref);
+        out["project_revision_ref"]=json!(self.project_revision_ref);
+        out["context_ref"]=json!(self.context_ref);
+        tx.commit().map_err(|_|"discovery snapshot commit failed")?;
+        Ok(out)
     }
 }
 

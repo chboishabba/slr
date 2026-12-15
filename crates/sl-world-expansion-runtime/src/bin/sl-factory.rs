@@ -26,7 +26,16 @@ fn main(){
 }
 fn execute()->Result<(),String>{
     let a:Vec<String>=env::args().skip(1).collect();
-    let mode=a.first().map(String::as_str).ok_or("usage: sl-factory install-schema | init OBJECTIVE | status OBJECTIVE | inspect-native-context | run|run-poll|run-gsd OBJECTIVE STEPS | inspect-gsd-binding|inspect-gsd-qualified OBJECTIVE")?;
+    let mode=a.first().map(String::as_str).ok_or("usage: sl-factory install-schema | init OBJECTIVE | status OBJECTIVE | inspect-native-context | run|run-poll|run-gsd OBJECTIVE STEPS | inspect-gsd-binding|inspect-gsd-qualified OBJECTIVE | inspect-gsd-reuse OBJECTIVE [AFTER] | inspect-retained-proof DEMAND [AFTER]")?;
+    if mode=="inspect-retained-proof" {
+        if !(2..=3).contains(&a.len()){return Err("inspect-retained-proof DEMAND [AFTER]".into());}
+        let config=load_database_config(None).map_err(|_|"PG configuration unavailable")?;
+        let page=sensiblaw_formal_proof_bridge::discover_retained_proof(
+            config.database_url(),&a[1],a.get(2).map(String::as_str).unwrap_or(""),32)
+            .map_err(|_|"retained proof discovery unavailable")?;
+        println!("{}",sensiblaw_world_expansion_runtime::gsd_qualification::retained_proof_page_json(&page));
+        return Ok(());
+    }
     if mode=="inspect-native-context" {
         if a.len()!=1{return Err("inspect-native-context takes no actor arguments".into());}
         let path=env::var("SLR_FACTORY_CONTEXT_CONFIG").map_err(|_|"protected native context config required")?;
@@ -44,11 +53,12 @@ fn execute()->Result<(),String>{
         store.ensure_factory_journal_schema().map_err(|_|"schema installation failed")?;
         println!("{{\"schema_installed\":true}}");return Ok(());
     }
-    if !matches!(mode,"init"|"status"|"run"|"run-poll"|"run-gsd"|"inspect-gsd-binding"|"inspect-gsd-qualified") ||
-        a.len()!=if matches!(mode,"run"|"run-poll"|"run-gsd"){3}else{2} {return Err("invalid factory command".into());}
+    if !matches!(mode,"init"|"status"|"run"|"run-poll"|"run-gsd"|"inspect-gsd-binding"|"inspect-gsd-qualified"|"inspect-gsd-reuse") ||
+        if mode=="inspect-gsd-reuse" {!(2..=3).contains(&a.len())}
+        else {a.len()!=if matches!(mode,"run"|"run-poll"|"run-gsd"){3}else{2}} {return Err("invalid factory command".into());}
     let objective=&a[1];
     if objective.trim().is_empty(){return Err("empty objective".into());}
-    if !matches!(mode,"status"|"inspect-gsd-binding"|"inspect-gsd-qualified") && !allow_effects(){return Err("explicit local factory opt-in required".into());}
+    if !matches!(mode,"status"|"inspect-gsd-binding"|"inspect-gsd-qualified"|"inspect-gsd-reuse") && !allow_effects(){return Err("explicit local factory opt-in required".into());}
     let config=load_database_config(None).map_err(|_|"PG configuration unavailable")?;
     let store=WorldStore::connect(&config).map_err(|_|"PG connection unavailable")?;
     let mut journal=PgFactoryJournal::new(store,objective.clone());
@@ -65,6 +75,12 @@ fn execute()->Result<(),String>{
             let state=journal.load().map_err(|_|"campaign unavailable")?;
             println!("{}",json!({"schema":"slr.factory_status.v1","candidate_only":true,
                 "dispatch_authorized":false,"campaign":state}));
+        },
+        "inspect-gsd-reuse"=>{
+            let cfg=gsd_config()?;
+            let state=journal.load().map_err(|_|"campaign unavailable")?;
+            println!("{}",cfg.inspect_reuse(config.database_url(),&state,
+                a.get(2).map(String::as_str).unwrap_or(""))?);
         },
         "inspect-gsd-binding"|"inspect-gsd-qualified"=>{
             let cfg=gsd_config()?;

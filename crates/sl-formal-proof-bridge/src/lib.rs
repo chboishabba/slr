@@ -8,6 +8,7 @@
 
 use postgres::{Client, NoTls, Transaction};
 use thiserror::Error;
+use std::collections::BTreeSet;
 
 pub const FORMAL_PROOF_BRIDGE_SQL: &str = r#"
 CREATE SCHEMA IF NOT EXISTS formal_bridge;
@@ -73,6 +74,11 @@ CREATE TABLE IF NOT EXISTS formal_bridge.payment (
   applicability_promoted BOOLEAN NOT NULL CHECK (NOT applicability_promoted),
   claim_truth_promoted BOOLEAN NOT NULL CHECK (NOT claim_truth_promoted)
 );
+-- Existing persistent rows are the retained-work catalogue, not a new store.
+CREATE INDEX IF NOT EXISTS formal_demand_statement_lookup_idx
+  ON formal_bridge.demand(statement_digest,statement_language,target_prover,requested_result_kind);
+CREATE INDEX IF NOT EXISTS formal_evidence_demand_lookup_idx
+  ON formal_bridge.evidence(demand_ref,evidence_ref);
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,6 +208,8 @@ pub enum FormalProofBridgeError {
     MissingPnfRevision,
     #[error("persisted row conflicts with immutable coordinates")]
     ExistingRowConflict,
+    #[error("retained proof discovery limit must be 1..=64")]
+    InvalidDiscoveryLimit,
     #[error("postgres error: {0}")]
     Postgres(String),
 }
@@ -692,6 +700,162 @@ fn persist_formal_evidence_inner(database_url: &str, evidence: &FormalEvidenceRe
     Ok(payment)
 }
 
+/// A historical independently authenticated artifact is not a payment of the
+/// current demand. All scope differences remain visible to the next referee.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetainedProofScopeDelta {
+    pub changed_fields: Vec<&'static str>,
+    pub added_source_revisions: Vec<String>,
+    pub removed_source_revisions: Vec<String>,
+    pub added_dependent_refs: Vec<String>,
+    pub removed_dependent_refs: Vec<String>,
+}
+
+fn set_delta(old: &[String], new: &[String]) -> (Vec<String>, Vec<String>) {
+    let a: BTreeSet<_> = old.iter().cloned().collect();
+    let b: BTreeSet<_> = new.iter().cloned().collect();
+    (b.difference(&a).cloned().collect(), a.difference(&b).cloned().collect())
+}
+
+/// Exact coordinates, not fuzzy semantic equivalence. Ordered-array changes
+/// are reported even if their set differences are empty. The evidence's own
+/// dependency list is retained separately, not silently equated with either
+/// demand's dependent refs (inverse consumers).
+pub fn retained_proof_scope_delta(old: &FormalProofDemand, new: &FormalProofDemand)
+    -> RetainedProofScopeDelta {
+    let mut changed_fields = Vec::new();
+    macro_rules! changed {
+        ($($f:ident),+ $(,)?) => { $(if old.$f != new.$f {
+            changed_fields.push(stringify!($f));
+        })+ };
+    }
+    changed!(demand_ref, obligation_ref, consumer_ref, pnf_revision_ref,
+        residual_ref, proposition_ref, statement_digest, statement_language,
+        target_prover, da51_address, source_revision_refs, requested_result_kind,
+        dependent_refs, candidate_only, creates_semantic_authority,
+        creates_legal_authority, applicability_promoted, claim_truth_promoted);
+    let (added_source_revisions, removed_source_revisions) =
+        set_delta(&old.source_revision_refs, &new.source_revision_refs);
+    let (added_dependent_refs, removed_dependent_refs) =
+        set_delta(&old.dependent_refs, &new.dependent_refs);
+    RetainedProofScopeDelta { changed_fields, added_source_revisions,
+        removed_source_revisions, added_dependent_refs, removed_dependent_refs }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetainedProofDonor {
+    pub original_demand: FormalProofDemand,
+    pub evidence: FormalEvidenceReceiptInput,
+    pub locator: RefereeReceiptLocator,
+    pub scope_delta: RetainedProofScopeDelta,
+}
+
+/// The page counts *examined* catalogue rows, including refusals. A cursor
+/// advances across refused rows too. No match is not a negative proof.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetainedProofPage {
+    pub current_demand: FormalProofDemand,
+    pub donors: Vec<RetainedProofDonor>,
+    pub examined: usize,
+    pub refused: Vec<String>,
+    pub next_after: Option<String>,
+}
+
+fn same_statement_route(old: &FormalProofDemand, new: &FormalProofDemand) -> bool {
+    old.statement_digest == new.statement_digest &&
+        old.statement_language == new.statement_language &&
+        old.target_prover == new.target_prover &&
+        old.requested_result_kind == new.requested_result_kind
+}
+
+/// Read the original persistent bridge, not a new catalogue or an authority
+/// cache. Only the requested current demand needs to be open. An old proof
+/// whose original obligation is closed can still be a useful donor. Its exact
+/// historical independent receipt must *currently* exist and authenticate its
+/// original immutable coordinates; no old receipt pays a different demand.
+/// Bounded keyset discovery is explicitly incomplete outside the exact
+/// statement/language/prover/result route or beyond the returned cursor.
+pub fn discover_retained_proof_tx(
+    tx: &mut Transaction<'_>, current_demand_ref: &str, after: &str, limit: usize,
+) -> Result<RetainedProofPage, FormalProofBridgeError> {
+    require_non_empty("current_demand_ref", current_demand_ref)?;
+    if !(1..=64).contains(&limit) {
+        return Err(FormalProofBridgeError::InvalidDiscoveryLimit);
+    }
+    let isolation: String = tx.query_one("SHOW transaction_isolation", &[])?.get(0);
+    let read_only: String = tx.query_one("SHOW transaction_read_only", &[])?.get(0);
+    if isolation != "serializable" || read_only != "on" {
+        return Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt);
+    }
+    require_read_only_referee_store(tx)?;
+    let current = load_demand_tx(tx, current_demand_ref)?;
+    current.validate()?;
+    require_existing_inputs(tx, &current)?;
+    let count = (limit + 1) as i64;
+    let rows = tx.query(
+        "SELECT e.evidence_ref FROM formal_bridge.demand d
+           JOIN formal_bridge.evidence e ON e.demand_ref=d.demand_ref
+           JOIN formal_bridge.payment p ON p.evidence_ref=e.evidence_ref
+         WHERE d.statement_digest=$1 AND d.statement_language=$2
+           AND d.target_prover=$3 AND d.requested_result_kind=$4
+           AND e.evidence_ref COLLATE \"C\">$5::text COLLATE \"C\"
+         ORDER BY e.evidence_ref COLLATE \"C\" LIMIT $6",
+        &[&current.statement_digest,&current.statement_language,&current.target_prover,
+          &current.requested_result_kind,&after,&count])?;
+    let next_after = if rows.len()>limit {
+        Some(rows[limit-1].get::<_,String>(0))
+    } else { None };
+    let mut donors = Vec::new();
+    let mut refused = Vec::new();
+    let examined = rows.len().min(limit);
+    for row in rows.into_iter().take(limit) {
+        let evidence_ref: String = row.get(0);
+        let evidence = load_evidence_tx(tx, &evidence_ref)?;
+        let old = load_demand_tx(tx, &evidence.demand_ref)?;
+        let payment = load_payment_tx(tx, &evidence_ref)?;
+        let valid = validate_formal_evidence_payment(&old, &evidence)
+            .is_ok_and(|expected| payment_replay_matches(&payment,&expected));
+        if !valid || !same_statement_route(&old,&current) {
+            refused.push(evidence_ref);
+            continue;
+        }
+        // Untrusted locator discovery only; authenticate below using the
+        // existing complete premise predicate, never JSON similarity alone.
+        let locators = tx.query(
+            "SELECT repo,sha,path,canonical_thread_id FROM formal.referee_receipt
+             WHERE receipt_json #>> '{slr_premise_binding,evidence_ref}'=$1
+             LIMIT 2", &[&evidence_ref])?;
+        if locators.len()!=1 {
+            refused.push(evidence_ref);
+            continue;
+        }
+        let row=&locators[0];
+        let locator=RefereeReceiptLocator { repo:row.get(0),sha:row.get(1),
+            path:row.get(2),canonical_thread_id:row.get(3) };
+        match read_authenticated_referee_receipt(tx,&locator,&old,&evidence) {
+            Ok(_) => donors.push(RetainedProofDonor {
+                scope_delta:retained_proof_scope_delta(&old,&current),
+                original_demand:old,evidence,locator,
+            }),
+            Err(FormalProofBridgeError::UnauthenticatedRefereeReceipt |
+                FormalProofBridgeError::Da51Mismatch) => refused.push(evidence_ref),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(RetainedProofPage { current_demand:current, donors, examined, refused, next_after })
+}
+
+pub fn discover_retained_proof(
+    database_url: &str, current_demand_ref: &str, after: &str, limit: usize,
+) -> Result<RetainedProofPage, FormalProofBridgeError> {
+    let mut client = Client::connect(database_url, NoTls)?;
+    let mut tx = client.transaction()?;
+    tx.batch_execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='90000ms'")?;
+    let page=discover_retained_proof_tx(&mut tx,current_demand_ref,after,limit)?;
+    tx.commit()?;
+    Ok(page)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,6 +888,45 @@ mod tests {
         foreign = valid.clone();
         foreign.canonical_thread_id.clear();
         assert!(foreign.validate().is_err());
+    }
+
+    #[test]
+    fn retained_catalogue_scope_is_not_current_payment() {
+        let old=demand();
+        assert!(retained_proof_scope_delta(&old,&old).changed_fields.is_empty());
+        let mut new=old.clone();
+        new.demand_ref="new-demand".into();
+        new.consumer_ref="new-consumer".into();
+        new.obligation_ref="new-obligation".into();
+        new.source_revision_refs=vec!["source:2".into()];
+        new.dependent_refs=vec!["dependent:2".into()];
+        let delta=retained_proof_scope_delta(&old,&new);
+        assert_eq!(delta.changed_fields,vec!["demand_ref","obligation_ref","consumer_ref",
+            "source_revision_refs","dependent_refs"]);
+        assert_eq!(delta.added_source_revisions,vec!["source:2"]);
+        assert_eq!(delta.removed_source_revisions,vec!["source:1"]);
+        assert_eq!(delta.added_dependent_refs,vec!["dependent:2"]);
+        assert_eq!(delta.removed_dependent_refs,vec!["dependent:1"]);
+        assert!(same_statement_route(&old,&new));
+        assert!(validate_formal_evidence_payment(&new,&evidence()).is_err());
+        for i in 0..4 {
+            let mut other=new.clone();
+            match i {
+                0=>other.statement_digest="foreign".into(),
+                1=>other.statement_language="agda".into(),
+                2=>other.target_prover="other".into(),
+                _=>other.requested_result_kind="other".into(),
+            }
+            assert!(!same_statement_route(&old,&other));
+        }
+        let mut a=old.clone();
+        a.source_revision_refs.push("source:2".into());
+        let mut b=a.clone();
+        b.source_revision_refs.reverse();
+        let delta=retained_proof_scope_delta(&a,&b);
+        assert_eq!(delta.changed_fields,vec!["source_revision_refs"]);
+        assert!(delta.added_source_revisions.is_empty());
+        assert!(delta.removed_source_revisions.is_empty());
     }
 
     #[test]
