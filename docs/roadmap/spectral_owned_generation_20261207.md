@@ -47,3 +47,7 @@ opt-in. Remaining: actual learned transition authority (not caller assertion),
 general matrix and nonlinear consumer requirements, resident trajectory-credit
 update and donor-absent physical acceptance. Preserve original classical
 observability/adjoint, Balestriero/LeCun and Kornienko attribution.
+
+### Actual observed target acquisition
+
+The existing [SharedIncidence](../../crates/sl-core/src/shared_incidence.rs) acquires the minimum grouped observed target panel by exact original pair-difference masks and Boolean subset closure. The [native numeric-PNF CLI](../../crates/sl-cli/src/numeric_pnf_native_cli.rs) future-support-panel accepts a pinned original prepared train stream, fit prefix <=4096, horizon, group budget and mandatory mask. It retains the full five-trit support axis including presence/authentication and conflicting evidence, requires an authenticated varying axis, and never fits on heldout. CORE rechecks full original target fibres; any new collision refuses the old objective. Selection on observed finite rows is not universal sufficient cognition, independent source alignment, full loss equivalence, or general learned latent encoder. Source native tests written; independent local literal partition comparison passed 200 cases. No compilation or native execution.
