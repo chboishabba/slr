@@ -270,7 +270,7 @@ fn historical_procedure(raw:&Value)->Option<Value>{
         proposal.candidate.move_.provider_operation_ref!=format!("gsd:{}",companion.name()) ||
         !proposal.candidate.move_.admissible ||
         proposal.candidate.target_residual_refs.as_slice()!=[b["residual_ref"].as_str()?.to_owned()] ||
-        proposal.scope_ref!=b["proposal"]["scope_ref"].as_str()? ||
+        !nonempty(&proposal.scope_ref) ||
         proposal.context.context_ref!=b["context_ref"].as_str()? ||
         !has_ref(&proposal.context.source_refs,revision) ||
         !has_ref(&proposal.context.source_refs,ORIGINAL_REVISION) ||
@@ -374,7 +374,13 @@ impl GsdQualificationConfig {
         // Reading the local original/procedure bytes is not an observation
         // authority. This comparison only identifies a matching artifact
         // candidate for the independent current-consumer reviewer.
-        let input=self.candidate(state)?;
+        let (input,comparison_status)=match self.candidate(state) {
+            Ok(Some(i))=>(Some(i),"configured_unique_candidate"),
+            Ok(None)=>(None,"configured_route_not_unique"),
+            // Cold discovery must work before a procedure has been acquired.
+            // Failure to read local bytes is not absence of retained knowledge.
+            Err(_)=>(None,"configured_candidate_unavailable"),
+        };
         if let Some(rows)=out["donors"].as_array_mut(){
             for donor in rows {
                 let same=input.as_ref().is_some_and(|i|
@@ -385,6 +391,8 @@ impl GsdQualificationConfig {
             }
         }
         out["current_route_unique_candidate"]=json!(input.is_some());
+        out["current_procedure_comparison_status"]=json!(comparison_status);
+        out["configured_observations_independently_authenticated"]=json!(false);
         out["objective_ref"]=json!(state.objective_ref);
         out["frontier_ref"]=json!(state.frontier.frontier_ref);
         out["policy_ref"]=json!(state.policy_ref);
@@ -477,6 +485,64 @@ impl<P:FactoryPorts> FactoryPorts for GsdQualifiedPorts<P>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    // Synthetic ABI control only, never a real referee or a kernel receipt.
+    fn historical_fixture()->Value {
+        use sensiblaw_proof_search_loop::factory_cycle::WorkKind;
+        use sensiblaw_proof_search_loop::frontier::FrontierCandidateMove;
+        use sensiblaw_proof_search_scheduler::{CandidateMove,ExecutionStrategy};
+        let artifact=format!("sha256:{}","a".repeat(64));
+        let proposal=WorkProposal {
+            lead_contract:None,
+            candidate:FrontierCandidateMove {
+                target_residual_refs:vec!["r".into()],
+                move_:CandidateMove{move_ref:"move".into(),strategy:ExecutionStrategy::LocalFixture,
+                    source_ref:Some("proc-rev".into()),provider_operation_ref:"gsd:repo-auditor".into(),
+                    cost:Default::default(),value:Default::default(),admissible:true,
+                    calibration_ref:"cal".into()},
+                expected_whole_frontier_reduction:1,shared_dependency_gain:0,
+            },
+            context:ContextSlice{context_ref:"ctx".into(),
+                source_refs:vec!["project".into(),"proc-rev".into(),ORIGINAL_REVISION.into()],
+                proof_refs:vec!["e".into()],retained_residual_refs:vec!["r".into()],reopening_refs:vec![]},
+            kind:WorkKind::Look,actor_ref:"actor".into(),executor_ref:"executor".into(),
+            scope_ref:"scope".into(),input_artifact_ref:artifact.clone(),acceptance_ref:"accept".into(),
+        };
+        json!({"slr_premise_binding":{"demand_ref":"d","obligation_ref":"o","consumer_ref":"c",
+            "residual_ref":"r","proposition_ref":"p","evidence_ref":"e","statement_digest":"s"},
+            "slr_gsd_skill_binding":{"schema":BINDING_SCHEMA,"formal_demand_ref":"d",
+                "obligation_ref":"o","consumer_ref":"c","residual_ref":"r","proposition_ref":"p",
+                "evidence_ref":"e","statement_digest":"s","orchestrator_revision":ORIGINAL_REVISION,
+                "orchestrator_path":ORIGINAL_PATH,"orchestrator_sha256":ORIGINAL_SHA256,
+                "observations":[false,false,true,false,null,false,false],"companion":"repo-auditor",
+                "procedure_revision_ref":"proc-rev","procedure_artifact_ref":artifact,
+                "context_ref":"ctx","project_revision_ref":"project","policy_ref":"policy",
+                "proposal":proposal}})
+    }
+    #[test]
+    fn historical_procedure_preserves_original_bytes_identity_and_refuses_corruption(){
+        let original=historical_fixture();
+        let retained=historical_procedure(&original).expect("valid synthetic historical binding");
+        assert_eq!(retained["companion"],"repo-auditor");
+        assert_eq!(retained["current_applicability_paid"],false);
+        assert_eq!(retained["execution_outcome_paid"],false);
+        for (key,value) in [
+            ("companion",json!("bug-hunter")),
+            ("orchestrator_sha256",json!("foreign")),
+            ("procedure_artifact_ref",json!(format!("sha256:{}","b".repeat(64)))),
+            ("procedure_revision_ref",json!("foreign")),
+            ("observations",json!([false,false,true,false,null,true,false])),
+            ("context_ref",json!("foreign")),
+            ("project_revision_ref",json!("foreign")),
+            ("consumer_ref",json!("foreign")),
+        ] {
+            let mut changed=original.clone();
+            changed["slr_gsd_skill_binding"][key]=value;
+            assert!(historical_procedure(&changed).is_none());
+        }
+        let mut changed=original.clone();
+        changed["slr_gsd_skill_binding"]["proposal"]["context"]["proof_refs"]=json!(["foreign"]);
+        assert!(historical_procedure(&changed).is_none());
+    }
     #[test]
     fn historical_procedure_never_invented_from_premise_only(){
         assert!(historical_procedure(&json!({"slr_premise_binding":{"evidence_ref":"e"}})).is_none());
