@@ -912,6 +912,55 @@ pub(crate) fn validate_checked_product(raw:&Value,candidate:&Value,checked:&str,
     Ok(json!({"checked_product_sha256":checked,"candidate_product_sha256":candidate_sha,
         "application":app,"product":product}))
 }
+/// The original work-local preparation receiver, shared by first application
+/// admission and fresh guarded-licence revalidation. No historical wake is
+/// allowed to stand in for a current preparation readset.
+fn observe_registered_product_guard_tx(tx:&mut Transaction<'_>,c:&str,g:&str,work:&str,
+    nomination:&Value,d:&sensiblaw_formal_proof_bridge::FormalProofDemand,guard:&ProductGuard<'_>)
+    ->Result<String,String>{
+    if nomination["operation_ref"]!=guard.op{return Err("foreign guarded preparation operation".into());}
+    let snapshot=crate::indexed_jmd_checkpoint::read_indexed_jmd_preparation_snapshot_tx(
+        tx,c,g,guard.op,guard.q,guard.rev,guard.head,&[work.to_owned()])?;
+    let coords=&guard.candidate["coordinates"];
+    if coords["golden_head"]!=guard.head||coords["statement_digest"]!=d.statement_digest
+        ||coords["source_revision_ref"]!=format!("wikidata:{}:oldid:{}",guard.q,guard.rev)
+        ||coords["input_sha256"]!=format!("{:x}",Sha256::digest(&snapshot.raw)){
+        return Err("candidate does not bind the reopened original source and demand".into());
+    }
+    snapshot.work_readset_sha256(work)
+}
+
+/// Revalidate the actual selected preparation and checked product before any
+/// numeric licence revalidation. The input is the original compact candidate
+/// metadata, not compiled bytes; the independent row must still be current.
+pub(crate) fn validate_registered_jmd_licence_preparation_tx(
+    tx:&mut Transaction<'_>,c:&str,prep:&Value,app:&Value,raw:&Value,
+    locator:&sensiblaw_formal_proof_bridge::RefereeReceiptLocator,evidence:&str,
+)->Result<(),String>{
+    if prep["schema"]!="slr.registered-jmd-preparation-guard.v1"||prep["consumer_ref"]!=c
+        ||prep["work_ref"]!=app["work_ref"]||prep["preparation_readset_sha256"]!=app["preparation_readset_sha256"]
+        ||prep["golden_head"]!=locator.sha||raw["slr_jmd_application_binding"]!=*app
+        ||raw["slr_premise_binding"]["evidence_ref"]!=evidence{
+        return Err("foreign guarded licence application".into());
+    }
+    let g=field(prep,"campaign_ref")?;let work=field(app,"work_ref")?;
+    let expected=field(app,"preparation_readset_sha256")?;
+    let checked=field(app,"checked_product_sha256")?;
+    let candidate=&prep["candidate_product"];
+    let guard=ProductGuard{op:field(prep,"operation_ref")?,q:field(prep,"qid")?,
+        rev:prep["revision"].as_u64().ok_or("missing guarded revision")?,
+        head:field(prep,"golden_head")?,expected,candidate,checked:Some(checked)};
+    let n=reopen_sealed_registered_work_on_tx(tx,c,g,work)?;
+    let d=sensiblaw_formal_proof_bridge::load_open_demand_tx(tx,field(&n,"demand_ref")?).map_err(|e|e.to_string())?;
+    if d.consumer_ref!=c||d.target_prover!="jmd"||d.statement_language!="jmd-recorded-premise-v1"
+        ||app["demand_ref"]!=d.demand_ref||observe_registered_product_guard_tx(tx,c,g,work,&n,&d,&guard)?!=expected{
+        return Err("held_changed_guarded_licence_preparation".into());
+    }
+    validate_checked_product(raw,candidate,checked,work,expected,&d.demand_ref,&d.statement_digest,
+        field(&raw["slr_premise_binding"],"artifact_digest")?)?;
+    Ok(())
+}
+
 fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&str,work_ref:&str,
     guard:Option<ProductGuard<'_>>,read_only:bool)->Result<Value,String>{
     if [c,g,work_ref].iter().any(|s|s.trim().is_empty()){return Err("missing JMD referee work scope".into());}
@@ -923,17 +972,8 @@ fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&s
     if d.target_prover!="jmd"||d.consumer_ref!=c{return Err("foreign JMD referee demand".into());}
     let candidate_sha=guard.as_ref().map(|g|hash(g.candidate)).transpose()?;
     if let Some(guard)=guard.as_ref(){
-        let ProductGuard{op,q,rev,head,expected,candidate,..}=*guard;
-        if n["operation_ref"]!=op{return Err("foreign guarded preparation operation".into());}
-        let snapshot=crate::indexed_jmd_checkpoint::read_indexed_jmd_preparation_snapshot_tx(
-            &mut tx,c,g,op,q,rev,head,&[work_ref.to_owned()])?;
-        let coords=&candidate["coordinates"];
-        if coords["golden_head"]!=head||coords["statement_digest"]!=d.statement_digest
-            ||coords["source_revision_ref"]!=format!("wikidata:{q}:oldid:{rev}")
-            ||coords["input_sha256"]!=format!("{:x}",Sha256::digest(&snapshot.raw)){
-            return Err("candidate does not bind the reopened original source and demand".into());
-        }
-        let observed=snapshot.work_readset_sha256(work_ref)?;
+        let expected=guard.expected;
+        let observed=observe_registered_product_guard_tx(&mut tx,c,g,work_ref,&n,&d,guard)?;
         if observed!=expected{
             tx.rollback().map_err(pg)?;
             return Ok(json!({"status":"held_changed_preparation","work_ref":work_ref,
@@ -961,8 +1001,13 @@ fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&s
         return Ok(json!({"status":"held_missing_independent_referee","work_ref":work_ref,"proof_payment_created":false}));
     };
     let checked_binding=if let Some(g)=guard.as_ref(){
-        Some(validate_checked_product(&serde_json::from_str(&raw).map_err(|e|e.to_string())?,
-            g.candidate,checked.ok_or("missing authenticated checked digest")?,work_ref,g.expected,&d.demand_ref,&d.statement_digest,&evidence.artifact_digest)?)
+        let mut binding=validate_checked_product(&serde_json::from_str(&raw).map_err(|e|e.to_string())?,
+            g.candidate,checked.ok_or("missing authenticated checked digest")?,work_ref,g.expected,&d.demand_ref,&d.statement_digest,&evidence.artifact_digest)?;
+        binding["registered_preparation"]=json!({"schema":"slr.registered-jmd-preparation-guard.v1",
+            "consumer_ref":c,"campaign_ref":n["campaign_ref"],"operation_ref":g.op,"work_ref":work_ref,
+            "qid":g.q,"revision":g.rev,"golden_head":g.head,"preparation_readset_sha256":g.expected,
+            "candidate_product":g.candidate});
+        Some(binding)
     }else{None};
     if read_only{
         let binding=checked_binding.ok_or("read-only checked application requires product binding")?;

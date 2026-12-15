@@ -857,11 +857,16 @@ fn record_guarded_query_licence_tx(tx:&mut Transaction<'_>,wake:&Value,outcome:&
         return Ok(json!({"status":"held_original_domain_binding","expected_transport_binding":transport,
             "independent_transport_authenticated":true,"durable_admission_paid":false}));
     }
-    let binding=json!({"schema":"slr.guarded-native-query-licence.v1",
+    let mut binding=json!({"schema":"slr.guarded-native-query-licence.v1",
         "wake_ref":wake["wake_ref"],"consumer_ref":wake["consumer_ref"],"residual_ref":wake["residual_ref"],
         "proposition_ref":wake["proposition_ref"],"evidence_ref":wake["evidence_ref"],
         "referee_locator":wake["referee_locator"],"numeric_binding":outcome["probe"]["binding"],
         "transport_binding":transport});
+    if let Some(app)=wake.get("checked_product_application"){
+        let prep=wake.get("registered_jmd_preparation").ok_or("missing modern licence preparation")?;
+        binding["checked_product_application"]=app.clone();
+        binding["registered_jmd_preparation"]=prep.clone();
+    }
     let licence=format!("sha256:{}",crate::numeric_pnf_identity_audit::recorded_factor_cache_digest(&binding).map_err(|e|e.to_string())?);
     let consumer=field(wake,"consumer_ref")?;
     let scope=field(&transport,"scope_ref")?;
@@ -920,8 +925,15 @@ pub fn revalidate_recursive_query_licence(config:&DatabaseConfig,consumer:&str,l
             let locator=crate::RefereeReceiptLocator{repo:field(loc,"repo")?.into(),sha:field(loc,"sha")?.into(),
                 path:field(loc,"path")?.into(),canonical_thread_id:field(loc,"canonical_thread_id")?.into()};
             let evidence=field(&binding,"evidence_ref")?;
-            let wake=authenticated_consumer_formal_payment_tx(&mut local,consumer,
-                field(&binding,"residual_ref")?,field(&binding,"proposition_ref")?,evidence,&locator)?;
+            let selector=binding.get("checked_product_application").map(selected_application_coordinates).transpose()?;
+            let (wake,raw)=authenticated_consumer_formal_payment_selected_tx(&mut local,consumer,
+                field(&binding,"residual_ref")?,field(&binding,"proposition_ref")?,evidence,&locator,selector)?;
+            let referee:Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
+            if selector.is_some(){
+                crate::source_report_registered_work::validate_registered_jmd_licence_preparation_tx(
+                    &mut local,consumer,&binding["registered_jmd_preparation"],
+                    &binding["checked_product_application"],&referee,&locator,evidence)?;
+            }
             let numeric=&binding["numeric_binding"];
             let (run,doc,sha,id,query,horizon)=numeric_probe_coordinates(numeric,&wake)?;
             crate::generic_source_content_store::check_scoped_source_selection_tx(&mut local,consumer,&query,
@@ -930,14 +942,11 @@ pub fn revalidate_recursive_query_licence(config:&DatabaseConfig,consumer:&str,l
                 &mut local,&run,&doc,&sha,id,consumer,&query,"",Some(checker)).map_err(|e|e.to_string())?;
             let transport=crate::numeric_pnf_identity_audit::native_identity_transport_binding_tx(&mut local,&delta)
                 .map_err(|e|e.to_string())?;
-            let raw=sensiblaw_formal_proof_bridge::read_source_bound_referee_receipt(&mut local,&locator)
-                .map_err(|e|e.to_string())?;
-            let referee:Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
             if transport!=binding["transport_binding"]||referee.get("slr_identity_transport_binding")!=Some(&transport){
                 return Err("independent transport no longer current".into());
             }
-            let probe=crate::numeric_pnf_identity_audit::probe_authenticated_native_query_admission_tx(
-                &mut local,&run,&doc,&sha,id,consumer,&query,horizon,evidence,&locator).map_err(|e|e.to_string())?;
+            let probe=crate::numeric_pnf_identity_audit::probe_authenticated_native_query_admission_selected_tx(
+                &mut local,&run,&doc,&sha,id,consumer,&query,horizon,evidence,&locator,selector).map_err(|e|e.to_string())?;
             if probe["binding"]!=*numeric||probe["original_sql_stop_observed"]!=true||
                 probe["original_sql_withdrawal_observed"]!=true{return Err("original domain licence no longer current".into());}
             Ok(())
@@ -1023,6 +1032,12 @@ pub(crate) fn record_recursive_formal_wake_context_on_tx(tx:&mut Transaction<'_>
         checker,nomination,selection,None)
 }
 
+fn selected_application_coordinates(app:&Value)->Result<(&str,&str,&str,&str),String>{
+    if app["schema"]!="slr.jmd-checked-application.v1"{return Err("invalid checked application schema".into());}
+    Ok((field(app,"checked_product_sha256")?,field(app,"candidate_product_sha256")?,
+        field(app,"work_ref")?,field(app,"preparation_readset_sha256")?))
+}
+
 /// A checked-product application is a compact causal coordinate in the
 /// existing wake owner. The independent receipt remains the product store.
 pub(crate) fn record_recursive_formal_wake_product_on_tx(tx:&mut Transaction<'_>,consumer:&str,
@@ -1035,8 +1050,7 @@ pub(crate) fn record_recursive_formal_wake_product_on_tx(tx:&mut Transaction<'_>
             binding["candidate_product_sha256"]!=app["candidate_product_sha256"] {
             return Err("foreign checked product application coordinates".into());
         }
-        Ok((field(app,"checked_product_sha256")?,field(app,"candidate_product_sha256")?,
-            field(app,"work_ref")?,field(app,"preparation_readset_sha256")?))
+        selected_application_coordinates(app)
     }).transpose()?;
     let (mut wake,raw)=authenticated_consumer_formal_payment_selected_tx(
         tx,consumer,residual,proposition,evidence,locator,selector)?;
@@ -1064,6 +1078,12 @@ pub(crate) fn record_recursive_formal_wake_product_on_tx(tx:&mut Transaction<'_>
         }
         // Do not duplicate the proof artifact or full independent product.
         wake["checked_product_application"]=binding["application"].clone();
+        let prep=binding.get("registered_preparation").ok_or("missing checked application preparation")?;
+        if prep["work_ref"]!=binding["application"]["work_ref"]||
+            prep["preparation_readset_sha256"]!=binding["application"]["preparation_readset_sha256"]{
+            return Err("foreign checked application preparation".into());
+        }
+        wake["registered_jmd_preparation"]=prep.clone();
         // Query/policy is a separate, independently nominated application
         // coordinate. Missing/invalid numeric scope stays explicitly absent.
         if let Some(b)=referee.get("slr_numeric_query_binding"){
