@@ -591,16 +591,34 @@ pub fn check_native_jmd_issuer(config:&DatabaseConfig)->Result<(),String>{
     require_jmd_issuer(&mut tx)?;tx.rollback().map_err(pg)
 }
 
+/// Reuse is scoped to an original live demand and its consumer. The
+/// independent issuer role is necessary, but does not imply donor consent.
+/// No cross-consumer product discovery, artifact lookup or shared fence
+/// until a separate explicit disclosure/transport owner is admitted.
+fn issuer_current_product_consumer(tx:&mut Transaction<'_>,demand:&str,candidate:&Value)->Result<String,String>{
+    let d=sensiblaw_formal_proof_bridge::load_open_demand_tx(tx,demand).map_err(|e|e.to_string())?;
+    if candidate["coordinates"]["statement_digest"]!=d.statement_digest||
+        d.requested_result_kind!="formal-proof"||
+        !((d.target_prover=="jmd"&&d.statement_language=="jmd-recorded-premise-v1")
+          ||(d.target_prover=="lean"&&d.statement_language=="lean4"&&
+              d.obligation_ref.starts_with(sensiblaw_formal_proof_bridge::SOURCE_PAIR_OBLIGATION_PREFIX))){
+        return Err("foreign current product demand".into());
+    }
+    Ok(d.consumer_ref)
+}
+
 /// Coalesce an exact checked mathematical product before any kernel work.
 /// The original PG connection owns the lock; process exit releases it.
 pub struct NativeJmdIssuerFence{_db:postgres::Client}
 impl NativeJmdIssuerFence{
-    pub fn try_open(config:&DatabaseConfig,candidate:&Value,environment:&str)->Result<Option<Self>,String>{
+    pub fn try_open(config:&DatabaseConfig,candidate:&Value,environment:&str,demand:&str)->Result<Option<Self>,String>{
         if !sha256_coordinate(environment){return Err("invalid trusted environment".into());}
         let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
         let mut tx=db.transaction().map_err(pg)?;
-        require_jmd_issuer(&mut tx)?;tx.rollback().map_err(pg)?;
-        let key=format!("slr:independent-jmd:{}:{environment}",hash(candidate)?);
+        require_jmd_issuer(&mut tx)?;
+        let consumer=issuer_current_product_consumer(&mut tx,demand,candidate)?;
+        tx.rollback().map_err(pg)?;
+        let key=format!("slr:independent-jmd:consumer-scoped:{}",hash(&json!([consumer,hash(candidate)?,environment]))?);
         let locked:bool=db.query_one("SELECT pg_try_advisory_lock(hashtextextended($1,53))",&[&key]).map_err(pg)?.get(0);
         Ok(if locked{Some(Self{_db:db})}else{None})
     }
@@ -608,12 +626,13 @@ impl NativeJmdIssuerFence{
 
 /// Look up a previously issued mathematical product, never a foreign
 /// application. The issuer must rebind a current exact preparation.
-pub fn read_issuer_compatible_jmd_product(config:&DatabaseConfig,candidate:&Value,environment:&str)->Result<Option<Value>,String>{
+pub fn read_issuer_compatible_jmd_product(config:&DatabaseConfig,candidate:&Value,environment:&str,demand:&str)->Result<Option<Value>,String>{
     if !sha256_coordinate(environment){return Err("invalid trusted environment".into());}
     let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
     require_jmd_issuer(&mut tx)?;
+    let consumer=issuer_current_product_consumer(&mut tx,demand,candidate)?;
     let sha=hash(candidate)?;
     let rows=tx.query("SELECT DISTINCT ON (receipt_json->'slr_checked_product_binding'->'product') receipt_json
       FROM formal.referee_receipt WHERE receipt_json @> jsonb_build_object(
@@ -622,7 +641,8 @@ pub fn read_issuer_compatible_jmd_product(config:&DatabaseConfig,candidate:&Valu
         'reference_binding',jsonb_build_object('locator_kind','slr-generated-jmd-v1','authenticated_local_referee',true),
         'slr_checked_product_binding',jsonb_build_object('product',jsonb_build_object(
           'candidate_product_sha256',$1::text,'nix_environment_sha256',$2::text)))
-      LIMIT 2",&[&sha,&environment]).map_err(pg)?;
+      AND receipt_json->'slr_premise_binding'->>'consumer_ref'=$3
+      LIMIT 2",&[&sha,&environment,&consumer]).map_err(pg)?;
     if rows.len()>1{return Err("conflicting independently issued mathematical products".into());}
     let result=if let Some(row)=rows.first(){
         let raw:Value=row.get(0);let app=&raw["slr_jmd_application_binding"];
@@ -642,14 +662,16 @@ pub fn read_issuer_existing_jmd_application(config:&DatabaseConfig,candidate:&Va
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
     require_jmd_issuer(&mut tx)?;
+    let consumer=issuer_current_product_consumer(&mut tx,demand,candidate)?;
     let sha=hash(candidate)?;
     let rows=tx.query("SELECT receipt_json FROM formal.referee_receipt WHERE receipt_json @> jsonb_build_object(
       'status','verified','kernel_handoff_eligible',true,'authority_kind','isolated_kernel_check','candidate_only',false,'establishes_proof',true,
       'reference_binding',jsonb_build_object('locator_kind','slr-generated-jmd-v1','authenticated_local_referee',true),
       'slr_jmd_application_binding',jsonb_build_object('work_ref',$1::text,'demand_ref',$2::text,
         'preparation_readset_sha256',$3::text,'candidate_product_sha256',$4::text),
-      'slr_checked_product_binding',jsonb_build_object('product',jsonb_build_object('nix_environment_sha256',$5::text))) LIMIT 2",
-      &[&work,&demand,&expected,&sha,&environment]).map_err(pg)?;
+      'slr_checked_product_binding',jsonb_build_object('product',jsonb_build_object('nix_environment_sha256',$5::text)))
+      AND receipt_json->'slr_premise_binding'->>'consumer_ref'=$6 LIMIT 2",
+      &[&work,&demand,&expected,&sha,&environment,&consumer]).map_err(pg)?;
     if rows.len()>1{return Err("conflicting exact independent applications".into());}
     let result=if let Some(row)=rows.first(){
         let raw:Value=row.get(0);let app=&raw["slr_jmd_application_binding"];
@@ -701,16 +723,14 @@ fn read_compiled_bytes(tx:&mut Transaction<'_>,digest:&str)->Result<Vec<u8>,Stri
     if bytes.len() as i64!=size||format!("{:x}",Sha256::digest(&bytes))!=digest{return Err("changed compiled bytes".into());}
     Ok(bytes)
 }
-pub fn read_issuer_jmd_artifacts(config:&DatabaseConfig,product:&Value)->Result<std::collections::BTreeMap<String,Vec<u8>>,String>{
+pub fn read_issuer_jmd_artifacts(config:&DatabaseConfig,product:&Value,demand:&str)->Result<std::collections::BTreeMap<String,Vec<u8>>,String>{
     let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
     require_jmd_issuer(&mut tx)?;
-    let h=hash(product)?;
-    let exists:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM formal.referee_receipt
-      WHERE receipt_json->'slr_checked_product_binding'->>'checked_product_sha256'=$1
-        AND receipt_json->'slr_checked_product_binding'->'product'=$2)",&[&h,product]).map_err(pg)?.get(0);
-    if !exists{return Err("unissued checked product".into());}
+    let d=sensiblaw_formal_proof_bridge::load_open_demand_tx(&mut tx,demand).map_err(|e|e.to_string())?;
+    if product["statement_digest"]!=d.statement_digest{return Err("foreign product demand".into());}
+    require_consumer_issued_product_tx(&mut tx,&d.consumer_ref,product)?;
     let mut out=std::collections::BTreeMap::new();let mut total=0usize;
     for (name,digest) in compiled_inventory(product)?{
         let bytes=read_compiled_bytes(&mut tx,&digest)?;
@@ -720,6 +740,19 @@ pub fn read_issuer_jmd_artifacts(config:&DatabaseConfig,product:&Value)->Result<
     }
     tx.rollback().map_err(pg)?;Ok(out)
 }
+fn require_consumer_issued_product_tx(tx:&mut Transaction<'_>,consumer:&str,product:&Value)->Result<(),String>{
+    let h=hash(product)?;
+    let exists:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM formal.referee_receipt
+      WHERE receipt_json @> '{\"status\":\"verified\",\"kernel_handoff_eligible\":true,
+        \"authority_kind\":\"isolated_kernel_check\",\"candidate_only\":false,\"establishes_proof\":true,
+        \"reference_binding\":{\"locator_kind\":\"slr-generated-jmd-v1\",\"authenticated_local_referee\":true}}'::jsonb
+        AND receipt_json->'slr_premise_binding'->>'consumer_ref'=$3
+        AND receipt_json->'slr_checked_product_binding'->>'checked_product_sha256'=$1
+        AND receipt_json->'slr_checked_product_binding'->'product'=$2)",&[&h,product,&consumer]).map_err(pg)?.get(0);
+    if !exists{return Err("no authorized retained product for current consumer".into());}
+    Ok(())
+}
+
 fn retain_compiled_bytes(tx:&mut Transaction<'_>,product:&Value,bytes:Option<&std::collections::BTreeMap<String,Vec<u8>>>)->Result<(),String>{
     let files=compiled_inventory(product)?;
     if let Some(bytes)=bytes{
@@ -828,6 +861,7 @@ pub(crate) fn issue_checked_application_on_tx(tx:&mut Transaction<'_>,
         receipt["slr_reciprocal_query_answer"]=answer.clone();
     }
     validate_checked_product(&receipt,candidate,&checked,work,expected,&d.demand_ref,&d.statement_digest,artifact)?;
+    if compiled.is_none(){require_consumer_issued_product_tx(tx,&d.consumer_ref,product)?;}
     retain_compiled_bytes(tx,product,compiled)?;
     let inserted=tx.execute("INSERT INTO formal.referee_receipt(repo,sha,path,canonical_thread_id,receipt_json)
         VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",&[&repo,&head,&path,&thread,&receipt]).map_err(pg)?;

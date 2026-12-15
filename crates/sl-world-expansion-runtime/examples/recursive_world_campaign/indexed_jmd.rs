@@ -1140,8 +1140,8 @@ fn execute_factored_candidate(root:&Path,batch:&Path,golden_root:&str,head:&str,
 
 
 fn restore_issuer_checked_product(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,
-    product:&Value,trusted:&str)->Res<()>{
-        let bytes=sensiblaw_pg_source_store::read_issuer_jmd_artifacts(db,product)?;
+    product:&Value,trusted:&str,demand:&str)->Res<()>{
+        let bytes=sensiblaw_pg_source_store::read_issuer_jmd_artifacts(db,product,demand)?;
         let expected_root=required(product,"artifact_root")?;
         if !Path::new(expected_root).try_exists()?{
             let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
@@ -1295,15 +1295,15 @@ fn independent_gwb_pair_step(root:&Path,db:&sensiblaw_pg_source_store::DatabaseC
             already.push(h.clone());continue;
         }
         if products.len()+missing.len()>=limit{continue;}
-        let Some(fence)=NativeJmdIssuerFence::try_open(db,candidate,&trusted)? else{
+        let Some(fence)=NativeJmdIssuerFence::try_open(db,candidate,&trusted,demand)? else{
             held.push(json!({"leaf":h,"reason":"compatible_producer_busy"}));continue;};
         // Recheck after acquiring the shared product fence.
         if let Some(existing)=read_issuer_existing_jmd_application(db,candidate,work,readset,demand,&trusted)?{
             check_gwb_existing_application(&manifest,h,&existing)?;
             already.push(h.clone());continue;
         }
-        if let Some(product)=read_issuer_compatible_jmd_product(db,candidate,&trusted)?{
-            restore_issuer_checked_product(&root,db,&product,&trusted)?;
+        if let Some(product)=read_issuer_compatible_jmd_product(db,candidate,&trusted,demand)?{
+            restore_issuer_checked_product(&root,db,&product,&trusted,demand)?;
             products.insert(h.clone(),product);reused+=1;
         }else{missing.insert(h.clone());}
         fences.push(fence);
@@ -1370,17 +1370,17 @@ fn independent_issue(root:&Path,db:&sensiblaw_pg_source_store::DatabaseConfig,c:
     let candidate=&r["receipt"]["mathematical_candidate_product_preimage"];
     let expected=required(&manifest["preparation_dependency_readset"]["work_snapshot_sha256"],work)?;
     let leaf=required(&candidate["coordinates"],"lean_source_sha256")?;
-    let Some(_fence)=NativeJmdIssuerFence::try_open(db,candidate,&trusted)? else{
+    let demand=required(&r["receipt"]["registered_work"]["demand"],"demand_ref")?;
+    let Some(_fence)=NativeJmdIssuerFence::try_open(db,candidate,&trusted,demand)? else{
         return Ok(json!({"status":"held_compatible_independent_producer_busy","kernel_invocations":0,"proof_payment_created":false}));
     };
-    let demand=required(&r["receipt"]["registered_work"]["demand"],"demand_ref")?;
     if let Some(existing)=read_issuer_existing_jmd_application(db,candidate,work,expected,demand,&trusted)?{
         if reopen_factored_preparation(db,&manifest)?["status"]!="preparation_current_at_reopen"{return Err("held_changed_independent_preparation".into());}
         return Ok(existing);
     }
-    let reused=read_issuer_compatible_jmd_product(db,candidate,&trusted)?;
+    let reused=read_issuer_compatible_jmd_product(db,candidate,&trusted,demand)?;
     let (product,kernel_invocations,compiled)=if let Some(product)=reused{
-        restore_issuer_checked_product(&root,db,&product,&trusted)?;
+        restore_issuer_checked_product(&root,db,&product,&trusted,demand)?;
         (product,0,None)
     }else{
         let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
