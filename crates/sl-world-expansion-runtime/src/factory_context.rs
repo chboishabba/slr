@@ -284,6 +284,7 @@ impl RegisteredWorkContextConfig {
             }
         }
         for (id,d) in rows{
+            d.validate().map_err(|_|"invalid registered demand projection")?;
             if id.len()!=64||!id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
                 ||d.consumer_ref!=self.consumer_ref||!d.candidate_only||
                 d.creates_semantic_authority||d.creates_legal_authority||d.applicability_promoted||d.claim_truth_promoted||
@@ -310,5 +311,59 @@ impl RegisteredWorkContextConfig {
             retained_residual_refs:residuals.into_iter().collect(),reopening_refs:reopen.into_iter().collect(),
         };
         Ok(RegisteredWorkContext{context,eligible_residuals:eligible,work})
+    }
+}
+
+
+#[cfg(test)]
+mod registered_context_tests {
+    use super::*;
+    use sensiblaw_proof_search_loop::frontier::{ProofFrontier,ProofResidual,ResidualStatus};
+    fn cfg()->RegisteredWorkContextConfig{
+        RegisteredWorkContextConfig{consumer_ref:"consumer".into(),source_campaign_ref:"source-campaign".into(),operation_ref:"operation".into()}
+    }
+    fn residual(r:&str,p:&str,status:ResidualStatus)->ProofResidual{
+        ProofResidual{residual_ref:r.into(),proposition_ref:p.into(),producer_class_ref:"producer".into(),
+            jurisdiction_ref:None,authority_requirement_ref:None,salience:1,dependency_refs:vec![],status}
+    }
+    fn state()->Campaign{
+        Campaign{objective_ref:"objective".into(),policy_ref:"policy".into(),sequence:0,
+            frontier:ProofFrontier{consumer_ref:"consumer".into(),frontier_ref:"frontier".into(),
+                residuals:vec![residual("r1","p1",ResidualStatus::Open),residual("r2","p2",ResidualStatus::Open),
+                    residual("r3","p3",ResidualStatus::SatisfiedCandidate)],
+                satisfied_payment_refs:vec![],contested_coordinate_refs:vec![],authority_blocked_refs:vec![],
+                authority:"experimental_candidate_only"},
+            phase:Phase::Ready,used_attempts:BTreeSet::new(),accepted_cycles:0,rejected_cycles:0,last_feedback:None}
+    }
+    fn demand(id:&str,r:&str,p:&str)->FormalProofDemand{
+        FormalProofDemand{demand_ref:id.into(),obligation_ref:"obligation".into(),consumer_ref:"consumer".into(),
+            pnf_revision_ref:"pnf".into(),residual_ref:r.into(),proposition_ref:Some(p.into()),
+            statement_digest:"statement".into(),statement_language:"lean4".into(),target_prover:"lean".into(),
+            da51_address:None,source_revision_refs:vec!["source".into()],requested_result_kind:"formal-proof".into(),
+            dependent_refs:vec![],candidate_only:true,creates_semantic_authority:false,creates_legal_authority:false,
+            applicability_promoted:false,claim_truth_promoted:false}
+    }
+    #[test]
+    fn exact_scope_retains_whole_frontier_without_promoting_nominations(){
+        let cfg=cfg();let state=state();
+        let a=("a".repeat(64),demand("d1","r1","p1"));let b=("b".repeat(64),demand("d2","r2","p2"));
+        let one=cfg.project(&state,&[a.clone()]).unwrap();
+        assert_eq!(one.eligible_residuals,BTreeSet::from(["r1".to_owned()]));
+        assert_eq!(one.context.retained_residual_refs,vec!["r1","r2","r3"]);
+        assert!(one.context.proof_refs.is_empty());
+        let both=cfg.project(&state,&[a.clone(),b.clone()]).unwrap();
+        assert_ne!(one.context.context_ref,both.context.context_ref);
+        assert_eq!(both.context,cfg.project(&state,&[b.clone(),a.clone()]).unwrap().context);
+        let mut crossed=a.clone();crossed.1.proposition_ref=Some("p2".into());
+        assert!(cfg.project(&state,&[crossed]).is_err());
+        let mut closed=a.clone();closed.1.residual_ref="r3".into();closed.1.proposition_ref=Some("p3".into());
+        assert!(cfg.project(&state,&[closed]).is_err());
+        let mut foreign=a.clone();foreign.1.consumer_ref="other".into();
+        assert!(cfg.project(&state,&[foreign]).is_err());
+        assert!(cfg.project(&state,&[a.clone(),a.clone()]).is_err());
+        let mut next=state.clone();next.sequence+=1;
+        assert_eq!(one.context,cfg.project(&next,&[a.clone()]).unwrap().context);
+        next.frontier.frontier_ref="new-frontier".into();
+        assert_ne!(one.context.context_ref,cfg.project(&next,&[a]).unwrap().context.context_ref);
     }
 }
