@@ -249,8 +249,13 @@ impl GsdQualificationConfig {
             return Err("factory campaign advanced; qualification must reopen".into());
         }
         let locator=self.locator.native();
-        let present=persisted_formal_evidence_pair_exists_tx(&mut tx,&self.evidence_ref)
-            .map_err(|_|"formal qualification pair inconsistent")?;
+        // The pair-existence check is needed only to select a fresh cold
+        // admission. All later read-only gates use the original strict reopen
+        // directly; a missing or inconsistent pair there is already a hold.
+        let present=if admit_issued {
+            persisted_formal_evidence_pair_exists_tx(&mut tx,&self.evidence_ref)
+                .map_err(|_|"formal qualification pair inconsistent")?
+        } else { true };
         let (normalized,auth)=if present {
             let (auth,raw)=reopen_authenticated_formal_evidence_tx_with_receipt(&mut tx,&self.evidence_ref,&locator)
                 .map_err(|_|"formal qualification not current")?;
