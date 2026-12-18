@@ -1,0 +1,45 @@
+@startuml
+title SLR #85 — proof reuse without implicit authority
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam sequenceMessageAlign center
+autonumber
+actor "Protected lead" as lead
+participant "Native GSD factory" as factory
+participant "Formal proof bridge" as bridge
+database "Existing PostgreSQL\ndemand / evidence / payment" as pg
+database "Independent ITIR referee\nread-only for runtime" as referee
+participant "Existing provider / admission" as provider
+
+lead -> bridge : Discover retained work for open demand
+bridge -> pg : Filter exact consumer and statement route\nbefore sorting, page and cursor
+bridge -> referee : Authenticate original scoped premise
+bridge --> lead : Historical artifact candidates; no current authority
+
+lead -> factory : Fresh orientation
+factory -> pg : Serializable snapshot of campaign
+factory -> bridge : Inspect exact evidence/payment pair
+alt both present
+  bridge -> pg : Reopen existing demand, evidence, payment
+  bridge -> referee : Authenticate same exact original row
+else both absent
+  bridge -> referee : Find exact already issued current premise
+  bridge --> factory : Same authenticated row; no write
+  factory -> factory : Match current procedure, proposal and binding
+  factory -> bridge : Admit current exact premise
+  bridge -> pg : Insert evidence and payment in same transaction
+else torn pair, no receipt or mismatch
+  factory --> lead : Hold; no provider orientation
+end
+factory -> pg : Commit successful current qualification
+factory -> provider : Fresh orientation and proposal comparison
+provider --> factory : Independent admission still required
+note over factory,provider
+  Later admission and pre-dispatch:
+  strict read-only reopen; separate outcome verification.
+end note
+note over bridge,referee
+  Modern JMD product discovery is not legacy payment.
+  #80 domain-specific publication and disclosure remain separate.
+end note
+@enduml

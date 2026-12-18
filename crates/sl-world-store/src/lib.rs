@@ -1,3 +1,5 @@
+pub mod factory_journal;
+
 use std::env;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};

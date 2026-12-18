@@ -6,8 +6,9 @@
 
 use sensiblaw_evidential_reopen::{
     sparse_wake, ReverseDependency, SourceCoordinate, SourceCoordinateKind, WakeRequest,
+    ConsumerFibreScope, ConsumerOutputDependency, AffectedClosure, SparseDependencyIndex,
 };
-use sensiblaw_formal_proof_bridge::{AuthenticatedFormalEvidencePayment, FormalEvidencePayment};
+use sensiblaw_formal_proof_bridge::{AuthenticatedFormalEvidencePayment, FormalEvidencePayment, FormalProofDemand};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormalEvidenceReopenPlan {
@@ -27,6 +28,27 @@ pub fn plan_authenticated_formal_evidence_reopen(
     dependencies: &[ReverseDependency],
 ) -> FormalEvidenceReopenPlan {
     plan_formal_evidence_reopen(payment.payment(), dependencies)
+}
+
+/// Typed transitive candidate receiver. The exact demand and authenticated
+/// payment must agree before traversing declared source/output incidence.
+/// Query/policy registration, completeness and durable execution remain the
+/// responsibility of the existing domain graph owner; no validity is paid.
+pub fn plan_authenticated_scoped_transitive_reopen(
+    payment:&AuthenticatedFormalEvidencePayment,demand:&FormalProofDemand,
+    scope:&ConsumerFibreScope,dependencies:&[ReverseDependency],
+    outputs:&[ConsumerOutputDependency],max_incidence:usize,
+)->Result<AffectedClosure,&'static str>{
+    let p=payment.payment();
+    if demand.validate().is_err()||demand.consumer_ref!=scope.consumer_ref
+        ||scope.query_ref.trim().is_empty()
+        ||p.demand_ref!=demand.demand_ref||p.obligation_ref!=demand.obligation_ref
+        ||p.statement_digest!=demand.statement_digest||p.reopen_refs!=demand.dependent_refs
+        ||!p.formal_premise_paid||p.creates_legal_authority||p.applicability_promoted||p.claim_truth_promoted{
+        return Err("foreign authenticated transitive reopen scope");
+    }
+    let changed=SourceCoordinate{kind:SourceCoordinateKind::Evidence,stable_ref:p.evidence_ref.clone()};
+    SparseDependencyIndex::new_scoped(scope,dependencies,outputs).affected_closure(&[changed],max_incidence)
 }
 
 /// Reuse the canonical reverse-dependency engine for a newly accepted formal

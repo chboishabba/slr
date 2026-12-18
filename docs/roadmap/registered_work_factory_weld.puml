@@ -1,0 +1,36 @@
+@startuml
+title Registered work and selected application — integrated native owners
+skinparam shadowing false
+participant "Protected lead" as Lead
+participant "Native factory" as F
+database "Factory journal (existing PG)" as J
+participant "Registered source-work owner" as W
+participant "Formal proof bridge" as B
+database "Independent referee" as R
+participant "Existing numeric wake/licence" as N
+Lead -> F : Inspect candidate context
+F -> J : Reopen exact Ready campaign
+F -> W : Same read-only serializable snapshot\nopen residual/proposition pairs
+W -> W : Reopen sealed original nominations + live demands
+W --> F : Exact eligible original work; no proof refs
+F --> Lead : Context hash + eligible targets
+Lead -> F : Committed proposal, admission
+F -> J : Recheck Ready; existing CAS to Pending
+F -> J : Dispatch requires exact Pending\nkey, proposal, admission and current context
+F --> Lead : Existing provider path and independent outcome check
+== Selected JMD application ==
+W -> W : Reopen original work-local preparation
+W -> B : Exact checked/candidate/work/readset selection
+B -> R : Read same independent authenticated row
+W -> W : Validate original checked product
+W -> B : Selected transactional premise payment
+W -> N : Same selected coordinates and preparation
+N -> B : Selected readback (same exact referee row)
+N -> N : Existing numeric rollback probe
+N -> N : Guarded licence retains preparation coordinates
+N -> W : Fresh licence revalidation reopens original preparation
+note over F,N
+  Nomination is not proof. Checked product is not
+  current application. No automatic domain promotion.
+end note
+@enduml

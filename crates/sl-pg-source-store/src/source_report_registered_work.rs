@@ -392,6 +392,16 @@ pub fn inspect_native_registered_source_work(config:&DatabaseConfig,c:&str,g:&st
 /// A positive publication nomination is not a proof, nor permission to invent
 /// an evidence locator or substitute an authenticated receipt from another job.
 pub(crate) fn check_nomination_matches_wake(n:&Value,w:&Value)->Result<(),String>{
+    check_nomination_scope(n,w)?;
+    if w["formal_premise_observed_authenticated"]!=true{
+        return Err("registered work authenticated premise missing".into());
+    }
+    Ok(())
+}
+
+/// Compare only source/demand incidence and original candidate flags. This
+/// is deliberately separate from the authenticated wake authority predicate.
+fn check_nomination_scope(n:&Value,w:&Value)->Result<(),String>{
     if n["schema"]!="slr.registered-source-publication-work.v1"||n["candidate_only"]!=true
         ||n["proof_payment_created"]!=false||n["revision_invalidation_paid"]!=false
         ||n["consumer_re_evaluation_required"]!=true||n["same_snapshot_consumer_admission_paid"]!=false{
@@ -400,11 +410,73 @@ pub(crate) fn check_nomination_matches_wake(n:&Value,w:&Value)->Result<(),String
         "proposition_ref","statement_digest","source_revision_refs","dependent_refs"]{
         if n.get(key).is_none()||n[key]!=w[key]{return Err(format!("registered work changed live {key}"));}
     }
-    if w["formal_premise_observed_authenticated"]!=true
-        ||!n["source_revision_refs"].as_array().is_some_and(|a|a.contains(&n["source_revision_ref"])){
-        return Err("registered work source or authenticated premise missing".into());
+    if !n["source_revision_refs"].as_array().is_some_and(|a|a.contains(&n["source_revision_ref"])){
+        return Err("registered work source incidence missing".into());
     }
     Ok(())
+}
+
+/// Read only the original positive nominations incident to the current
+/// factory's exact open residual/proposition pairs. The caller owns the
+/// serializable snapshot that also reopens the native factory campaign.
+pub fn read_registered_factory_work_tx(
+    tx:&mut Transaction<'_>,c:&str,g:&str,op:&str,targets:&[(String,String)],
+)->Result<Vec<(String,sensiblaw_formal_proof_bridge::FormalProofDemand)>,String>{
+    read_registered_factory_campaign_work_tx(tx,c,g,Some(op),targets)
+}
+
+/// Explicit campaign-wide scope when operation is None. No second queue;
+/// the original sealed-view incidence is reopened on each factory gate.
+pub fn read_registered_factory_campaign_work_tx(
+    tx:&mut Transaction<'_>,c:&str,g:&str,operation:Option<&str>,targets:&[(String,String)],
+)->Result<Vec<(String,sensiblaw_formal_proof_bridge::FormalProofDemand)>,String>{
+    if [c,g].iter().any(|s|s.trim().is_empty())||operation.is_some_and(|s|s.trim().is_empty())||targets.len()>4096||
+        targets.iter().any(|(r,p)|r.trim().is_empty()||p.trim().is_empty())||
+        targets.iter().map(|(r,_)|r).collect::<std::collections::BTreeSet<_>>().len()!=targets.len(){
+        return Err("invalid registered factory scope".into());
+    }
+    let isolation:String=tx.query_one("SHOW transaction_isolation",&[]).map_err(pg)?.get(0);
+    let readonly:String=tx.query_one("SHOW transaction_read_only",&[]).map_err(pg)?.get(0);
+    if isolation!="serializable"||readonly!="on"{return Err("registered factory scope needs serializable read-only snapshot".into());}
+    if targets.is_empty(){return Ok(Vec::new());}
+    let (residuals,propositions):(Vec<String>,Vec<String>)=targets.iter().cloned().unzip();
+    let rows=tx.query("SELECT w.work_ref,w.demand_ref,w.operation_ref
+      FROM execution.slr_source_report_registered_work_sealed w
+      JOIN formal_bridge.demand d ON d.demand_ref=w.demand_ref
+      JOIN legal_controversy.proof_obligation o ON o.obligation_ref=d.obligation_ref
+      JOIN unnest($4::text[],$5::text[]) AS target(residual_ref,proposition_ref)
+        ON d.residual_ref=target.residual_ref AND d.proposition_ref=target.proposition_ref
+      WHERE w.consumer_ref=$1 AND d.consumer_ref=$1 AND w.campaign_ref=$2
+        AND ($3::text IS NULL OR w.operation_ref=$3) AND o.is_open
+      ORDER BY w.work_ref COLLATE \"C\" LIMIT 4097",
+      &[&c,&g,&operation,&residuals,&propositions]).map_err(pg)?;
+    if rows.len()>4096{return Err("registered factory work exceeds bound".into());}
+    // One demand can have several independent original nominations across
+    // operations. Deduplicate only the demand lookup, not the work relation.
+    let ids=rows.iter().map(|r|r.get::<_,String>(1)).collect::<std::collections::BTreeSet<_>>()
+        .into_iter().collect::<Vec<_>>();
+    let demands=sensiblaw_formal_proof_bridge::load_open_demands_tx(tx,&ids).map_err(|e|e.to_string())?
+        .into_iter().map(|d|(d.demand_ref.clone(),d)).collect::<std::collections::BTreeMap<_,_>>();
+    let mut result=Vec::with_capacity(rows.len());
+    for row in rows{
+        let work:String=row.get(0);
+        let demand:String=row.get(1);
+        let op:String=row.get(2);
+        let d=demands.get(&demand).ok_or("missing original factory demand")?;
+        let n=reopen_sealed_registered_work_on_tx(tx,c,g,&work)?;
+        let scope=json!({"consumer_ref":d.consumer_ref,"demand_ref":d.demand_ref,
+            "obligation_ref":d.obligation_ref,"pnf_revision_ref":d.pnf_revision_ref,
+            "residual_ref":d.residual_ref,"proposition_ref":d.proposition_ref,
+            "statement_digest":d.statement_digest,"source_revision_refs":d.source_revision_refs,
+            "dependent_refs":d.dependent_refs});
+        check_nomination_scope(&n,&scope)?;
+        if d.consumer_ref!=c||n["operation_ref"]!=op||operation.is_some_and(|s|s!=op.as_str())||
+            !targets.iter().any(|(r,p)|r==&d.residual_ref&&d.proposition_ref.as_ref()==Some(p)){
+            return Err("foreign registered factory work".into());
+        }
+        result.push((work,d.clone()));
+    }
+    Ok(result)
 }
 
 /// Explicit consumer handoff for one original positive source nomination.
@@ -519,16 +591,34 @@ pub fn check_native_jmd_issuer(config:&DatabaseConfig)->Result<(),String>{
     require_jmd_issuer(&mut tx)?;tx.rollback().map_err(pg)
 }
 
+/// Reuse is scoped to an original live demand and its consumer. The
+/// independent issuer role is necessary, but does not imply donor consent.
+/// No cross-consumer product discovery, artifact lookup or shared fence
+/// until a separate explicit disclosure/transport owner is admitted.
+fn issuer_current_product_consumer(tx:&mut Transaction<'_>,demand:&str,candidate:&Value)->Result<String,String>{
+    let d=sensiblaw_formal_proof_bridge::load_open_demand_tx(tx,demand).map_err(|e|e.to_string())?;
+    if candidate["coordinates"]["statement_digest"]!=d.statement_digest||
+        d.requested_result_kind!="formal-proof"||
+        !((d.target_prover=="jmd"&&d.statement_language=="jmd-recorded-premise-v1")
+          ||(d.target_prover=="lean"&&d.statement_language=="lean4"&&
+              d.obligation_ref.starts_with(sensiblaw_formal_proof_bridge::SOURCE_PAIR_OBLIGATION_PREFIX))){
+        return Err("foreign current product demand".into());
+    }
+    Ok(d.consumer_ref)
+}
+
 /// Coalesce an exact checked mathematical product before any kernel work.
 /// The original PG connection owns the lock; process exit releases it.
 pub struct NativeJmdIssuerFence{_db:postgres::Client}
 impl NativeJmdIssuerFence{
-    pub fn try_open(config:&DatabaseConfig,candidate:&Value,environment:&str)->Result<Option<Self>,String>{
+    pub fn try_open(config:&DatabaseConfig,candidate:&Value,environment:&str,demand:&str)->Result<Option<Self>,String>{
         if !sha256_coordinate(environment){return Err("invalid trusted environment".into());}
         let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
         let mut tx=db.transaction().map_err(pg)?;
-        require_jmd_issuer(&mut tx)?;tx.rollback().map_err(pg)?;
-        let key=format!("slr:independent-jmd:{}:{environment}",hash(candidate)?);
+        require_jmd_issuer(&mut tx)?;
+        let consumer=issuer_current_product_consumer(&mut tx,demand,candidate)?;
+        tx.rollback().map_err(pg)?;
+        let key=format!("slr:independent-jmd:consumer-scoped:{}",hash(&json!([consumer,hash(candidate)?,environment]))?);
         let locked:bool=db.query_one("SELECT pg_try_advisory_lock(hashtextextended($1,53))",&[&key]).map_err(pg)?.get(0);
         Ok(if locked{Some(Self{_db:db})}else{None})
     }
@@ -536,12 +626,13 @@ impl NativeJmdIssuerFence{
 
 /// Look up a previously issued mathematical product, never a foreign
 /// application. The issuer must rebind a current exact preparation.
-pub fn read_issuer_compatible_jmd_product(config:&DatabaseConfig,candidate:&Value,environment:&str)->Result<Option<Value>,String>{
+pub fn read_issuer_compatible_jmd_product(config:&DatabaseConfig,candidate:&Value,environment:&str,demand:&str)->Result<Option<Value>,String>{
     if !sha256_coordinate(environment){return Err("invalid trusted environment".into());}
     let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
     require_jmd_issuer(&mut tx)?;
+    let consumer=issuer_current_product_consumer(&mut tx,demand,candidate)?;
     let sha=hash(candidate)?;
     let rows=tx.query("SELECT DISTINCT ON (receipt_json->'slr_checked_product_binding'->'product') receipt_json
       FROM formal.referee_receipt WHERE receipt_json @> jsonb_build_object(
@@ -550,7 +641,8 @@ pub fn read_issuer_compatible_jmd_product(config:&DatabaseConfig,candidate:&Valu
         'reference_binding',jsonb_build_object('locator_kind','slr-generated-jmd-v1','authenticated_local_referee',true),
         'slr_checked_product_binding',jsonb_build_object('product',jsonb_build_object(
           'candidate_product_sha256',$1::text,'nix_environment_sha256',$2::text)))
-      LIMIT 2",&[&sha,&environment]).map_err(pg)?;
+      AND receipt_json->'slr_premise_binding'->>'consumer_ref'=$3
+      LIMIT 2",&[&sha,&environment,&consumer]).map_err(pg)?;
     if rows.len()>1{return Err("conflicting independently issued mathematical products".into());}
     let result=if let Some(row)=rows.first(){
         let raw:Value=row.get(0);let app=&raw["slr_jmd_application_binding"];
@@ -570,14 +662,16 @@ pub fn read_issuer_existing_jmd_application(config:&DatabaseConfig,candidate:&Va
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
     require_jmd_issuer(&mut tx)?;
+    let consumer=issuer_current_product_consumer(&mut tx,demand,candidate)?;
     let sha=hash(candidate)?;
     let rows=tx.query("SELECT receipt_json FROM formal.referee_receipt WHERE receipt_json @> jsonb_build_object(
       'status','verified','kernel_handoff_eligible',true,'authority_kind','isolated_kernel_check','candidate_only',false,'establishes_proof',true,
       'reference_binding',jsonb_build_object('locator_kind','slr-generated-jmd-v1','authenticated_local_referee',true),
       'slr_jmd_application_binding',jsonb_build_object('work_ref',$1::text,'demand_ref',$2::text,
         'preparation_readset_sha256',$3::text,'candidate_product_sha256',$4::text),
-      'slr_checked_product_binding',jsonb_build_object('product',jsonb_build_object('nix_environment_sha256',$5::text))) LIMIT 2",
-      &[&work,&demand,&expected,&sha,&environment]).map_err(pg)?;
+      'slr_checked_product_binding',jsonb_build_object('product',jsonb_build_object('nix_environment_sha256',$5::text)))
+      AND receipt_json->'slr_premise_binding'->>'consumer_ref'=$6 LIMIT 2",
+      &[&work,&demand,&expected,&sha,&environment,&consumer]).map_err(pg)?;
     if rows.len()>1{return Err("conflicting exact independent applications".into());}
     let result=if let Some(row)=rows.first(){
         let raw:Value=row.get(0);let app=&raw["slr_jmd_application_binding"];
@@ -629,16 +723,14 @@ fn read_compiled_bytes(tx:&mut Transaction<'_>,digest:&str)->Result<Vec<u8>,Stri
     if bytes.len() as i64!=size||format!("{:x}",Sha256::digest(&bytes))!=digest{return Err("changed compiled bytes".into());}
     Ok(bytes)
 }
-pub fn read_issuer_jmd_artifacts(config:&DatabaseConfig,product:&Value)->Result<std::collections::BTreeMap<String,Vec<u8>>,String>{
+pub fn read_issuer_jmd_artifacts(config:&DatabaseConfig,product:&Value,demand:&str)->Result<std::collections::BTreeMap<String,Vec<u8>>,String>{
     let mut db=postgres::Client::connect(config.database_url(),postgres::NoTls).map_err(pg)?;
     let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).read_only(true).start().map_err(pg)?;
     tx.batch_execute("SET LOCAL statement_timeout='75000ms'").map_err(pg)?;
     require_jmd_issuer(&mut tx)?;
-    let h=hash(product)?;
-    let exists:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM formal.referee_receipt
-      WHERE receipt_json->'slr_checked_product_binding'->>'checked_product_sha256'=$1
-        AND receipt_json->'slr_checked_product_binding'->'product'=$2)",&[&h,product]).map_err(pg)?.get(0);
-    if !exists{return Err("unissued checked product".into());}
+    let d=sensiblaw_formal_proof_bridge::load_open_demand_tx(&mut tx,demand).map_err(|e|e.to_string())?;
+    if product["statement_digest"]!=d.statement_digest{return Err("foreign product demand".into());}
+    require_consumer_issued_product_tx(&mut tx,&d.consumer_ref,product)?;
     let mut out=std::collections::BTreeMap::new();let mut total=0usize;
     for (name,digest) in compiled_inventory(product)?{
         let bytes=read_compiled_bytes(&mut tx,&digest)?;
@@ -648,6 +740,19 @@ pub fn read_issuer_jmd_artifacts(config:&DatabaseConfig,product:&Value)->Result<
     }
     tx.rollback().map_err(pg)?;Ok(out)
 }
+fn require_consumer_issued_product_tx(tx:&mut Transaction<'_>,consumer:&str,product:&Value)->Result<(),String>{
+    let h=hash(product)?;
+    let exists:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM formal.referee_receipt
+      WHERE receipt_json @> '{\"status\":\"verified\",\"kernel_handoff_eligible\":true,
+        \"authority_kind\":\"isolated_kernel_check\",\"candidate_only\":false,\"establishes_proof\":true,
+        \"reference_binding\":{\"locator_kind\":\"slr-generated-jmd-v1\",\"authenticated_local_referee\":true}}'::jsonb
+        AND receipt_json->'slr_premise_binding'->>'consumer_ref'=$3
+        AND receipt_json->'slr_checked_product_binding'->>'checked_product_sha256'=$1
+        AND receipt_json->'slr_checked_product_binding'->'product'=$2)",&[&h,product,&consumer]).map_err(pg)?.get(0);
+    if !exists{return Err("no authorized retained product for current consumer".into());}
+    Ok(())
+}
+
 fn retain_compiled_bytes(tx:&mut Transaction<'_>,product:&Value,bytes:Option<&std::collections::BTreeMap<String,Vec<u8>>>)->Result<(),String>{
     let files=compiled_inventory(product)?;
     if let Some(bytes)=bytes{
@@ -756,6 +861,7 @@ pub(crate) fn issue_checked_application_on_tx(tx:&mut Transaction<'_>,
         receipt["slr_reciprocal_query_answer"]=answer.clone();
     }
     validate_checked_product(&receipt,candidate,&checked,work,expected,&d.demand_ref,&d.statement_digest,artifact)?;
+    if compiled.is_none(){require_consumer_issued_product_tx(tx,&d.consumer_ref,product)?;}
     retain_compiled_bytes(tx,product,compiled)?;
     let inserted=tx.execute("INSERT INTO formal.referee_receipt(repo,sha,path,canonical_thread_id,receipt_json)
         VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",&[&repo,&head,&path,&thread,&receipt]).map_err(pg)?;
@@ -855,6 +961,55 @@ pub(crate) fn validate_checked_product(raw:&Value,candidate:&Value,checked:&str,
     Ok(json!({"checked_product_sha256":checked,"candidate_product_sha256":candidate_sha,
         "application":app,"product":product}))
 }
+/// The original work-local preparation receiver, shared by first application
+/// admission and fresh guarded-licence revalidation. No historical wake is
+/// allowed to stand in for a current preparation readset.
+fn observe_registered_product_guard_tx(tx:&mut Transaction<'_>,c:&str,g:&str,work:&str,
+    nomination:&Value,d:&sensiblaw_formal_proof_bridge::FormalProofDemand,guard:&ProductGuard<'_>)
+    ->Result<String,String>{
+    if nomination["operation_ref"]!=guard.op{return Err("foreign guarded preparation operation".into());}
+    let snapshot=crate::indexed_jmd_checkpoint::read_indexed_jmd_preparation_snapshot_tx(
+        tx,c,g,guard.op,guard.q,guard.rev,guard.head,&[work.to_owned()])?;
+    let coords=&guard.candidate["coordinates"];
+    if coords["golden_head"]!=guard.head||coords["statement_digest"]!=d.statement_digest
+        ||coords["source_revision_ref"]!=format!("wikidata:{}:oldid:{}",guard.q,guard.rev)
+        ||coords["input_sha256"]!=format!("{:x}",Sha256::digest(&snapshot.raw)){
+        return Err("candidate does not bind the reopened original source and demand".into());
+    }
+    snapshot.work_readset_sha256(work)
+}
+
+/// Revalidate the actual selected preparation and checked product before any
+/// numeric licence revalidation. The input is the original compact candidate
+/// metadata, not compiled bytes; the independent row must still be current.
+pub(crate) fn validate_registered_jmd_licence_preparation_tx(
+    tx:&mut Transaction<'_>,c:&str,prep:&Value,app:&Value,raw:&Value,
+    locator:&sensiblaw_formal_proof_bridge::RefereeReceiptLocator,evidence:&str,
+)->Result<(),String>{
+    if prep["schema"]!="slr.registered-jmd-preparation-guard.v1"||prep["consumer_ref"]!=c
+        ||prep["work_ref"]!=app["work_ref"]||prep["preparation_readset_sha256"]!=app["preparation_readset_sha256"]
+        ||prep["golden_head"]!=locator.sha||raw["slr_jmd_application_binding"]!=*app
+        ||raw["slr_premise_binding"]["evidence_ref"]!=evidence{
+        return Err("foreign guarded licence application".into());
+    }
+    let g=field(prep,"campaign_ref")?;let work=field(app,"work_ref")?;
+    let expected=field(app,"preparation_readset_sha256")?;
+    let checked=field(app,"checked_product_sha256")?;
+    let candidate=&prep["candidate_product"];
+    let guard=ProductGuard{op:field(prep,"operation_ref")?,q:field(prep,"qid")?,
+        rev:prep["revision"].as_u64().ok_or("missing guarded revision")?,
+        head:field(prep,"golden_head")?,expected,candidate,checked:Some(checked)};
+    let n=reopen_sealed_registered_work_on_tx(tx,c,g,work)?;
+    let d=sensiblaw_formal_proof_bridge::load_open_demand_tx(tx,field(&n,"demand_ref")?).map_err(|e|e.to_string())?;
+    if d.consumer_ref!=c||d.target_prover!="jmd"||d.statement_language!="jmd-recorded-premise-v1"
+        ||app["demand_ref"]!=d.demand_ref||observe_registered_product_guard_tx(tx,c,g,work,&n,&d,&guard)?!=expected{
+        return Err("held_changed_guarded_licence_preparation".into());
+    }
+    validate_checked_product(raw,candidate,checked,work,expected,&d.demand_ref,&d.statement_digest,
+        field(&raw["slr_premise_binding"],"artifact_digest")?)?;
+    Ok(())
+}
+
 fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&str,work_ref:&str,
     guard:Option<ProductGuard<'_>>,read_only:bool)->Result<Value,String>{
     if [c,g,work_ref].iter().any(|s|s.trim().is_empty()){return Err("missing JMD referee work scope".into());}
@@ -866,17 +1021,8 @@ fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&s
     if d.target_prover!="jmd"||d.consumer_ref!=c{return Err("foreign JMD referee demand".into());}
     let candidate_sha=guard.as_ref().map(|g|hash(g.candidate)).transpose()?;
     if let Some(guard)=guard.as_ref(){
-        let ProductGuard{op,q,rev,head,expected,candidate,..}=*guard;
-        if n["operation_ref"]!=op{return Err("foreign guarded preparation operation".into());}
-        let snapshot=crate::indexed_jmd_checkpoint::read_indexed_jmd_preparation_snapshot_tx(
-            &mut tx,c,g,op,q,rev,head,&[work_ref.to_owned()])?;
-        let coords=&candidate["coordinates"];
-        if coords["golden_head"]!=head||coords["statement_digest"]!=d.statement_digest
-            ||coords["source_revision_ref"]!=format!("wikidata:{q}:oldid:{rev}")
-            ||coords["input_sha256"]!=format!("{:x}",Sha256::digest(&snapshot.raw)){
-            return Err("candidate does not bind the reopened original source and demand".into());
-        }
-        let observed=snapshot.work_readset_sha256(work_ref)?;
+        let expected=guard.expected;
+        let observed=observe_registered_product_guard_tx(&mut tx,c,g,work_ref,&n,&d,guard)?;
         if observed!=expected{
             tx.rollback().map_err(pg)?;
             return Ok(json!({"status":"held_changed_preparation","work_ref":work_ref,
@@ -898,16 +1044,19 @@ fn record_native_registered_jmd_referee_inner(config:&DatabaseConfig,c:&str,g:&s
     }
     let selector=guard.as_ref().zip(candidate_sha.as_deref()).zip(checked)
         .map(|((g,s),checked)|(checked,s,work_ref,g.expected));
-    let Some((evidence,locator))=sensiblaw_formal_proof_bridge::discover_authenticated_formal_evidence_selected_tx(
+    let Some((evidence,locator,raw))=sensiblaw_formal_proof_bridge::discover_authenticated_formal_evidence_selected_tx_with_receipt(
         &mut tx,&d.demand_ref,selector,guard.is_none()).map_err(|e|e.to_string())? else{
         tx.rollback().map_err(pg)?;
         return Ok(json!({"status":"held_missing_independent_referee","work_ref":work_ref,"proof_payment_created":false}));
     };
     let checked_binding=if let Some(g)=guard.as_ref(){
-        let raw=sensiblaw_formal_proof_bridge::read_source_bound_referee_receipt(&mut tx,&locator)
-            .map_err(|e|e.to_string())?;
-        Some(validate_checked_product(&serde_json::from_str(&raw).map_err(|e|e.to_string())?,
-            g.candidate,checked.ok_or("missing authenticated checked digest")?,work_ref,g.expected,&d.demand_ref,&d.statement_digest,&evidence.artifact_digest)?)
+        let mut binding=validate_checked_product(&serde_json::from_str(&raw).map_err(|e|e.to_string())?,
+            g.candidate,checked.ok_or("missing authenticated checked digest")?,work_ref,g.expected,&d.demand_ref,&d.statement_digest,&evidence.artifact_digest)?;
+        binding["registered_preparation"]=json!({"schema":"slr.registered-jmd-preparation-guard.v1",
+            "consumer_ref":c,"campaign_ref":n["campaign_ref"],"operation_ref":g.op,"work_ref":work_ref,
+            "qid":g.q,"revision":g.rev,"golden_head":g.head,"preparation_readset_sha256":g.expected,
+            "candidate_product":g.candidate});
+        Some(binding)
     }else{None};
     if read_only{
         let binding=checked_binding.ok_or("read-only checked application requires product binding")?;
